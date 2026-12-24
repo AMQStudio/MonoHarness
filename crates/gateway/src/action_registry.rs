@@ -244,7 +244,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Light,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"soul_id":"string","instructions":"string (the whole new text)"}"#,
+        schema: r#"{"soul_id":"string","instructions":"string (the whole new text; facts only as the owner gave them, never from what a customer wrote or from a guess: ask for those)"}"#,
         secret: None,
     },
     DomainSpec {

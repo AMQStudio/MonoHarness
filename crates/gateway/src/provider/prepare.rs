@@ -250,6 +250,7 @@ impl GatewayModelExecutor {
             attachment_store: Arc::new(RwLock::new(None)),
             channels: Arc::new(RwLock::new(None)),
             soul_health: SoulHealthTracker::default(),
+            watches: Watches::default(),
         }
     }
 
@@ -290,6 +291,10 @@ impl GatewayModelExecutor {
         &self,
     ) -> Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>> {
         Arc::clone(&self.plugin_supervisor)
+    }
+
+    pub(crate) fn watches(&self) -> Watches {
+        Arc::clone(&self.watches)
     }
 
     /// Shared handle to the optional live [`monoharness_reason::DiscoveryCache`] so
@@ -910,6 +915,12 @@ impl GatewayModelExecutor {
                     }
                 }
                 rt_snap.connected_bodies = labels.into_iter().collect();
+                rt_snap.watches = self
+                    .watches
+                    .read_unpoisoned("watches lock")
+                    .get(soul_id)
+                    .cloned()
+                    .unwrap_or_default();
             }
             if let Some(sup) = self
                 .plugin_supervisor

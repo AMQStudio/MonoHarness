@@ -112,6 +112,67 @@ fn open_promise_via_model<S: monoharness_core::Store>(
     (exp_id, out)
 }
 
+/// Words that go with a promise need no answer: only the promise's own time wakes the assistant.
+#[test]
+fn an_unanswered_message_does_not_wake_the_assistant_before_its_promise_is_due() {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
+    let mut doors = NoopDoors;
+    let mut percept = make_percept("per_alice", "room:1", &["per_alice", "soul"], 1_000);
+    percept.addressees = vec![ActorId::new("soul")];
+    let effects = core
+        .step(
+            Input::Percept(Box::new(percept)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
+        .unwrap();
+    let [Effect::Model { plan, .. }] = effects.as_slice() else {
+        panic!("expected a model call, got {effects:?}");
+    };
+    let request_id = plan.trigger_event_id.unwrap();
+    let due = Time::from_millis(100_000_000);
+    core.step(
+        Input::ModelResult {
+            request_id,
+            acts: vec![
+                ThoughtAct::Expect {
+                    expect_kind: ExpectKind::Promise,
+                    about_ids: vec![request_id],
+                    places: vec![PlaceId::new("room:1")],
+                    people: vec![ActorId::new("per_alice")],
+                    condition: "deliver report".to_owned(),
+                    due_ms: Some(due),
+                    expiry_ms: Time::from_millis(200_000_000),
+                    recurrence: None,
+                    promise_meta: None,
+                    domain: None,
+                },
+                ThoughtAct::Act {
+                    capability_id: CapabilityId::new("chat.send"),
+                    places: vec![PlaceId::new("room:1")],
+                    people: vec![ActorId::new("per_alice")],
+                    payload: OpaquePayload::from_bytes(b"you get it tomorrow"),
+                    motivation: 4,
+                    confidence_0_20: 16,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                },
+            ],
+        },
+        Time::from_millis(2_000),
+        &mut doors,
+    )
+    .unwrap();
+    while let Some(next) = core.next_due().filter(|next| *next < due) {
+        let effects = core.step(Input::Tick, next, &mut doors).unwrap();
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Model { .. })),
+            "woken at {next:?}: {effects:?}"
+        );
+    }
+}
+
 #[test]
 fn multi_place_multi_person_promise_rides_across_places_and_revises_without_early_wake() {
     let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();

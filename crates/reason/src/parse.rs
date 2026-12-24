@@ -326,13 +326,22 @@ pub(crate) fn strip_json_code_fence(text: &str) -> &str {
     body.trim()
 }
 
+/// The arguments of a call to speak, written as text without the name of the tool.
+fn is_unnamed_speech(obj: &Map<String, Value>) -> bool {
+    obj.get("text").is_some_and(Value::is_string)
+        && (obj.contains_key("human_prompt") || obj.get("places").is_some_and(Value::is_array))
+}
+
 /// Structural act-shape test: an object carrying `act` / `capability_id` /
 /// `acts`, or a non-empty array whose items all do. Content-shape only —
 /// never matches on natural-language phrasing.
 pub(crate) fn json_value_is_act_like(value: &Value) -> bool {
     match value {
         Value::Object(obj) => {
-            obj.contains_key("act") || obj.contains_key("capability_id") || obj.contains_key("acts")
+            obj.contains_key("act")
+                || obj.contains_key("capability_id")
+                || obj.contains_key("acts")
+                || is_unnamed_speech(obj)
         }
         Value::Array(items) => !items.is_empty() && items.iter().all(json_value_is_act_like),
         _ => false,
@@ -520,6 +529,7 @@ fn normalize_salvaged_value(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| is_unnamed_speech(&obj).then_some("chat.speak"))
     else {
         return false;
     };

@@ -45,8 +45,8 @@ describe("the summary of finished steps", () => {
       ev.tool("1", "x", "completed", { action: READ }), ev.tool("2", "x", "completed", { action: RUN, result: { exit_code: 2 } }),
       ev.tool("3", "x", "denied", { action: WRITE }),
     ])).toEqual(["Read 1 item · 1 didn’t work · 1 not allowed"]);
-    expect(texts([ev.tool("3", "x", "denied", { action: WRITE })])).toEqual(["Changed b.md · blocked by a safety rule"]);
-    expect(texts([ev.tool("3", "x", "denied", { action: WRITE }), ev.approval("3", "denied")])).toEqual(["Changed b.md · not allowed"]);
+    expect(texts([ev.tool("3", "x", "denied", { action: WRITE })])).toEqual(["Changing b.md · blocked by a safety rule"]);
+    expect(texts([ev.tool("3", "x", "denied", { action: WRITE }), ev.approval("3", "denied")])).toEqual(["Changing b.md · not allowed"]);
   });
 
   it("keeps prose between the steps it was said between", () => {

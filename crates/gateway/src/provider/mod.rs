@@ -100,7 +100,11 @@ pub struct GatewayModelExecutor {
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
     channels: Arc<RwLock<Option<Arc<Mutex<crate::channels::ChannelStore>>>>>,
     soul_health: SoulHealthTracker,
+    watches: Watches,
 }
+
+/// The chats of connected apps each assistant watches with a schedule, by its id.
+pub(crate) type Watches = Arc<RwLock<BTreeMap<String, Vec<String>>>>;
 
 #[cfg(test)]
 mod tests;

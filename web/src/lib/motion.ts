@@ -38,18 +38,18 @@ export function reducedMotion(): boolean {
 }
 
 /** Moves `el` to `to` (a `translate` value in px) from `from`, or from where it is on screen. */
-export function settle(el: HTMLElement, axis: "x" | "y", to: number, velocity = 0, from = offsetOf(el, axis)): void {
+export function settle(el: HTMLElement, axis: "x" | "y", to: number, velocity = 0, from = offsetOf(el, axis)): Animation | null {
   const at = (px: number) => (axis === "x" ? `${px}px 0` : `0 ${px}px`);
   el.style.translate = to === 0 ? "" : at(to);
   for (const running of el.getAnimations?.() ?? []) if (running.id === "settle") running.cancel();
   // The new place is taken over now, so that no CSS transition goes there as well.
   offsetOf(el, axis);
-  if (from === to || !el.animate || reducedMotion()) return;
+  if (from === to || !el.animate || reducedMotion()) return null;
   const limit = (2 * Math.PI) / SPRINGS.sheet.response;
   // A throw home may not carry a sheet past its edge; one that leaves may be as fast as the finger.
   const speed = Math.min(velocity / (to - from), to === 0 ? limit / 2 : limit * 3);
   const { ms, easing } = springCurve(SPRINGS.sheet, speed);
-  el.animate([{ translate: at(from) }, { translate: at(to) }], { duration: ms, easing, id: "settle" });
+  return el.animate([{ translate: at(from) }, { translate: at(to) }], { duration: ms, easing, id: "settle" });
 }
 
 /** Where a transition or a drag has moved `el` to right now. */

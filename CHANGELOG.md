@@ -2,6 +2,13 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Promises and watched chats
+
+- A message that belongs to a promise no longer wakes the assistant when nobody answers it at once;
+  the promise wakes it at its own time. Before, this could repeat without end.
+- An assistant knows which chats of connected apps it watches with a schedule, and that it learns of
+  no other new messages.
+
 ### Built-in workspace, reversible file changes, and plugin kinds
 
 - `mono-workspace` is now built into `monoharness` as `crates/workspace` and started over Waist-2

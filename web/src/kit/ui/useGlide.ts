@@ -26,7 +26,12 @@ export function useGlide(root: RefObject<HTMLElement | null>, axis: "x" | "y", k
       const moved = (before.get(name) ?? Number.NaN) - (now.get(name) ?? 0);
       // Half a pixel is rounding; more than a window was never in view.
       if (Math.abs(moved) < 1 || !(Math.abs(moved) < window.innerHeight + window.innerWidth)) continue;
-      settle(el, axis, 0, 0, offsetOf(el, axis) + moved);
+      const glide = settle(el, axis, 0, 0, offsetOf(el, axis) + moved);
+      // What goes up in a list passes over the others, not through them.
+      if (!glide || axis !== "y" || moved < 0) continue;
+      el.dataset.lifted = "";
+      const land = () => { if (!el.getAnimations().some((a) => a.id === "settle")) delete el.dataset.lifted; };
+      glide.finished.then(land, land);
     }
   }, [root, axis, key]);
   useLayoutEffect(() => {

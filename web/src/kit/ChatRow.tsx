@@ -71,7 +71,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
 
   if (renaming) return <li className="px-1 py-1.5"><RenameChat chat={ref} onDone={onRenamed} /></li>;
   return (
-    <li data-testid={`session-row-${chat.place}`} data-glide={chat.place}>
+    <li data-testid={`session-row-${chat.place}`} data-glide={chat.place} className="rounded-xl data-lifted:relative data-lifted:z-1 data-lifted:bg-sidebar">
       <button
         type="button"
         aria-current={active ? "true" : undefined}

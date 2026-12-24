@@ -1602,6 +1602,38 @@ mod tests {
     }
 
     #[test]
+    fn words_for_another_chat_written_as_text_go_there_and_are_not_shown() {
+        let req = ModelRequest::text(
+            EventId::new(1),
+            ModelPurpose::Reason,
+            "m",
+            "- chat.speak schema_hash=h1 places=[web:soul] comm=true",
+            "tell Hendra",
+        );
+        let raw = r#"{"places":["wa:dm:62857"],"text":"Maaf Mas Hendra","human_prompt":"Boleh aku kirim?"}"#;
+        let ok = decode_model_response("p", &req, "m".to_owned(), raw.to_owned(), None, 1)
+            .expect("salvaged");
+        let ModelOutput::ThoughtActs(parsed) = ok.output else {
+            panic!("expected acts");
+        };
+        let [
+            monoharness_protocol::ThoughtAct::Act {
+                capability_id,
+                places,
+                payload,
+                ..
+            },
+        ] = parsed.acts.as_slice()
+        else {
+            panic!("expected one act: {:?}", parsed.acts);
+        };
+        assert_eq!(capability_id.as_str(), "chat.speak");
+        assert_eq!(places[0].as_str(), "wa:dm:62857");
+        let said: serde_json::Value = serde_json::from_slice(&payload.0).expect("payload");
+        assert_eq!(said["text"], "Maaf Mas Hendra");
+    }
+
+    #[test]
     fn decode_model_response_salvages_bracket_acts_and_trailing_json_after_preamble() {
         let mut req = ModelRequest::text(
             EventId::new(1),

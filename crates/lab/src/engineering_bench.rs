@@ -440,6 +440,19 @@ fn bench_snapshot(active_audience: Audience) -> ValveSnapshot {
         sensed_effect: None,
         parameters: None,
     });
+    snapshot.register_capability(CapabilityDescriptor {
+        id: CapabilityId::new("self.modify"),
+        description: "Change who the assistant is".to_owned(),
+        places: vec![PlaceId::new(PLACE)],
+        flags: CapabilityFlags {
+            identity_changing: true,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 0,
+        capability_schema_hash: CapabilitySchemaHash::new("eng-bench-self-modify-v1"),
+        sensed_effect: None,
+        parameters: None,
+    });
     snapshot
 }
 

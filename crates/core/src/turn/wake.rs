@@ -474,6 +474,7 @@ fn handle_due_expectations<S: Store>(
                     effects.append(&mut wake_effects);
                 }
             }
+            // Nobody answered yet. A promise it belongs to wakes the assistant at its own time.
             ExpectKind::Response => {
                 if let Some(rs) = &exp.response_spec
                     && rs.is_judged_silence
@@ -539,19 +540,6 @@ fn handle_due_expectations<S: Store>(
                         }),
                     );
                     append_and_apply(core, tr)?;
-                    if let Some(parent_id) = exp.linked_expectation_id
-                        && let Some(parent) = core
-                            .state()
-                            .expectation_book
-                            .expectations
-                            .get(&parent_id)
-                            .cloned()
-                        && parent.is_active()
-                    {
-                        let mut wake_effects =
-                            wake_reasoning_for_expectation(core, &parent, now, doors)?;
-                        effects.append(&mut wake_effects);
-                    }
                 }
             }
             ExpectKind::Goal => {

@@ -89,6 +89,7 @@ impl GatewayRuntime {
         let preview = model_exec.preview().clone();
         let last_wake_stats = model_exec.last_wake_stats_handle();
         let plugin_supervisor = model_exec.plugin_supervisor_handle();
+        let watches = model_exec.watches();
         let discovery_cache = model_exec.discovery_cache_handle();
         let seams_for_handle = options.seams.clone();
         let pre_queue_for_owner = options.seams.pre_queue_service.clone();
@@ -258,6 +259,7 @@ impl GatewayRuntime {
             live_model,
             preview,
             last_wake_stats,
+            watches,
             plugin_supervisor,
             discovery_cache,
             user_memory,

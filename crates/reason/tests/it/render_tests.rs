@@ -2078,6 +2078,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
         owner_rendered.static_prefix_digest
     );
 
+    assert!(owner_rendered.dynamic_context.contains("you watch no chat"));
     // Owner receives enriched zero-secret runtime self-awareness in dynamic [RUNTIME].
     assert!(owner_rendered.dynamic_context.contains(
         "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1)]"

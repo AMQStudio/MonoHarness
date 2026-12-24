@@ -110,7 +110,8 @@ function stepOf(part: StepPart, approvals: ReadonlyMap<string, PartOf<"approval"
       const waited = approval ? Math.max(0, (approval.t1 ?? approval.t0) - part.t0) : 0;
       return {
         part, outcome, icon: part.action?.kind ?? "other", ms: outcome === "denied" || outcome === "blocked" ? 0 : Math.max(0, ms - waited),
-        sentence: actionSentence(part.action, outcome === "running" ? "running" : "done", locale, t),
+        // What was refused never happened, so it is not told as done.
+        sentence: actionSentence(part.action, ["running", "denied", "blocked", "expired"].includes(outcome) ? "running" : "done", locale, t),
         exitCode: exitCodeOf(part.result), reason: approval?.reason, input: part.args, output: part.result, display: part.display,
       };
     }

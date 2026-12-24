@@ -454,6 +454,7 @@ pub struct GatewayHandle {
     pub(super) live_model: LiveModel,
     pub(super) preview: crate::preview::PreviewHub,
     pub(super) last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
+    pub(super) watches: crate::provider::Watches,
     pub(super) plugin_supervisor:
         Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     pub(super) discovery_cache:
@@ -575,6 +576,12 @@ impl GatewayHandle {
         *self
             .plugin_supervisor
             .write_unpoisoned("plugin supervisor lock") = Some(supervisor);
+    }
+
+    /// Which chats each assistant watches, so that its prompt says so.
+    pub(crate) fn set_watches(&self, watches: std::collections::BTreeMap<String, Vec<String>>) {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        *self.watches.write_unpoisoned("watches lock") = watches;
     }
 
     /// Attaches the shared [`monoharness_reason::DiscoveryCache`] so model requests use

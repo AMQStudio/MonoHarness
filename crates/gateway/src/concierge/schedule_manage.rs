@@ -109,13 +109,24 @@ fn next_cron_ms(expr: &str, now: Time, tz: &str) -> Result<u64, String> {
     monoharness_core::next_cron_due_ms_with_tz(expr, now, tz, mapper).map(Time::as_millis)
 }
 
+/// Lets the prompts of the assistants say which chats they watch.
+async fn tell_watches(owner: &GatewayOwner) {
+    let mut watches: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (_, sched) in load_schedules_from_book(owner, None).await {
+        if let (Some(chat), "active") = (sched.watch, sched.status.as_str()) {
+            watches.entry(sched.soul_id).or_default().push(chat);
+        }
+    }
+    owner.handle().set_watches(watches);
+}
+
 async fn commit_schedule_update(
     owner: &GatewayOwner,
     exp_id: u64,
     state: Option<ExpectationLifecycleState>,
     sched: &PersistedSchedule,
 ) -> Result<bool, crate::runtime::GatewayError> {
-    owner
+    let changed = owner
         .handle()
         .update_commitment(
             None,
@@ -125,7 +136,9 @@ async fn commit_schedule_update(
             Some(Time::from_millis(sched.next_due_ms)),
             None,
         )
-        .await
+        .await;
+    tell_watches(owner).await;
+    changed
 }
 
 /// A new schedule reports to the conversation that asked for it, unless the request names a place.
@@ -188,7 +201,7 @@ async fn open_schedule(
     } else {
         sched.next_due_ms.saturating_add(86_400_000)
     });
-    owner
+    let opened = owner
         .handle()
         .open_commitment(
             None,
@@ -199,7 +212,9 @@ async fn open_schedule(
             encode_schedule_condition(sched),
             recurrence,
         )
-        .await
+        .await;
+    tell_watches(owner).await;
+    opened
 }
 
 /// Changes, pauses, resumes or removes a schedule for the person who opened the Scheduled page.
@@ -340,6 +355,7 @@ fn watch_prompt(sched: &PersistedSchedule, chat: &str, seen: Seen, now_ms: u64) 
 
 pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver<bool>) {
     let mut watched: std::collections::HashMap<String, Seen> = std::collections::HashMap::new();
+    tell_watches(&owner).await;
     loop {
         tokio::select! {
             biased;
