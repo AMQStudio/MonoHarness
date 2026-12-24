@@ -967,46 +967,29 @@ impl GatewayOwner {
         json!({ "used": used, "limit": limit, "cost_usd": self.cost_today().0 })
     }
 
-    /// `(input, output)` USD per million tokens for `alias`: the user's `[model.prices]` entry.
-    fn price_of(&self, cfg: &GatewayConfig, alias: &str) -> Option<(f64, f64)> {
-        let p = cfg.model.price_for(alias)?;
-        Some((p.input_per_mtok, p.output_per_mtok))
-    }
-
-    /// USD cost of one model call priced from the `[model.prices]` entry of its alias
-    /// (`input_tokens` includes cached tokens). `None` when no price is known: never estimated.
+    /// Dollars of one model call, or `None` when its price is not known: never estimated.
     #[must_use]
-    pub fn call_cost_usd(&self, model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
-        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        let alias = monoharness_reason::model::registry::parse_route_model_name(model).0;
-        let (price_in, price_out) = self.price_of(&cfg, alias)?;
-        Some(input_tokens as f64 / 1e6 * price_in + output_tokens as f64 / 1e6 * price_out)
+    pub fn call_cost_usd(&self, model: &str, input: u64, cached: u64, output: u64) -> Option<f64> {
+        let live = self.handle.live_model();
+        Some(live.price_of(model)?.cost(input, cached, output))
     }
 
-    /// Today's cost in USD and the per-row costs, or `None` while any price is unknown
-    /// (including the active model's): the status bar then hides the cost.
+    fn row_cost(&self, row: &crate::provider::UsageRow) -> Option<f64> {
+        let c = &row.counts;
+        self.call_cost_usd(&row.model, c.input_tokens, c.cached_tokens, c.output_tokens)
+    }
+
+    /// Today's cost in dollars and that of every row; `None` while a price is not known,
+    /// including that of the active model.
     fn cost_today(&self) -> (Option<f64>, Vec<Option<f64>>) {
-        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
+        let live = self.handle.live_model();
         let rows = self
             .handle
             .budget()
             .usage_snapshot(self.handle.clock().now());
-        let (_, model) = self.handle.live_model().route_for(ModelPurpose::Reason);
-        let active = self.price_of(&cfg, &model);
-        let per_row: Vec<Option<f64>> = rows
-            .iter()
-            .map(|r| {
-                self.price_of(&cfg, &r.model).map(|(pi, po)| {
-                    r.counts.input_tokens as f64 / 1e6 * pi
-                        + r.counts.output_tokens as f64 / 1e6 * po
-                })
-            })
-            .collect();
-        let total = if active.is_some() && per_row.iter().all(Option::is_some) {
-            Some(per_row.iter().flatten().sum())
-        } else {
-            None
-        };
+        let per_row: Vec<_> = rows.iter().map(|r| self.row_cost(r)).collect();
+        let active = live.price_of(&live.route_for(ModelPurpose::Reason).1);
+        let total = active.and_then(|_| per_row.iter().copied().sum::<Option<f64>>());
         (total, per_row)
     }
 
@@ -1023,16 +1006,12 @@ impl GatewayOwner {
         let now = self.handle.clock().now();
         let tracker = self.handle.budget_for_soul(Some(sid));
         let (used, limit) = tracker.snapshot(now);
-        let cfg = self.config_snapshot();
         let rows = tracker.usage_snapshot(now);
         let mut total = Some(0.0_f64);
         let purposes: Vec<Value> = rows
             .iter()
             .map(|r| {
-                let cost = self.price_of(&cfg, &r.model).map(|(pi, po)| {
-                    r.counts.input_tokens as f64 / 1e6 * pi
-                        + r.counts.output_tokens as f64 / 1e6 * po
-                });
+                let cost = self.row_cost(r);
                 total = match (total, cost) {
                     (Some(t), Some(c)) => Some(t + c),
                     _ => None,
@@ -2559,8 +2538,7 @@ fn add_discovered_alias(
         provider_id,
         model_id,
         efforts.as_deref(),
-        supports_reasoning,
-        meta.and_then(monoharness_reason::DiscoveredModel::effective_max_output_tokens),
+        meta.unwrap_or(&monoharness_reason::DiscoveredModel::default()),
     )
     .map_err(AdminError::invalid_params)?;
     Ok(alias)

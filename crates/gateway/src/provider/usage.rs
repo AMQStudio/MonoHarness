@@ -171,6 +171,8 @@ impl DailyBudgetState {
 pub struct UsageCounts {
     pub calls: u64,
     pub input_tokens: u64,
+    /// Those of `input_tokens` that the provider had in its cache.
+    pub cached_tokens: u64,
     pub output_tokens: u64,
 }
 
@@ -247,6 +249,7 @@ impl DailyBudgetTracker {
         c.calls += 1;
         if let Some(u) = usage {
             c.input_tokens = c.input_tokens.saturating_add(u.input_tokens);
+            c.cached_tokens = c.cached_tokens.saturating_add(u.cached_tokens.unwrap_or(0));
             c.output_tokens = c.output_tokens.saturating_add(u.output_tokens);
         }
         out

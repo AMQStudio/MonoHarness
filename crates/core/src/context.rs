@@ -744,6 +744,10 @@ pub const CONTEXT_COMPACTED_LABEL: &str = "context.compacted";
 /// Prompt usage ratio (`80%`) above which compaction runs before the next request.
 pub const COMPACTION_THRESHOLD_NUM: u64 = 4;
 pub const COMPACTION_THRESHOLD_DEN: u64 = 5;
+/// A longer prompt is summarised also when the model could take more.
+pub const COMPACTION_MAX_PROMPT_TOKENS: u64 = 160_000;
+/// The window of a model whose account does not say it.
+pub const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
 /// Recent user message token budget kept verbatim across compaction (matches Codex).
 pub const COMPACTION_KEEP_RECENT_TOKENS: usize = 20_000;
 /// Fixed transcript byte budget used when the active model's context window is unknown
@@ -896,14 +900,16 @@ pub fn split_indices_for_compaction(
     }
 }
 
-/// Returns `true` when `prompt_tokens` exceeds 80% of the model's known `context_window`.
+/// Whether a prompt is so long that the older part of the conversation is summarised: at 80% of
+/// the model's window, and at [`COMPACTION_MAX_PROMPT_TOKENS`] at the latest, because every step
+/// sends the whole prompt again. A model whose window is not known counts as a common one.
 #[must_use]
 pub fn should_compact(prompt_tokens: usize, context_window: Option<u64>) -> bool {
-    let Some(window) = context_window.filter(|&w| w > 0) else {
-        return false;
-    };
-    u128::from(prompt_tokens as u64) * u128::from(COMPACTION_THRESHOLD_DEN)
-        > u128::from(window) * u128::from(COMPACTION_THRESHOLD_NUM)
+    let window = context_window
+        .filter(|&w| w > 0)
+        .unwrap_or(ASSUMED_CONTEXT_WINDOW);
+    let share = window / COMPACTION_THRESHOLD_DEN * COMPACTION_THRESHOLD_NUM;
+    prompt_tokens as u64 > share.min(COMPACTION_MAX_PROMPT_TOKENS)
 }
 
 /// Returns `true` when a typed provider failure indicates the request exceeded context length.

@@ -1399,8 +1399,7 @@ impl GatewayHandle {
         }
         self.live_model
             .replace_with_souls(default_routes, refreshed_souls);
-        self.live_model
-            .set_model_prices(config.model.prices.clone());
+        self.live_model.set_model_prices(config);
         Ok(())
     }
 

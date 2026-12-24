@@ -575,7 +575,10 @@ mod tests {
     fn length_rejection_requires_typed_failure_and_known_code() {
         assert!(!needs_proactive_compaction(Some(80), Some(100)));
         assert!(needs_proactive_compaction(Some(81), Some(100)));
-        assert!(!needs_proactive_compaction(Some(999_999), None));
+        // A window that is not known counts as a common one; a huge one is not filled up.
+        assert!(!needs_proactive_compaction(Some(100_000), None));
+        assert!(needs_proactive_compaction(Some(103_000), None));
+        assert!(needs_proactive_compaction(Some(160_001), Some(1_048_576)));
 
         // Typed 400/413/InvalidRequest with known code -> true.
         assert!(is_length_rejection(&failure(

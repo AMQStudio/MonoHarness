@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use monoharness_reason::model::registry::{ProviderDef, Registry};
-use monoharness_reason::{DiscoveryCache, normalize_efforts};
+use monoharness_reason::{DiscoveryCache, normalize_efforts, parse_models_response};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -126,6 +126,23 @@ async fn accounts_of_the_other_dialects_list_their_models_too() {
         ),
         (Some(true), Some(65_536))
     );
+}
+
+#[test]
+fn a_listing_says_how_much_fits_and_what_it_costs() {
+    let models = parse_models_response(
+        r#"{"data":[
+        {"id":"text","context_window":1048576,"pricing":{"input_per_1m_usd":"0.5","cached_input_per_1m_usd":"0.05","output_per_1m_usd":"2"}},
+        {"id":"token","context_length":128000,"pricing":{"prompt":"0.000001","completion":"0.000003"}},
+        {"id":"odd","pricing":{"prompt":"-1","completion":"-1"}}]}"#,
+    );
+    let text = models["text"].price.expect("price");
+    assert_eq!(models["text"].context_window, Some(1_048_576));
+    assert!((text.cost(1_000_000, 800_000, 100_000) - 0.34).abs() < 1e-9);
+    let token = models["token"].price.expect("price");
+    assert_eq!(models["token"].context_window, Some(128_000));
+    assert!((token.cost(1_000_000, 500_000, 1_000_000) - 4.0).abs() < 1e-9);
+    assert_eq!(models["odd"].price, None);
 }
 
 #[tokio::test]

@@ -94,12 +94,12 @@ pub use concierge::{
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
     EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv,
-    McpServerConfig, McpTransport, ModelConfig, ModelFallbackConfig, ModelPrice,
-    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind, PolicySections,
-    PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
-    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
-    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
-    resolve_paths_with, update_config_with_backup, write_default_config,
+    McpServerConfig, McpTransport, ModelConfig, ModelFallbackConfig, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginKind, PolicySections, PurposeModelConfig,
+    RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig, ValveRuleToggles,
+    ValveSectionConfig, default_config_document, extract_cli_config_arg, load_config_file,
+    load_or_init_gateway_env, parse_config_str, resolve_paths, resolve_paths_with,
+    update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,

@@ -1,6 +1,7 @@
 //! Provider construction, route tables, live model hot-swap, and metered calls.
 
 use super::*;
+use monoharness_reason::model::registry::Price;
 
 /// Errors constructing a [`ModelProvider`] from Gateway configuration and secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,21 +306,22 @@ pub(super) struct LiveRoutes {
     pub(super) soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
     purposes: HashMap<ModelPurpose, Route>,
     pub(super) fallback_policy: crate::config::ModelFallbackConfig,
-    prices: std::collections::BTreeMap<String, crate::config::ModelPrice>,
+    /// What the person entered; a cheaper model for small work is chosen among these only.
+    entered_prices: std::collections::BTreeMap<String, Price>,
+    /// Those and what the accounts say, for what a call cost.
+    prices: std::collections::BTreeMap<String, Price>,
 }
 
-/// Selects the cheapest model alias by `input_per_mtok + output_per_mtok`; ties or empty prices keep `default_model`.
+/// Selects the cheapest model alias by input plus output price; ties or empty prices keep `default_model`.
 #[must_use]
 pub fn select_cheapest_model(
     default_model: &str,
-    prices: &std::collections::BTreeMap<String, crate::config::ModelPrice>,
+    prices: &std::collections::BTreeMap<String, Price>,
 ) -> String {
-    let default_cost = prices
-        .get(default_model)
-        .map(|p| p.input_per_mtok + p.output_per_mtok);
+    let default_cost = prices.get(default_model).map(|p| p.input + p.output);
     let mut best: Option<(&str, f64)> = default_cost.map(|c| (default_model, c));
     for (alias, price) in prices {
-        let total = price.input_per_mtok + price.output_per_mtok;
+        let total = price.input + price.output;
         if best.is_none_or(|(_, b)| total < b) {
             best = Some((alias.as_str(), total));
         }
@@ -329,45 +331,54 @@ pub fn select_cheapest_model(
 
 #[cfg(test)]
 mod cheapest_model_tests {
-    use super::select_cheapest_model;
-    use crate::config::ModelPrice;
+    use super::{Price, select_cheapest_model};
     use std::collections::BTreeMap;
+
+    fn entered(prices: BTreeMap<String, Price>) -> super::GatewayConfig {
+        let mut config = super::GatewayConfig::default();
+        config.model.prices = prices;
+        config
+    }
 
     #[test]
     fn selects_cheapest_model_and_keeps_default_on_tie() {
         let mut prices = BTreeMap::new();
         prices.insert(
             "main".to_owned(),
-            ModelPrice {
-                input_per_mtok: 3.0,
-                output_per_mtok: 15.0,
+            Price {
+                input: 3.0,
+                cached_input: None,
+                output: 15.0,
             },
         );
         prices.insert(
             "cheap".to_owned(),
-            ModelPrice {
-                input_per_mtok: 0.1,
-                output_per_mtok: 0.4,
+            Price {
+                input: 0.1,
+                cached_input: None,
+                output: 0.4,
             },
         );
         assert_eq!(select_cheapest_model("main", &prices), "cheap");
         let live = super::LiveModel::new(super::tests::test_routes("main"));
-        live.set_model_prices(prices);
+        live.set_model_prices(&entered(prices));
         assert_eq!(live.route_for(super::ModelPurpose::Consolidate).1, "cheap");
         assert_eq!(live.route_for(super::ModelPurpose::Reason).1, "main");
         let mut tie = BTreeMap::new();
         tie.insert(
             "a-tie".to_owned(),
-            ModelPrice {
-                input_per_mtok: 1.0,
-                output_per_mtok: 1.0,
+            Price {
+                input: 1.0,
+                cached_input: None,
+                output: 1.0,
             },
         );
         tie.insert(
             "main".to_owned(),
-            ModelPrice {
-                input_per_mtok: 1.0,
-                output_per_mtok: 1.0,
+            Price {
+                input: 1.0,
+                cached_input: None,
+                output: 1.0,
             },
         );
         assert_eq!(select_cheapest_model("main", &tie), "main");
@@ -392,6 +403,7 @@ impl LiveRoutes {
             purposes: r.purposes.into_iter().map(|(k, v)| (k, wrap(v))).collect(),
             soul_routes: std::collections::BTreeMap::new(),
             fallback_policy: r.fallback_policy,
+            entered_prices: std::collections::BTreeMap::new(),
             prices: std::collections::BTreeMap::new(),
         }
     }
@@ -405,7 +417,7 @@ impl LiveRoutes {
         if matches!(purpose, ModelPurpose::Consolidate | ModelPurpose::Classify)
             && !self.purposes.contains_key(&purpose)
         {
-            r.model = select_cheapest_model(&r.model, &self.prices);
+            r.model = select_cheapest_model(&r.model, &self.entered_prices);
         }
         r
     }
@@ -542,31 +554,30 @@ impl LiveModel {
         *guard = Arc::new(next);
     }
 
-    /// Updates the model price table used when choosing the cheapest `Consolidate` model.
-    pub fn set_model_prices(
-        &self,
-        prices: std::collections::BTreeMap<String, crate::config::ModelPrice>,
-    ) {
+    /// Takes the prices over: those of the registry, and before them what the person entered.
+    pub fn set_model_prices(&self, config: &GatewayConfig) {
+        let registry = crate::model_registry::read_registry(&config.registry);
+        let mut prices: std::collections::BTreeMap<String, Price> = registry
+            .iter()
+            .flat_map(Registry::aliases)
+            .filter_map(|m| {
+                let route = registry.as_ref()?.resolve_route(&m.alias, 0).ok()?;
+                Some((m.alias.clone(), route.price?))
+            })
+            .collect();
+        prices.extend(config.model.prices.clone());
         let mut guard = self.routes.lock_unpoisoned("live model lock");
         let mut next = (**guard).clone();
+        next.entered_prices.clone_from(&config.model.prices);
         next.prices = prices;
         *guard = Arc::new(next);
     }
 
-    /// USD cost of one model call using the live `[model.prices]` table (never estimated).
-    pub(super) fn call_cost_usd(
-        &self,
-        alias: &str,
-        input_tokens: u64,
-        output_tokens: u64,
-    ) -> Option<f64> {
-        let snap = self.snapshot();
-        let clean = parse_route_model_name(alias).0;
-        let price = snap.prices.get(clean).or_else(|| snap.prices.get(alias))?;
-        Some(
-            input_tokens as f64 / 1e6 * price.input_per_mtok
-                + output_tokens as f64 / 1e6 * price.output_per_mtok,
-        )
+    /// The price of a model by its alias or route name, when it is known.
+    #[must_use]
+    pub fn price_of(&self, model: &str) -> Option<Price> {
+        let alias = parse_route_model_name(model).0;
+        self.snapshot().prices.get(alias).copied()
     }
 
     pub(super) fn route_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<Route> {

@@ -189,9 +189,10 @@ fn validate_model(raw: RawModel, model: &mut ModelConfig) -> Result<(), ConfigEr
         let output_per_mtok = check(price.output_per_mtok)?;
         model.prices.insert(
             name,
-            ModelPrice {
-                input_per_mtok,
-                output_per_mtok,
+            Price {
+                input: input_per_mtok,
+                cached_input: None,
+                output: output_per_mtok,
             },
         );
     }

@@ -252,8 +252,12 @@ impl TurnDriver {
             return;
         };
         let cost_usd = usage.and_then(|u| {
-            self.owner
-                .call_cost_usd(model, u.input_tokens, u.output_tokens)
+            self.owner.call_cost_usd(
+                model,
+                u.input_tokens,
+                u.cached_tokens.unwrap_or(0),
+                u.output_tokens,
+            )
         });
         self.publish(TurnEvent::ModelCall(ModelCallSample {
             input_tokens: usage.map(|u| u.input_tokens),

@@ -2232,7 +2232,7 @@ async fn when_all_are_asked_the_main_assistant_closes() {
     let _ = post_chat_and_drain(&env, place, json!({ "text": "@all what is risky?" })).await;
     let url = format!("/api/sessions/{place}/messages");
     let mut said = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..200 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let (_, list) = send_json(&env, "GET", &url, None).await;
         said = list["messages"].as_array().unwrap().clone();

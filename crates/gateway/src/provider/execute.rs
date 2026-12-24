@@ -711,8 +711,9 @@ impl GatewayModelExecutor {
                 let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
                 let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
                 let cost_usd = success.record.usage.and_then(|u| {
-                    self.live
-                        .call_cost_usd(&used.alias, u.input_tokens, u.output_tokens)
+                    let cached = u.cached_tokens.unwrap_or(0);
+                    let price = self.live.price_of(&used.alias)?;
+                    Some(price.cost(u.input_tokens, cached, u.output_tokens))
                 });
                 self.soul_health
                     .record_success(sid, now.as_millis(), tokens, cost_usd);
@@ -963,7 +964,9 @@ fn call_with_compaction(
         && let Some(comp) = compaction::compact_request(
             req,
             compaction::keep_recent_tokens_for_window(route.context_window),
-            route.context_window,
+            route
+                .context_window
+                .or(Some(monoharness_core::context::ASSUMED_CONTEXT_WINDOW)),
             false,
             &mut summarize,
         ) {

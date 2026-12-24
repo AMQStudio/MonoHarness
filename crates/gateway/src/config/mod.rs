@@ -2,6 +2,7 @@
 //! range validation, and `toml_edit` format-preserving updates after backup.
 
 use core::fmt;
+use monoharness_reason::model::registry::Price;
 use std::collections::BTreeMap;
 
 mod embed;
@@ -219,7 +220,7 @@ pub struct ModelConfig {
     /// `consolidate`). Empty by default: every purpose uses the `[model] alias`.
     pub purposes: BTreeMap<String, PurposeModelConfig>,
     /// User-entered `[model.prices."<alias>"]`, keyed by model alias.
-    pub prices: BTreeMap<String, ModelPrice>,
+    pub prices: BTreeMap<String, Price>,
 }
 
 /// `[registry]`: location of the provider/model registry (`models.toml`, the single source of
@@ -263,20 +264,7 @@ pub struct PurposeModelConfig {
     pub model: String,
 }
 
-/// User-entered price of one model, USD per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ModelPrice {
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-}
-
-impl ModelConfig {
-    /// Price for model `alias` from `[model.prices]`, if the user entered one.
-    #[must_use]
-    pub fn price_for(&self, alias: &str) -> Option<ModelPrice> {
-        self.prices.get(alias).copied()
-    }
-}
+impl ModelConfig {}
 
 impl Default for ModelConfig {
     fn default() -> Self {
@@ -831,8 +819,8 @@ impl GatewayConfig {
                 (
                     k.clone(),
                     serde_json::json!({
-                        "input_per_mtok": p.input_per_mtok,
-                        "output_per_mtok": p.output_per_mtok,
+                        "input_per_mtok": p.input,
+                        "output_per_mtok": p.output,
                     }),
                 )
             })

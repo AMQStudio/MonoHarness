@@ -43,6 +43,11 @@
 - Every assistant counts tokens beside dollars (`usage.tokens_today`, `tokens_month`, `unpriced`), kept in
   `soul_usage.json`. Where a model has no known price the page shows tokens and says that a limit in money
   cannot stop it.
+- A model that is switched on takes its context size and price from the account (`context_window` and
+  `price = { input, cached_input, output }` per million tokens in `models.toml`). `[model.prices]` still
+  comes first. Cached input is counted at its own price.
+- A conversation is summarised at 80% of the model's window and at 160,000 tokens at the latest; a model
+  whose window is not known counts as one with 128,000. Before, such a model was never summarised in time.
 - Accounts of every dialect list their models and thinking levels by themselves. A listing is read again
   after ten minutes, and 30 seconds after a failure; what was known before stays until then.
 - A suggested change says with `undoable` whether it can be taken back as a whole. A deletion names only

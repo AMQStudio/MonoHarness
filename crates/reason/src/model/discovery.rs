@@ -12,13 +12,13 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 use tokio::time::Instant;
 
-use super::registry::{Dialect, ProviderDef};
+use super::registry::{Dialect, Price, ProviderDef};
 
 /// Default HTTP timeout for a single provider `/models` discovery request.
 pub const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Per-model metadata extracted from a provider's `/models` response.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DiscoveredModel {
     pub id: String,
     /// Per-model reasoning effort levels advertised by the provider, when present.
@@ -29,6 +29,10 @@ pub struct DiscoveredModel {
     pub default_max_output_tokens: Option<u32>,
     /// Provider-reported maximum output tokens, when present.
     pub max_output_tokens: Option<u32>,
+    /// How many tokens fit into one request, when present.
+    pub context_window: Option<u64>,
+    /// What it costs, when present.
+    pub price: Option<Price>,
 }
 
 impl DiscoveredModel {
@@ -326,9 +330,46 @@ fn parse_model_list(body: &str) -> Vec<DiscoveredModel> {
             supports_reasoning,
             default_max_output_tokens,
             max_output_tokens,
+            context_window: [
+                "context_window",
+                "context_length",
+                "max_input_tokens",
+                "inputTokenLimit",
+                "max_model_len",
+            ]
+            .iter()
+            .find_map(|key| item.get(key).and_then(Value::as_u64).filter(|&n| n > 0)),
+            price: listed_price(item),
         });
     }
     out
+}
+
+/// The price of a listed model: per million tokens (`input_per_1m_usd`) or per token (`prompt`),
+/// as a number or as text.
+fn listed_price(item: &Value) -> Option<Price> {
+    let listed = item.get("pricing")?;
+    let read = |key: &str, factor: f64| {
+        let value = listed.get(key)?;
+        let number = value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))?;
+        (number.is_finite() && number >= 0.0).then_some(number * factor)
+    };
+    let of = |input: &str, cached: &str, output: &str, factor| {
+        Some(Price {
+            input: read(input, factor)?,
+            cached_input: read(cached, factor),
+            output: read(output, factor)?,
+        })
+    };
+    of(
+        "input_per_1m_usd",
+        "cached_input_per_1m_usd",
+        "output_per_1m_usd",
+        1.0,
+    )
+    .or_else(|| of("prompt", "input_cache_read", "completion", 1e6))
 }
 
 /// Levels from the `capabilities.effort.<level>.supported` shape of the messages dialect.

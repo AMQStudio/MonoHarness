@@ -232,7 +232,6 @@ pub fn derive_model_alias(provider_id: &str, model_id: &str) -> String {
 
 /// Inserts a new immutable `[models."<alias>"]` entry into `doc`, keeping everything else.
 /// Errs when the provider is missing or the alias already exists.
-#[allow(clippy::too_many_arguments)]
 pub fn add_model_alias_to_document(
     doc: &mut DocumentMut,
     alias: &str,
@@ -240,8 +239,7 @@ pub fn add_model_alias_to_document(
     provider_id: &str,
     upstream_model: &str,
     efforts: Option<&[String]>,
-    supports_reasoning: Option<bool>,
-    max_output: Option<u32>,
+    meta: &monoharness_reason::DiscoveredModel,
 ) -> Result<(), String> {
     let provider_exists = doc
         .get("providers")
@@ -278,10 +276,22 @@ pub fn add_model_alias_to_document(
         }
         table.insert("efforts", value(arr));
     }
-    if let Some(max_out) = max_output {
+    if let Some(max_out) = meta.effective_max_output_tokens() {
         table.insert("max_output", value(i64::from(max_out)));
     }
-    if let Some(reasoning) = supports_reasoning {
+    if let Some(window) = meta.context_window.and_then(|w| i64::try_from(w).ok()) {
+        table.insert("context_window", value(window));
+    }
+    if let Some(price) = meta.price {
+        let mut costs = toml_edit::InlineTable::new();
+        costs.insert("input", price.input.into());
+        if let Some(cached) = price.cached_input {
+            costs.insert("cached_input", cached.into());
+        }
+        costs.insert("output", price.output.into());
+        table.insert("price", value(costs));
+    }
+    if let Some(reasoning) = meta.supports_reasoning {
         let mut caps = toml_edit::InlineTable::new();
         caps.insert("reasoning", reasoning.into());
         table.insert("capabilities", value(caps));

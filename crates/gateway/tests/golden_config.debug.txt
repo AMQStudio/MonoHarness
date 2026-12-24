@@ -76,9 +76,10 @@ GatewayConfig {
             },
         },
         prices: {
-            "alpha": ModelPrice {
-                input_per_mtok: 0.15,
-                output_per_mtok: 0.6,
+            "alpha": Price {
+                input: 0.15,
+                cached_input: None,
+                output: 0.6,
             },
         },
     },
