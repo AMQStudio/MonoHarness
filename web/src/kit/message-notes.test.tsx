@@ -107,6 +107,16 @@ describe("a suggested change", () => {
     expect(card.getByRole("img", { name: "#c4412a" })).toBeInTheDocument();
   });
 
+  it("a change with several parts names each of them", () => {
+    mockApi({});
+    show([item({ rows: [{ id: "channel.create", name: "Create channel", to: { title: "Kitchen", members: ["Koki", "Mono"], main: "Koki", level: "called", folder: null } }] })]);
+    const card = screen.getByTestId("proposal-card");
+    expect(card).toHaveTextContent("Name: Kitchen");
+    expect(card).toHaveTextContent("Members: Koki, Mono");
+    expect(card).toHaveTextContent("When to speak: Only when called");
+    expect(card).not.toHaveTextContent("folder");
+  });
+
   it("a secret has its own field and goes only with the decision", async () => {
     const api = mockApi({ decideProposal: undefined });
     show([item({ secret: { name: "OpenRouter key", hint: "sk-…" } })], { loadAssistants: vi.fn(async () => undefined) });

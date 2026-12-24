@@ -1,18 +1,28 @@
 import type { Dictionary } from "../i18n";
 import { effortLabel } from "./models";
+import { money } from "./money";
+import { moment, repeatOf, repeatText } from "./schedules";
 
-/** A value of a setting in the words that the settings pages use for it. */
-export function settingWords(setting: string, value: string, t: Dictionary): string {
+/** What a part of a setting is called; an unknown one keeps its own name, readable. */
+export function fieldWords(key: string, t: Dictionary): string {
+  return (t as unknown as Record<string, string>)[`field_${key}`] ?? key.replaceAll("_", " ");
+}
+
+/** A value of a setting in the words that the settings pages use for it. `key` is the last part of its name. */
+export function settingWords(key: string, value: string, locale: string, t: Dictionary): string {
   const words: Record<string, Record<string, string>> = {
-    "soul.approval_mode": { ask: t.permAsk, auto: t.permBlock, never: t.permNever },
-    "channel.level": { called: t.levelCalled, important: t.levelImportant, active: t.levelActive },
-    "channel.director": { auto: t.auto, off: t.directorOff },
-    "appearance.theme": { light: t.light, dark: t.dark, system: t.system },
-    "appearance.language": { id: "Bahasa Indonesia", en: "English" },
+    approval_mode: { ask: t.permAsk, auto: t.permBlock, never: t.permNever },
+    level: { called: t.levelCalled, important: t.levelImportant, active: t.levelActive },
+    director: { auto: t.auto, off: t.directorOff },
+    theme: { light: t.light, dark: t.dark, system: t.system },
+    language: { id: "Bahasa Indonesia", en: "English" },
   };
-  const known = words[setting]?.[value];
+  const known = words[key]?.[value];
   if (known) return known;
-  if (setting === "soul.thinking") return effortLabel(value, t);
+  if (key === "thinking" || key === "reasoning_effort") return effortLabel(value, t);
+  if (key === "cron") return repeatText(repeatOf(value), locale, t);
+  if (key === "run_at" && !Number.isNaN(Date.parse(value))) return moment(Date.parse(value), locale);
+  if (key === "daily_limit") return money(Number(value), locale);
   if (value === "true") return t.on;
   if (value === "false") return t.off;
   return value;

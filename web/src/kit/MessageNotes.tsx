@@ -4,7 +4,7 @@ import type { Asked, Job, Proposal, Quoted, UiMessage } from "../api/types";
 import { chatName } from "../lib/chats";
 import { tint } from "../lib/look";
 import { money } from "../lib/money";
-import { settingWords } from "../lib/settingWords";
+import { fieldWords, settingWords } from "../lib/settingWords";
 import { showInThread } from "../lib/showInThread";
 import { plainWords } from "../lib/words";
 import { cn, focusRing } from "../lib/utils";
@@ -193,12 +193,20 @@ export function KeptNote({ message }: { message: UiMessage }) {
   );
 }
 
-/** A value of a setting as a person knows it; a colour is shown, not spelled. */
-function SettingValue({ row, value }: { row: Proposal["rows"][number]; value: string }) {
+/** A value of a setting as a person knows it: a list in words, several parts by name, a colour shown and not spelled. */
+function SettingValue({ name, value }: { name: string; value: unknown }): ReactNode {
   const t = useT();
-  return value.split(", ").map((part, i) => /^#[0-9a-f]{6}$/i.test(part)
-    ? <span key={i} role="img" aria-label={part} className="mr-1 inline-block size-4 rounded-full align-[-3px]" style={{ background: part }} />
-    : <span key={i}>{i > 0 ? ", " : ""}{settingWords(row.id ?? "", part, t)}</span>);
+  const locale = useStore((s) => s.resolvedLocale);
+  if (value === null || value === undefined || value === "") return name === "daily_limit" ? t.noLimit : t.valueNone;
+  if (Array.isArray(value)) return value.map((v) => settingWords(name, String(v), locale, t)).join(", ") || t.valueNone;
+  if (typeof value === "object") {
+    const parts = Object.entries(value).filter(([, v]) => v !== null && v !== "");
+    if (parts.length === 1) return <SettingValue name={parts[0][0]} value={parts[0][1]} />;
+    return parts.map(([key, v]) => <span key={key} className="block"><span className="font-normal text-mutedfg">{fieldWords(key, t)}: </span><SettingValue name={key} value={v} /></span>);
+  }
+  const text = String(value);
+  if (/^#[0-9a-f]{6}$/i.test(text)) return <span role="img" aria-label={text} className="inline-block size-4 rounded-full align-[-3px]" style={{ background: text }} />;
+  return settingWords(name, text, locale, t);
 }
 
 /** Settings asked for in words: what changes, before it changes. Only the person applies it. */
@@ -215,6 +223,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
   const open = state === "open";
   const inIndonesian = locale === "id";
   const nameOf = (r: Proposal["rows"][number]) => [(inIndonesian && r.name_id) || r.name, r.of].filter(Boolean).join(" · ");
+  const keyOf = (r: Proposal["rows"][number]) => r.id?.split(".").at(-1) ?? "";
   const title = proposal.rows.length === 1 ? nameOf(proposal.rows[0]) : t.severalChanges.replace("{n}", String(proposal.rows.length));
   const consequence = (inIndonesian && proposal.rows.flatMap((r) => r.consequence_id ?? []).join(" ")) || proposal.consequence;
   const decide = async (action: "apply" | "cancel" | "undo") => {
@@ -235,7 +244,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
           {proposal.rows.map((r, i) => (
             <div key={i} className="contents">
               {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
-              <dd className="min-w-0 break-words">{r.from ? <><s className="text-mutedfg"><SettingValue row={r} value={r.from} /></s> → </> : null}<span className="font-medium"><SettingValue row={r} value={r.to} /></span></dd>
+              <dd className="min-w-0 break-words">{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}<span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span></dd>
             </div>
           ))}
         </dl>
@@ -246,8 +255,8 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
           {consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{consequence}</p> : null}
           {proposal.secret ? (
             <label className="grid gap-1.5">
-              <span className="font-medium">{proposal.secret.name}</span>
-              <Input type="password" autoComplete="off" required value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={proposal.secret.hint} />
+              <span className="font-medium">{fieldWords(proposal.secret.name, t)}</span>
+              <Input type="password" autoComplete="off" required value={secret} onChange={(e) => setSecret(e.target.value)} />
               <span className="flex gap-1.5 text-xs text-mutedfg"><KeyRound aria-hidden="true" className="size-3.5 shrink-0" />{t.proposalSecret}</span>
             </label>
           ) : null}

@@ -1,7 +1,7 @@
 import { ArrowLeft, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { Schedule } from "../api/types";
-import { clock, cronOf, localInput, moment, repeatOf, weekday, type Repeat } from "../lib/schedules";
+import { cronOf, localInput, moment, repeatOf, repeatText, weekday, type Repeat } from "../lib/schedules";
 import { } from "../lib/utils";
 import { chatName } from "../lib/chats";
 import { chatAt, useStore } from "../store";
@@ -99,14 +99,6 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
       </span>
     </li>
   );
-}
-
-function repeatText(repeat: Repeat, locale: string, t: ReturnType<typeof useT>): string {
-  if (repeat.kind === "custom") return `${t.repeatCustom} (${repeat.cron})`;
-  if (repeat.kind === "once") return t.repeatOnce;
-  const text = { daily: t.everyDayAt, weekdays: t.everyWeekdayAt, weekly: t.everyWeekAt, monthly: t.everyMonthAt }[repeat.kind];
-  const day = repeat.kind === "weekly" ? weekday(repeat.day, locale) : repeat.kind === "monthly" ? String(repeat.day) : "";
-  return text.replace("{day}", day).replace("{time}", clock(repeat.time, locale));
 }
 
 function ChangeSchedule({ schedule, onClose }: { schedule: Schedule; onClose: () => void }) {

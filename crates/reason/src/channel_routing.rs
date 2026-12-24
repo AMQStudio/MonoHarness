@@ -585,6 +585,12 @@ impl Round {
         now
     }
 
+    /// Whether `member` still has its turn in this round, so that calling it changes nothing.
+    #[must_use]
+    pub fn comes_later(&self, member: &str) -> bool {
+        self.next.iter().any(|id| id == member)
+    }
+
     /// The turn of `member` ended: who comes next, and what it is told.
     pub fn turn_ended(&mut self, member: &str) -> Option<(String, &'static str)> {
         if !self.answering.remove(member) || !self.answering.is_empty() {
@@ -949,6 +955,7 @@ mod tests {
         let now = round.start(&route(&["a", "b"], RouteWhy::Director, true), "main", "per");
         assert_eq!(now, ids(&["a"]));
         assert!(round.turn_ended("b").is_none(), "not its turn yet");
+        assert!(round.comes_later("b") && !round.comes_later("a"));
         assert_eq!(round.turn_ended("a").unwrap().0, "b");
     }
 

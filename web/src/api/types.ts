@@ -24,7 +24,7 @@ export interface Proposal {
   risk: "light" | "normal" | "risky";
   consequence?: string;
   /** `name_id` and `consequence_id` are the words in Indonesian. */
-  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; from?: string; to: string }[];
+  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; /** Values as the server knows them. */ from?: unknown; to: unknown }[];
   secret?: { name: string; hint: string };
   state: "open" | "applied" | "cancelled" | "undone" | "failed";
   /** Why nothing was changed, when it failed. */

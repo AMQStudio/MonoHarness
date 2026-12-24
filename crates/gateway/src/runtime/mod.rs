@@ -1506,7 +1506,7 @@ fn queue_channel_peer_forwards(
                 bio: None,
             })
             .collect();
-        let called =
+        let mut called =
             crate::channel_routing::members_called_by_assistant(&text, sender_soul_id, &members);
         let mut wake_targets: Vec<String> = Vec::new();
         let mut summary_target: Option<(String, String)> = None;
@@ -1520,8 +1520,10 @@ fn queue_channel_peer_forwards(
         {
             let mut ch_store = ctx.channels.lock_unpoisoned("channels store lock");
             let ex = ch_store.exchange_mut(place);
+            let nobody_called = called.is_empty();
+            called.retain(|member| !ex.round.comes_later(member));
             // A question to nobody in particular is a question to the person.
-            if called.is_empty() && crate::channel_routing::ends_with_question(&text) {
+            if nobody_called && crate::channel_routing::ends_with_question(&text) {
                 ex.last_asking_soul = Some(sender_soul_id.to_owned());
             }
             if !called.is_empty() {

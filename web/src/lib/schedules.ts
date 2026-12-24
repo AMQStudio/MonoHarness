@@ -1,3 +1,5 @@
+import type { Dictionary } from "../i18n";
+
 /** How often a schedule runs, as the form shows it. `time` is "HH:MM" in the schedule's time zone. */
 export type Repeat =
   | { kind: "once"; at: string }
@@ -49,4 +51,12 @@ export function moment(ms: number, locale: string): string {
 export function localInput(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+export function repeatText(repeat: Repeat, locale: string, t: Dictionary): string {
+  if (repeat.kind === "custom") return `${t.repeatCustom} (${repeat.cron})`;
+  if (repeat.kind === "once") return t.repeatOnce;
+  const text = { daily: t.everyDayAt, weekdays: t.everyWeekdayAt, weekly: t.everyWeekAt, monthly: t.everyMonthAt }[repeat.kind];
+  const day = repeat.kind === "weekly" ? weekday(repeat.day, locale) : repeat.kind === "monthly" ? String(repeat.day) : "";
+  return text.replace("{day}", day).replace("{time}", clock(repeat.time, locale));
 }
