@@ -193,6 +193,8 @@ export interface State {
   resolveApproval: (id: string, decision: "approved" | "denied", reason?: string) => Promise<void>;
   replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
   dismissQuestion: (messageId: string, questionId: string) => Promise<void>;
+  /** Lets the main assistant speak first to somebody who just arrived. */
+  welcome: () => Promise<void>;
   loadSchedules: () => Promise<void>;
   openScheduled: (page: ScheduledPage | null) => void;
   loadProviders: () => Promise<void>;

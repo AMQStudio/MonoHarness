@@ -778,6 +778,16 @@ impl Default for GatewayConfig {
 }
 
 impl GatewayConfig {
+    /// What a new installation starts with: assistants do what they are asked without a question
+    /// at each step, and risky steps that come from other people or from pages stay blocked.
+    #[must_use]
+    pub fn for_new_installation() -> Self {
+        let mut config = Self::default();
+        config.valve.mode = "partial".to_owned();
+        config.valve.pending_approval = false;
+        config
+    }
+
     /// The sections the valve policy and the command context read.
     #[must_use]
     pub fn policy_sections(&self) -> PolicySections<'_> {
@@ -1216,6 +1226,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     valve["mode"] = value(cfg.valve.mode.clone());
     valve["max_chain_wakes"] = value(i64::from(cfg.valve.max_chain_wakes));
     valve["guest_access"] = value(cfg.valve.guest_access);
+    valve["pending_approval"] = value(cfg.valve.pending_approval);
     doc["valve"] = Item::Table(valve);
 
     doc
@@ -1281,7 +1292,7 @@ where
     let config = if paths.config_path.exists() {
         load_config_file(&paths.config_path, &paths.secrets_path)?
     } else {
-        let mut default_cfg = GatewayConfig::default();
+        let mut default_cfg = GatewayConfig::for_new_installation();
         let config_dir = paths
             .config_path
             .parent()

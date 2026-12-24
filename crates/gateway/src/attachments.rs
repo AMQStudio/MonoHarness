@@ -14,8 +14,8 @@ use chacha20poly1305::aead::{Aead, Generate, Key, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use monoharness_protocol::{
     ActorId, AttachmentHandle, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyId,
-    EventId, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept, Time,
-    Waist2Error,
+    EventId, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept, PlaceId,
+    Time, Waist2Error,
 };
 use monoharness_reason::{AttachmentBlobStore, AttachmentError, EMBEDDING_GEMMA_2_VER};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -26,7 +26,7 @@ use crate::seams::SeamError;
 use crate::secrets::AttachmentSecrets;
 
 /// Default out-of-band staging TTL (`60 s`).
-pub const STAGING_TTL_MS: u64 = 60_000;
+pub const STAGING_TTL_MS: u64 = 600_000;
 
 /// Default persisted attachment handle expiry (`365` days if not specified).
 pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
@@ -213,8 +213,10 @@ pub struct AttachmentStore {
     conn: Connection,
     decoded_cache: BTreeMap<(String, String), Vec<u8>>,
     next_staging_seq: u64,
-    /// Name and type of staged blobs, for the minute they are kept.
+    /// Name and type of staged blobs, while they are kept.
     staged_names: BTreeMap<String, (Option<String>, Option<String>)>,
+    /// Where a staged blob was sent to, and the handle it got. It can be taken only once.
+    sent: BTreeMap<String, (PlaceId, String)>,
     default_embed_model_ver: String,
 }
 
@@ -325,6 +327,7 @@ impl AttachmentStore {
             decoded_cache: BTreeMap::new(),
             next_staging_seq: 1,
             staged_names: BTreeMap::new(),
+            sent: BTreeMap::new(),
             default_embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
         })
     }
@@ -818,6 +821,18 @@ impl AttachmentStore {
         self.staged_names.get(blob_ref).cloned().unwrap_or_default()
     }
 
+    /// Remembers that a staged blob was sent to `place`, and the handle it got.
+    pub fn note_sent(&mut self, blob_ref: &str, place: PlaceId, handle_id: &str) {
+        self.sent
+            .insert(blob_ref.to_owned(), (place, handle_id.to_owned()));
+    }
+
+    /// Where a staged blob was sent to before, and its handle.
+    #[must_use]
+    pub fn sent(&self, blob_ref: &str) -> Option<&(PlaceId, String)> {
+        self.sent.get(blob_ref)
+    }
+
     /// Promotes a staged `blob/put` blob with optional original `filename` and `mime_type`.
     #[allow(clippy::too_many_arguments)]
     pub fn promote_staged_blob_named(
@@ -916,7 +931,7 @@ impl AttachmentStore {
         Ok(handle)
     }
 
-    /// Overwrites and unlinks all staged blobs whose `60 s` TTL has elapsed (`now_ms > expires_at_ms`).
+    /// Overwrites and unlinks all staged blobs whose time is over (`now_ms > expires_at_ms`).
     pub fn purge_expired_staging(&mut self, now_ms: Time) -> Result<usize, AttachmentCustodyError> {
         let mut stmt = self
             .conn

@@ -18,7 +18,7 @@ use crate::channels::ProposalItem;
 use crate::waist2::ActionProvenance;
 use monoharness_protocol::Taint;
 
-fn is_owner_trusted(
+pub(super) fn is_owner_trusted(
     owner: &GatewayOwner,
     capability: &str,
     prov: Option<&ActionProvenance>,

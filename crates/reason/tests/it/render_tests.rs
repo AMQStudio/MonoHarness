@@ -277,23 +277,6 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
             .contains("<now>2023-11-14T22:23:20.000Z</now>")
     );
     assert!(r1.full_prompt.contains("knowledge_cutoff: 2025-10"));
-    assert!(
-        r1.full_prompt
-            .contains("yes/no answer or a single option letter"),
-        "[ANCHOR] output_contract must include direct-answer rule"
-    );
-    assert!(
-        r1.full_prompt.contains("never put a place ID into people"),
-        "[ANCHOR] output_contract must clarify places vs people"
-    );
-    assert!(
-        r1.full_prompt
-            .contains("Keep direct factual answers concise.")
-            && r1
-                .full_prompt
-                .contains("output only the matching names/items without mentioning excluded ones"),
-        "[ANCHOR] output_contract must include concise direct-answer and matching-only list rule"
-    );
     assert!(r1.full_prompt.contains("2023-11-13T18:26:40.000Z"));
     assert!(!r1.full_prompt.contains("ago"));
 
@@ -307,79 +290,23 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
 }
 
 #[test]
-fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_rule() {
-    let rendered = render_context_plan(&sample_plan(false, None));
-    let prompt = &rendered.full_prompt;
-    assert!(
-        prompt.contains("call tools as tools"),
-        "output_contract must be tool-oriented"
-    );
-    assert!(
-        prompt.contains("never write tool-call/act JSON into reply text"),
-        "output_contract must forbid act JSON in reply text"
-    );
-    assert!(
-        prompt.contains("exactly one opening preamble per turn"),
-        "communication must allow exactly one opening preamble per turn"
-    );
-    assert!(
-        prompt.contains("NEVER repeat or rephrase an earlier line"),
-        "later tool steps must not repeat the opening preamble"
-    );
-    assert!(
-        prompt.contains("task_planning (MANDATORY)"),
-        "task card planning must be a mandatory instruction"
-    );
-    assert!(
-        prompt.contains("BEFORE your first work tool call"),
-        "the task plan must be created before starting work"
-    );
-    assert!(
-        prompt.contains("working_memory.update with plan_steps"),
-        "complex tasks must maintain a visible task plan for the task card"
-    );
-    assert!(
-        prompt.contains("task card is the user's source of truth"),
-        "the task card must be named as the progress source of truth"
-    );
-    assert!(
-        prompt.contains("Persist until every requested deliverable"),
-        "prompt must require persistence until deliverables are verified and delivered"
-    );
-    assert!(
-        prompt.contains("keep the task open"),
-        "background jobs must keep the turn open until completion"
-    );
-    assert!(
-        prompt.contains(
-            "never end the turn with a final answer while required work is still pending"
-        ),
-        "prompt must forbid premature final answers while work is pending"
-    );
-    assert!(
-        prompt.contains("no skill.read and no exploratory file reads as a turn opener"),
-        "execution_discipline must drop the skill.read-first mandate for inline content"
-    );
-    assert!(
-        prompt.contains("use skill.read only before producing a real file artifact"),
-        "skill.read must remain for real file artifacts"
-    );
-    assert!(
-        !prompt.contains("maintain a live task checklist"),
-        "legacy live-task-checklist mandate must stay removed"
-    );
-    assert!(
-        !prompt.contains("During long work, send brief progress updates"),
-        "per-step progress mandate must stay removed"
-    );
-    assert!(
-        prompt.contains("run independent tool calls in parallel in the same step"),
-        "parallel batching guidance must be preserved"
-    );
-    assert!(
-        prompt.contains("verify real output files on disk before claiming success"),
-        "verify-on-disk guidance must be preserved"
-    );
+fn the_instructions_begin_with_the_person_and_are_the_same_for_both_kinds_of_tools() {
+    let plan = sample_plan(false, None);
+    let written = render_context_plan(&plan).static_prefix;
+    let extras = RenderExtras {
+        native_tool_calling: true,
+        ..RenderExtras::default()
+    };
+    let native = render_context_plan_with(&plan, &extras).static_prefix;
+    for prompt in [&written, &native] {
+        let at = |part: &str| prompt.find(part).unwrap_or_else(|| panic!("no {part}"));
+        assert!(at("\nyou: ") < at("\npeople: "));
+        assert!(at("\npeople: ") < at("\nrecords: "));
+        assert!(at("\nspeech: ") < at("\nwork: "));
+        assert!(at("\nwork: ") < at("\noutput: "));
+    }
+    assert!(native.contains("\ntools: ") && !native.contains("motivation in 1..=5"));
+    assert!(written.contains("motivation in 1..=5") && !written.contains("\ntools: "));
 }
 
 #[test]
@@ -1874,15 +1801,6 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
         "owner [RUNTIME] must render model/ctx_window/effort:\n{}",
         rendered.dynamic_context
     );
-    assert!(
-        rendered
-            .static_prefix
-            .contains("use natural channel names and local times rather than opaque internal IDs")
-            && rendered
-                .static_prefix
-                .contains("earliest declarative user segment's place and time"),
-        "[ANCHOR] must include output-hygiene and provenance-calibration guidance"
-    );
 }
 
 #[test]
@@ -2619,25 +2537,6 @@ fn system_prompt_budget() {
         "a generic tool definition is {} tokens, budget {TOOL_DEFINITION_BUDGET_TOKENS}",
         sections[4].1
     );
-}
-
-#[test]
-fn reason_prompt_keeps_code_out_of_reasoning() {
-    for native_tool_calling in [true, false] {
-        let extras = RenderExtras {
-            native_tool_calling,
-            ..RenderExtras::default()
-        };
-        let prompt = render_context_plan_with(&sample_plan(false, None), &extras).full_prompt;
-        assert!(
-            prompt.contains("keep your reasoning to a brief plan"),
-            "native_tool_calling={native_tool_calling}"
-        );
-        assert!(
-            prompt.contains("Never draft code, documents, or artifacts inside your reasoning"),
-            "native_tool_calling={native_tool_calling}"
-        );
-    }
 }
 
 #[test]

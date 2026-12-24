@@ -51,7 +51,7 @@ Every `action/execute` invocation SHALL settle in at most one `action/receipt` k
 ### Requirement: Binary attachments split at 256 KiB via digest transfer
 Media payloads at or below `256 KiB` MAY ride inline on `percept/emit` and SHALL be stripped by
 Gateway before entering Core's queue. Larger media MUST transfer out-of-band via `blob/put` and
-`blob/get` (HTTP, Unix socket, or FD pass) under a `60 s` staging TTL, rejecting mismatched
+`blob/get` (HTTP, Unix socket, or FD pass) under a `10 min` staging TTL, rejecting mismatched
 checksums with `-32005 ERR_HASH_MISMATCH`.
 
 #### Scenario: Corrupted out-of-band blob upload fails checksum verification

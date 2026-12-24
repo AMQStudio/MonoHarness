@@ -269,6 +269,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/sessions/{place}/fork", post(session_fork_handler))
         .route("/sessions/{place}/messages", get(messages_handler))
+        .route("/sessions/{place}/welcome", post(session_welcome_handler))
         .route("/messages/{id}/route", post(message_route_handler))
         .route("/messages/{id}/kept", delete(message_kept_delete_handler))
         .route("/proposals/{id}", post(proposal_action_handler))

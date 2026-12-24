@@ -61,6 +61,7 @@ impl CapabilityText {
             id,
             "skill.read"
                 | "memory.search"
+                | "chats.read"
                 | "receipt.read"
                 | "tool.describe"
                 | "task.start"
@@ -158,6 +159,12 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Looked in earlier chats",
             "Mencari di obrolan lama",
             "Obrolan lama dicari",
+        ],
+        "chats.read" => [
+            "Reading chats",
+            "Read chats",
+            "Membaca obrolan",
+            "Obrolan dibaca",
         ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",

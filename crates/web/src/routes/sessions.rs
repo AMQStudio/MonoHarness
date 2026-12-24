@@ -1174,6 +1174,61 @@ pub async fn session_patch_handler(
     ok_json(resp)
 }
 
+/// `POST /api/sessions/{place}/welcome` `{"locale", "timezone"}`: the main assistant speaks first in
+/// a chat where nothing was said yet, and takes over the language and the time zone of the person's
+/// device. In any other chat nothing happens.
+pub async fn session_welcome_handler(
+    State(s): State<AppState>,
+    Path(place): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let soul = DEFAULT_SOUL_ID;
+    let said = [
+        monoharness_core::EventKind::Percept,
+        monoharness_core::EventKind::Action,
+    ];
+    // Two open pages must not both be greeted.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _only_one = ONE_AT_A_TIME.lock().await;
+    let handle = s.owner.handle();
+    let is_new = place == format!("web:{soul}")
+        && handle
+            .place_tail_for_soul(
+                Some(soul),
+                monoharness_protocol::PlaceId::new(&place),
+                &said,
+                None,
+                1,
+            )
+            .await
+            .is_ok_and(|events| events.is_empty());
+    if is_new {
+        let locale = body["locale"].as_str().unwrap_or("en");
+        let first = monoharness_gateway::runtime::SeedSessionMessage {
+            role: "assistant".to_owned(),
+            text: monoharness_gateway::render_welcome(locale, &s.owner.soul_display_name(soul)),
+            timestamp_ms: now_ms(&s.owner),
+            untrusted: false,
+            source: None,
+        };
+        if let Err(err) = s
+            .owner
+            .session_seed_messages(soul, &place, vec![first])
+            .await
+        {
+            return admin_err(&err);
+        }
+        let mut device = json!({ "language": locale });
+        if let Some(timezone) = body["timezone"].as_str() {
+            device["timezone"] = json!(timezone);
+        }
+        if let Err(err) = s.owner.config_apply(&json!({ "soul": device })).await {
+            eprintln!("language and time zone of the device were not taken over: {err}");
+        }
+    }
+    ok_json(json!({ "ok": true, "welcomed": is_new }))
+}
+
 /// `?delete_files=1|true|yes` on `DELETE /api/sessions/{place}`.
 #[derive(serde::Deserialize)]
 pub struct SessionDeleteQuery {

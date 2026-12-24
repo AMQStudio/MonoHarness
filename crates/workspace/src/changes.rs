@@ -36,6 +36,9 @@ const DEFAULT_IGNORE_DIRS: &[&str] = &[
     "build",
 ];
 
+/// At the top of a folder these belong to the harness or to programs, never to the person.
+const PROGRAM_DIRS: &[&str] = &[".git", ".artifacts", ".local", ".cache", ".npm"];
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// High-level change category reported by `GET /api/tasks/{id}/changes`.
@@ -1689,7 +1692,7 @@ fn is_ignored_nested(
     use_default_ignores: bool,
 ) -> bool {
     let top = rel.split('/').next().unwrap_or("");
-    if top == ".git" || top == ".artifacts" {
+    if PROGRAM_DIRS.contains(&top) {
         return true;
     }
     if use_default_ignores && rel.split('/').any(|seg| DEFAULT_IGNORE_DIRS.contains(&seg)) {

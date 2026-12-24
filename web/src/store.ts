@@ -1669,6 +1669,16 @@ export const useStore = create<State>((set, get) => ({
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }
   },
+  welcome: async () => {
+    const { activePlace: place, resolvedLocale } = get();
+    if (!place) return;
+    try {
+      const { welcomed } = await api.welcome(place, resolvedLocale, Intl.DateTimeFormat().resolvedOptions().timeZone);
+      if (!welcomed) return;
+      rereadMessages(place, set, get);
+      void get().loadConversations();
+    } catch { /* the empty chat says hello */ }
+  },
   loadSchedules: async () => {
     try {
       set({ schedules: await api.listSchedules() });

@@ -42,6 +42,19 @@ pub fn normalize_soul_language(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// The first words of the main assistant to somebody who just arrived.
+#[must_use]
+pub fn render_welcome(language: &str, soul_name: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "Halo, aku {soul_name} 👋 Aku yang bantu kamu di sini. Cerita saja seperti ke teman, nanti aku yang catat, hitung, ingatkan, dan siapkan.\n\nKenalan dulu, ya: sehari-hari kamu sibuk apa?"
+        ),
+        _ => format!(
+            "Hi, I’m {soul_name} 👋 I’m the one who helps you here. Just talk to me like to a friend, and I’ll do the writing down, the sums, the reminders and the setting up.\n\nFirst, a little about you: what keeps you busy these days?"
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]

@@ -106,6 +106,42 @@ fn speak_reply(place: &str, text: &str) -> ScriptedReply {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn whoever_arrives_is_greeted_once_in_their_language_and_time_zone() {
+    let env = boot().await;
+    let welcome = |place: &str| {
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/welcome"),
+            &json!({ "locale": "id", "timezone": "Asia/Jakarta" }),
+            &env,
+            true,
+        )
+    };
+    let (_, elsewhere) = call(&env.app, welcome("web:ch-1")).await;
+    assert!(elsewhere.contains(r#""welcomed":false"#), "{elsewhere}");
+    let (both, again) = tokio::join!(
+        call(&env.app, welcome("web:soul")),
+        call(&env.app, welcome("web:soul"))
+    );
+    let greeted = [both.1, again.1].concat();
+    assert_eq!(
+        greeted.matches(r#""welcomed":true"#).count(),
+        1,
+        "{greeted}"
+    );
+
+    let get = |path: &str| json_req("GET", path, &json!({}), &env, false);
+    let (_, messages) = call(&env.app, get("/api/sessions/web:soul/messages")).await;
+    assert_eq!(
+        messages.matches(r#""text":"Halo, aku"#).count(),
+        1,
+        "{messages}"
+    );
+    let (_, config) = call(&env.app, get("/api/config")).await;
+    assert!(config.contains(r#""timezone":"Asia/Jakarta""#), "{config}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn models_endpoint_lists_aliases_and_never_upstream_ids() {
     let env = boot().await;
     let (status, body) = call(

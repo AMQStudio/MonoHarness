@@ -727,7 +727,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 18, "expected 18 concierge capabilities");
+    assert_eq!(caps.len(), 19, "expected 19 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -812,7 +812,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 18);
+    assert_eq!(group_caps.len(), 19);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,

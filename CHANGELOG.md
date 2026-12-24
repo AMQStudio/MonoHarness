@@ -571,6 +571,8 @@
 
 ### Breaking changes
 
+- A new installation starts with "Approve for me": assistants do what they are asked without a question at each step, and risky steps that come from other people, files or pages stay blocked. Choose "Strict" in the profile of an assistant to be asked. Existing settings stay as they are.
+- `POST /api/sessions/{place}/welcome` lets the main assistant speak first to somebody who just arrived, and takes over the language and the time zone of the device.
 - A group chooses who answers from what was said before: one, several, all or nobody. The route of a message can have `why: "nobody"` with an empty `to`, and there is no upper limit of three.
 - An assistant is reminded of messages word for word only from the same group, or from private chats when it is in one. Other groups give it only their summaries. `RecallQuery` has the new field `verbatim`.
 - A plugin names the files it stores: `blob/put` takes `filename` and `mime_type` in `headers.meta`, and the attachment keeps both.
@@ -947,6 +949,12 @@ Web sign-in:
 
 ### Fixed
 
+- A file that is in the chat already is not sent a second time when the assistant tries again. A file waits ten minutes to be sent, not one.
+- Reminders came at the wrong hour until the time zone was set by hand: a new installation now takes the time zone of the device.
+- Assistants speak in plain words, ask about the person before they offer anything, and keep records themselves instead of making sheets to fill in.
+- A long answer is shown from its beginning instead of its end.
+- Files of programs, such as installed packages, no longer count as changes of the assistant.
+- An assistant can read what was said in connected chats (`chats.read`) and be woken by a schedule with `watch` when something new is written there; it is told how much is new, never the words of other people.
 - What an assistant says beside its tools while it works, such as a finding, now stays in the chat. Before, it appeared for a moment and went again. Repeats are still left out.
 - The request card lists what will change as plain lines instead of JSON.
 - A plugin that runs starts again by itself when its settings or its key change, from the settings page as well as by an assistant. An assistant can now also change the settings of a plugin for one assistant only (`soul_id`); before, that was ignored.

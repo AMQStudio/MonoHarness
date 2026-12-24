@@ -115,11 +115,11 @@ describe("chat streaming + attachments", () => {
     mockMessages["web:soul"].length = 0;
     renderApp();
     await within(screen.getByTestId("sidebar")).findByText("Weekend at home");
-    fireEvent.click(await screen.findByText("Explain how AI works with a simple diagram"));
+    fireEvent.click(await screen.findByText("Help me plan my day"));
     const input = screen.getByRole("textbox");
-    expect((input as HTMLTextAreaElement).value).toBe("Explain how AI works with a simple diagram");
+    expect((input as HTMLTextAreaElement).value).toBe("Help me plan my day");
     fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
-    expect(await screen.findByText(/You said: Explain how AI works/i, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByText(/You said: Help me plan my day/i, undefined, { timeout: 5000 })).toBeInTheDocument();
     const thinking = await screen.findByTestId("turn-steps", undefined, { timeout: 5000 });
     expect(thinking).toBeInTheDocument();
     fireEvent.click(thinking.querySelector("summary") as HTMLElement);

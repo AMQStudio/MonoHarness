@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useAuiState, useExternalStoreRuntime } from "@assistant-ui/react";
-import { AlarmClock, AppWindow, ArrowDown, ListChecks, Workflow } from "lucide-react";
+import { AlarmClock, ArrowDown, ListChecks, MessageCircleQuestion, NotebookPen } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, focusRing, isArtifactPresentation, mediaFilePath } from "../lib/utils";
@@ -45,10 +45,12 @@ function toThreadParts(m: UiMessage) {
 }
 
 /** First things to ask, for somebody who does not know yet what an assistant can do. */
+const MAIN_PLACE = "web:soul";
+
 function EmptyStarterPrompts() {
   const t = useT();
   const setDraft = useStore((s) => s.setDraft);
-  const starters = [[ListChecks, t.suggestionPlan], [AlarmClock, t.starterSchedule], [Workflow, t.starterExplain], [AppWindow, t.suggestionCode]] as const;
+  const starters = [[ListChecks, t.starterPlan], [AlarmClock, t.starterSchedule], [NotebookPen, t.starterNote], [MessageCircleQuestion, t.starterHelp]] as const;
   return (
     <div role="group" className="mono-rise mt-7 grid w-full gap-2 sm:grid-cols-2" data-testid="empty-starter-prompts" aria-label={t.starterUsePrompt}>
       {starters.map(([Icon, prompt]) => (
@@ -272,6 +274,11 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     messages.length === 0 &&
     (Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) || Boolean(initialLoading));
 
+  // Whoever just arrived is spoken to first.
+  const welcome = useStore((s) => s.welcome);
+  const arrived = newcomer && messages.length === 0 && !showChatSkeleton && !isStreaming && !needsModel && activePlace === MAIN_PLACE;
+  useEffect(() => { if (arrived) void welcome(); }, [arrived, welcome]);
+
   useEffect(() => {
     if (!activePlace || showChatSkeleton || messages.length === 0) return;
     if (restoredPlaceRef.current === activePlace) return;
@@ -294,9 +301,17 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   }, [activePlace, showChatSkeleton, messages.length, scrollToBottom]);
 
   useEffect(() => {
-    if (stickRef.current && (!activePlace || restoredPlaceRef.current === activePlace)) {
-      scrollToBottom("auto");
+    const el = viewportRef.current;
+    if (!el || !stickRef.current || (activePlace && restoredPlaceRef.current !== activePlace)) return;
+    // A long answer is read from its beginning: the view follows it until the question is on top.
+    const asked = messages.findLast((m) => m.role === "user");
+    const row = asked && el.querySelector(`[data-message-id="${CSS.escape(asked.id)}"]`);
+    const room = row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : Infinity;
+    if (room + el.scrollTop > 0 && el.scrollHeight - el.clientHeight > el.scrollTop + room) {
+      el.scrollTo({ top: el.scrollTop + room, behavior: "auto" });
+      return;
     }
+    scrollToBottom("auto");
   }, [messages, activePlace, scrollToBottom]);
 
   function onViewportScroll() {

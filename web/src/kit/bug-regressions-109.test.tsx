@@ -458,7 +458,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const buttons = within(starters).getAllByRole("button");
       expect(buttons).toHaveLength(4);
       expect(buttons[0]).toHaveTextContent(/Help me plan my day/i);
-      expect(buttons[1]).toHaveTextContent(/Remind me every weekday at 9am/i);
+      expect(buttons[1]).toHaveTextContent(/Remind me every morning at 7/i);
 
       fireEvent.click(buttons[0]);
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;

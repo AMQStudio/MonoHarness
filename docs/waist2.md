@@ -74,7 +74,7 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 
 ### Inline Media Strip (`<= 256 KiB`) & `blob/put` / `blob/get`
 - `MAX_INLINE_ATTACHMENT_BYTES` in `facts` in `monoharness-protocol` bounds inline payloads at `256 KiB` (`262_144` bytes).
-- Larger payloads are stripped before entering `Core` and transferred via `blob/put` / `blob/get` with `60 s` staging TTL (`STAGING_TTL_MS = 60_000` in `attachments` in `monoharness-gateway`).
+- Larger payloads are stripped before entering `Core` and transferred via `blob/put` / `blob/get` with `10 min` staging TTL (`STAGING_TTL_MS = 600_000` in `attachments` in `monoharness-gateway`).
 - Both ends verify `byte_len` and SHA-256 hex digest before storing or referencing a blob in a `percept/emit`. Any mismatch fails immediately with `-32005 ERR_HASH_MISMATCH` (`attachment_tests::out_of_band_blob_put_get_hash_mismatch_and_60s_staging_ttl`, `B-MUST-06`).
 
 ### Typed Error Codes (`-32001 .. -32006`)
@@ -112,7 +112,7 @@ Gateway is organized around a single `Core`-owner loop (`runtime` in `monoharnes
    - Precedence: configured `[[person]]` (`C_person`) -> active append-only link (`E_link`) -> length-prefixed `per_<hex32(BLAKE3("monoharness.actor.v1" || kappa(b, a)))>` where `kappa(b, a) = u32_le(|b|) || b || u32_le(|a|) || a`.
    - `HEURISTIC_MERGE_ENABLED = false` (`T_mu = +inf`): heuristic cross-body merging is disabled permanently. Verified by 6 tests in the `identity_tests` tests of `monoharness-gateway`.
 2. **Attachment Custody (`4.4`, `R-37`)** — `attachments` in `monoharness-gateway`:
-   - Strips `> 256 KiB` inline media, stages `blob/put`/`blob/get` with `60 s` TTL, stores encrypted blobs at rest (`XChaCha20Poly1305`, scope-bound keys in `secrets` in `monoharness-gateway`), indexes SQLite `attachment_refs`, and performs synchronous `hard_forget` zero-residue scrub (`5` tests in the `attachment_tests` tests of `monoharness-gateway`).
+   - Strips `> 256 KiB` inline media, stages `blob/put`/`blob/get` with a `10 min` TTL, stores encrypted blobs at rest (`XChaCha20Poly1305`, scope-bound keys in `secrets` in `monoharness-gateway`), indexes SQLite `attachment_refs`, and performs synchronous `hard_forget` zero-residue scrub (`5` tests in the `attachment_tests` tests of `monoharness-gateway`).
 3. **Pre-Queue Enrichment & Tool RAG (`4.5`, `R-38`)** — `prequeue` in `monoharness-gateway`:
    - Tags percept vectors with `embed_model_ver` (`EmbeddingGemma 2` HTTP/stdio sidecars, `HashEmbedder`, or `NoneEmbedder`), computes bounded `dialogue_act_gap` before queue insertion, and indexes discovered tools into hybrid BM25 + `256d` vector Tool RAG with deterministic BM25 fallback. The index does not change which tools a message is offered (see Capability Listing in the extension API page) (`4` tests in the `prequeue_tool_rag_tests` tests of `monoharness-gateway`).
 

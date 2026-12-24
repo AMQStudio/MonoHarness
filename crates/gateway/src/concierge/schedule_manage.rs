@@ -8,6 +8,11 @@ use monoharness_protocol::{
 
 const SCHEDULE_CONDITION_PREFIX: &str = "schedule:";
 const FIRED_PREFIX: &str = "[Scheduled: ";
+/// A watch starts when a chat has been quiet this long, or when its first new message is that old.
+const WATCH_QUIET_MS: u64 = 60_000;
+const WATCH_AT_MOST_MS: u64 = 300_000;
+/// A watch has no time of its own.
+const NO_TIME_MS: u64 = u64::MAX / 4;
 
 /// The schedule's name and its instruction, when `text` is the message a schedule started.
 #[must_use]
@@ -28,6 +33,12 @@ pub struct PersistedSchedule {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<String>,
+    /// Starts when people write in this chat of a connected app, in place of a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
+    /// How far in the log the watch has read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched_seq: Option<u64>,
     pub timezone: String,
     pub status: String,
     pub next_due_ms: u64,
@@ -136,6 +147,9 @@ fn schedule_time(
     now: Time,
     tz: &str,
 ) -> Result<(Option<String>, u64), (&'static str, String)> {
+    if req_non_empty_str(args, "watch").is_some() {
+        return Ok((None, NO_TIME_MS));
+    }
     if let Some(expr) = req_non_empty_str(args, "cron") {
         return match next_cron_ms(expr, now, tz) {
             Ok(ms) => Ok((Some(expr.to_owned()), ms)),
@@ -151,7 +165,7 @@ fn schedule_time(
     } else {
         return Err((
             "MISSING_SCHEDULE_TIME",
-            "provide 'cron', 'delay_secs', 'run_at', or 'run_at_ms'".to_owned(),
+            "provide 'cron', 'delay_secs', 'run_at', 'run_at_ms', or 'watch'".to_owned(),
         ));
     };
     Ok((None, due))
@@ -215,6 +229,14 @@ async fn update_schedule(
         );
     };
     let now = owner.handle().clock().now();
+    let mut args = args.clone();
+    let timed = ["cron", "run_at_ms", "run_at", "delay_secs"]
+        .iter()
+        .any(|k| args.contains_key(*k));
+    if let Some(watch) = before.watch.as_ref().filter(|_| !timed) {
+        args.entry("watch").or_insert_with(|| json!(watch));
+    }
+    let args = &args;
     let (cron, next_due_ms) = match schedule_time(args, now, &before.timezone) {
         Ok(time) => time,
         Err((code, message)) => return refuse(code, json!({ "code": code, "message": message })),
@@ -226,6 +248,7 @@ async fn update_schedule(
             .to_owned(),
         cron,
         next_due_ms,
+        watch: req_non_empty_str(args, "watch").map(ToOwned::to_owned),
         ..before.clone()
     };
     // The repetition is a fixed part of a commitment, so a changed schedule is a new one.
@@ -255,7 +278,51 @@ async fn update_schedule(
     }
 }
 
+/// What a watch has seen since it last started.
+#[derive(Debug, Default, Clone, Copy)]
+struct Seen {
+    seq: u64,
+    messages: usize,
+    first_ms: u64,
+    last_ms: u64,
+}
+
+impl Seen {
+    fn is_due(self, now_ms: u64) -> bool {
+        self.messages > 0
+            && (now_ms.saturating_sub(self.last_ms) >= WATCH_QUIET_MS
+                || now_ms.saturating_sub(self.first_ms) >= WATCH_AT_MOST_MS)
+    }
+}
+
+/// Reads on in the log for `sched` and says what waits for it.
+async fn look(owner: &GatewayOwner, sched: &PersistedSchedule, chat: &str, seen: &mut Seen) {
+    let Ok((read, heard)) = super::chats::heard_after(owner, &sched.soul_id, seen.seq).await else {
+        return;
+    };
+    seen.seq = seen.seq.max(read);
+    for message in heard.iter().filter(|m| m.is_in(chat)) {
+        if seen.messages == 0 {
+            seen.first_ms = message.at_ms;
+        }
+        seen.messages += 1;
+        seen.last_ms = message.at_ms;
+    }
+}
+
+/// What the assistant is told. It reads the messages itself, so that their words never pass for
+/// the owner's.
+fn watch_prompt(sched: &PersistedSchedule, chat: &str, seen: Seen, now_ms: u64) -> String {
+    let hours = now_ms.saturating_sub(seen.first_ms) / 3_600_000 + 1;
+    let read = json!({ "chat": chat, "hours": hours, "limit": seen.messages });
+    format!(
+        "{}\n\n{} new messages. Read them with chats.read {read}. Tell the owner only what this asks for; when nothing does, end without a message.",
+        sched.prompt, seen.messages
+    )
+}
+
 pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver<bool>) {
+    let mut watched: std::collections::HashMap<String, Seen> = std::collections::HashMap::new();
     loop {
         tokio::select! {
             biased;
@@ -268,12 +335,34 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
         let now = owner.handle().clock().now();
         let now_ms = now.as_millis();
         for (exp_id, mut sched) in load_schedules_from_book(&owner, None).await {
-            if sched.status != "active" || now_ms < sched.next_due_ms {
+            if sched.status != "active" {
+                watched.remove(&sched.id);
                 continue;
             }
-            let fired = sched.clone();
+            let mut fired = sched.clone();
+            if let Some(chat) = sched.watch.clone() {
+                let start = Seen {
+                    seq: sched.watched_seq.unwrap_or_default(),
+                    ..Seen::default()
+                };
+                let seen = watched.entry(sched.id.clone()).or_insert(start);
+                look(&owner, &sched, &chat, seen).await;
+                if !seen.is_due(now_ms) {
+                    continue;
+                }
+                fired.prompt = watch_prompt(&sched, &chat, *seen, now_ms);
+                sched.watched_seq = Some(seen.seq);
+                *seen = Seen {
+                    seq: seen.seq,
+                    ..Seen::default()
+                };
+            } else if now_ms < sched.next_due_ms {
+                continue;
+            }
             sched.last_run_ms = Some(now_ms);
-            let next_state = if let Some(expr) = sched.cron.as_deref() {
+            let next_state = if sched.watch.is_some() {
+                None
+            } else if let Some(expr) = sched.cron.as_deref() {
                 sched.next_due_ms = next_cron_ms(expr, now, &sched.timezone)
                     .unwrap_or_else(|_| now_ms.saturating_add(3_600_000));
                 None
@@ -400,6 +489,8 @@ pub(super) async fn handle_schedule_manage(
                 prompt,
                 label: req_non_empty_str(&args, "label").map(ToOwned::to_owned),
                 cron,
+                watch: req_non_empty_str(&args, "watch").map(ToOwned::to_owned),
+                watched_seq: owner.handle().last_seq_for_soul(Some(&soul_id)).await.ok(),
                 timezone: tz,
                 status: "active".to_owned(),
                 next_due_ms,
@@ -499,5 +590,26 @@ mod tests {
         assert_eq!(filled(named.clone()), named);
         let list = json!({ "action": "list" });
         assert_eq!(filled(list.clone()), list);
+    }
+
+    #[test]
+    fn a_watch_waits_until_the_chat_is_quiet_but_not_for_ever() {
+        let seen = Seen {
+            seq: 9,
+            messages: 2,
+            first_ms: 1_000,
+            last_ms: 200_000,
+        };
+        assert!(!seen.is_due(230_000), "people still write");
+        assert!(seen.is_due(260_000), "quiet for a minute");
+        let busy = Seen {
+            last_ms: 300_500,
+            ..seen
+        };
+        assert!(
+            busy.is_due(301_000),
+            "the first message is five minutes old"
+        );
+        assert!(!Seen::default().is_due(u64::MAX));
     }
 }

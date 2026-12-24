@@ -331,6 +331,12 @@ export const api = {
     await request(`/api/sessions/${encodeURIComponent(place)}${q}`, init);
   },
   /** A copy of a conversation, up to a message or whole; it is listed among the other chats. */
+  /** The main assistant speaks first in a chat where nothing was said yet. */
+  async welcome(place: string, locale: string, timezone: string): Promise<{ welcomed: boolean }> {
+    if (isMockApi()) return { welcomed: false };
+    return request(`/api/sessions/${encodeURIComponent(place)}/welcome`, { method: "POST", body: JSON.stringify({ locale, timezone }) });
+  },
+
   async forkSession(place: string, options?: { up_to_message_id?: string; soul_id?: string }): Promise<{ place: string }> {
     if (isMockApi()) {
       const from = mockConversations.find((x) => x.place === place);

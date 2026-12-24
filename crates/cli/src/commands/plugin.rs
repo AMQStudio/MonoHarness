@@ -7,9 +7,10 @@ use monoharness_gateway::marketplace::{
     resolve_localized_text,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, ConfigError, GitHubRepoSpec, InstallProvenance, PluginCatalogEntry,
-    PluginConfig, PluginKind, load_plugin_env_secrets, looks_like_github_target,
-    parse_github_repo_spec, update_config_with_backup, write_default_config,
+    BodyTransportConfig, ConfigError, GatewayConfig, GitHubRepoSpec, InstallProvenance,
+    PluginCatalogEntry, PluginConfig, PluginKind, load_plugin_env_secrets,
+    looks_like_github_target, parse_github_repo_spec, update_config_with_backup,
+    write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -566,7 +567,8 @@ fn cmd_plugin_install(
     }
 
     if !paths.config_path.exists() {
-        write_default_config(&paths.config_path, &Default::default()).map_err(|e| e.to_string())?;
+        write_default_config(&paths.config_path, &GatewayConfig::for_new_installation())
+            .map_err(|e| e.to_string())?;
     }
 
     let specs_for_update: Vec<PluginConfig> = installs.iter().map(|i| i.spec.clone()).collect();

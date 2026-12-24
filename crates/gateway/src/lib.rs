@@ -138,7 +138,7 @@ pub use marketplace::{
 };
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
-    render_notice,
+    render_notice, render_welcome,
 };
 pub use owner::{
     AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
