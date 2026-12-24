@@ -170,6 +170,18 @@ impl GatewayOwner {
                 })?;
             let spec = crate::marketplace::parse_github_repo_spec(&entry.repo)
                 .map_err(AdminError::server)?;
+            // Known by the name and logo of the catalog until it runs and tells its own.
+            let names = &entry.display_name;
+            let language = self.config_snapshot().soul.language.clone();
+            let look = crate::plugin_looks::PluginLook {
+                name: names.get(&language).or_else(|| names.get("en")).cloned(),
+                visual: crate::plugins::PluginVisualMetadata {
+                    icon_svg: entry.icon_svg.clone(),
+                    summary: entry.summary.clone(),
+                    ..Default::default()
+                },
+            };
+            self.handle.router().remember_plugin_look(&entry.id, look);
             (entry.id.clone(), spec, entry.kind.as_str().to_owned())
         };
         if self.supervisor.is_builtin(&plugin_id) {

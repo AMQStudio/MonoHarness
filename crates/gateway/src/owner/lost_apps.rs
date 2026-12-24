@@ -22,12 +22,7 @@ impl GatewayOwner {
     async fn tell_about_lost_app(&self, lost: &LostPlugin) {
         let soul = lost.soul_id.as_deref().unwrap_or(DEFAULT_SOUL_ID);
         let config = self.config_snapshot();
-        let named = (self.effective_plugins().into_iter())
-            .find(|p| p.id == lost.plugin_id)
-            .and_then(|p| p.display_name);
-        let dirs = crate::plugins::default_plugin_candidate_dirs(self.data_dir(), &lost.plugin_id);
-        let app =
-            crate::resolve_plugin_display_name(&lost.plugin_id, None, named.as_deref(), &dirs);
+        let app = self.plugin_name(&lost.plugin_id);
         let said = crate::runtime::SeedSessionMessage {
             role: "assistant".to_owned(),
             text: crate::notices::render_lost_app(&config.soul.language, &app, lost.must_be_set_up),

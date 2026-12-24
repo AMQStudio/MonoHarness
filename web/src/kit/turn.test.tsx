@@ -100,6 +100,18 @@ describe("the plan", () => {
   });
 });
 
+describe("the plan of a chat that goes on", () => {
+  it("leaves out what an earlier answer finished, and stays one line with open steps", () => {
+    const step = (id: string, title: string, status: string) => ({ ...TASKS[0], id, title, status }) as (typeof TASKS)[number];
+    const earlier = asstMsg("a1", [ev.tasks([step("1", "Count the profit", "completed"), step("2", "Note the stock", "pending")])]);
+    const now = asstMsg("a2", [ev.tasks([step("1", "Count the profit", "completed"), step("2", "Note the stock", "completed"), step("3", "List who owes", "pending")])]);
+    show(now, { messages: [earlier, now] });
+    fireEvent.click(within(screen.getAllByTestId("turn-plan")[1]).getByRole("button", { name: "1 of 2 steps done" }));
+    expect(screen.queryByText("Count the profit")).toBeNull();
+    expect(screen.getByText("List who owes")).toBeInTheDocument();
+  });
+});
+
 describe("a stopped turn", () => {
   it("is not an error and says whether something changed; Continue asks for the rest", () => {
     const send = vi.fn(async () => undefined);

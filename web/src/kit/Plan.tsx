@@ -16,7 +16,7 @@ function taskState(status: string, halted: boolean): TaskState {
 
 const ICONS = { done: Check, now: CircleDot, next: Circle, ended: CircleSlash };
 
-/** The plan of a turn, in the chat where the turn works. While it works it folds to its current step, and when all is done to one line. */
+/** The plan of a turn, in the chat where the turn works. While it works it folds to its current step, and when the turn is over to one line; a turn that broke off stays open. */
 export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskInfo[]; live?: boolean; halted?: boolean }) {
   const t = useT();
   const phone = useMedia(PHONE);
@@ -24,7 +24,7 @@ export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskI
   const rows = tasks.map((task) => ({ task, state: taskState(task.status, halted) }));
   const labels: Record<TaskState, string> = { done: t.taskDone, now: t.taskNow, next: t.taskNext, ended: t.taskEnded };
   const done = rows.filter((row) => row.state === "done").length;
-  const folds = live || done === rows.length;
+  const folds = !halted || done === rows.length;
   const open = folds ? (choice ?? (live && done < rows.length && !phone)) : true;
   const at = rows.findIndex((row) => row.state === "now");
   const current = at >= 0 ? at : rows.findIndex((row) => row.state === "next");

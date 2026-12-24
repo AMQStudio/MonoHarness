@@ -1,0 +1,78 @@
+//! The name and the look that each plugin last declared about itself.
+//!
+//! Only a running plugin tells them; they are kept so that a chat, a card and the settings show
+//! the same name and logo while it is stopped or not linked.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::plugins::PluginVisualMetadata;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PluginLook {
+    pub name: Option<String>,
+    pub visual: PluginVisualMetadata,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PluginLooks {
+    path: Option<PathBuf>,
+    by_plugin: BTreeMap<String, PluginLook>,
+}
+
+impl PluginLooks {
+    /// Reads what is kept at `path`; a file that cannot be read counts as empty.
+    pub fn open(path: PathBuf) -> Self {
+        let by_plugin = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path: Some(path),
+            by_plugin,
+        }
+    }
+
+    pub fn of(&self, plugin_id: &str) -> Option<&PluginLook> {
+        self.by_plugin.get(plugin_id)
+    }
+
+    pub fn remember(&mut self, plugin_id: &str, look: PluginLook) {
+        if look == PluginLook::default() || self.of(plugin_id) == Some(&look) {
+            return;
+        }
+        self.by_plugin.insert(plugin_id.to_owned(), look);
+        let Some(path) = &self.path else { return };
+        let kept = serde_json::to_vec(&self.by_plugin)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(path, bytes));
+        if let Err(err) = kept {
+            eprintln!("the look of plugin '{plugin_id}' was not kept: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_is_still_known_after_a_restart_and_silence_does_not_erase_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("plugin_looks.json");
+        let look = PluginLook {
+            name: Some("WhatsApp".to_owned()),
+            visual: PluginVisualMetadata {
+                icon_svg: Some("<svg/>".to_owned()),
+                ..PluginVisualMetadata::default()
+            },
+        };
+        let mut looks = PluginLooks::open(path.clone());
+        looks.remember("chat-app", look.clone());
+        looks.remember("chat-app", PluginLook::default());
+        assert_eq!(PluginLooks::open(path).of("chat-app"), Some(&look));
+    }
+}

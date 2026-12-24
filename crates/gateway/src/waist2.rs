@@ -568,6 +568,7 @@ struct RouterState {
     /// What each body calls its actions' place when no context is set, by language.
     context_defaults: BTreeMap<BodyId, BTreeMap<String, String>>,
     contexts: crate::plugin_context::PluginContexts,
+    looks: crate::plugin_looks::PluginLooks,
     archive: Option<Arc<crate::app_archive::AppArchive>>,
 }
 
@@ -759,6 +760,27 @@ impl BodyRouter {
     pub(crate) fn open_contexts(&self, path: std::path::PathBuf) {
         self.inner.lock_unpoisoned("router lock").contexts =
             crate::plugin_context::PluginContexts::open(path);
+    }
+
+    /// Reads the names and logos of plugins from `path` and keeps them there.
+    pub(crate) fn open_looks(&self, path: std::path::PathBuf) {
+        self.inner.lock_unpoisoned("router lock").looks =
+            crate::plugin_looks::PluginLooks::open(path);
+    }
+
+    /// The name and logo that a plugin declared when it last ran.
+    pub(crate) fn plugin_look(&self, plugin_id: &str) -> Option<crate::plugin_looks::PluginLook> {
+        let state = self.inner.lock_unpoisoned("router lock");
+        state.looks.of(plugin_id).cloned()
+    }
+
+    pub(crate) fn remember_plugin_look(
+        &self,
+        plugin_id: &str,
+        look: crate::plugin_looks::PluginLook,
+    ) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember(plugin_id, look);
     }
 
     /// Connected apps that stop working from now on.

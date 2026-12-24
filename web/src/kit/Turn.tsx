@@ -205,6 +205,14 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   const delivered = new Set(parts.flatMap((p) => (p.kind === "media" ? p.items.map((item) => titleKey(item.title)) : [])));
   const shown = parts.filter((part) => part.kind !== "artifact" || part.inline?.eligible || !part.title || !delivered.has(titleKey(part.title)));
   const plan = parts.findLast((part) => part.kind === "tasks");
+  // A chat goes on for ever: what an earlier answer finished is not part of this one's plan.
+  const before = useStore((s) => {
+    if (!plan) return undefined;
+    const at = s.messages.findIndex((m) => m.id === message.id);
+    return s.messages.slice(0, Math.max(at, 0)).findLast((m) => m.parts?.some((part) => part.kind === "tasks"))?.parts?.findLast((part) => part.kind === "tasks");
+  });
+  const over = new Set(before?.tasks.flatMap((task) => (task.status === "completed" ? [task.title] : [])));
+  const tasks = plan?.tasks.filter((task) => task.status !== "completed" || !over.has(task.title)) ?? [];
   // Only a file edit or a command can have changed something that is kept.
   const touched = parts.some((part) => part.kind === "tool" && (part.action?.kind === "write" || part.display?.some((item) => item.type !== "file")));
   let textIndex = 0;
@@ -241,7 +249,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
       {message.pending && message.preview_text ? (
         <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}
-      {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} live={active} halted={isTurnHalted(message)} /></div> : null}
+      {plan && tasks.length > 0 ? <div {...partAttrs(plan)}><Plan tasks={tasks} live={active} halted={isTurnHalted(message)} /></div> : null}
       {/* A finished step takes the place of the line that announced it; the next line starts below. */}
       {active ? <StatusLine key={blocks.length} message={message} /> : (
         <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(parts)} />

@@ -321,7 +321,7 @@ details[open]::details-content { opacity: 1; }
 /* Actions of a message come with the pointer, the keyboard or a touch on it. */
 @layer components {
   /* Over the gap to the next message, so that messages stay close together. */
-  .mono-hover-actions { position: absolute; top: calc(100% - 2px); z-index: 2; margin: 0; padding: 2px; border-radius: 999px; background: var(--canvas); opacity: 0; transition: opacity var(--snappy-ms) var(--snappy); }
+  .mono-hover-actions { position: absolute; top: calc(100% - 10px); z-index: 2; margin: 0; padding: 2px; border-radius: 999px; background: var(--canvas); opacity: 0; transition: opacity var(--snappy-ms) var(--snappy); }
   .mono-msg:hover .mono-hover-actions,
   .mono-msg:focus-within .mono-hover-actions,
   .mono-msg:focus .mono-hover-actions,

@@ -107,6 +107,7 @@ impl GatewayRuntime {
         if let Some(dir) = config.data_dir.as_ref() {
             router.set_background_origins_path(dir.join("background_origins.json"));
             router.open_contexts(dir.join("plugin_contexts.json"));
+            router.open_looks(dir.join("plugin_looks.json"));
             match crate::app_archive::AppArchive::open(&dir.join("app_archive.db")) {
                 Ok(archive) => router.set_archive(Arc::new(archive)),
                 Err(e) => options.diagnostics.log(

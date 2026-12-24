@@ -1437,6 +1437,9 @@ pub fn plugin_visual_metadata(
     let mut merged = load_plugin_manifest_from_dirs(candidate_dirs)
         .map(|m| m.visual)
         .unwrap_or_default();
+    if let Some(look) = router.plugin_look(plugin_id) {
+        merged.declare(look.visual);
+    }
     if let Some(live) = live {
         merged.declare(live.clone());
     }

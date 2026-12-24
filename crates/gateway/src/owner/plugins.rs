@@ -2,6 +2,22 @@
 use super::*;
 
 impl GatewayOwner {
+    /// What people call `plugin_id`, also while it does not run.
+    #[must_use]
+    pub fn plugin_name(&self, plugin_id: &str) -> String {
+        let kept = (self.handle.router().plugin_look(plugin_id)).and_then(|look| look.name);
+        let configured = (self.effective_plugins().into_iter())
+            .find(|p| p.id == plugin_id)
+            .and_then(|p| p.display_name);
+        let dirs = crate::plugins::default_plugin_candidate_dirs(&self.data_dir, plugin_id);
+        crate::plugins::resolve_plugin_display_name(
+            plugin_id,
+            kept.as_deref(),
+            configured.as_deref(),
+            &dirs,
+        )
+    }
+
     /// Resolves merged [`PluginVisualMetadata`] for `plugin_id` from live `body/discover` `_meta`,
     /// `default_plugin_candidate_dirs`, and any extra caller-provided `extra_dirs`.
     #[must_use]
@@ -87,9 +103,10 @@ impl GatewayOwner {
             let runtime_managed_lifecycle = cfg_entry.is_some_and(|p| p.runtime_managed_lifecycle);
             let candidate_dirs =
                 crate::plugins::default_plugin_candidate_dirs(&self.data_dir, &info.id);
+            let kept_name = (self.handle.router().plugin_look(&info.id)).and_then(|l| l.name);
             let display_name = crate::plugins::resolve_plugin_display_name(
                 &info.id,
-                declared_body_name,
+                declared_body_name.or(kept_name.as_deref()),
                 configured_name,
                 &candidate_dirs,
             );

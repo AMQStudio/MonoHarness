@@ -85,6 +85,11 @@ impl BodyRouter {
         state
             .body_plugins
             .insert(body_id.clone(), instance.0.clone());
+        let look = crate::plugin_looks::PluginLook {
+            name: state.body_display_names.get(body_id).cloned(),
+            visual: (state.body_visual_metadata.get(body_id).cloned()).unwrap_or_default(),
+        };
+        state.looks.remember(&instance.0, look);
         state
             .context_defaults
             .insert(body_id.clone(), contributes.context.default_label.clone());

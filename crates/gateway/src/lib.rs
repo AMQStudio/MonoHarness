@@ -34,6 +34,7 @@ pub mod notices;
 pub mod owner;
 pub mod percept_commands;
 pub mod plugin_context;
+mod plugin_looks;
 pub mod plugins;
 pub mod prequeue;
 pub mod preview;
