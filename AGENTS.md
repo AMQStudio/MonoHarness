@@ -23,7 +23,8 @@ refactors.
 - **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,web,cli}`. Keep runtime changes minimal and strictly within these crates.
 - **Interactive WebUI**: `crates/web` (localhost Axum HTTP/SSE server with embedded SPA) + `web/` (Vite + React 19 + `@assistant-ui/react` + reusable `web/src/kit/` boundary, following `assets/Mono_Brand_Kit/` and `web/DESIGN.md`). Legacy `crates/tui` is archived outside this repository.
 - **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG).
-- **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
+- **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-web-search`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
+- **Built-in workspace**: `crates/workspace` is a plugin like any other, but it ships in the binary: files, commands, artifacts and PDF search.
 
 ## Commands
 

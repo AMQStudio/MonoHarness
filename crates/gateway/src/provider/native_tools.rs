@@ -114,7 +114,8 @@ pub(super) fn native_tool_description_for(capability_id: &str, fallback: &str) -
 fn tool_parameters(desc: &CapabilityDescriptor, addressed: bool) -> serde_json::Value {
     let capability_id = desc.id.as_str();
     let mut schema = match &desc.parameters {
-        Some(own) if own["type"] == "object" => {
+        // Speaking has one shape for every place, whatever its plugin declares.
+        Some(own) if own["type"] == "object" && capability_id != "chat.speak" => {
             let mut own = own.clone();
             if !own["properties"].is_object() {
                 own["properties"] = serde_json::json!({});

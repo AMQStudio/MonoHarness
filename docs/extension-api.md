@@ -80,6 +80,10 @@ A manifest without `[contributes]` remains valid and runs with no UI contributio
 
 Any other surface name makes the manifest invalid, and the error names it.
 
+`icon` names the symbol of a page: `calendar`, `chart`, `code`, `database`, `file`, `file-code`, `folder`,
+`globe`, `image`, `layers`, `link`, `list`, `mail`, `map`, `message`, `paperclip`, `search`, `table`,
+`terminal` or `users`. Without one, the logo of the plugin is shown.
+
 ## UI Bridge (`postMessage`)
 
 Plugin UI panels run inside a sandboxed iframe (`sandbox="allow-scripts"`, without
@@ -233,11 +237,15 @@ Guardrails judge a capability only by what it declares, never by its name:
 The model is offered the same tools for every message: the list follows the enabled plugins, the
 actor's permissions and the place, never the message text.
 
-- A capability is listed as a tool with its own description and payload schema.
+- A capability is listed as a tool with its description and `parameters`: the JSON Schema of its
+  arguments, an object (in `body/discover`, next to `description`). Name the required ones. Without
+  `parameters` the model writes the arguments as a JSON string and has only your description to go by.
 - Set `on_demand = true` (in the `body/discover` flags) for a tool that is rarely used. The model
   then sees only one line, `id: short description`, taken from the first sentence of your
   description, so make that sentence say what the tool does.
-- At most 24 capabilities are listed as tools; the rest, last by id, are listed on demand.
+- At most 24 capabilities are listed as tools. When there are more, those with `pin_static_core` stay
+  and the other places are shared between the families (`mail` in `mail.send`); the rest are listed on
+  demand.
 - The model reads the full description with `tool.describe` and runs the tool with `tool.call`.
   Guardrails, hooks, approval cards and receipts see your capability id and payload, as for a
   direct call. A body never receives `tool.call`.
