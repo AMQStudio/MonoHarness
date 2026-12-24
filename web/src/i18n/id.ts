@@ -200,7 +200,7 @@ export const id: Dictionary = {
   backToChat: "Kembali ke obrolan",
   connectionLost: "Koneksi terputus. Menghubungkan kembali…",
   skipToMessage: "Langsung ke kolom pesan",
-  deleteAssistantConfirm: "Hapus {name} beserta ingatannya? Tindakan ini tidak bisa dibatalkan.",
+  deleteAssistantConfirm: "Hapus {name}? Obrolan dan ingatannya tidak bisa dibuka lagi, dan ini tidak bisa dibatalkan.",
   approvals: "Persetujuan",
   theme: "Tema",
   light: "Terang",

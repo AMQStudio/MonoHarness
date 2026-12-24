@@ -198,7 +198,7 @@ export const en = {
   backToChat: "Back to chat",
   connectionLost: "Connection lost. Reconnecting…",
   skipToMessage: "Skip to the message field",
-  deleteAssistantConfirm: "Delete {name} and its memory? This can’t be undone.",
+  deleteAssistantConfirm: "Delete {name}? Its chat and memory can no longer be opened, and this cannot be undone.",
   approvals: "Approvals",
   theme: "Theme",
   light: "Light",

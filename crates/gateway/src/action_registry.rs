@@ -193,8 +193,12 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         title_id: "Hapus channel",
         area: "channels",
         risk: ActionRisk::Risky,
-        consequence: Some("Removes this channel and its membership list permanently."),
-        consequence_id: Some("Menghapus channel ini dan daftar anggotanya secara permanen."),
+        consequence: Some(
+            "The channel leaves the list and its chat can no longer be opened. Its assistants stay.",
+        ),
+        consequence_id: Some(
+            "Channel ini hilang dari daftar dan obrolannya tidak bisa dibuka lagi. Asistennya tetap ada.",
+        ),
         schema: r#"{"id":"channel_id_or_place"}"#,
         secret: None,
     },
@@ -318,10 +322,10 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         area: "assistants",
         risk: ActionRisk::Risky,
         consequence: Some(
-            "Removes this assistant from the roster. The default assistant cannot be deleted.",
+            "The assistant leaves the list and every channel. Its chat and memory can no longer be opened; their files stay on this computer.",
         ),
         consequence_id: Some(
-            "Menghapus asisten ini dari daftar. Asisten bawaan tidak dapat dihapus.",
+            "Asisten ini hilang dari daftar dan dari semua channel. Obrolan dan ingatannya tidak bisa dibuka lagi; berkasnya tetap ada di komputer ini.",
         ),
         schema: r#"{"soul_id":"string"}"#,
         secret: None,

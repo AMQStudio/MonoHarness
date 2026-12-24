@@ -175,10 +175,14 @@ async fn chat_sse_response(
     attachment_handle_ids: Vec<String>,
 ) -> Response {
     if needs_setup(&state.owner) {
+        // A model file that cannot be read looks like no model at all, so its problem is named.
+        let list = state.owner.providers_list().unwrap_or_default();
         let err = TurnError::new(
             "no_provider",
             "No AI provider is configured yet. Open Settings \u{2192} Models to add an API key.",
-            "current provider is not configured (no API key set and not a keyless logged-in provider)",
+            list["registry_error"].as_str().unwrap_or(
+                "current provider is not configured (no API key set and not a keyless logged-in provider)",
+            ),
             None,
         );
         err.record(&state.owner, &place);
