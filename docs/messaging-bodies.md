@@ -63,6 +63,21 @@ Messaging bridges do not know every future DM or group chat at startup:
 
 ---
 
+### What a message tells about itself
+
+The payload of a message is a JSON object. Besides the words (`text`) and what is attached, the gateway reads:
+
+| Field | Meaning |
+|---|---|
+| `chat_kind` | `dm`, `group` or `channel` |
+| `chat_title` | Name of the group or channel |
+| `sender_name` | Name the sender gave themselves |
+| `sender_phone` | Phone number of the sender as `+<country><number>`, when the platform knows it. Leave it out instead of guessing from an id |
+| `from_me` | `true` when the owner wrote it in the app |
+| `history` | `true` for a message from before the app was connected |
+
+---
+
 ## 5. Chat UX Hygiene
 
 - **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
@@ -112,6 +127,10 @@ cargo build --release --manifest-path ../mono-whatsapp/Cargo.toml
   --db "$HOME/.local/share/monoharness/plugins/body-whatsapp/session.db"
 ```
 
+`<plugin> status --json` prints whether the plugin is ready, what it still needs, and its settings (`config_schema`), so
+that a number can be set to read only before it is linked. When the platform ends the link, remove the session and
+exit with an error: `status` then says `pairing` again, and the gateway tells the owner.
+
 In the WebUI, open Settings → Plugins, choose the plugin and press **Pair**. The page shows the QR code
 or the code to type. It runs `<plugin> pair --json`, which prints one JSON object per line:
 `{"event":"qr_or_code","qr_data":"…","code":"…"}`, `{"event":"live_status","message":"…"}`, then
@@ -126,7 +145,7 @@ MonoHarness keeps `monoharness.toml` lean and internationalized:
 - **Self-managed plugin config**: Gateway injects `MONOHARNESS_PLUGIN_CONFIG=<config_dir>/plugins/<id>.toml`, `MONOHARNESS_PLUGIN_STATE_DIR=<data_dir>/plugins/<id>`, `MONOHARNESS_BODY_STATE_DIR=<data_dir>/plugins/<id>`, and `MONOHARNESS_RBAC_ENABLED=1|0` into each spawned stdio plugin. On first run, `body-telegram` and `body-whatsapp` auto-generate commented `plugins/telegram.toml` (e.g. `default_parse_mode`, `poll_timeout_secs`, `approve_button_label`, `deny_button_label`) and `plugins/whatsapp.toml` (e.g. `auto_typing_on_speak`, `auto_mark_read`, `approve_emojis`, `deny_emojis`).
 - **Generic RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`)**: `monoharness serve` and the TUI pass `[roles]` and `[places]` into `ValveConfig::rbac`, strictly narrowing permissions (`Guest < Member < Trusted < Admin < Owner`) and approval modes (`yolo | default | strict`) without ever weakening `cvc5` Absolute Line 1/2 proofs.
 - **Gateway Command Registry (`/help`)**: Gateway indexes built-in commands (`/help`, `/whoami`, `/roles`, `/approve`, `/deny`) alongside plugin-declared `discover._meta.commands`, executing `/help` and built-ins with zero LLM calls and RBAC-filtered visibility per caller.
-- **Generic `approval.prompt` -> `approval/resolve`**: When Valve holds an action (`PendingApproval`), Gateway dispatches `approval.prompt` to the target place's adapter and deterministically verifies the resulting `approval/resolve` against `owner`, `h_act`, `state_epoch`, and TTL.
+- **Generic `approval.prompt` -> `approval/resolve`**: When Valve holds an action (`PendingApproval`), Gateway dispatches `approval.prompt` to the chat of the turn that wants the action, if the owner alone reads it, and deterministically verifies the resulting `approval/resolve` against `owner`, `h_act`, `state_epoch`, and TTL.
 
 Keep `TELEGRAM_BOT_TOKEN` and provider keys (`[providers.<id>] api_key`) strictly in `secrets.toml` or environment variables — never in `monoharness.toml`:
 

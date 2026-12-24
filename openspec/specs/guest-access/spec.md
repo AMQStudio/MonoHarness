@@ -18,7 +18,7 @@ With `[valve] answer_everyone = false` (the default) only the owner and register
 - **THEN** the assistant answers with that price.
 
 ### Requirement: Some People Are Never Answered
-`[valve] never_answer` SHALL hold numbers, ids or names. A number SHALL match however it is written; a name SHALL match a sender whose name contains all its words. Their messages SHALL be recorded with reason `never_answered` and SHALL stay unread in the app.
+`[valve] never_answer` SHALL hold numbers, ids or names. A number SHALL match however it is written; a name SHALL match a sender whose name contains all its words, and the full name of a group SHALL match everybody who writes in it. Their messages SHALL be recorded with reason `never_answered` and SHALL stay unread in the app.
 
 #### Scenario: A supplier
 - **WHEN** `never_answer = ["Hasan"]` and `Hasan Freon` writes

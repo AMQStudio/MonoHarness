@@ -76,3 +76,10 @@ Each held action SHALL appear in its turn as a step with its final result: ran, 
 #### Scenario: Denied action
 - **WHEN** the owner chooses Don't allow
 - **THEN** the turn lists the action as not allowed, and nothing was executed
+
+### Requirement: Approval Requests Reach Only the Owner
+`approval.prompt` SHALL be sent to a connected app only in the chat of the turn that wants the action, and only when nobody but the owner and the assistant reads that chat. Every other request SHALL wait in the app alone.
+
+#### Scenario: A message for a customer needs approval
+- **WHEN** the owner asks in the app for a message to a customer and the message needs approval
+- **THEN** nothing about the request appears in the customer's chat.
