@@ -9,6 +9,7 @@ import { Button } from "../ui/button";
 import { Field, Input } from "../ui/field";
 import { Tabs } from "../ui/tabs";
 import { useT } from "../useT";
+import { fieldText } from "./PluginFields";
 import { PluginPage, pluginState, switchPlugin } from "./PluginPage";
 import { Skills } from "./Skills";
 import { Empty, Page, Section, SettingRow, SwitchRow, byKind, errorText, useChange, useManaged } from "./parts";
@@ -49,11 +50,12 @@ function Installed({ plugins, catalog, reload, query, onUpdate }: { plugins: Plu
       {group.map((p) => {
         const name = getPluginDisplayName(p);
         const state = pluginState(p, locale, t);
+        const summary = fieldText(p.summary, locale);
         const icon = <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={24} />;
         const offered = catalog.find((m) => m.id === p.id)?.version;
         const open = <>{!p.managed && offered && isNewer(offered, p.version) ? <UpdateButton name={name} version={offered} onUpdate={() => onUpdate(p.id)} /> : null}<Button size="sm" variant={state.problem ? "outline" : "ghost"} aria-label={`${state.problem ? t.setSetUp : t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", p.id)}>{state.problem ? t.setSetUp : t.setManage}</Button></>;
-        const hint = state.problem ? <span className="text-err">{state.text}</span> : [state.text, p.enabled ? who(p) : ""].filter(Boolean).join(" · ");
-        if (p.assistant_scope === "per_assistant") return <SettingRow key={p.id} icon={icon} label={name} hint={who(p)} testId={`plugin-${p.id}-row`}>{open}</SettingRow>;
+        const hint = state.problem ? <span className="text-err">{state.text}</span> : <>{summary ? <span className="block">{summary}</span> : null}{[state.text, p.enabled ? who(p) : ""].filter(Boolean).join(" · ")}</>;
+        if (p.assistant_scope === "per_assistant") return <SettingRow key={p.id} icon={icon} label={name} hint={<>{summary ? <span className="block">{summary}</span> : null}{who(p)}</>} testId={`plugin-${p.id}-row`}>{open}</SettingRow>;
         return (
           <SwitchRow key={p.id} icon={icon} label={name} name={`${name}: ${t.setOnForAll}`} hint={hint} checked={p.enabled} disabled={p.managed} extra={open} testId={`plugin-${p.id}`}
             onSave={(next) => switchPlugin(api, p.id, next, reload)} />

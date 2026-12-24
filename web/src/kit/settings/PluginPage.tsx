@@ -188,7 +188,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
   return (
     <Page
       title={soul ? `${name} · ${soul.name}` : name}
-      lead={plugin.description}
+      lead={fieldText(plugin.summary, locale) || plugin.description}
       icon={<PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={28} />}
       back={soul ? { label: soul.name, onClick: () => setSettings(true, "assistants", soul.id) } : { label: t.plugins, onClick: () => setSettings(true, "plugins") }}
     >

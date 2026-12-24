@@ -63,6 +63,7 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
     {
         obj.insert("config_schema".to_owned(), json!(visual.config_schema));
     }
+    obj.insert("summary".to_owned(), json!(visual.summary));
     let managed = s.owner.is_plugin_managed(&id);
     obj.entry("managed".to_owned())
         .or_insert(Value::Bool(managed));
@@ -122,6 +123,7 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
         Value::String(visual.assistant_scope.as_str().to_owned()),
     );
     obj.insert("config_schema".to_owned(), json!(visual.config_schema));
+    obj.insert("summary".to_owned(), json!(visual.summary));
 }
 
 fn opt_soul_id(q: &Value) -> Option<&str> {
@@ -338,6 +340,7 @@ pub async fn plugin_config_get_handler(
                 && let Some(obj) = v.as_object_mut()
             {
                 obj.insert("config_schema".to_owned(), json!(visual.config_schema));
+                obj.insert("summary".to_owned(), json!(visual.summary));
             }
             ok_json(v)
         }

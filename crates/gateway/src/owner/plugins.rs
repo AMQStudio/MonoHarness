@@ -134,6 +134,7 @@ impl GatewayOwner {
                     Value::String(visual.assistant_scope.as_str().to_owned()),
                 );
                 map.insert("config_schema".to_owned(), json!(visual.config_schema));
+                map.insert("summary".to_owned(), json!(visual.summary));
                 map.insert("managed".to_owned(), Value::Bool(managed));
                 map.insert(
                     "runtime_managed_lifecycle".to_owned(),
@@ -592,6 +593,7 @@ impl GatewayOwner {
                 "config": Value::Object(cfg),
                 "fields": Value::Object(fields),
                 "config_schema": visual.config_schema,
+            "summary": visual.summary,
             }));
         }
         let cfg_dir = env_ctx
@@ -617,6 +619,7 @@ impl GatewayOwner {
             "exists": exists,
             "config": Value::Object(cfg),
             "config_schema": visual.config_schema,
+        "summary": visual.summary,
         }))
     }
 

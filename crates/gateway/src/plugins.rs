@@ -995,6 +995,31 @@ pub struct PluginVisualMetadata {
     /// Declarative typed config fields representing the plugin's real configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_schema: Vec<PluginConfigField>,
+    /// One sentence for the owner on what the plugin is for, by language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub summary: BTreeMap<String, String>,
+}
+
+impl PluginVisualMetadata {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Takes over everything that `other` declares.
+    pub fn declare(&mut self, other: Self) {
+        if other.icon_svg.is_some() {
+            self.icon_svg = other.icon_svg;
+        }
+        if other.assistant_scope != AssistantScope::AllAssistants {
+            self.assistant_scope = other.assistant_scope;
+        }
+        if !other.config_schema.is_empty() {
+            self.config_schema = other.config_schema;
+        }
+        if !other.summary.is_empty() {
+            self.summary = other.summary;
+        }
+    }
 }
 
 /// Validates an inline `icon_svg` string for size, structure, and XSS safety.
@@ -1066,6 +1091,7 @@ pub fn parse_plugin_metadata_json(
                 .and_then(serde_json::Value::as_str)
         })
         .and_then(|s| validate_plugin_display_name(s).ok().flatten());
+    let summary = summaries(&root);
     let mut visual: PluginVisualMetadata = serde_json::from_value(root)
         .map_err(|e| format!("invalid plugin-metadata.json visual fields: {e}"))?;
     if let Some(svg) = visual.icon_svg.take() {
@@ -1075,7 +1101,25 @@ pub fn parse_plugin_metadata_json(
         }
     }
     visual.config_schema.retain(|f| !f.key.trim().is_empty());
+    if !summary.is_empty() {
+        visual.summary = summary;
+    }
     Ok((display_name, visual))
+}
+
+/// The `summary` of every language in `locales`.
+fn summaries(metadata: &serde_json::Value) -> BTreeMap<String, String> {
+    const MAX_CHARS: usize = 300;
+    let locales = metadata["locales"].as_object().into_iter().flatten();
+    locales
+        .filter_map(|(language, texts)| {
+            let summary = texts["summary"].as_str()?.trim();
+            (!summary.is_empty()).then(|| {
+                let summary = summary.chars().take(MAX_CHARS).collect();
+                (language.clone(), summary)
+            })
+        })
+        .collect()
 }
 
 /// Manifest filenames tried, in order, inside a plugin directory.
@@ -1096,21 +1140,13 @@ pub struct PluginManifest {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon_svg: Option<String>,
-    #[serde(default)]
-    pub assistant_scope: AssistantScope,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub config_schema: Vec<PluginConfigField>,
+    #[serde(flatten)]
+    pub visual: PluginVisualMetadata,
 }
 
 impl PluginManifest {
     fn has_any_metadata(&self) -> bool {
-        self.display_name.is_some()
-            || self.icon.is_some()
-            || self.icon_svg.is_some()
-            || self.assistant_scope != AssistantScope::AllAssistants
-            || !self.config_schema.is_empty()
+        self.display_name.is_some() || self.icon.is_some() || !self.visual.is_empty()
     }
 }
 
@@ -1233,9 +1269,10 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
     Ok(PluginManifest {
         display_name,
         icon,
-        icon_svg: None,
-        assistant_scope,
-        config_schema: Vec::new(),
+        visual: PluginVisualMetadata {
+            assistant_scope,
+            ..PluginVisualMetadata::default()
+        },
     })
 }
 
@@ -1271,15 +1308,7 @@ pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManife
         if merged.display_name.is_none() {
             merged.display_name = meta_display_name;
         }
-        if visual.icon_svg.is_some() {
-            merged.icon_svg = visual.icon_svg;
-        }
-        if visual.assistant_scope != AssistantScope::AllAssistants {
-            merged.assistant_scope = visual.assistant_scope;
-        }
-        if !visual.config_schema.is_empty() {
-            merged.config_schema = visual.config_schema;
-        }
+        merged.visual.declare(visual);
     }
 
     merged.has_any_metadata().then_some(merged)
@@ -1406,22 +1435,10 @@ pub fn plugin_visual_metadata(
                 .map(|(_, m)| m)
         });
     let mut merged = load_plugin_manifest_from_dirs(candidate_dirs)
-        .map(|m| PluginVisualMetadata {
-            icon_svg: m.icon_svg,
-            assistant_scope: m.assistant_scope,
-            config_schema: m.config_schema,
-        })
+        .map(|m| m.visual)
         .unwrap_or_default();
     if let Some(live) = live {
-        if live.icon_svg.is_some() {
-            merged.icon_svg = live.icon_svg.clone();
-        }
-        if live.assistant_scope != AssistantScope::AllAssistants {
-            merged.assistant_scope = live.assistant_scope;
-        }
-        if !live.config_schema.is_empty() {
-            merged.config_schema = live.config_schema.clone();
-        }
+        merged.declare(live.clone());
     }
     merged
 }
@@ -1936,6 +1953,7 @@ icon = "lucide:bot"
             r#"{
                 "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>",
                 "assistant_scope": "per_assistant",
+                "locales": {"en": {"summary": "Answer on WhatsApp."}, "id": {"summary": "Menjawab di WhatsApp."}},
                 "config_schema": [
                     {
                         "key": "session_mode",
@@ -1960,28 +1978,33 @@ icon = "lucide:bot"
 
         let manifest = load_plugin_manifest(dir.path()).expect("load manifest");
         assert_eq!(manifest.display_name.as_deref(), Some("WhatsApp Bridge"));
-        assert_eq!(manifest.assistant_scope, AssistantScope::PerAssistant);
+        assert_eq!(
+            manifest.visual.assistant_scope,
+            AssistantScope::PerAssistant
+        );
         assert!(
             manifest
+                .visual
                 .icon_svg
                 .as_deref()
                 .is_some_and(|s| s.contains("<circle"))
         );
-        assert_eq!(manifest.config_schema.len(), 2);
-        assert_eq!(manifest.config_schema[0].key, "session_mode");
-        assert_eq!(manifest.config_schema[0].field_type, "select");
+        assert_eq!(manifest.visual.summary["id"], "Menjawab di WhatsApp.");
+        assert_eq!(manifest.visual.config_schema.len(), 2);
+        assert_eq!(manifest.visual.config_schema[0].key, "session_mode");
+        assert_eq!(manifest.visual.config_schema[0].field_type, "select");
         assert_eq!(
-            manifest.config_schema[0]
+            manifest.visual.config_schema[0]
                 .label
                 .get("id")
                 .map(String::as_str),
             Some("Mode Sesi")
         );
         assert_eq!(
-            manifest.config_schema[0].options,
+            manifest.visual.config_schema[0].options,
             Some(vec!["qr".to_owned(), "pairing_code".to_owned()])
         );
-        assert!(manifest.config_schema[1].secret);
+        assert!(manifest.visual.config_schema[1].secret);
 
         assert!(validate_icon_svg("<svg><script>alert(1)</script></svg>").is_err());
         assert!(validate_icon_svg("<svg onclick=\"alert(1)\"></svg>").is_err());

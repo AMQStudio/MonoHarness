@@ -216,20 +216,10 @@ pub fn resolve_plugin_visual_in_state(
     plugin_id: &str,
 ) -> monoharness_gateway::PluginVisualMetadata {
     let extra_dirs = plugin_candidate_dirs(state, plugin_id);
-    let mut merged = state.owner.plugin_visual_metadata(plugin_id, &extra_dirs);
-    if let Some(manifest) = resolve_plugin_manifest_in_state(state, plugin_id) {
-        if merged.icon_svg.is_none() {
-            merged.icon_svg = manifest.icon_svg;
-        }
-        if merged.assistant_scope == monoharness_gateway::AssistantScope::AllAssistants
-            && manifest.assistant_scope != monoharness_gateway::AssistantScope::AllAssistants
-        {
-            merged.assistant_scope = manifest.assistant_scope;
-        }
-        if merged.config_schema.is_empty() && !manifest.config_schema.is_empty() {
-            merged.config_schema = manifest.config_schema;
-        }
-    }
+    let mut merged = resolve_plugin_manifest_in_state(state, plugin_id)
+        .map(|manifest| manifest.visual)
+        .unwrap_or_default();
+    merged.declare(state.owner.plugin_visual_metadata(plugin_id, &extra_dirs));
     merged
 }
 

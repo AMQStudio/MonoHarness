@@ -695,6 +695,8 @@ export interface PluginInfo {
   assistant_scope?: "all_assistants" | "per_assistant";
   capabilities?: string[];
   config_schema?: PluginConfigField[];
+  /** What the plugin is for, by language. */
+  summary?: Record<string, string>;
   managed?: boolean;
   runtime_managed_lifecycle?: boolean;
   version?: string;

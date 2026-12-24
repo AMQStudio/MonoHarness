@@ -306,6 +306,7 @@ export function normPlugin(r: Raw): PluginInfo {
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
     ...(r.kind === "tool" || r.kind === "link" ? { kind: r.kind } : {}),
     assistant_scope: assistantScope,
+    summary: r.summary && typeof r.summary === "object" ? (r.summary as Record<string, string>) : undefined,
     ...(capabilities.length > 0 ? { capabilities } : {}),
     config_schema: normPluginConfigSchema(r.config_schema),
     managed: r.managed == null ? undefined : Boolean(r.managed),

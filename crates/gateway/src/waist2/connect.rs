@@ -284,9 +284,7 @@ impl BodyRouter {
                     .insert(body_id.clone(), declared_cap_labels);
             }
             if let Some(visual) = declared_visual_meta
-                && (visual.icon_svg.is_some()
-                    || visual.assistant_scope != crate::plugins::AssistantScope::AllAssistants
-                    || !visual.config_schema.is_empty())
+                && !visual.is_empty()
             {
                 st.body_visual_metadata.insert(body_id.clone(), visual);
             } else {

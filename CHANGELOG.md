@@ -217,6 +217,7 @@
 
 ### Settings and plugins (`ui-settings-and-plugins`)
 
+- A plugin says in one sentence what it is for: `summary` of each language in `plugin-metadata.json` shows in the list and on the page of the plugin.
 - Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and
   Advanced. Everyday settings use plain words; exact keys, usage, health, activity and rules are
   under Advanced, where every key of the configuration can be found by search. A switch saves at
