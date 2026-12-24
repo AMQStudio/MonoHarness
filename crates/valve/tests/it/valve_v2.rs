@@ -818,21 +818,49 @@ fn the_owner_who_writes_again_can_be_asked_again() {
 }
 
 #[test]
-fn the_notes_of_the_assistant_never_ask() {
+fn after_outside_text_notes_and_looking_do_not_ask_but_changing_does() {
     let now = t_ms(3_000_000);
     let mut snap = v2_snapshot(now);
     snap.turn_taint = Taint::Untrusted;
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("v");
-    let mut act = make_action(
-        "notes",
-        "working_memory.update",
-        "room:main",
-        ("owner:muqsith", &["owner:muqsith"]),
-        Taint::Untrusted,
-        br#"{"active_goal":"x"}"#,
-        now,
-    );
-    assert_eq!(valve.action(&mut act), DoorDecision::Allow);
+    for (capability, payload, free) in [
+        ("working_memory.update", r#"{"active_goal":"x"}"#, true),
+        (
+            "system.plugin_config",
+            r#"{"action":"inspect","plugin_id":"a"}"#,
+            true,
+        ),
+        ("system.plugin_config", r#"{"plugin_id":"a"}"#, true),
+        ("system.schedule_manage", r#"{"action":"list"}"#, true),
+        (
+            "system.plugin_config",
+            r#"{"op":"set","plugin_id":"a"}"#,
+            false,
+        ),
+        ("system.soul_manage", r#"{"action":"update"}"#, false),
+    ] {
+        for (actor, free) in [("owner:muqsith", free), ("person:alice", false)] {
+            if actor != "owner:muqsith" && capability.starts_with("working") {
+                continue;
+            }
+            let mut valve =
+                Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v");
+            let mut act = make_action(
+                "look",
+                capability,
+                "room:main",
+                (actor, &[actor]),
+                Taint::Untrusted,
+                payload.as_bytes(),
+                now,
+            );
+            let decision = valve.action(&mut act);
+            assert_eq!(
+                decision == DoorDecision::Allow,
+                free,
+                "{actor} {capability} {payload}: {decision:?}"
+            );
+        }
+    }
 }
 
 #[test]

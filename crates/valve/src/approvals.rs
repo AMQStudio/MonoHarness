@@ -640,17 +640,29 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     }
 }
 
-fn is_read_only_manage_action(payload: &[u8]) -> bool {
-    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(payload)
+/// True when a call of one of the gateway's managing tools only reads, whatever the tool could change.
+#[must_use]
+pub fn only_reads(capability_id: &str, payload: &[u8]) -> bool {
+    if !capability_id.ends_with("_manage") && capability_id != "system.plugin_config" {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(call)) = serde_json::from_slice::<serde_json::Value>(payload)
     else {
         return false;
     };
-    matches!(
-        obj.get("action")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim),
-        Some("list" | "status" | "discover" | "inspect")
-    )
+    match call.get("action") {
+        Some(action) => matches!(
+            action.as_str().map(str::trim),
+            Some("list" | "status" | "discover" | "inspect")
+        ),
+        // These two read when nothing says what to do.
+        None => {
+            matches!(
+                capability_id,
+                "system.plugin_config" | "system.plugin_manage"
+            ) && !call.contains_key("op")
+        }
+    }
 }
 
 /// Evaluates whether a concierge action deterministically requires mandatory out-of-band
@@ -663,7 +675,7 @@ fn is_read_only_manage_action(payload: &[u8]) -> bool {
 /// when the action may proceed without an approval hold.
 #[must_use]
 pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) -> Option<String> {
-    if capability_id.ends_with("_manage") && is_read_only_manage_action(payload) {
+    if only_reads(capability_id, payload) {
         return None;
     }
     match capability_id {
@@ -687,8 +699,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                // The handler then lists the plugins.
-                None if !obj.contains_key("op") && !obj.contains_key("action") => None,
                 Some("stop" | "restart" | "disable" | "setup" | "pair") => None,
                 Some("enable") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
@@ -734,9 +744,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                // The handler then only reads.
-                None if !obj.contains_key("op") && !obj.contains_key("action") => None,
-                Some("inspect") => None,
                 Some("set") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Modify plugin '{id}' configuration (plugins/{id}.toml)"

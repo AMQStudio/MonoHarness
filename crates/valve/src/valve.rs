@@ -17,7 +17,7 @@ use crate::approvals::{
     ApprovalGrant, ApprovalManager, ApprovalResolveError, ApprovalResolveOutcome,
     HoldRequestContext, RiskTier, classify_action_risk, compute_h_act,
     is_concierge_mutating_capability, is_concierge_readonly_capability, message_elsewhere_summary,
-    requires_mandatory_owner_approval, sign_approval_resolution,
+    only_reads, requires_mandatory_owner_approval, sign_approval_resolution,
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::quiet_hours::{
@@ -931,14 +931,17 @@ impl Valve {
         // Going where a person or a result pointed is reading. Nothing leaves with the address.
         let reads = flags.kind == Some(CapabilityKind::Network)
             && self.snapshot.to_known_address.as_ref() == Some(&action.action_id);
+        let capability = action.capability_id.as_str();
         // The core's own tools touch nothing but the notes and tasks of this turn.
-        let notes = core_tool_flags(action.capability_id.as_str()).is_some();
+        let notes = core_tool_flags(capability).is_some();
+        let looks_only = roles.is_owner && only_reads(capability, action.payload.as_bytes());
         let flags = CapabilityFlags {
-            kind: if reads || notes {
+            kind: if reads || notes || looks_only {
                 Some(CapabilityKind::Read)
             } else {
                 flags.kind
             },
+            identity_changing: flags.identity_changing && !looks_only,
             ..flags
         };
         let tier = classify_action_risk(
