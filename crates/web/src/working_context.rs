@@ -9,12 +9,10 @@
 //!   silently lost.
 //! - Manages structured `question` prompts (`question_asked` -> `POST /api/questions/{id}/reply|dismiss`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 
 const DEFAULT_TOOL_PREVIEW_MAX_BYTES: usize = 8192;
 const MAX_RETAINED_SPILL_TURNS: usize = 64;
@@ -86,12 +84,6 @@ const fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QuestionOutcome {
-    Answered(Vec<String>),
-    Dismissed,
-}
-
 pub const QUESTION_CONDITION_PREFIX: &str = "question:";
 
 /// Question record persisted in a core `ExpectationBook` `ExpectKind::Response` condition.
@@ -124,37 +116,6 @@ pub struct ResolvedQuestionRecord {
     pub turn_id: String,
     pub item: TurnQuestionItem,
     pub continuation_text: String,
-    pub had_waiter: bool,
-}
-
-/// Live turn wakers keyed by the core `ExpectationBook` expectation id.
-/// Question content, options, and answer state live exclusively in the book.
-pub struct PendingQuestionRegistry {
-    waiters: Mutex<HashMap<u64, oneshot::Sender<QuestionOutcome>>>,
-}
-
-impl Default for PendingQuestionRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PendingQuestionRegistry {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            waiters: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Fires the live waker for `expectation_id`, returning `true` if a turn was waiting.
-    pub fn wake(&self, expectation_id: u64, outcome: QuestionOutcome) -> bool {
-        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .remove(&expectation_id)
-            .and_then(|tx| tx.send(outcome).ok())
-            .is_some()
-    }
 }
 
 /// Ephemeral intra-turn state accumulated strictly for one multi-step user turn.
@@ -427,9 +388,6 @@ mod tests {
         assert!(encoded.starts_with(QUESTION_CONDITION_PREFIX));
         assert_eq!(decode_question_condition(&encoded), Some(rec));
         assert_eq!(decode_question_condition("plain condition"), None);
-
-        let reg = PendingQuestionRegistry::new();
-        assert!(!reg.wake(42, QuestionOutcome::Dismissed));
     }
 
     #[test]

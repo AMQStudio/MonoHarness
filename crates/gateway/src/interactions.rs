@@ -199,7 +199,8 @@ impl InteractionManager {
     ) -> InteractionSession {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         store.next_id = store.next_id.saturating_add(1);
-        let id = format!("ix-{}", store.next_id);
+        // The log keeps the cards of earlier runs, so the count alone would come again.
+        let id = format!("ix-{now_ms}-{}", store.next_id);
         let session = InteractionSession {
             id: id.clone(),
             title: title.into(),

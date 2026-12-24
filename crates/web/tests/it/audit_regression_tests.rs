@@ -2024,7 +2024,7 @@ async fn question_survives_web_restart_reply_and_dismiss_via_book() {
         .await
         .expect("open q2");
 
-    // Simulate a web restart with a brand-new empty PendingQuestionRegistry & ActiveTurnRegistry.
+    // Simulate a web restart with an empty ActiveTurnRegistry.
     let restarted = monoharness_web::AppState::new(
         Arc::clone(&env.state.owner),
         Arc::clone(&env.state.auth),

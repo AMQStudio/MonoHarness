@@ -952,7 +952,18 @@ impl TurnDriver {
                     self.message(id).await;
                 }
             }
-            "turn.question_resolved" | "turn.recovery" => self.phase("waiting_model", None),
+            "turn.question_resolved" => {
+                // An answer from the card carries the id of this turn; a message does not.
+                if let Some(id) = data["answer_event_id"].as_u64()
+                    && let Some(event) = self.event(id).await
+                    && detail_field(&event, "correlation_id").and_then(Value::as_str)
+                        != Some(self.turn_id.as_str())
+                {
+                    self.message(id).await;
+                }
+                self.phase("waiting_model", None);
+            }
+            "turn.recovery" => self.phase("waiting_model", None),
             "turn.background_completed" => {
                 if let Some(id) = data["job_id"].as_str() {
                     let preview_raw = data["stderr_tail"]
@@ -1625,7 +1636,8 @@ enum Sent {
 }
 
 /// Sends `text` to the runtime while `running` works or waits at `place`. The runtime decides
-/// which turn takes it; a question that is open there is answered with it.
+/// which turn takes it. It answers a question that is open there; a card that asks for a secret is
+/// skipped, because what is written in the chat is not secret.
 async fn send_during_turn(
     state: &AppState,
     running: &str,
@@ -1634,14 +1646,16 @@ async fn send_during_turn(
     text: &str,
     attachment_handle_ids: &[String],
 ) -> Result<Sent, TurnError> {
-    if attachment_handle_ids.is_empty()
-        && let Some((exp_id, rec)) = list_questions_from_book(&state.owner, false)
-            .await
-            .into_iter()
-            .find(|(_, rec)| rec.turn_id == running)
-    {
-        finish_book_question(state, exp_id, rec, vec![text.to_owned()], false).await;
-        return Ok(Sent::Joined(running.to_owned()));
+    for (exp_id, rec) in list_questions_from_book(&state.owner, false).await {
+        if rec.turn_id == running {
+            let skipped = rec.item.secret || text.trim().is_empty();
+            let answers = if skipped {
+                Vec::new()
+            } else {
+                vec![text.to_owned()]
+            };
+            close_question(state, exp_id, rec, answers, skipped).await;
+        }
     }
     let owner = &state.owner;
     let started_at_ms = now_ms(owner);

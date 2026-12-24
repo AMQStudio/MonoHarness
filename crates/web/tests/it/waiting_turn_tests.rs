@@ -362,6 +362,35 @@ async fn a_key_the_person_types_goes_to_the_secrets_and_nowhere_else() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_beside_a_card_stays_a_message_and_skips_a_field_for_a_key() {
+    let ask = json!({"kind": "form", "title": "Format", "prompt": "Which format?",
+        "options": ["PDF", "CSV"]});
+    let ask =
+        json!({"acts": [act("system.interaction_request", "system:gateway", &ask.to_string())]})
+            .to_string();
+    for (card, closed) in [(asks_for_a_key(), "dismissed"), (ask, "answered")] {
+        let dir = common::test_dir("web-beside-card-");
+        let env = common::boot_with_approvals(
+            dir,
+            Vec::new(),
+            Conversation::new([card, speak(AFTER)], 1),
+        )
+        .await;
+        let turn = say(&env, "Export the report").await;
+        turn.wait_for("the card", waits).await;
+        let _second = say(&env, "Take the second one").await;
+        let body = turn.wait_for("the answer", ended).await;
+        let parts = parts_and_status(&sse_envelopes(&body)).0;
+        let of_kind = |kind: &str| parts.iter().find(|p| p["kind"] == kind).cloned();
+        let message = of_kind("message").unwrap_or_else(|| panic!("no message: {parts:?}"));
+        assert_eq!(message["text"], "Take the second one");
+        let question = of_kind("question").expect("the card");
+        assert_eq!(question["question"][closed], true, "{question}");
+        env.rt.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_key_for_a_card_from_before_a_restart_is_not_taken_as_an_answer() {
     const KEY: &str = "sk-too-late";
     let replies = Conversation::new([asks_for_a_key()], 1);

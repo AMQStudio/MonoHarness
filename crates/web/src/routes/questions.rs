@@ -3,7 +3,7 @@
 use super::*;
 
 use crate::working_context::{
-    BookQuestionRecord, QuestionOutcome, ResolvedQuestionRecord, decode_question_condition,
+    BookQuestionRecord, ResolvedQuestionRecord, decode_question_condition,
     encode_question_condition,
 };
 use monoharness_core::ExpectationLifecycleState;
@@ -119,12 +119,11 @@ pub(super) async fn settle_question_in_book(
     if rec.item.answered || rec.item.dismissed {
         return None;
     }
-    let (to_state, outcome, continuation_text) = if dismissed {
+    let (to_state, continuation_text) = if dismissed {
         rec.item.dismissed = true;
         rec.item.answers = Some(Vec::new());
         (
             ExpectationLifecycleState::Cancelled,
-            QuestionOutcome::Dismissed,
             format!(
                 "User dismissed your question \"{}\". Proceed carefully or ask differently if needed.",
                 rec.item.question
@@ -140,7 +139,6 @@ pub(super) async fn settle_question_in_book(
         };
         (
             ExpectationLifecycleState::Kept,
-            QuestionOutcome::Answered(answers),
             format!(
                 "User has answered your question \"{}\": \"{}\". You can now continue with the user's answer in mind.",
                 rec.item.question, joined
@@ -163,7 +161,6 @@ pub(super) async fn settle_question_in_book(
     if !ok {
         return None;
     }
-    let had_waiter = s.questions.wake(exp_id, outcome);
     Some(ResolvedQuestionRecord {
         expectation_id: exp_id,
         soul_id: rec.soul_id,
@@ -171,22 +168,19 @@ pub(super) async fn settle_question_in_book(
         turn_id: rec.turn_id,
         item: rec.item,
         continuation_text,
-        had_waiter,
     })
 }
 
-/// Shared settlement + interaction sync + turn resume response for reply & dismiss routes.
-pub(super) async fn finish_book_question(
+/// Closes an open question everywhere: in the book, on its card and in the turn that shows it.
+/// `None` when it was closed before.
+pub(super) async fn close_question(
     s: &AppState,
     exp_id: u64,
     rec: BookQuestionRecord,
     answers: Vec<String>,
     dismissed: bool,
-) -> Response {
-    let Some(resolved) = settle_question_in_book(s, exp_id, rec, answers.clone(), dismissed).await
-    else {
-        return err_json(StatusCode::CONFLICT, "question_already_resolved");
-    };
+) -> Option<ResolvedQuestionRecord> {
+    let resolved = settle_question_in_book(s, exp_id, rec, answers.clone(), dismissed).await?;
     let now = now_ms(&s.owner);
     if s.owner
         .interactions()
@@ -216,6 +210,20 @@ pub(super) async fn finish_book_question(
         },
         now,
     );
+    Some(resolved)
+}
+
+/// Closes a question that was answered or skipped on its card, and lets its turn go on.
+async fn finish_book_question(
+    s: &AppState,
+    exp_id: u64,
+    rec: BookQuestionRecord,
+    answers: Vec<String>,
+    dismissed: bool,
+) -> Response {
+    let Some(resolved) = close_question(s, exp_id, rec, answers, dismissed).await else {
+        return err_json(StatusCode::CONFLICT, "question_already_resolved");
+    };
     if let Err(err) = resume_question(s, &resolved, !dismissed).await {
         return admin_err(&err);
     }
@@ -385,9 +393,6 @@ async fn resume_question(
     resolved: &ResolvedQuestionRecord,
     start_if_stopped: bool,
 ) -> Result<(), AdminError> {
-    if resolved.had_waiter {
-        return Ok(());
-    }
     if s.turns.contains_running(&resolved.turn_id) {
         s.turns
             .publish(&resolved.turn_id, waiting_model_phase(), now_ms(&s.owner));
