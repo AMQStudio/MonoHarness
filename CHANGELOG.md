@@ -941,4 +941,8 @@ Web sign-in:
 
 ### Fixed
 
+- A message to a channel no longer shows twice when another member wrote it down before the main assistant.
+- An answer no longer shows a second, unfinished copy of itself when its last streamed words arrive together with the finished answer.
+- "Today" and "this month" in the usage of an assistant, and its daily limit, begin at midnight in the time zone of the owner.
+- The folder picker of the workspace is no longer offered to the model.
 - WebUI no longer silently serves the placeholder page. At runtime `monoharness web` serves built assets from `MONOHARNESS_WEB_DIR`, then a `web` directory next to the executable, then the embedded build; the build and startup print a warning when only the placeholder is embedded, and the source installers (`install.sh`, `install.ps1`) build `web/` first when Node.js is available.

@@ -61,6 +61,37 @@ fn overlay_live_turns(
     messages
 }
 
+/// What people wrote in a channel. Every member has a copy of each message, written a few
+/// milliseconds apart, so they are read from one log: that of the main assistant, and for the
+/// time before it joined, that of the member who has been there longest.
+fn person_messages(per_member: &[(String, Vec<Value>)], main_member: &str) -> Vec<Value> {
+    /// Copies of one message are written closer together than this.
+    const COPIES_WITHIN_MS: u64 = 10_000;
+    let at = |m: &Value| m["timestamp_ms"].as_u64().unwrap_or(0);
+    let written = |msgs: &[Value]| -> Vec<Value> {
+        let of_people = msgs.iter().filter(|m| m["role"] == "user");
+        of_people.cloned().collect()
+    };
+    let (main, others): (Vec<_>, Vec<_>) = per_member
+        .iter()
+        .partition(|(member, _)| member == main_member);
+    let main = main.first().map(|(_, m)| written(m)).unwrap_or_default();
+    let mut before = others
+        .iter()
+        .map(|(_, msgs)| written(msgs))
+        .filter(|msgs| !msgs.is_empty())
+        .min_by_key(|msgs| at(&msgs[0]))
+        .unwrap_or_default();
+    if let Some(first) = main.first() {
+        before.retain(|m| {
+            let copy = m["text"] == first["text"] && at(m) + COPIES_WITHIN_MS > at(first);
+            at(m) < at(first) && !copy
+        });
+    }
+    before.extend(main);
+    before
+}
+
 fn merge_channel_messages(
     per_member: Vec<(String, Vec<Value>)>,
     current_members: &[String],
@@ -71,26 +102,7 @@ fn merge_channel_messages(
     let mut seen_own_assistant: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     let mut merged: Vec<Value> = Vec::new();
-    // Person messages come authoritatively from `main`'s log (so repeated texts stay intact
-    // and fan-out copies never double even if member clocks/appends differ by a few ms).
-    // Include older person messages from other members only before `main`'s earliest message
-    // (covers a newly joined or newly promoted main).
-    let mut main_earliest_person_ts: Option<u64> = None;
-    for (member, msgs) in &per_member {
-        if member != main_member {
-            continue;
-        }
-        for m in msgs {
-            if m.get("role").and_then(Value::as_str) == Some("user") {
-                let ts = m.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
-                main_earliest_person_ts =
-                    Some(main_earliest_person_ts.map_or(ts, |cur| cur.min(ts)));
-                merged.push(m.clone());
-            }
-        }
-    }
-    let mut seen_earlier_person: std::collections::BTreeSet<(u64, String)> =
-        std::collections::BTreeSet::new();
+    merged.extend(person_messages(&per_member, main_member));
     for (member, msgs) in &per_member {
         for m in msgs {
             let role = m.get("role").and_then(Value::as_str).unwrap_or("");
@@ -101,16 +113,7 @@ fn merge_channel_messages(
                 .map(str::trim)
                 .unwrap_or("")
                 .to_owned();
-            let ts = m.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
-            if role == "user" {
-                if member == main_member {
-                    continue;
-                }
-                let before_main = main_earliest_person_ts.is_none_or(|earliest| ts < earliest);
-                if before_main && seen_earlier_person.insert((ts, text)) {
-                    merged.push(m.clone());
-                }
-            } else if role == "assistant" && kind != "percept" {
+            if role == "assistant" && kind != "percept" {
                 let sid = m
                     .get("soul_id")
                     .and_then(Value::as_str)
@@ -794,5 +797,41 @@ pub async fn search_handler(State(s): State<AppState>, Query(q): Query<SearchQue
     match s.owner.messages_search(&q.q, limit).await {
         Ok(results) => ok_json(json!({ "query": q.q, "results": results })),
         Err(e) => admin_err(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(at: u64, text: &str) -> Value {
+        json!({ "role": "user", "text": text, "timestamp_ms": at })
+    }
+
+    #[test]
+    fn a_message_to_a_channel_shows_once_whoever_wrote_it_down_first() {
+        let logs = [
+            (
+                "main".to_owned(),
+                vec![said(50_005, "hi all"), said(60_001, "ok")],
+            ),
+            (
+                "a".to_owned(),
+                vec![said(50_000, "hi all"), said(60_000, "ok")],
+            ),
+            (
+                "b".to_owned(),
+                vec![
+                    said(1_000, "before main"),
+                    said(2_000, "hi all"),
+                    said(50_001, "hi all"),
+                ],
+            ),
+        ];
+        let shown: Vec<_> = person_messages(&logs, "main")
+            .iter()
+            .map(|m| m["text"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(shown, ["before main", "hi all", "hi all", "ok"]);
     }
 }

@@ -1027,6 +1027,10 @@ impl TurnDriver {
                 }
                 break;
             }
+            // What was streamed while the log was read comes before what the log says.
+            if self.preview.as_ref().is_some_and(|p| p.has_next()) {
+                return false;
+            }
             let batch_len = events.len();
             self.seen_window_events += batch_len;
             if let Some(last_seq) = events

@@ -1276,6 +1276,7 @@ async fn handle_control_command(
             let plugins_changed = ctx.plugin_configs != config.plugins;
             let mut applied = false;
             ctx.model_exec.reload_render_config(&config);
+            ctx.soul_health.set_timezone(&config.soul.timezone);
             ctx.router.apply_config(config.policy_sections());
             ctx.base_config = *config.clone();
             ctx.plugin_configs = config.plugins.clone();

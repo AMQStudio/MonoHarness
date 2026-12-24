@@ -909,7 +909,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.folders",
-                "Browse folders for the folder picker of the user. Only works from that view, not for the assistant.",
+                "Browse folders for the folder picker of the user.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -921,6 +921,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    gateway_internal: true,
                     ..CapabilityFlags::default()
                 },
                 10u64,

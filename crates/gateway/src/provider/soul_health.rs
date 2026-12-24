@@ -21,7 +21,7 @@ pub struct SoulTrouble {
 /// What an assistant used in one day or month.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Used {
-    /// Number of the day or month (UTC).
+    /// The day (`20261224`) or month (`202612`) in the time zone of the owner.
     period: u64,
     pub usd: f64,
     pub tokens: u64,
@@ -61,11 +61,27 @@ struct SoulUsage {
 
 #[derive(Debug, Default)]
 struct Inner {
+    /// Time zone of the owner; `None` is UTC.
+    zone: Option<jiff::tz::TimeZone>,
     trouble: BTreeMap<String, SoulTrouble>,
     usage: BTreeMap<String, SoulUsage>,
     /// Dollars per assistant since the start; only grows, so that a difference is a cost.
     since_start: BTreeMap<String, f64>,
     path: Option<PathBuf>,
+}
+
+impl Inner {
+    fn day_and_month(&self, now_ms: u64) -> (u64, u64) {
+        let date = i64::try_from(now_ms)
+            .ok()
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            .unwrap_or_default()
+            .to_zoned(self.zone.clone().unwrap_or(jiff::tz::TimeZone::UTC))
+            .date();
+        let month =
+            u64::from(date.year().unsigned_abs()) * 100 + u64::from(date.month().unsigned_abs());
+        (month * 100 + u64::from(date.day().unsigned_abs()), month)
+    }
 }
 
 /// Thread-safe health and usage of every assistant, shared by the executor and Web API.
@@ -90,6 +106,13 @@ impl SoulHealthTracker {
         }
         Self {
             inner: Arc::new(Mutex::new(inner)),
+        }
+    }
+
+    /// Days and months begin at midnight in `timezone`; an unknown name leaves them as they are.
+    pub fn set_timezone(&self, timezone: &str) {
+        if let Ok(zone) = jiff::tz::TimeZone::get(timezone.trim()) {
+            self.inner.lock_unpoisoned("soul health lock").zone = Some(zone);
         }
     }
 
@@ -131,9 +154,10 @@ impl SoulHealthTracker {
         if let Some(cost) = cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
             *inner.since_start.entry(soul_id.to_owned()).or_insert(0.0) += cost;
         }
+        let (day, month) = inner.day_and_month(now_ms);
         let used = inner.usage.entry(soul_id.to_owned()).or_default();
-        used.day.add(utc_day(now_ms), tokens, cost_usd);
-        used.month.add(utc_month_key(now_ms), tokens, cost_usd);
+        used.day.add(day, tokens, cost_usd);
+        used.month.add(month, tokens, cost_usd);
         save_locked(&inner);
     }
 
@@ -167,11 +191,12 @@ impl SoulHealthTracker {
     #[must_use]
     pub fn snapshot(&self, soul_id: &str, now_ms: u64) -> (Option<SoulTrouble>, Used, Used) {
         let inner = self.inner.lock_unpoisoned("soul health lock");
+        let (day, month) = inner.day_and_month(now_ms);
         let used = inner.usage.get(soul_id).cloned().unwrap_or_default();
         (
             inner.trouble.get(soul_id).cloned(),
-            used.day.during(utc_day(now_ms)),
-            used.month.during(utc_month_key(now_ms)),
+            used.day.during(day),
+            used.month.during(month),
         )
     }
 
@@ -202,24 +227,6 @@ fn save_locked(inner: &Inner) {
     }
 }
 
-fn utc_day(now_ms: u64) -> u64 {
-    now_ms / 86_400_000
-}
-
-fn utc_month_key(now_ms: u64) -> u64 {
-    let days = (now_ms / 86_400_000) as i64;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year as u64) * 12 + m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +246,16 @@ mod tests {
         assert_eq!(month.tokens, 1_300);
         let (_, next_day, same_month) = tracker.snapshot("a", 41 * day);
         assert_eq!((next_day.tokens, same_month.tokens), (0, 1_300));
+    }
+
+    #[test]
+    fn a_day_begins_at_midnight_of_the_owner() {
+        let tracker = SoulHealthTracker::default();
+        tracker.set_timezone("Asia/Jakarta");
+        // 2026-12-24 23:30 and 2026-12-25 00:30 in Jakarta, one day in UTC.
+        let evening = 1_798_129_800_000;
+        tracker.record_success("a", evening, 100, None);
+        assert_eq!(tracker.snapshot("a", evening).1.tokens, 100);
+        assert_eq!(tracker.snapshot("a", evening + 3_600_000).1.tokens, 0);
     }
 }
