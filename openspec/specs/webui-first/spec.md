@@ -202,12 +202,12 @@ When a turn ends, the parts the client was shown and the turn's status SHALL be 
 - **WHEN** a hard forget erases the person who asked
 - **THEN** the recorded parts of their turns are erased with their other events
 
-### Requirement: Strict web:<soul_id> session scoping and draft-first bot switching
-`sessions_list_handler`, `events_stream_handler` (`turns.is_running`), and `placeBelongsToSoul` SHALL enforce strict `web:<soul_id>` place ownership across `:` and `-` separators without leaking another assistant's sessions. The sidebar SHALL list conversations of all assistants together and SHALL filter by one assistant on request; choosing an assistant for a new chat SHALL start a clean draft with that assistant.
+### Requirement: One chat per assistant
+Every assistant SHALL have one private chat that goes on, and a channel SHALL have one chat of its own. There SHALL be no action that starts another chat with the same assistant. The server SHALL check that a place belongs to the assistant it is asked for.
 
-#### Scenario: Switching bots opens a clean draft and isolates sessions/files per soul
-- **WHEN** the owner starts a new chat with another assistant
-- **THEN** a clean draft opens for that assistant, plugin panels receive the new context, and no state of the previous assistant remains
+#### Scenario: Choosing another assistant
+- **WHEN** the owner chooses another assistant in the list
+- **THEN** the chat with that assistant opens where it was left, plugin panels receive the new context, and nothing of the previous assistant remains on screen
 
 ### Requirement: Mono Continuum Thinking UI, non-JSON/abort safety, and ephemeral artifact fallback
 While a turn works, the WebUI SHALL show the Mono symbol with a transform and opacity animation beside the status line, and no other loader. `PluginIcon` SHALL use CSS `maskImage` (`bg-current`), and `request()` SHALL handle non-JSON errors.

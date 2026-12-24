@@ -33,7 +33,7 @@ function partAttrs(part: TurnPart) {
 }
 
 function SentenceText({ sentence: { before, subject, after } }: { sentence: Sentence }) {
-  return <>{before}{subject ? <span className="font-mono text-xs">{subject}</span> : null}{after}</>;
+  return <>{before}{subject ? <span className="mx-0.5 font-mono text-xs">{subject}</span> : null}{after}</>;
 }
 
 /** Raw input or output as text: a string as it is, a command's own output, or the whole value. */
