@@ -1194,6 +1194,7 @@ pub fn messages_from_events_for_soul(
         if role == "assistant"
             && out.last().is_some_and(|prev: &Value| {
                 prev.get("role").and_then(Value::as_str) == Some("assistant")
+                    && prev["soul_id"] == json!(msg_soul_id)
                     && prev.get("text").and_then(Value::as_str).map(str::trim) == Some(text.trim())
             })
         {

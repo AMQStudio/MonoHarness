@@ -537,6 +537,56 @@ pub fn parse_exchange_progress(raw: &str) -> ExchangeProgressVerdict {
     }
 }
 
+/// Members that answer one message of the person after each other. A turn that ended without a word
+/// or with an error counts too, so nobody waits for it forever.
+#[derive(Debug, Default)]
+pub struct Round {
+    answering: BTreeSet<String>,
+    next: VecDeque<String>,
+    /// The next one closes the round: it has seen all the others.
+    closing: bool,
+    /// The person who wrote the message.
+    pub asked_by: String,
+}
+
+impl Round {
+    /// Starts the round of `route` and returns who answers now. When everybody is asked, the main
+    /// assistant waits for the others and closes with its own view and what they agree on.
+    pub fn start(&mut self, route: &RouteInfo, main: &str, asked_by: &str) -> Vec<String> {
+        let everybody = route.why == RouteWhy::All;
+        let (now, next): (Vec<String>, Vec<String>) = if everybody && route.to.len() > 1 {
+            route.to.iter().cloned().partition(|id| id != main)
+        } else if route.in_turn {
+            let (first, rest) = route.to.split_at(route.to.len().min(1));
+            (first.to_vec(), rest.to_vec())
+        } else {
+            (route.to.clone(), Vec::new())
+        };
+        *self = Self {
+            answering: now.iter().cloned().collect(),
+            next: next.into(),
+            closing: everybody,
+            asked_by: asked_by.to_owned(),
+        };
+        now
+    }
+
+    /// The turn of `member` ended: who comes next, and what it is told.
+    pub fn turn_ended(&mut self, member: &str) -> Option<(String, &'static str)> {
+        if !self.answering.remove(member) || !self.answering.is_empty() {
+            return None;
+        }
+        let next = self.next.pop_front()?;
+        self.answering.insert(next.clone());
+        let words = if self.closing {
+            "The others have answered the person's latest message above. Give your own view and say where they agree or differ, in one short message. Do not repeat them."
+        } else {
+            "Those before you are done. Now do your part of the person's latest message above."
+        };
+        Some((next, words))
+    }
+}
+
 /// Per-channel runtime state for sequential turns, `@all` rounds, and autonomous peer exchanges.
 #[derive(Debug, Default)]
 pub struct ChannelExchangeState {
@@ -545,26 +595,18 @@ pub struct ChannelExchangeState {
     pub seen_utterances: BTreeSet<String>,
     pub recent_exchanges: Vec<(String, String)>,
     pub last_asking_soul: Option<String>,
-    pub pending_sequential: VecDeque<String>,
-    pub sequential_prompt: Option<String>,
-    pub all_round_remaining: BTreeSet<String>,
-    pub all_round_any_spoke: bool,
-    pub last_user_message_id: Option<String>,
+    pub round: Round,
     pub pause_generation: u64,
     pub last_soul_costs: BTreeMap<String, f64>,
 }
 
 impl ChannelExchangeState {
-    pub fn reset_for_person_message(&mut self, msg_id: Option<String>) {
+    pub fn reset_for_person_message(&mut self) {
         self.answer_count = 0;
         self.cost_usd = 0.0;
         self.seen_utterances.clear();
         self.recent_exchanges.clear();
-        self.pending_sequential.clear();
-        self.sequential_prompt = None;
-        self.all_round_remaining.clear();
-        self.all_round_any_spoke = false;
-        self.last_user_message_id = msg_id;
+        self.round = Round::default();
         self.last_soul_costs.clear();
     }
 
@@ -864,6 +906,36 @@ mod tests {
                 bio: Some("Design".into()),
             },
         ]
+    }
+
+    #[test]
+    fn when_all_are_asked_the_main_one_closes_the_round() {
+        let ids = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let route = |to: &[&str], why, in_turn| RouteInfo {
+            to: ids(to),
+            in_turn,
+            sure: true,
+            why,
+            note: None,
+        };
+        let mut round = Round::default();
+        let now = round.start(
+            &route(&["a", "main", "b"], RouteWhy::All, false),
+            "main",
+            "per",
+        );
+        assert_eq!(now, ids(&["a", "b"]));
+        assert!(round.turn_ended("a").is_none());
+        assert!(round.turn_ended("a").is_none(), "only once");
+        assert_eq!(round.turn_ended("b").unwrap().0, "main");
+        assert!(round.turn_ended("main").is_none());
+
+        let now = round.start(&route(&["main"], RouteWhy::All, false), "main", "per");
+        assert_eq!(now, ids(&["main"]));
+        let now = round.start(&route(&["a", "b"], RouteWhy::Director, true), "main", "per");
+        assert_eq!(now, ids(&["a"]));
+        assert!(round.turn_ended("b").is_none(), "not its turn yet");
+        assert_eq!(round.turn_ended("a").unwrap().0, "b");
     }
 
     #[test]

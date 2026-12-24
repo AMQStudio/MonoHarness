@@ -2207,3 +2207,51 @@ async fn round2_item5_contact_classifies_running_task_with_why_director() {
 
     env.rt.shutdown().await;
 }
+
+/// `@all`: the others answer at once; the main assistant answers once, last, having seen them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn when_all_are_asked_the_main_assistant_closes() {
+    let provider = Arc::new(RecordingProvider::new("My view."));
+    let dir = common::test_dir("conv-all-");
+    let text = common::ollama_config("http://127.0.0.1:9", "");
+    let file = dir.path().join("monoharness.toml");
+    std::fs::write(&file, &text).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(&text, &file, dir.path()).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+    let mut members = vec!["soul".to_owned()];
+    for name in ["Scout", "Cook"] {
+        let body = json!({ "display_name": name });
+        let (_, made) = send_json(&env, "POST", "/api/souls", Some(body)).await;
+        members.push(made["soul_id"].as_str().unwrap().to_owned());
+    }
+    let body = json!({ "title": "Ops", "members": members, "main": "soul" });
+    let (_, ch) = send_json(&env, "POST", "/api/channels", Some(body)).await;
+    let place = ch["place"].as_str().unwrap();
+
+    let _ = post_chat_and_drain(&env, place, json!({ "text": "@all what is risky?" })).await;
+    let url = format!("/api/sessions/{place}/messages");
+    let mut said = Vec::new();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, list) = send_json(&env, "GET", &url, None).await;
+        said = list["messages"].as_array().unwrap().clone();
+        if said.len() >= 4 {
+            break;
+        }
+    }
+    // Nobody may answer a second time.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let who: Vec<&str> = said.iter().filter_map(|m| m["soul_id"].as_str()).collect();
+    assert_eq!(who.len(), 4, "{who:?}");
+    assert_eq!((who[0], who[3]), ("person", "soul"), "{who:?}");
+    let asked = provider.captured();
+    assert_eq!(asked.len(), 3, "one call per assistant");
+    assert!(asked[2].1.contains("The others have answered"));
+    assert!(
+        asked[2].1.matches("My view.").count() >= 2,
+        "{}",
+        asked[2].1
+    );
+    env.rt.shutdown().await;
+}

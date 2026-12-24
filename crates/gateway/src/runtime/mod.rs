@@ -1404,6 +1404,58 @@ fn sync_peer_loop_state(state: &monoharness_core::CoreState, doors: &mut dyn Doo
     doors.admit_assistants(of_the_owner);
 }
 
+/// Wakes who answers after `member`, when several answer the same message in a channel.
+fn queue_next_of_round(member: &str, ended: &EventRecord, ctx: &mut OwnerTaskContext) {
+    let next = {
+        let mut channels = ctx.channels.lock_unpoisoned("channels store lock");
+        if channels.get_by_place(ended.place.as_str()).is_none() {
+            return;
+        }
+        let round = &mut channels.exchange_mut(ended.place.as_str()).round;
+        round
+            .turn_ended(member)
+            .map(|(next, words)| (next, words, ActorId::new(&round.asked_by)))
+    };
+    if let Some((next, words, asked_by)) = next {
+        let audience = ended.audience.members.clone();
+        let mut percept = director_percept(
+            ended.place.clone(),
+            audience,
+            &next,
+            words,
+            ended.timestamp_ms,
+        );
+        percept.taint = monoharness_protocol::Taint::Trusted;
+        percept.origin_actor = Some(monoharness_protocol::OriginActor::new(asked_by));
+        ctx.pending_peer_forwards
+            .push((next, "director".to_owned(), percept));
+    }
+}
+
+/// What the harness itself tells one assistant in a channel. The person does not see it.
+#[must_use]
+pub fn director_percept(
+    place: PlaceId,
+    audience: impl IntoIterator<Item = ActorId>,
+    target: &str,
+    words: &str,
+    now: Time,
+) -> monoharness_protocol::Percept {
+    let target = ActorId::new(target);
+    let audience = audience.into_iter().chain([target.clone()]);
+    let mut percept = monoharness_protocol::Percept::minimal(
+        ActorId::new("director"),
+        place,
+        monoharness_protocol::Audience::new(audience),
+        now,
+        monoharness_protocol::OpaquePayload::from_bytes(words.as_bytes()),
+    );
+    percept.taint = monoharness_protocol::Taint::Untrusted;
+    percept.addressees = vec![target];
+    percept.length = Some(words.len() as u64);
+    percept
+}
+
 /// Queues finished `chat.speak` actions in group channels/pairs for delivery to other members
 /// as edge-attested `automated_peer` percepts (never thinking, tool calls, results or memory).
 fn queue_channel_peer_forwards(
@@ -1412,6 +1464,14 @@ fn queue_channel_peer_forwards(
     ctx: &mut OwnerTaskContext,
 ) {
     for ev in new_events {
+        if let Some(monoharness_core::EventDetail::Verdict { label, .. }) = &ev.detail
+            && matches!(
+                label.as_str(),
+                "turn.completed" | "turn.failed" | "turn.cancelled"
+            )
+        {
+            queue_next_of_round(sender_soul_id, ev, ctx);
+        }
         if ev.kind != EventKind::Action {
             continue;
         }
@@ -1464,21 +1524,7 @@ fn queue_channel_peer_forwards(
             if called.is_empty() && crate::channel_routing::ends_with_question(&text) {
                 ex.last_asking_soul = Some(sender_soul_id.to_owned());
             }
-            ex.all_round_any_spoke = true;
-            if ex.all_round_remaining.remove(sender_soul_id)
-                && ex.all_round_remaining.is_empty()
-                && ex.all_round_any_spoke
-            {
-                ex.all_round_any_spoke = false;
-                summary_target = Some((
-                    ch.main.clone(),
-                    "Summarize the group responses concisely in one message for the person."
-                        .to_owned(),
-                ));
-            } else if let Some(next_soul) = ex.pending_sequential.pop_front() {
-                let prompt = ex.sequential_prompt.clone().unwrap_or_else(|| text.clone());
-                summary_target = Some((next_soul, prompt));
-            } else if !called.is_empty() {
+            if !called.is_empty() {
                 let max_answers = ctx.base_config.channels.exchange_max_answers;
                 let prev_cost = ex
                     .last_soul_costs
@@ -1543,22 +1589,17 @@ fn queue_channel_peer_forwards(
             ctx.pending_peer_forwards
                 .push((member.clone(), sender_soul_id.to_owned(), percept));
         }
-        if let Some((target_soul, prompt_text)) = summary_target {
-            let mut members = ev.audience.members.clone();
-            members.insert(ActorId::new(&target_soul));
-            members.insert(sender_actor.clone());
-            let mut percept = monoharness_protocol::Percept::minimal(
-                sender_actor,
+        if let Some((target_soul, words)) = summary_target {
+            let audience = ev.audience.members.clone();
+            let percept = director_percept(
                 ev.place.clone(),
-                monoharness_protocol::Audience::new(members),
+                audience,
+                &target_soul,
+                &words,
                 ev.timestamp_ms,
-                monoharness_protocol::OpaquePayload::from_bytes(prompt_text.as_bytes()),
             );
-            percept.taint = monoharness_protocol::Taint::Untrusted;
-            percept.addressees = vec![ActorId::new(&target_soul)];
-            percept.length = Some(prompt_text.len() as u64);
             ctx.pending_peer_forwards
-                .push((target_soul, sender_soul_id.to_owned(), percept));
+                .push((target_soul, "director".to_owned(), percept));
         }
     }
 }
@@ -1621,21 +1662,15 @@ async fn drain_pending_peer_forwards(
                 let prompt_text = format!(
                     "The assistant exchange ended ({reason}). Give the person one concise summary of what is settled and what remains open."
                 );
-                let mut percept = monoharness_protocol::Percept::minimal(
-                    ActorId::new(&sender_soul),
+                let percept = director_percept(
                     PlaceId::new(&place),
-                    monoharness_protocol::Audience::new([
-                        ActorId::new(&main_soul),
-                        ActorId::new(&sender_soul),
-                    ]),
+                    [ActorId::new(&sender_soul)],
+                    &main_soul,
+                    &prompt_text,
                     clock.now(),
-                    monoharness_protocol::OpaquePayload::from_bytes(prompt_text.as_bytes()),
                 );
-                percept.taint = monoharness_protocol::Taint::Untrusted;
-                percept.addressees = vec![ActorId::new(&main_soul)];
-                percept.length = Some(prompt_text.len() as u64);
                 ctx.pending_peer_forwards
-                    .push((main_soul, sender_soul, percept));
+                    .push((main_soul, "director".to_owned(), percept));
             }
         }
     }

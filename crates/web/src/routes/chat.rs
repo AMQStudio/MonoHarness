@@ -534,24 +534,13 @@ fn spawn_director_wake(
     taint: monoharness_protocol::Taint,
 ) {
     tokio::spawn(async move {
-        let mut aud = vec![owner.owner_actor().clone()];
-        for m in &members {
-            let a = monoharness_protocol::ActorId::new(m);
-            if !aud.contains(&a) {
-                aud.push(a);
-            }
-        }
-        let target_actor = monoharness_protocol::ActorId::new(&target_soul);
-        if !aud.contains(&target_actor) {
-            aud.push(target_actor.clone());
-        }
-        let now = owner.handle().clock().now();
-        let mut percept = monoharness_protocol::Percept::minimal(
-            monoharness_protocol::ActorId::new("director"),
+        let audience = members.iter().map(monoharness_protocol::ActorId::new);
+        let mut percept = monoharness_gateway::director_percept(
             monoharness_protocol::PlaceId::new(&place),
-            monoharness_protocol::Audience::new(aud),
-            now,
-            monoharness_protocol::OpaquePayload::from_bytes(instruction.as_bytes()),
+            audience.chain([owner.owner_actor().clone()]),
+            &target_soul,
+            &instruction,
+            owner.handle().clock().now(),
         );
         if taint == monoharness_protocol::Taint::Trusted {
             // Passes on what the owner wrote, so the owner may ask for everything this way too.
@@ -560,8 +549,6 @@ fn spawn_director_wake(
             ));
         }
         percept.taint = taint;
-        percept.addressees = vec![target_actor];
-        percept.length = Some(instruction.len() as u64);
         let _ = owner
             .turn_submit_percept_to_soul(percept, &target_soul)
             .await;
@@ -910,7 +897,7 @@ pub async fn chat_handler(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let ex = ch_store.exchange_mut(&place);
-                ex.reset_for_person_message(None);
+                ex.reset_for_person_message();
                 snapshot_member_costs(&s.owner, &ch.members, ex);
             }
             for member in &ch.members {
@@ -980,11 +967,7 @@ pub async fn chat_handler(
                     Some(named) if !route.sure => named,
                     _ => route,
                 };
-                let wake_targets: Vec<String> = if route.in_turn && route.to.len() > 1 {
-                    vec![route.to[0].clone()]
-                } else {
-                    route.to.clone()
-                };
+                let wake_targets;
                 {
                     let mut ch_store = owner_bg
                         .handle()
@@ -1002,12 +985,8 @@ pub async fn chat_handler(
                     {
                         ex.last_asking_soul = None;
                     }
-                    if route.in_turn && route.to.len() > 1 {
-                        for next in route.to.iter().skip(1) {
-                            ex.pending_sequential.push_back(next.clone());
-                        }
-                        ex.sequential_prompt = Some(raw_text.clone());
-                    }
+                    let asked_by = owner_bg.owner_actor().as_str();
+                    wake_targets = ex.round.start(&route, &main_bg, asked_by);
                 }
                 owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
                 if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
@@ -1046,7 +1025,7 @@ pub async fn chat_handler(
                 route.why,
                 monoharness_gateway::RouteWhy::Off | monoharness_gateway::RouteWhy::Unsure
             );
-        let primary = route.to.first().cloned().unwrap_or_else(|| ch.main.clone());
+        let primary;
         {
             let mut ch_store = s
                 .owner
@@ -1056,7 +1035,7 @@ pub async fn chat_handler(
                 .unwrap_or_else(|e| e.into_inner());
             let ex = ch_store.exchange_mut(&place);
             let prev_ask = ex.last_asking_soul.clone();
-            ex.reset_for_person_message(None);
+            ex.reset_for_person_message();
             snapshot_member_costs(&s.owner, &ch.members, ex);
             if let Some(ref pa) = prev_ask
                 && (route.why == monoharness_gateway::RouteWhy::Asked
@@ -1064,21 +1043,13 @@ pub async fn chat_handler(
             {
                 ex.last_asking_soul = None;
             }
-            if route.why == monoharness_gateway::RouteWhy::All {
-                for m in &ch.members {
-                    ex.all_round_remaining.insert(m.clone());
-                }
-            }
-            if route.in_turn && route.to.len() > 1 {
-                for next in route.to.iter().skip(1) {
-                    ex.pending_sequential.push_back(next.clone());
-                }
-                ex.sequential_prompt = Some(raw_text.clone());
-            } else if route.to.len() > 1 {
-                for other in route.to.iter().skip(1) {
-                    extra_parallel_targets.push(other.clone());
-                }
-            }
+            let owner_actor = s.owner.owner_actor();
+            let mut now = ex
+                .round
+                .start(&route, &ch.main, owner_actor.as_str())
+                .into_iter();
+            primary = now.next().unwrap_or_else(|| ch.main.clone());
+            extra_parallel_targets.extend(now);
         }
         resolved_route = Some(route);
         Some(primary)
@@ -1393,7 +1364,7 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
                 .channels()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            ch_store.exchange_mut(&place).reset_for_person_message(None);
+            ch_store.exchange_mut(&place).reset_for_person_message();
         }
         let mut any_cancelled = false;
         for member in &ch.members {
