@@ -576,6 +576,25 @@ struct RouterState {
 /// clobber the canonical owner for a shared place (e.g. `saas:workspace`). The
 /// unbound/global body stays canonical; per-soul instances still declare and receive
 /// percepts for the shared place.
+/// What an assistant reads when it wrote in a chat whose app is away.
+pub(crate) const NOT_SENT: &str = "nothing was sent: the app of this chat is not connected";
+
+/// Whether an action puts something into a chat of a connected app. Only that app can do it; any
+/// other one would take the words and nobody would read them.
+fn is_said(action: &Action) -> bool {
+    action.capability_id.as_str().starts_with("chat.")
+        && (action.places.first())
+            .is_some_and(|p| crate::concierge::chats::is_connected_app(p.as_str()))
+}
+
+/// Whether one of `places` belongs to the app of `conn`: `wa:dm:62…` to the one with `wa:…` places.
+fn has_app_of(conn: &BodyConnection, places: &[PlaceId]) -> bool {
+    let app = |place: &PlaceId| place.as_str().split(':').next().map(str::to_owned);
+    places
+        .iter()
+        .any(|place| conn.places.iter().any(|own| app(own) == app(place)))
+}
+
 fn register_body_places(st: &mut RouterState, body_id: &BodyId, places: &[PlaceId]) {
     let new_bound = st.body_soul.contains_key(body_id);
     for place in places {
@@ -1154,6 +1173,14 @@ impl BodyRouter {
             .iter()
             .filter_map(|(place, owner)| (owner == body_id).then_some(place.clone()))
             .collect()
+    }
+
+    /// Whether what `action` says can arrive: the app of its chat is connected. True for all that is
+    /// not said in a chat.
+    pub(crate) fn can_be_said(&self, action: &Action) -> bool {
+        !is_said(action)
+            || (self.inner.lock_unpoisoned("router lock").bodies.values())
+                .any(|conn| conn.is_alive() && has_app_of(conn, &action.places))
     }
 
     /// The body that owns `place`, if one is connected.
@@ -1945,6 +1972,7 @@ impl BodyRouter {
                     .bodies
                     .values()
                     .filter(|conn| body_supports(conn) && soul_ok(conn))
+                    .filter(|conn| !is_said(&action) || has_app_of(conn, &action.places))
                     .cloned()
                     .collect();
                 // Dynamic-place adapter fallback (e.g. `wa:dm:...` -> body declaring `wa:system`,
@@ -1992,6 +2020,8 @@ impl BodyRouter {
                         *effective_places = cap.places.clone();
                     }
                     (Some(conn), None)
+                } else if providers.is_empty() && is_said(&action) {
+                    (None, Some(("ERR_APP_NOT_CONNECTED", NOT_SENT.to_owned())))
                 } else if providers.is_empty() {
                     let place_owned = primary_place
                         .as_ref()

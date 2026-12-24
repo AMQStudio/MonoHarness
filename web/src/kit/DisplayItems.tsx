@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, Copy, Eye, FileText, History, Redo2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, Eye, FileDiff, FileText, History, Redo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ApiRequestError } from "../api/http";
 import type { DisplayItem, TaskChanges } from "../api/types";
@@ -249,12 +249,15 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
             ? () => preview({ name: file.path.split("/").pop() ?? file.path, mime: there.mime, streamUrl: pluginBlobUrl(kept.plugin_id!, there.handle!) })
             : undefined;
           const seeChange = file.change && shown.includes(file) ? () => openChanges({ messageId, path: file.path }) : undefined;
-          // A new file is all new: the file itself says more than its difference to nothing.
-          const first = file.change === "created" ? openFile ?? seeChange : seeChange ?? openFile;
+          // A new file is all new, and a note is there to be read: the file itself says more than its difference.
+          const first = file.change === "created" || noteName(file.path) ? openFile ?? seeChange : seeChange ?? openFile;
+          const second = first === openFile ? seeChange : openFile;
           return (
             <li key={file.path} className="flex items-center">
               {first ? <button type="button" className={cn(focusRing, look, "hover:bg-hover hover:text-fg")} onClick={first}>{row}</button> : <span className={look}>{row}</span>}
-              {openFile && first !== openFile ? <IconButton label={t.openFile} className="mr-1.5" onClick={openFile}><Eye /></IconButton> : null}
+              {second && second !== first ? (
+                <IconButton label={second === openFile ? t.openFile : t.seeChange} className="mr-1.5" onClick={second}>{second === openFile ? <Eye /> : <FileDiff />}</IconButton>
+              ) : null}
             </li>
           );
         })}

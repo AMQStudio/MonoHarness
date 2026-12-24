@@ -36,6 +36,7 @@ export const en = {
   taskFailed: "Did not work out",
   filesEmpty: "No files yet. What you send and what is made here is listed on this page.",
   filesMade: "Made here",
+  seeChange: "See what changed",
   openFile: "Open file",
   filesSent: "Sent by you",
   character: "Character",

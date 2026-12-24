@@ -472,6 +472,26 @@ async fn dynamic_place_anti_hijack_guard_refuses_cross_body_claim() {
 }
 
 #[tokio::test]
+async fn words_for_a_chat_whose_app_is_away_are_not_taken_by_another_app() {
+    let (rt, _clock, _diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let at_home = vec![PlaceId::new("web:main")];
+    let (_, mut web) = connect_duplex_body(&handle, "body-web", at_home, "chat.speak").await;
+
+    let router = handle.router();
+    for (id, place) in [("to-app", "wa:dm:628570001"), ("at-home", "web:soul")] {
+        let said = make_action(id, "chat.speak", place, 1_000_010);
+        router.dispatch_action_for_soul(said, None).await;
+    }
+    // Only what was said in the app's own chat arrives there.
+    let first = web.executed_rx.recv().await.expect("executed at home");
+    assert_eq!(first.action_id, ActionId::new("at-home"));
+
+    rt.shutdown().await;
+    let _ = web.task.await;
+}
+
+#[tokio::test]
 async fn dynamic_place_cleaned_up_on_disconnect_and_reclaimable() {
     let (rt, _clock, _diag) = start_test_gateway().await;
     let handle = rt.handle();

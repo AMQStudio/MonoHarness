@@ -112,6 +112,9 @@
   turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
   that others began.
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- Words for a chat of a connected app go only through that app. While it is away they are refused, before a card asks for
+  them; they were taken as delivered by the app itself.
+- A note in the list of changes opens as it reads; its difference is the second button.
 - The model reads one clock: `<now>`, message times, plans and `chats.read` are in the time zone of the assistant, with today
   and tomorrow by name. `monoharness_reason::format_when` replaces `format_local_datetime`.
 - A phone number that is one digit off the one somebody wrote is refused before a card asks for it.

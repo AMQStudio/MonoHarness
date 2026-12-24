@@ -354,6 +354,13 @@ impl Doors for ValveDoorController {
                 _ => {}
             }
         }
+        // Nobody should be asked about words that cannot be sent.
+        if self.router.as_ref().is_some_and(|r| !r.can_be_said(action)) {
+            return DoorDecision::Refuse {
+                rule: "app.not_connected".to_owned(),
+                reason: crate::waist2::NOT_SENT.to_owned(),
+            };
+        }
         if let Some(reason) = crate::concierge::unknown_setting(action) {
             return DoorDecision::Refuse {
                 rule: "config.unknown_key".to_owned(),

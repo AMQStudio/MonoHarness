@@ -38,6 +38,7 @@ export const id: Dictionary = {
   taskFailed: "Tidak berhasil",
   filesEmpty: "Belum ada file. Yang kamu kirim dan yang dibuat di sini akan terdaftar di halaman ini.",
   filesMade: "Dibuat di sini",
+  seeChange: "Lihat perubahannya",
   openFile: "Buka file",
   filesSent: "Kamu kirim",
   character: "Karakter",
