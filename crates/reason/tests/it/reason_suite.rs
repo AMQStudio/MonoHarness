@@ -2333,3 +2333,27 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
         "gist vector must be indexed in store"
     );
 }
+
+#[test]
+fn an_answer_that_says_nothing_is_not_sent() {
+    let speaks = |payload: &str| {
+        let raw = serde_json::json!({"acts": [{
+            "act": "act", "capability_id": "chat.speak", "places": ["wa:group:1"], "people": [],
+            "payload": payload, "motivation": 4, "confidence_0_20": 15, "used_ids": []
+        }]});
+        let parsed = parse_thought_output(&raw.to_string()).expect("parsed");
+        assert_eq!(parsed.acts.len(), parsed.rubrics.len());
+        !parsed.acts.is_empty()
+    };
+    for silent in [
+        "NO_REPLY",
+        " NO_REPLY.\n",
+        "**NO_REPLY**",
+        "It is quiet hours now.\n\nNO_REPLY",
+        "NO_REPLY\nThey only said thanks.",
+    ] {
+        assert!(!speaks(silent), "{silent}");
+    }
+    assert!(speaks("The meeting is on Sunday."));
+    assert!(speaks("Our code NO_REPLY means nothing is sent."));
+}

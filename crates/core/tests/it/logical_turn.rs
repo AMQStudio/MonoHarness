@@ -1571,3 +1571,67 @@ fn news_beside_a_later_tool_is_said_and_a_repeat_is_not() -> Result<(), CoreErro
     }
     Ok(())
 }
+
+/// The assistant asks to write to a customer. Once the owner allowed it, the next answer has to
+/// know that it was sent, or the customer gets it twice.
+#[test]
+fn words_that_were_held_are_known_to_be_sent() -> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true)])?;
+    let mut doors = HoldDoors { hold: "chat.speak" };
+    let wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("balas dia", Some("turn-1"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("wake");
+    core.step(
+        Input::ModelResult {
+            request_id: wake,
+            acts: vec![act("chat.speak", b"It costs 260.", &[wake])],
+        },
+        t(200),
+        &mut doors,
+    )?;
+    let action_id = core
+        .state()
+        .pending_approvals
+        .keys()
+        .next()
+        .cloned()
+        .expect("held words");
+    let effects = core.step(
+        Input::Receipt(Receipt {
+            action_id: action_id.clone(),
+            capability_id: CapabilityId::new("chat.speak"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some("{}".to_owned()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: None,
+            delivered_units: None,
+            h_act: Some(monoharness_protocol::HAct::new("blake3:1")),
+            timestamp_ms: t(300),
+        }),
+        t(300),
+        &mut doors,
+    )?;
+    let plan = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("the turn goes on");
+    let read: Vec<String> = plan
+        .sections
+        .transcript
+        .iter()
+        .filter_map(|s| core.store().get(s.event_id?).ok()?)
+        .map(|e| String::from_utf8_lossy(e.payload.as_bytes()).into_owned())
+        .collect();
+    assert!(
+        read.iter().any(|text| text.contains("it was sent")),
+        "{read:?}"
+    );
+    Ok(())
+}

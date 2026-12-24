@@ -938,6 +938,7 @@ impl TurnDriver {
                             question: prompt.into(),
                             options: serde_json::from_value(data["options"].clone())
                                 .unwrap_or_default(),
+                            fields: Vec::new(),
                             multiple: data["multiple"].as_bool().unwrap_or(false),
                             custom: data["custom"].as_bool().unwrap_or(true),
                             secret: data["secret"].as_bool().unwrap_or(false),

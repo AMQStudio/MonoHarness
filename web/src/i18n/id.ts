@@ -614,6 +614,7 @@ export const id: Dictionary = {
   everyWeekdayAt: "Senin sampai Jumat pukul {time}",
   everyWeekAt: "Setiap {day} pukul {time}",
   everyMonthAt: "Setiap tanggal {day} pukul {time}",
+  fromUnnamedSchedule: "Dari jadwal",
   fromSchedule: "Dari jadwal “{name}”",
   changes: "Perubahan",
   resizeChatList: "Ubah lebar daftar obrolan",

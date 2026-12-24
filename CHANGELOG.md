@@ -8,6 +8,12 @@
   the promise wakes it at its own time. Before, this could repeat without end.
 - An assistant knows which chats of connected apps it watches with a schedule, and that it learns of
   no other new messages.
+- An assistant that wants to say nothing answers `NO_REPLY`, which is never sent; neither is a reason
+  written around it. Before, its reason for silence could reach a group.
+- After the owner allowed a held message, the assistant reads that it was sent and does not send it
+  twice.
+- A form asks every question it was given, each with a field of its own. Before, only the first
+  question with choices was shown.
 
 ### Built-in workspace, reversible file changes, and plugin kinds
 

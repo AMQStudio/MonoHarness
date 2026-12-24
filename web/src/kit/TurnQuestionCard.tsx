@@ -2,15 +2,60 @@ import { Check } from "lucide-react";
 import { useState } from "react";
 import { cn, focusRing } from "../lib/utils";
 import { useStore } from "../store";
-import { type TurnQuestionItem } from "../api/types";
+import type { TurnQuestionField, TurnQuestionItem } from "../api/types";
 import { ConnectPluginCard } from "./ConnectPluginCard";
 import { Button } from "./ui/button";
+import { Field, Textarea } from "./ui/field";
 import { useT } from "./useT";
 
 export function TurnQuestionCard({ messageId, item }: { messageId: string; item: TurnQuestionItem }) {
-  return item.connects
-    ? <ConnectPluginCard messageId={messageId} item={item} pluginId={item.connects} />
-    : <AnswerCard messageId={messageId} item={item} />;
+  if (item.connects) return <ConnectPluginCard messageId={messageId} item={item} pluginId={item.connects} />;
+  const open = !item.answered && !item.dismissed;
+  return open && item.fields?.length ? <FormCard messageId={messageId} item={item} fields={item.fields} /> : <AnswerCard messageId={messageId} item={item} />;
+}
+
+/** Several questions at once. What is left empty is not sent; each answer goes back with its question. */
+function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQuestionItem; fields: TurnQuestionField[] }) {
+  const t = useT();
+  const replyQuestion = useStore((s) => s.replyQuestion);
+  const dismissQuestion = useStore((s) => s.dismissQuestion);
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.key, f.default_value ?? ""])));
+  const [busy, setBusy] = useState(false);
+  const said = (f: TurnQuestionField) => (values[f.key] ?? "").trim();
+  const answers = fields.filter(said).map((f) => `${f.label}${/[?:]$/.test(f.label) ? "" : ":"} ${said(f)}`);
+  const complete = answers.length > 0 && fields.every((f) => !f.required || said(f));
+  const run = (act: Promise<void>) => { setBusy(true); void act.finally(() => setBusy(false)); };
+  return (
+    <form
+      aria-label={item.header}
+      data-testid="turn-question-card"
+      data-question-id={item.id}
+      className="mt-2.5 space-y-4 rounded-xl border border-border bg-surface2/60 p-4 text-sm text-fg"
+      onSubmit={(e) => { e.preventDefault(); if (complete && !busy) run(replyQuestion(messageId, item.id, answers)); }}
+    >
+      <div className="space-y-1">
+        <h3 className="font-semibold">{item.header}</h3>
+        {item.question && item.question !== item.header ? <p className="leading-relaxed text-mutedfg">{item.question}</p> : null}
+      </div>
+      {fields.map((f) => {
+        const text = <Textarea className="min-h-10" rows={1} aria-label={f.label} value={values[f.key] ?? ""} disabled={busy} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />;
+        // A label around buttons would press the first of them.
+        return f.options?.length ? (
+          <div key={f.key} role="group" aria-label={f.label} className="space-y-1.5">
+            <p className="font-medium">{f.label}</p>
+            <div className="flex flex-wrap gap-1.5">{f.options.map((o) => (
+              <Button key={o} size="sm" variant={said(f) === o ? "default" : "outline"} aria-pressed={said(f) === o} disabled={busy} onClick={() => setValues({ ...values, [f.key]: said(f) === o ? "" : o })}>{o}</Button>
+            ))}</div>
+            {text}
+          </div>
+        ) : <Field key={f.key} label={f.label} hint={f.description || undefined}>{text}</Field>;
+      })}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={busy || !complete}>{t.questionSubmit}</Button>
+        <Button variant="outline" disabled={busy} onClick={() => run(dismissQuestion(messageId, item.id))}>{t.questionSkip}</Button>
+      </div>
+    </form>
+  );
 }
 
 function AnswerCard({
@@ -40,10 +85,11 @@ function AnswerCard({
           </span>
           <span className="text-mutedfg">
             {item.answered
-              ? item.secret ? t.questionSecretSaved : `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
+              ? item.secret ? t.questionSecretSaved : item.fields?.length ? t.questionAnswered : `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
               : t.questionSkipped}
           </span>
         </div>
+        {item.answered && item.fields?.length ? <ul className="mt-1.5 space-y-1">{(item.answers ?? []).map((a) => <li key={a} className="break-words text-fg">{a}</li>)}</ul> : null}
       </div>
     );
   }

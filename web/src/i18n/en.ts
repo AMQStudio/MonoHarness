@@ -612,6 +612,7 @@ export const en = {
   everyWeekdayAt: "Monday to Friday at {time}",
   everyWeekAt: "Every {day} at {time}",
   everyMonthAt: "Every month on day {day} at {time}",
+  fromUnnamedSchedule: "From a schedule",
   fromSchedule: "From the schedule “{name}”",
   changes: "Changes",
   resizeChatList: "Resize the chat list",

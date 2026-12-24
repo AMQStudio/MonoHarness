@@ -348,7 +348,7 @@ fn watch_prompt(sched: &PersistedSchedule, chat: &str, seen: Seen, now_ms: u64) 
     let hours = now_ms.saturating_sub(seen.first_ms) / 3_600_000 + 1;
     let read = json!({ "chat": chat, "hours": hours, "limit": seen.messages });
     format!(
-        "{}\n\n{} new messages. Read them with chats.read {read}. Tell the owner only what this asks for; when nothing does, end without a message.",
+        "{}\n\n{} new messages. Read them with chats.read {read}. Tell the owner only what this asks for; when nothing does, answer only NO_REPLY, which is not sent.",
         sched.prompt, seen.messages
     )
 }

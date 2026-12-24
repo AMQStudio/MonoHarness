@@ -1075,6 +1075,29 @@ pub fn parse_thought_output_with_options(
     }
 }
 
+/// What an assistant answers when it means to say nothing. Its words are sent as they stand, so
+/// without such an answer it would write to the others why it stays silent.
+pub const NO_REPLY: &str = "NO_REPLY";
+
+/// A reply that begins or ends with [`NO_REPLY`] is not sent, and neither is a reason around it.
+fn says_nothing(act: &ThoughtAct) -> bool {
+    let ThoughtAct::Act {
+        capability_id,
+        payload,
+        ..
+    } = act
+    else {
+        return false;
+    };
+    if capability_id.as_str() != "chat.speak" {
+        return false;
+    }
+    let text = String::from_utf8_lossy(payload.as_bytes());
+    let bare = |line: &str| line.trim_matches(|c: char| !c.is_alphanumeric()) == NO_REPLY;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    lines.next().is_some_and(bare) || lines.next_back().is_some_and(bare)
+}
+
 fn parse_act_array(
     items: &[Value],
     protocol_version: ProtocolVersion,
@@ -1085,6 +1108,9 @@ fn parse_act_array(
     let mut rubrics = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let (act, rubric) = parse_single_act(idx, item, opts)?;
+        if says_nothing(&act) {
+            continue;
+        }
         acts.push(act);
         rubrics.push(rubric);
     }

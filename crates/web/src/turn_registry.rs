@@ -1939,6 +1939,7 @@ mod tests {
                     header: "h".to_owned(),
                     question: "q?".to_owned(),
                     options: Vec::new(),
+                    fields: Vec::new(),
                     multiple: false,
                     custom: true,
                     secret: false,

@@ -53,7 +53,7 @@ pub use model::{
     shape_reasoning, validate_extra_header_name,
 };
 pub use parse::{
-    DecodedRubric, FailedWake, HUMAN_PROMPT_PAYLOAD_KEY, MotivationLevel, ParseOptions,
+    DecodedRubric, FailedWake, HUMAN_PROMPT_PAYLOAD_KEY, MotivationLevel, NO_REPLY, ParseOptions,
     ParsedModelActs, anyof_response_schema, decode_rubric, parse_classification_verdict,
     parse_thought_output, parse_thought_output_with_options, strict_classification_verdict_schema,
     strict_thought_batch_schema,

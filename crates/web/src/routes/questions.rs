@@ -312,13 +312,18 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
     ) && sess.plugin_id.is_some();
     let mut custom = !live;
     let options = match &sess.kind {
-        InteractionKind::Form { fields } => {
-            if let Some(field) = fields.iter().find(|f| !f.options.is_empty()) {
-                field.options.iter().cloned().map(plain_option).collect()
-            } else {
+        InteractionKind::Form { fields } => match fields.as_slice() {
+            [only] if !only.options.is_empty() => {
+                if sess.prompt.trim().is_empty() {
+                    question = only.label.clone();
+                }
+                only.options.iter().cloned().map(plain_option).collect()
+            }
+            _ => {
+                custom = fields.is_empty();
                 Vec::new()
             }
-        }
+        },
         InteractionKind::LiveStatus { can_confirm, .. } => {
             if *can_confirm {
                 vec![plain_option("Confirm".to_owned())]
@@ -352,11 +357,16 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
     };
     let answered = !sess.state.is_open() && !matches!(sess.state, InteractionState::Cancelled);
     let dismissed = matches!(sess.state, InteractionState::Cancelled);
+    let fields = match &sess.kind {
+        InteractionKind::Form { fields } if options.is_empty() => fields.clone(),
+        _ => Vec::new(),
+    };
     Some(TurnQuestionItem {
         id: sess.id.clone(),
         header,
         question,
         options,
+        fields,
         multiple: false,
         custom,
         secret: matches!(sess.kind, InteractionKind::SecretInput { .. }),

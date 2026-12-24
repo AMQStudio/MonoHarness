@@ -200,6 +200,10 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
     header: header || "Question",
     question: questionText,
     options,
+    ...(arr<Raw>(q.fields).length > 0 ? { fields: arr<Raw>(q.fields).map((f) => ({
+      key: str(f.key), label: str(f.label) || str(f.key), description: str(f.description), options: arr<unknown>(f.options).map((o) => str(o)).filter(Boolean),
+      default_value: f.default_value == null ? null : str(f.default_value), required: f.required === true,
+    })) } : {}),
     ...(q.multiple === true || r.multiple === true ? { multiple: true } : {}),
     ...(q.custom === false || r.custom === false ? { custom: false } : {}),
     ...(q.secret === true ? { secret: true } : {}),

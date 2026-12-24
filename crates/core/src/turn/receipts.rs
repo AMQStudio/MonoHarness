@@ -190,7 +190,16 @@ pub(super) fn handle_receipt_input<S: Store>(
         Some(txt) => OpaquePayload::from_bytes(txt.as_bytes()),
         None => OpaquePayload::default(),
     };
+    let speaks = core
+        .state()
+        .capability_descriptors
+        .get(&receipt.capability_id)
+        .is_some_and(|d| d.flags.communicative);
     let receipt_payload = match cause_id {
+        _ if speaks && was_pending_approval && receipt.outcome == ReceiptOutcome::Done => {
+            let sent = "The owner allowed this message and it was sent. Do not send it again. ";
+            OpaquePayload::from_bytes([sent.as_bytes(), receipt_payload.as_bytes()].concat())
+        }
         Some(id) if receipt.outcome == ReceiptOutcome::Done && !receipt_payload.is_empty() => {
             with_repeat_notice(core, id, &receipt, receipt_payload)?
         }

@@ -30,3 +30,10 @@ When the Valve is active, `Valve::pass1_context` SHALL remove from `ContextPlan`
 #### Scenario: Member wake does not disclose owner-only or denied capabilities
 - **WHEN** a `member` actor allowed only `chat.*` triggers reasoning with keywords `"set_mode write edit run"` while `soul_tuning.set_mode` and `workspace.write` are registered
 - **THEN** the rendered context omits `soul_tuning.set_mode` and `workspace.write`, retains `chat.speak`, and does not disclose denied tools to the model.
+
+### Requirement: Silence Is an Answer
+An assistant that means to say nothing SHALL answer `NO_REPLY`. A reply that begins or ends with that word SHALL NOT be sent, shown or counted as words, together with any reason written around it.
+
+#### Scenario: Quiet hours in a group
+- **WHEN** a member writes during hours in which the assistant shall not answer, and it answers "It is quiet hours now. NO_REPLY"
+- **THEN** the group receives nothing.

@@ -357,6 +357,13 @@ impl DraftExtractor {
     pub fn push(&mut self, delta: &str) -> Option<String> {
         self.buf.push_str(delta);
         let text = draft_text_in_either_form(&self.buf, &self.place, self.plain_text);
+        // It may still become the answer that is not sent.
+        let start = text.trim();
+        if start.starts_with(monoharness_reason::NO_REPLY)
+            || monoharness_reason::NO_REPLY.starts_with(start)
+        {
+            return None;
+        }
         // The draft only grows: a re-parse that yields something shorter or different is held back
         // until it catches up (a half-written escape, a payload still reordering).
         if text.len() > self.last.len() && text.starts_with(&self.last) {

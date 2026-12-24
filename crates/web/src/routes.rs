@@ -435,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn interaction_question_maps_form_options_not_field_keys() {
+    fn every_question_of_a_form_reaches_the_card() {
         let sess = InteractionSession {
             id: "ix-1".to_owned(),
             title: "Pertanyaan klarifikasi".to_owned(),
@@ -473,8 +473,20 @@ mod tests {
             auto_start_plugin: None,
         };
         let q = interaction_to_turn_question(&sess).expect("question");
+        let labels: Vec<&str> = q.fields.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, vec!["Mau dibuatkan apa?", "Tulis idemu"]);
+        assert!(q.options.is_empty() && !q.custom);
+
+        // One question with a few answers is a plain question.
+        let mut one = sess;
+        let InteractionKind::Form { fields } = &mut one.kind else {
+            unreachable!()
+        };
+        fields.truncate(1);
+        let q = interaction_to_turn_question(&one).expect("question");
         let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, vec!["laporan", "ringkasan", "ide lain"]);
+        assert!(q.fields.is_empty() && q.custom);
     }
 
     #[test]

@@ -65,6 +65,10 @@ pub struct TurnQuestionItem {
     pub question: String,
     #[serde(default)]
     pub options: Vec<QuestionOption>,
+    /// Several questions on one card, each with a label of its own; `question` stands above them.
+    /// One answer comes back for each that was filled in, with its label.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<monoharness_gateway::interactions::InteractionField>,
     #[serde(default)]
     pub multiple: bool,
     #[serde(default = "default_true")]
@@ -380,6 +384,7 @@ mod tests {
                     label: "Sandbox (Recommended)".to_owned(),
                     description: "Isolated".to_owned(),
                 }],
+                fields: Vec::new(),
                 multiple: false,
                 custom: true,
                 secret: false,

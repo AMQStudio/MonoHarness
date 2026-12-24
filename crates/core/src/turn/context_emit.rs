@@ -1741,11 +1741,14 @@ fn transcript_event_label(
             if let Some(EventDetail::Receipt {
                 capability_id,
                 outcome,
+                h_act,
                 ..
             }) = &rec.detail
             {
-                let failed = *outcome != ReceiptOutcome::Done;
-                if !failed
+                // The assistant read that these words were held, so it also reads that they went out.
+                let was_held = h_act.is_some();
+                if *outcome == ReceiptOutcome::Done
+                    && !was_held
                     && (super::actions::is_communicative_capability(state, capability_id)
                         || is_bookkeeping_capability(state, capability_id))
                 {

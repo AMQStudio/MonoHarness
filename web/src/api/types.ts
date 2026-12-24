@@ -227,11 +227,22 @@ export interface TurnQuestionOption {
   description?: string;
 }
 
+export interface TurnQuestionField {
+  key: string;
+  label: string;
+  description?: string;
+  options?: string[];
+  default_value?: string | null;
+  required?: boolean;
+}
+
 export interface TurnQuestionItem {
   id: string;
   header: string;
   question: string;
   options: TurnQuestionOption[];
+  /** Several questions on one card; `question` stands above them. */
+  fields?: TurnQuestionField[];
   multiple?: boolean;
   custom?: boolean;
   /** The answer is a key or password: it is stored as a secret and never comes back. */
