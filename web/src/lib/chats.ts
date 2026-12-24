@@ -1,4 +1,4 @@
-import type { Conversation, Soul } from "../api/types";
+import type { Conversation, Soul, UiMessage } from "../api/types";
 import type { Dictionary } from "../i18n/en";
 import { displaySessionTitle } from "./utils";
 
@@ -30,4 +30,43 @@ export function shortWhen(ms: number, locale: string, now = Date.now()): string 
   }
   if (ms >= midnight - 6 * DAY) return new Intl.DateTimeFormat(locale, { weekday: "short" }).format(ms);
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(ms);
+}
+
+/** The day of `ms` in words, for the line between the messages of two days. */
+export function dayWords(ms: number, locale: string, now = Date.now()): string {
+  const day = new Date(ms).setHours(0, 0, 0, 0);
+  const ago = Math.round((new Date(now).setHours(0, 0, 0, 0) - day) / DAY);
+  if (ago === 0 || ago === 1) {
+    const word = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-ago, "day");
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }
+  if (ago > 1 && ago < 7) return new Intl.DateTimeFormat(locale, { weekday: "long" }).format(ms);
+  const thisYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", ...(thisYear ? {} : { year: "numeric" }) }).format(ms);
+}
+
+/** How a message stands to the one before it. */
+export interface Standing {
+  /** It is the first of this day (ms). */
+  day?: number;
+  /** The same person in a connected app goes on. */
+  goesOn?: boolean;
+}
+
+/** Where a new day begins, and where somebody goes on without a new name. */
+export function standings(messages: readonly UiMessage[]): Record<string, Standing> {
+  const out: Record<string, Standing> = {};
+  let last: { day: number; message: UiMessage } | undefined;
+  for (const message of messages) {
+    const at = Date.parse(message.created_at ?? message.started_at ?? "");
+    const day = Number.isNaN(at) ? last?.day : new Date(at).setHours(0, 0, 0, 0);
+    if (day === undefined) continue;
+    const sameDay = last?.day === day;
+    out[message.id] = {
+      ...(sameDay ? {} : { day }),
+      goesOn: sameDay && Boolean(message.app && last?.message.app) && message.sender === last?.message.sender,
+    };
+    last = { day, message };
+  }
+  return out;
 }

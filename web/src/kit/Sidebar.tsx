@@ -109,9 +109,9 @@ function AddNew() {
   );
 }
 
-const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["pair", "betweenAssistants"], ["other", "otherChats"]] as const;
+const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["app", "fromApps"], ["pair", "betweenAssistants"], ["other", "otherChats"]] as const;
 /** Earlier chats that are listed before "Show more". */
-const LISTED = 5;
+const LISTED = { app: 12, other: 5 } as const;
 
 /** Everybody one can talk to, as in a messenger: assistants, channels, what they say to each other, and earlier chats. */
 function Chats({ canShare }: { canShare: boolean }) {
@@ -128,14 +128,14 @@ function Chats({ canShare }: { canShare: boolean }) {
   menuRef.current = chatMenu;
   const [onMenu] = useState(() => (...args: Parameters<typeof chatMenu.toggle>) => menuRef.current.toggle(...args));
   const [onRenamed] = useState(() => () => menuRef.current.stopRenaming());
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState<readonly string[]>([]);
   const chats = useMemo(() => sortChats(conversations, pinned), [conversations, pinned]);
   const waiting = useMemo(() => {
     const asked = new Set(approvals.flatMap(chatsOf));
     return new Set(chats.filter((c) => waitingPlaces[c.place] || asked.has(c.place)).map((c) => c.place));
   }, [chats, waitingPlaces, approvals]);
   const list = useRef<HTMLElement | null>(null);
-  useGlide(list, "y", `${chats.map((c) => c.place).join("|")} ${waiting.size} ${all}`);
+  useGlide(list, "y", `${chats.map((c) => c.place).join("|")} ${waiting.size} ${all.join()}`);
 
   return (
     <nav ref={list} className="thin-scroll mt-1 min-h-0 flex-1 overflow-y-auto overflow-x-clip px-1" aria-label={t.chatList}>
@@ -151,7 +151,7 @@ function Chats({ canShare }: { canShare: boolean }) {
           <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} />
           {SECTIONS.map(([kind, title]) => {
             const here = chats.filter((c) => c.kind === kind);
-            const shown = kind === "other" && !all ? here.slice(0, LISTED) : here;
+            const shown = (kind === "other" || kind === "app") && !all.includes(kind) ? here.slice(0, LISTED[kind]) : here;
             return here.length === 0 ? null : (
               <section key={kind} aria-label={t[title]} data-testid={`chats-${kind}`}>
                 <h2 data-glide={`title-${kind}`} className="px-2.5 pt-3 pb-1 text-sm font-medium text-mutedfg">{t[title]}</h2>
@@ -163,7 +163,7 @@ function Chats({ canShare }: { canShare: boolean }) {
                     />
                   ))}
                 </ul>
-                {here.length > LISTED && kind === "other" ? <Row className="text-mutedfg" onClick={() => setAll(!all)}>{all ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED))}</Row> : null}
+                {(kind === "other" || kind === "app") && here.length > LISTED[kind] ? <Row className="text-mutedfg" onClick={() => setAll(all.includes(kind) ? all.filter((k) => k !== kind) : [...all, kind])}>{all.includes(kind) ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED[kind]))}</Row> : null}
               </section>
             );
           })}

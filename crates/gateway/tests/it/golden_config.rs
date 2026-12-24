@@ -81,7 +81,7 @@ cost = "usage.cost"
 [valve]
 mode = "partial"
 max_chain_wakes = 6
-guest_access = true
+answer_everyone = true
 cedar_abac = true
 line2_scope = true
 taint_blocking = false

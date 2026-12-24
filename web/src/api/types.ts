@@ -104,7 +104,8 @@ export interface Job {
 /** What people with a role may do; the patterns name abilities, `*` stands for any ending. */
 export interface RoleRule { base: string; allow: string[]; deny: string[]; label?: string }
 
-export type ChatKind = "contact" | "channel" | "pair" | "other";
+/** `app` is a chat of a connected app, such as WhatsApp. */
+export type ChatKind = "contact" | "channel" | "pair" | "app" | "other";
 
 /**
  * A conversation: the one with an assistant (`contact`), one with several people of the house in
@@ -129,6 +130,8 @@ export interface Conversation {
   /** The model that finds out who is meant: "auto", "off" or a model. */
   director?: string;
   folder?: string;
+  /** The plugin whose app it is in. */
+  plugin?: string;
 }
 
 /** What can be set on a channel. */
@@ -231,9 +234,20 @@ export interface TurnQuestionItem {
   custom?: boolean;
   /** The answer is a key or password: it is stored as a secret and never comes back. */
   secret?: boolean;
+  /** The plugin it connects: a phone or a website answers it, see `Interaction`. */
+  connects?: string;
   answered?: boolean;
   dismissed?: boolean;
   answers?: string[];
+}
+
+/** What a plugin shows while it is being connected; it changes until `state` says how it ended. */
+export interface Interaction {
+  id: string;
+  kind: { kind: string; qr_data?: string; code?: string; url?: string; message?: string };
+  state: { status: "pending" | "active" | "completed" | "cancelled" | "failed" };
+  /** What the person can give instead of scanning, such as a phone number for a code to type. */
+  asks?: { key: string; label?: string };
 }
 
 export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
@@ -378,6 +392,27 @@ export interface MessagePage {
   older?: string;
 }
 
+/** A message as a connected app knows it. Its bytes are attachments; without them only this is known. */
+export interface AppNative {
+  type: "text" | "media" | "sticker" | "location" | "contact" | "poll_create";
+  kind?: "image" | "video" | "gif" | "voice" | "audio" | "document";
+  seconds?: number;
+  filename?: string;
+  is_animated?: boolean;
+  emoji?: string;
+  latitude?: number;
+  longitude?: number;
+  name?: string;
+  address?: string;
+  display_name?: string;
+  phone?: string;
+  question?: string;
+  options?: string[];
+  quoted_text?: string;
+  /** Written before the app was connected. */
+  history?: boolean;
+}
+
 export interface UiMessage {
   /** Sent while a turn was open; the turn may take it in. */
   joining?: boolean;
@@ -385,6 +420,13 @@ export interface UiMessage {
   sent_at?: number;
   /** Name of the schedule that started this message instead of the person. */
   schedule?: string;
+  /** Who wrote it in a connected app, when it was not the person who uses this one. */
+  sender?: string;
+  /** What it is in that app; set on every message that came from one. */
+  app?: AppNative;
+  reactions?: { from: string; emoji: string }[];
+  edited?: boolean;
+  revoked?: boolean;
   route?: Route | null;
   /** The running work a message in an assistant’s own chat was taken for. */
   about?: { task_id: string; title: string } | null;

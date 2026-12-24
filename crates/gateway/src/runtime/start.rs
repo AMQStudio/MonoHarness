@@ -107,6 +107,15 @@ impl GatewayRuntime {
         if let Some(dir) = config.data_dir.as_ref() {
             router.set_background_origins_path(dir.join("background_origins.json"));
             router.open_contexts(dir.join("plugin_contexts.json"));
+            match crate::app_archive::AppArchive::open(&dir.join("app_archive.db")) {
+                Ok(archive) => router.set_archive(Arc::new(archive)),
+                Err(e) => options.diagnostics.log(
+                    options.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.archive",
+                    &format!("old messages of connected apps cannot be kept: {e}"),
+                ),
+            }
         }
         model_exec.attach_router(router.clone());
         if let Some(dir) = config.data_dir.as_ref()
@@ -196,6 +205,7 @@ impl GatewayRuntime {
             provider_secrets: Arc::clone(&provider_secrets),
             main_provider_override,
             action_owners: std::collections::BTreeMap::new(),
+            written_elsewhere: std::collections::BTreeMap::new(),
             user_memory: user_memory.clone(),
             plugin_configs: config.plugins.clone(),
             plugin_secrets_path: options.plugin_secrets_path.clone(),

@@ -79,9 +79,11 @@ impl CapabilityText {
                 id,
                 advertised_label.or(manifest.label.as_deref()),
             ),
-            subject: manifest
-                .subject
-                .or_else(|| (id == "task.start").then(|| "title".to_owned())),
+            subject: manifest.subject.or_else(|| match id {
+                "task.start" => Some("title".to_owned()),
+                "system.plugin_manage" => Some("plugin_id".to_owned()),
+                _ => None,
+            }),
             activity: if manifest.activity.is_empty() {
                 builtin_activity(id).unwrap_or_default()
             } else {
@@ -89,11 +91,80 @@ impl CapabilityText {
             },
         }
     }
+
+    /// The same words, made exact by what this call asks for.
+    #[must_use]
+    pub fn for_call(mut self, id: &str, arguments: Option<&serde_json::Value>) -> Self {
+        let action = arguments.and_then(|a| a.get("action")?.as_str());
+        if id == "system.plugin_manage"
+            && let Some(exact) = action.and_then(plugin_activity)
+        {
+            self.activity = exact;
+        }
+        self
+    }
+}
+
+/// What exactly a call of `system.plugin_manage` does, by its `action`.
+fn plugin_activity(action: &str) -> Option<BTreeMap<String, ActivityText>> {
+    Some(activity(match action {
+        "install" | "register" => [
+            "Installing {subject}",
+            "Installed {subject}",
+            "Memasang {subject}",
+            "{subject} dipasang",
+        ],
+        "uninstall" | "unregister" | "remove" => [
+            "Removing {subject}",
+            "Removed {subject}",
+            "Menghapus {subject}",
+            "{subject} dihapus",
+        ],
+        "setup" | "pair" => [
+            "Connecting {subject}",
+            "Connected {subject}",
+            "Menghubungkan {subject}",
+            "{subject} dihubungkan",
+        ],
+        "enable" | "start" => [
+            "Switching {subject} on",
+            "Switched {subject} on",
+            "Menyalakan {subject}",
+            "{subject} dinyalakan",
+        ],
+        "disable" | "stop" => [
+            "Switching {subject} off",
+            "Switched {subject} off",
+            "Mematikan {subject}",
+            "{subject} dimatikan",
+        ],
+        "restart" => [
+            "Restarting {subject}",
+            "Restarted {subject}",
+            "Memulai ulang {subject}",
+            "{subject} dimulai ulang",
+        ],
+        _ => return None,
+    }))
+}
+
+/// Sentences for a running and a finished step, in English and Indonesian.
+fn activity(
+    [en_running, en_done, id_running, id_done]: [&str; 4],
+) -> BTreeMap<String, ActivityText> {
+    let text = |running: &str, done: &str| ActivityText {
+        running: running.to_owned(),
+        done: done.to_owned(),
+    };
+    BTreeMap::from([
+        ("en".to_owned(), text(en_running, en_done)),
+        ("id".to_owned(), text(id_running, id_done)),
+    ])
 }
 
 /// Step sentences of the Gateway and Core capabilities.
 fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
-    let [en_running, en_done, id_running, id_done] = match id {
+    Some(activity(match id {
         "skill.read" => [
             "Reading a guide",
             "Read a guide",
@@ -166,17 +237,17 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Membaca obrolan",
             "Obrolan dibaca",
         ],
+        "owner.tell" => [
+            "Telling the owner",
+            "Told the owner",
+            "Memberi tahu pemilik",
+            "Pemilik diberi tahu",
+        ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",
             "Changed settings",
             "Mengubah pengaturan",
             "Pengaturan diubah",
-        ],
-        "system.plugin_catalog" => [
-            "Looking at plugins",
-            "Looked at plugins",
-            "Melihat plugin",
-            "Plugin dilihat",
         ],
         "system.plugin_manage" => [
             "Managing plugins",
@@ -215,15 +286,7 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Tugas diserahkan",
         ],
         _ => return None,
-    };
-    let text = |running: &str, done: &str| ActivityText {
-        running: running.to_owned(),
-        done: done.to_owned(),
-    };
-    Some(BTreeMap::from([
-        ("en".to_owned(), text(en_running, en_done)),
-        ("id".to_owned(), text(id_running, id_done)),
-    ]))
+    }))
 }
 
 /// Returns a human-friendly display label for a plugin, preferring plugin-declared
@@ -247,7 +310,6 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.config_inspect" => "Inspect Settings",
         "system.status_diagnose" => "Diagnose Status",
         "system.config_set" => "Change Settings",
-        "system.plugin_catalog" => "Browse Plugin Catalog",
         "system.plugin_manage" => "Manage Plugins",
         "system.plugin_config" => "Configure Plugin Settings",
         "system.interaction_request" => "Interactive User Prompt",

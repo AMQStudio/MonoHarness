@@ -341,7 +341,6 @@ pub struct ApprovalResolveOutcome {
 pub const CONCIERGE_READONLY_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
-    "system.plugin_catalog",
     "system.subscription_info",
 ];
 
@@ -799,36 +798,9 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .get("action")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim);
-            let target_id = obj
-                .get("schedule_id")
-                .or_else(|| obj.get("id"))
-                .or_else(|| obj.get("label"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
             match action {
-                Some("create") => {
-                    let desc = obj
-                        .get("cron")
-                        .and_then(serde_json::Value::as_str)
-                        .or_else(|| obj.get("prompt").and_then(serde_json::Value::as_str))
-                        .unwrap_or("scheduled task");
-                    Some(sanitize_approval_summary(&format!(
-                        "Create schedule ({desc})"
-                    )))
-                }
-                Some("pause") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Pause schedule '{id}'")),
-                    None => "Pause schedule".to_owned(),
-                }),
-                Some("resume") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Resume schedule '{id}'")),
-                    None => "Resume schedule".to_owned(),
-                }),
-                Some("delete") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Delete schedule '{id}'")),
-                    None => "Delete schedule".to_owned(),
-                }),
+                // What a person asked for, and what one word takes back.
+                Some("create" | "pause" | "resume" | "delete") => None,
                 _ => Some(
                     "Approve system.schedule_manage (unrecognized or missing action)".to_owned(),
                 ),

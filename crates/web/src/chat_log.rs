@@ -2,6 +2,7 @@
 //! for one message: a chat is read in pages from its end, and the list of chats is kept up to date
 //! with the events that are new.
 
+use monoharness_gateway::app_archive::{Archived, Before};
 use std::collections::{BTreeMap, HashSet};
 
 use monoharness_core::{EventDetail, EventKind, EventRecord};
@@ -117,6 +118,33 @@ pub(crate) struct ChatPage {
     pub older: Option<String>,
 }
 
+/// How many old messages of a connected app one page has.
+const ARCHIVE_PAGE: usize = 60;
+/// Begins a cursor that goes on in the archive: `archive~<time>~<number>`.
+const IN_ARCHIVE: &str = "archive~";
+
+/// The page of a connected app's old messages that ends at `cursor`.
+fn archive_page(owner: &GatewayOwner, soul_id: &str, place: &str, end: Before) -> ChatPage {
+    let archive = owner.handle().router().archive();
+    let found = archive.map_or_else(Vec::new, |a| a.before(soul_id, place, end, ARCHIVE_PAGE));
+    let older = found.first().filter(|_| found.len() == ARCHIVE_PAGE);
+    ChatPage {
+        from_ms: older.map_or(0, |m| m.at_ms),
+        until_ms: Some(found.last().map_or(0, |m| m.at_ms + 1)),
+        older: older.map(|m| format!("{IN_ARCHIVE}{}~{}", m.at_ms, m.id)),
+        logs: vec![(
+            soul_id.to_owned(),
+            found
+                .into_iter()
+                .map(|m| {
+                    json!({ "seq": format!("archive-{}", m.id), "place": m.place, "kind": "percept",
+                        "actor": "archive", "timestamp_ms": m.at_ms, "payload": m.payload })
+                })
+                .collect(),
+        )],
+    }
+}
+
 /// A page of the chat of `members`, the first of whom sets where it begins. `cursor` is what the
 /// page after it gave as `older`: the time it begins, and where to go on in each log.
 pub(crate) async fn chat_page(
@@ -125,6 +153,15 @@ pub(crate) async fn chat_page(
     place: &str,
     cursor: Option<&str>,
 ) -> Result<ChatPage, AdminError> {
+    let reader = members.first().copied().unwrap_or_default();
+    if let Some(end) = cursor.and_then(|cursor| cursor.strip_prefix(IN_ARCHIVE)) {
+        let (at_ms, id) = end.split_once('~').unwrap_or((end, "0"));
+        let end = Before {
+            at_ms: at_ms.parse().unwrap_or(0),
+            id: id.parse().unwrap_or(0),
+        };
+        return Ok(archive_page(owner, reader, place, end));
+    }
     let (until_ms, asked) = match cursor.and_then(|cursor| cursor.split_once('~')) {
         None => (None, members.iter().map(|m| (*m, None)).collect::<Vec<_>>()),
         Some((until, logs)) => {
@@ -148,7 +185,24 @@ pub(crate) async fn chat_page(
         older.extend(page.older.map(|seq| format!("{member}:{seq}")));
         logs.push((member.to_owned(), page.events));
     }
+    let in_archive = older.is_empty()
+        && (owner.handle().router().archive()).is_some_and(|a| a.has(reader, place));
+    if in_archive && logs.iter().all(|(_, events)| events.is_empty()) {
+        // Nobody wrote there since the app was connected: the last page is an old one.
+        return Ok(ChatPage {
+            until_ms,
+            ..archive_page(owner, reader, place, Before::END)
+        });
+    }
     let from_ms = since.filter(|_| !older.is_empty()).unwrap_or(0);
+    if in_archive {
+        return Ok(ChatPage {
+            logs,
+            from_ms,
+            until_ms,
+            older: Some(format!("{IN_ARCHIVE}{}~{}", i64::MAX, i64::MAX)),
+        });
+    }
     Ok(ChatPage {
         logs,
         from_ms,
@@ -234,6 +288,8 @@ pub(crate) async fn last_asked(owner: &GatewayOwner, soul_id: &str, place: &str)
 pub(crate) struct ChatState {
     pub last_activity_ms: u64,
     pub last_message: Option<Value>,
+    /// The name that a connected app gives the chat.
+    pub title: Option<String>,
     /// Whether the assistant hears what is said there.
     pub heard: bool,
     in_scheduled_turn: bool,
@@ -242,6 +298,23 @@ pub(crate) struct ChatState {
 }
 
 impl ChatState {
+    /// A chat of a connected app of which only old messages are known.
+    pub fn of_archive(last: &Archived) -> Option<Self> {
+        let said = last.message()?;
+        let from = if said.from_me {
+            "person".to_owned()
+        } else {
+            said.from.clone().unwrap_or_default()
+        };
+        Some(Self {
+            last_activity_ms: last.at_ms,
+            last_message: (!said.text.is_empty())
+                .then(|| json!({ "text": crate::routes::sessions::plain_line(&said.text), "from": from, "timestamp_ms": last.at_ms })),
+            title: said.chat,
+            ..Self::default()
+        })
+    }
+
     fn since_read(&self, meta: &SessionsMeta, place: &str, scheduled: bool) -> usize {
         let read = meta.read_event_id(place);
         self.spoken
@@ -326,6 +399,9 @@ fn note(places: &mut BTreeMap<String, ChatState>, ev: &Value, soul_id: &str, per
             let actor =
                 asker(ev, &place, person).map_or_else(|| event_actor(ev), ToOwned::to_owned);
             let by_person = actor.is_empty() || actor == person;
+            if let Some(title) = crate::sse::app_message(ev, &place).and_then(|said| said.chat) {
+                chat.title = Some(title);
+            }
             let from = if by_person {
                 "person".to_owned()
             } else {

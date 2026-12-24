@@ -282,7 +282,7 @@ export const mockConfig: Record<string, unknown> = {
   valve: {
     mode: "partial", pending_approval: false, chain_brake: false,
     quiet_hours: false, quiet_hours_start: "22:00", quiet_hours_end: "07:00",
-    max_chain_wakes: 8, guest_access: true, cedar_abac: true, line2_scope: true,
+    max_chain_wakes: 8, answer_everyone: true, cedar_abac: true, line2_scope: true,
     taint_blocking: true, budget_guard: true, proactive_cap: true,
   },
   memory_events: 128, memory_facts: 42, memory_embeddings: 128,

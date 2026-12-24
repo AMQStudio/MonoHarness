@@ -616,12 +616,11 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
             RbacDecision::Allow,
             "expected guest to be allowed '{allowed_cap}'"
         );
-        assert!(
-            matches!(
-                rbac.evaluate(&bare_guest_actor, &owner, Some(&main_room), allowed_cap),
-                RbacDecision::Deny { .. }
-            ),
-            "expected bare guest without allow entry to be denied '{allowed_cap}'"
+        // Answering in the chat needs no entry; everything else does.
+        assert_eq!(
+            rbac.is_permitted(&bare_guest_actor, &owner, Some(&main_room), allowed_cap),
+            allowed_cap == "chat.speak",
+            "bare guest without allow entry on '{allowed_cap}'"
         );
     }
 

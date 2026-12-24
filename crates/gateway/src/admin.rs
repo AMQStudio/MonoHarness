@@ -740,11 +740,15 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
                 .await?;
             Ok(json!({ "ok": true }))
         }
-        "marketplace.catalog" => owner.marketplace_catalog(),
-        "marketplace.info" => owner.marketplace_info(
-            param_str(params, "id")?,
-            params.get("locale").and_then(Value::as_str),
-        ),
+        "marketplace.catalog" => owner.marketplace_catalog().await,
+        "marketplace.info" => {
+            owner
+                .marketplace_info(
+                    param_str(params, "id")?,
+                    params.get("locale").and_then(Value::as_str),
+                )
+                .await
+        }
         "marketplace.install" => {
             let target = params
                 .get("id")

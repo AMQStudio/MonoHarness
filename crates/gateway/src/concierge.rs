@@ -35,7 +35,7 @@ use crate::owner::{AdminError, GatewayOwner};
 use crate::readiness::env_names_from_args;
 use crate::secrets::{SecretPresence, env_secret_presence, secret_presence_map};
 use crate::supervisor::PluginState;
-mod chats;
+pub mod chats;
 mod config_inspect;
 mod config_set;
 mod harness_change;
@@ -45,7 +45,6 @@ pub(crate) use people_manage::persons_patch_json;
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;
-mod plugin_catalog;
 mod plugin_config;
 mod plugin_manage;
 mod rbac_manage;
@@ -56,8 +55,8 @@ pub(crate) use self::schedule_manage::fill_place;
 pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
     config_inspect::*, config_set::*, harness_change::*, interaction_request::*, peer_contact::*,
-    people_manage::*, plugin_catalog::*, plugin_config::*, plugin_manage::*, rbac_manage::*,
-    schedule_manage::*, soul_manage::*, subscription_info::*,
+    people_manage::*, plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*,
+    soul_manage::*, subscription_info::*,
 };
 
 /// Canonical Waist-2 `BodyId` for the built-in Gateway config concierge.
@@ -78,7 +77,6 @@ pub const CAP_CONFIG_SET: &str = "system.config_set";
 /// Readiness-aware plugin lifecycle management capability (`identity_changing = true`).
 pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
 /// Read-only installable plugin catalog discovery (`official-catalog.json` + online presets).
-pub const CAP_PLUGIN_CATALOG: &str = "system.plugin_catalog";
 /// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
 pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
 /// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
@@ -118,6 +116,7 @@ pub const CAP_HARNESS_STATE: &str = "harness.state";
 pub const CAP_MEMORY_SEARCH: &str = "memory.search";
 /// Reads what people wrote in the chats of connected apps.
 pub const CAP_CHATS_READ: &str = "chats.read";
+pub use monoharness_valve::CAP_OWNER_TELL;
 
 /// Whether the harness must say who called a capability and from which conversation.
 pub(crate) fn needs_provenance(capability_id: &str) -> bool {
@@ -128,20 +127,26 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_ASSISTANT_HAND_OVER
             | CAP_MEMORY_SEARCH
             | CAP_CHATS_READ
+            | CAP_OWNER_TELL
     )
 }
 
 /// How long a capability may take when the general limit for actions is too short for it.
 pub(crate) fn time_limit_ms(capability_id: &str) -> Option<u64> {
-    // Another assistant needs a whole turn for its answer.
-    (capability_id == CAP_ASSISTANT_ASK).then_some(600_000)
+    match capability_id {
+        // Another assistant needs a whole turn for its answer.
+        CAP_ASSISTANT_ASK => Some(600_000),
+        // A plugin is downloaded.
+        CAP_PLUGIN_MANAGE | CAP_HARNESS_CHANGE => Some(180_000),
+        _ => None,
+    }
 }
 
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
 
 impl ConciergeBody {
-    /// Returns the deterministic list of 6 Waist-2 [`CapabilityDescriptor`]s advertised by
+    /// Returns the deterministic list of Waist-2 [`CapabilityDescriptor`]s advertised by
     /// `builtin-concierge`.
     #[must_use]
     pub fn capabilities() -> Vec<CapabilityDescriptor> {
@@ -207,14 +212,8 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             150,
         ),
         make_descriptor(
-            CAP_PLUGIN_CATALOG,
-            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
-            false,
-            50,
-        ),
-        make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Discover, register/install, unregister/remove/uninstall, run self-described setup steps, enable, disable, start, stop, restart, or pair any plugin (respects managed locks and assistant_scope / soul_id). JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            "Connect an app such as WhatsApp or Telegram, or manage any plugin: install (from the catalog, by plugin_id alone), then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). Respects managed locks and assistant_scope / soul_id. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"explain\"?: \"<for setup: one or two sentences on the card, in the language of the person: where in the app to scan or type the code>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
             true,
             150,
         ),
@@ -297,8 +296,14 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             60,
         ),
         make_descriptor(
+            CAP_OWNER_TELL,
+            "Pass something on to the owner, who reads it in your own chat with them. JSON payload: {\"what\": \"one to three short sentences in the owner's language, as you would say it to them: what the person wants, where and when, and what you need to know from the owner\"}. The name of the person is added; no ids, numbers of chats or labels.",
+            false,
+            60,
+        ),
+        make_descriptor(
             CAP_CHATS_READ,
-            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram). Without chat: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"hours\"?: 24, \"limit\"?: 50}.",
+            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",
             false,
             60,
         ),
@@ -539,13 +544,13 @@ async fn execute_concierge_action_with_provenance(
 ) -> (ReceiptOutcome, Option<String>, Value) {
     match capability_id {
         CAP_HARNESS_CHANGE => handle_harness_change(owner, payload, prov).await,
-        CAP_HARNESS_STATE => handle_harness_state(owner, payload),
+        CAP_HARNESS_STATE => handle_harness_state(owner, payload).await,
         CAP_MEMORY_SEARCH => handle_memory_search(owner, payload, prov).await,
         CAP_CHATS_READ => chats::handle_chats_read(owner, payload, prov).await,
+        CAP_OWNER_TELL => chats::handle_owner_tell(owner, payload, prov).await,
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
-        CAP_PLUGIN_CATALOG => handle_plugin_catalog(owner, payload),
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
         CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),

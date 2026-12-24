@@ -1520,7 +1520,7 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
 }
 
 #[test]
-fn permission_modes_ask_block_or_check_nothing() {
+fn the_owner_is_asked_after_outside_words_and_others_are_blocked() {
     let now = t_ms(9_000_000);
     let mut snap = v2_snapshot(now);
     snap.register_capability(CapabilityDescriptor {
@@ -1540,16 +1540,18 @@ fn permission_modes_ask_block_or_check_nothing() {
             pending_approval_enabled: asks,
             ..ValveConfig::default()
         };
+        let owner = ("owner:muqsith", &["owner:muqsith"] as &[&str]);
+        let guest = ("user:guest", &["user:guest"] as &[&str]);
         [
-            ("fs.write", Taint::Trusted),
-            ("fs.delete", Taint::Trusted),
-            ("fs.delete", Taint::Untrusted),
+            ("fs.write", Taint::Trusted, owner),
+            ("fs.delete", Taint::Trusted, owner),
+            ("fs.delete", Taint::Untrusted, owner),
+            ("fs.delete", Taint::Untrusted, guest),
         ]
-        .map(|(capability, taint)| {
+        .map(|(capability, taint, who)| {
             let mut valve =
                 Valve::with_default_policies(config.clone(), snap.clone()).expect("valve");
-            let owner = ("owner:muqsith", &["owner:muqsith"] as &[&str]);
-            let mut action = make_action("a", capability, "room:main", owner, taint, br"{}", now);
+            let mut action = make_action("a", capability, "room:main", who, taint, br"{}", now);
             match valve.action(&mut action) {
                 DoorDecision::Allow => "runs",
                 DoorDecision::Hold { .. } => "asks",
@@ -1560,11 +1562,14 @@ fn permission_modes_ask_block_or_check_nothing() {
     };
     assert_eq!(
         verdicts(ValveMode::Enforcing, true),
-        ["runs", "asks", "asks"]
+        ["runs", "asks", "asks", "blocked"]
     );
     assert_eq!(
         verdicts(ValveMode::Partial, false),
-        ["runs", "runs", "blocked"]
+        ["runs", "runs", "asks", "blocked"]
     );
-    assert_eq!(verdicts(ValveMode::Off, false), ["runs", "runs", "runs"]);
+    assert_eq!(
+        verdicts(ValveMode::Off, false),
+        ["runs", "runs", "runs", "runs"]
+    );
 }

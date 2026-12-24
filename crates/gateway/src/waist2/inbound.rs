@@ -150,6 +150,7 @@ impl BodyRouter {
         // Normalize platform-supplied timestamps when skewed relative to the local Gateway clock
         // (> 2s drift, e.g. WSL clock skew vs WhatsApp/Telegram server time) so Core's event log
         // stays monotonically ordered on one clock.
+        let written = percept.timestamp_ms;
         if body_id.is_some() {
             let gw_now = self.clock.now();
             if percept
@@ -206,6 +207,24 @@ impl BodyRouter {
                 }
                 Some(_) => {}
             }
+        }
+
+        // What was written before the app was connected is kept for searching, not heard.
+        if let Some(bid) = body_id
+            && monoharness_valve::AppMarks::of(&percept).history
+            && let Some(archive) = self.archive()
+        {
+            let soul = {
+                let st = self.inner.lock_unpoisoned("router lock");
+                st.body_soul.get(bid).cloned().unwrap_or_default()
+            };
+            let kept =
+                tokio::task::spawn_blocking(move || archive.keep(&soul, &percept, written)).await;
+            return match kept {
+                Ok(Ok(())) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+                Ok(Err(e)) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
+                Err(e) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
+            };
         }
 
         // Correlate a completion to the authenticated body that received the original

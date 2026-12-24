@@ -194,7 +194,7 @@ fn config_key_sensitivity_and_flattening_helpers_are_fail_closed() {
 
     for sensitive in [
         "valve.mode",
-        "valve.guest_access",
+        "valve.answer_everyone",
         "valve.max_chain_wakes",
         "valve.cedar_abac",
         "valve.line2_scope",

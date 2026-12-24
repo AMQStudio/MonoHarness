@@ -5,9 +5,25 @@ import { chatName, shortWhen } from "../lib/chats";
 import { tint } from "../lib/look";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, PersonAvatar } from "./BotAvatar";
 import { RenameChat, type ChatRef } from "./ChatMenu";
+import { PluginIcon } from "./PluginIcon";
 import { useT } from "./useT";
+
+/** Somebody in a connected app, with the sign of that app in the corner. */
+function AppFace({ chat, size }: { chat: Conversation; size: number }) {
+  const plugin = useStore((s) => s.plugins.find((p) => p.id === chat.plugin));
+  return (
+    <span className="relative shrink-0" style={{ width: size, height: size }}>
+      <PersonAvatar name={chat.title} size={size} />
+      {plugin ? (
+        <span title={plugin.display_name || plugin.name} data-testid="app-badge" className="absolute -right-0.5 -bottom-0.5 grid place-items-center overflow-hidden rounded-full border-2 border-bg bg-surface text-fg" style={{ width: size * 0.48, height: size * 0.48 }}>
+          <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={Math.round(size * 0.48) - 4} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 /** The picture of a conversation: its assistant, two of them, or the sign of a channel. */
 export function ChatFace({ chat, souls, size = 44 }: { chat: Conversation; souls: readonly Soul[]; size?: number }) {
@@ -15,6 +31,7 @@ export function ChatFace({ chat, souls, size = 44 }: { chat: Conversation; souls
   if (chat.kind === "channel") {
     return <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-[32%] bg-fg/8 text-mutedfg [&>svg]:size-[46%]" style={{ width: size, height: size }}><Hash /></span>;
   }
+  if (chat.kind === "app") return <AppFace chat={chat} size={size} />;
   if (chat.kind === "pair" && first && second) {
     return (
       <span aria-hidden="true" className="relative shrink-0" style={{ width: size, height: size }}>
@@ -49,7 +66,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
   const ref = { place: chat.place, title: name };
   const last = chat.last_message;
   const troubled = chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble);
-  const speaker = last?.from === "person" ? t.you : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
+  const speaker = last?.from === "person" ? t.you : chat.kind === "app" ? souls.find((x) => x.id === last?.from)?.name : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
   const coloured = active && chat.kind === "contact";
 
   if (renaming) return <li className="px-1 py-1.5"><RenameChat chat={ref} onDone={onRenamed} /></li>;

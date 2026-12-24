@@ -70,7 +70,7 @@ fn build_controller(rbac: &RbacConfig) -> ValveDoorController {
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
     let cfg = ValveConfig {
-        guest_access: true,
+        answer_everyone: true,
         rbac: Some(rbac.clone()),
         ..ValveConfig::default()
     };
@@ -137,7 +137,12 @@ fn reply_texts(executed: &[monoharness_protocol::ActionExecuteParams]) -> Vec<St
 
 #[tokio::test]
 async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
-    let rbac = guest_rbac(&[]);
+    let mut rbac = guest_rbac(&[]);
+    // The owner keeps the assistant to registered people.
+    rbac.permission_bases.insert(
+        "agent.converse".to_owned(),
+        Some(monoharness_valve::RoleTier::Member),
+    );
     let (rt, handle) = start(&rbac).await;
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -1002,7 +1007,7 @@ async fn config_reload_applies_valid_disk_edits_and_fails_closed_on_invalid_toml
 
 [valve]
 mode = "enforcing"
-guest_access = true
+answer_everyone = true
 
 [roles]
 fallback = "guest"
@@ -1035,7 +1040,7 @@ alias = "mock"
         &handle,
         "body-whatsapp",
         PLACE,
-        "chat.speak",
+        "demo.read",
         MockBodyBehavior::ImmediateDone,
     );
     let _tx = ctrl.wait_connected().await;
@@ -1049,13 +1054,13 @@ alias = "mock"
         .await
         .expect("admin client");
 
-    // Initially guest does not see chat.speak in /help.
+    // Initially guest does not see demo.read in /help.
     let before_help = owner.command_run("/help", Some(SENDER), Some(PLACE)).await;
     assert!(
         !before_help["reply_text"]
             .as_str()
             .unwrap_or("")
-            .contains("chat.speak"),
+            .contains("demo.read"),
         "{before_help:?}"
     );
 
@@ -1064,14 +1069,14 @@ alias = "mock"
 
 [valve]
 mode = "partial"
-guest_access = true
+answer_everyone = true
 
 [roles]
 fallback = "guest"
 
 [roles.guest]
 base = "guest"
-allow = ["agent.converse", "chat.speak"]
+allow = ["agent.converse", "demo.read"]
 
 [model]
 alias = "mock"
@@ -1092,7 +1097,7 @@ alias = "mock"
         after_help["reply_text"]
             .as_str()
             .unwrap_or("")
-            .contains("chat.speak"),
+            .contains("demo.read"),
         "{after_help:?}"
     );
 
@@ -1106,7 +1111,7 @@ alias = "mock"
     assert_eq!(owner.config_snapshot().valve.mode, "partial");
     assert_eq!(
         owner.config_snapshot().rbac.as_ref().unwrap().roles["guest"].allow,
-        vec!["agent.converse".to_owned(), "chat.speak".to_owned()]
+        vec!["agent.converse".to_owned(), "demo.read".to_owned()]
     );
     assert!(!dir.path().join("monoharness.toml.bak").exists());
 
@@ -1132,7 +1137,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     let mut cfg = mock_config("mock");
 
     cfg.runtime.action_timeout_ms = 2_000;
-    cfg.valve.guest_access = false;
+    cfg.valve.answer_everyone = false;
     cfg.rbac = Some(rbac.clone());
 
     let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
@@ -1140,7 +1145,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
     let vcfg = ValveConfig {
-        guest_access: false,
+        answer_everyone: false,
         rbac: Some(rbac),
         ..ValveConfig::default()
     };
@@ -1210,7 +1215,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
         .expect("whoami reply");
     assert!(
         whoami.contains("use the agent: no (guest access disabled)"),
-        "whoami must accurately reflect guest_access = false: {whoami}"
+        "whoami must accurately reflect answer_everyone = false: {whoami}"
     );
     assert!(
         !texts
@@ -1614,7 +1619,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
     cfg.valve.mode = "enforcing".to_owned();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.quiet_hours = true;
 
     cfg.runtime.burst_debounce_ms = 0;
@@ -1759,7 +1764,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         "{owner_prompt}"
     );
     assert!(
-        owner_prompt.contains("valve: mode=enforcing guest_access=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=off, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
+        owner_prompt.contains("valve: mode=enforcing answer_everyone=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=off, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
         "{owner_prompt}"
     );
     assert!(
@@ -1795,7 +1800,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         "{guest_runtime_block}"
     );
     assert!(
-        !guest_runtime_block.contains("guest_access="),
+        !guest_runtime_block.contains("answer_everyone="),
         "{guest_runtime_block}"
     );
     assert!(

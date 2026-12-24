@@ -65,14 +65,9 @@ pub(super) async fn handle_memory_search(
         Ok(m) => m,
         Err(r) => return r,
     };
-    let words = args
-        .get("words")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if words.is_empty() {
+    let Some(words) = words_to_find(&args) else {
         return invalid_params("memory.search requires 'words'");
-    }
+    };
     if let Err(why) = is_owner_trusted(owner, super::CAP_MEMORY_SEARCH, prov) {
         return refuse("FORBIDDEN", json!({ "code": "FORBIDDEN", "message": why }));
     }
@@ -81,7 +76,7 @@ pub(super) async fn handle_memory_search(
     let limit = usize::try_from(limit).unwrap_or(10).clamp(1, 20);
     let found = owner
         .handle()
-        .search_messages(words, owner.owner_actor().clone(), Some(asker), limit)
+        .search_messages(&words, owner.owner_actor().clone(), Some(asker), limit)
         .await;
     match found {
         Ok(hits) => done(json!({
@@ -99,7 +94,7 @@ pub(super) async fn handle_memory_search(
     }
 }
 
-pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> ConciergeOutcome {
+pub(super) async fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> ConciergeOutcome {
     let args = match parse_concierge_args(payload) {
         Ok(m) => m,
         Err(r) => return r,
@@ -141,6 +136,9 @@ pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> Conc
             .map(|c| json!({ "id": c.id, "title": c.title, "members": c.members, "main": c.main, "level": c.level }))
             .collect();
         now.insert("channels".to_owned(), json!(channels));
+    }
+    if area_filter.is_none_or(|a| a == "plugins") {
+        now.insert("plugins".to_owned(), json!(owner.plugins_to_have().await));
     }
     done(json!({
         "ok": true,

@@ -95,6 +95,14 @@ subject = "command"
 activity.en = { running = "Running {subject}", done = "Ran {subject}" }
 activity.id = { running = "Menjalankan {subject}", done = "Menjalankan {subject}" }
 
+[contributes.capabilities."workspace.run_online"]
+kind = "exec"
+spill = true
+label = "Run Commands Online"
+subject = "command"
+activity.en = { running = "Running {subject}", done = "Ran {subject}" }
+activity.id = { running = "Menjalankan {subject}", done = "Menjalankan {subject}" }
+
 [contributes.capabilities."workspace.bg_status"]
 kind = "read"
 spill = false

@@ -9,6 +9,7 @@ import { chatAt, useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
+import { AppMessage, Reactions } from "./AppMessage";
 import { BotAvatar } from "./BotAvatar";
 import { AboutNote, AskedNote, KeptNote, ProposalCard, quoteOf, QuoteLine, Reaction, RouteNote } from "./MessageNotes";
 import { MessageToolbar } from "./MessageToolbar";
@@ -16,12 +17,14 @@ import { BUBBLE, Turn } from "./Turn";
 import { TurnFailure } from "./TurnFailure";
 import { Button } from "./ui/button";
 import { UserAttachmentView, UserEditBox, UserText } from "./UserMessageParts";
+import { dayWords, type Standing } from "../lib/chats";
 import { cn } from "../lib/utils";
 import { useT } from "./useT";
 
 export interface Actions {
   attachmentsByMessage: Record<string, AttachmentInfo[]>;
   messageById: Record<string, UiMessage>;
+  standing: Record<string, Standing>;
   isLastAssistant: (id: string) => boolean;
   isInlineHtmlActive: (key: string) => boolean;
   onRegenerate: () => void;
@@ -34,6 +37,7 @@ export interface Actions {
 export const ActionsCtx = createContext<Actions>({
   attachmentsByMessage: {},
   messageById: {},
+  standing: {},
   isLastAssistant: () => false,
   isInlineHtmlActive: () => true,
   onRegenerate: () => undefined,
@@ -104,7 +108,19 @@ function Spoken({ id, by, children }: { id: string; by?: string; children: React
   );
 }
 
+/** The day on which the messages below it were written. */
+function DayLine({ day }: { day: number }) {
+  const locale = useStore((s) => s.resolvedLocale);
+  return <p data-testid="day-line" className="mx-auto w-fit px-4 pt-5 pb-2 text-xs font-medium text-mutedfg">{dayWords(day, locale)}</p>;
+}
+
 export const MessageItem: FC = memo(function MessageItem() {
+  const id = useAuiState((s) => String(s.message.id));
+  const day = useContext(ActionsCtx).standing[id]?.day;
+  return <>{day === undefined ? null : <DayLine day={day} />}<OneMessage /></>;
+});
+
+const OneMessage: FC = memo(function OneMessage() {
   const t = useT();
   const message = useAuiState((s) => s.message);
   const actions = useContext(ActionsCtx);
@@ -137,6 +153,7 @@ export const MessageItem: FC = memo(function MessageItem() {
   if (isUser) {
     const rawUser = actions.messageById[String(message.id)];
     if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} />;
+    if (rawUser?.app) return <AppMessage message={rawUser} atts={atts} goesOn={actions.standing[rawUser.id]?.goesOn} />;
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
@@ -224,6 +241,7 @@ export const MessageItem: FC = memo(function MessageItem() {
         />
       ) : null}
       {raw?.react ? <div className="pl-3"><Reaction react={raw.react} /></div> : null}
+      {raw ? <Reactions message={raw} /> : null}
       {raw ? <Notes message={raw} /> : null}
       {raw && (text || raw.parts) && !isTurnActive(raw) ? (
         <MessageToolbar

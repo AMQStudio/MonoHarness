@@ -21,6 +21,9 @@ pub fn unwrap_chat_text_envelope_for_indexing(raw: &str) -> Option<String> {
         return None;
     }
     let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if let Some(words) = monoharness_protocol::app_words::words_of_thing(&val) {
+        return Some(words);
+    }
     let obj = val.as_object()?;
     let text = obj.get("text")?.as_str()?;
 

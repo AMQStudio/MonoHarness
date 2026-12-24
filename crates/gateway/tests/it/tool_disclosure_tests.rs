@@ -157,7 +157,7 @@ fn guardrails(rbac: Option<monoharness_valve::RbacConfig>) -> ValveDoorControlle
     snapshot.known_actors.insert(ActorId::new("per_owner"));
     snapshot.known_actors.insert(ActorId::new("soul"));
     let config = ValveConfig {
-        guest_access: true,
+        answer_everyone: true,
         rbac,
         ..ValveConfig::default()
     };

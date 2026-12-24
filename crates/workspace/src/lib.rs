@@ -16,6 +16,7 @@ pub mod artifacts;
 mod bg;
 pub mod changes;
 pub mod config;
+mod confine;
 mod display;
 mod folders;
 pub mod pdf_body;
@@ -174,6 +175,8 @@ pub struct WorkspaceBody {
     workspace_root: PathBuf,
     effective_path: String,
     detected_runtimes: Vec<DetectedRuntime>,
+    /// Commands of an assistant can be confined here.
+    confined: bool,
     rbac_enabled: bool,
     held_actions: Arc<Mutex<HashSet<ActionId>>>,
     clock_now_ms: Arc<AtomicU64>,
@@ -197,6 +200,7 @@ impl WorkspaceBody {
         let workspace_root = config.resolve_workspace_root();
         let effective_path = build_effective_path(&config.extra_path);
         let detected_runtimes = probe_runtimes(&effective_path);
+        let confined = confine::works(config.environment_mode);
         let rbac_enabled = is_rbac_enabled_from_env();
         let state_base = resolve_state_dir_from_env().unwrap_or_else(|| workspace_root.clone());
         let changes = Arc::new(changes::ChangesStore::new(
@@ -214,6 +218,7 @@ impl WorkspaceBody {
             workspace_root,
             effective_path,
             detected_runtimes,
+            confined,
             rbac_enabled,
             held_actions: Arc::new(Mutex::new(HashSet::new())),
             clock_now_ms: Arc::new(AtomicU64::new(0)),
@@ -289,6 +294,7 @@ impl WorkspaceBody {
             "workspace.bg_status",
             "workspace.bg_kill",
             "workspace.run",
+            "workspace.run_online",
         ]
     }
 
@@ -1140,13 +1146,11 @@ impl WorkspaceBody {
 
         let default_timeout = self.config.timeout_secs.max(1);
         let max_timeout = self.config.max_timeout_secs.max(default_timeout);
-        let run_description = format!(
-            "Execute a bounded shell command inside the actor's sandbox workspace (environment_mode: {}, timeout: {}s default / {}s max; available runtimes: {}). Commands still running after ~10s automatically move to the background (promoted_to_bg) and return control immediately; pass bg: true to background from the start. You will be notified automatically when a background command finishes — do not poll; use workspace.bg_status only when you need the result before continuing.",
-            self.config.environment_mode,
-            default_timeout,
-            max_timeout,
+        let limits = format!(
+            "timeout: {default_timeout}s default / {max_timeout}s max; available runtimes: {}",
             format_concise_runtime_summary(&self.detected_runtimes),
         );
+        const BACKGROUND: &str = "Commands still running after ~10s automatically move to the background (promoted_to_bg) and return control immediately; pass bg: true to background from the start. You will be notified automatically when a background command finishes — do not poll; use workspace.bg_status only when you need the result before continuing.";
         let run_input_schema = json!({
             "type": "object",
             "properties": {
@@ -1159,30 +1163,41 @@ impl WorkspaceBody {
             },
             "required": ["command"]
         });
-        let run_flags = CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: true,
-            pin_static_core: self.config.run_enabled,
-            ..CapabilityFlags::default()
-        };
-        let run_schema = json!({
-            "capability": "workspace.run",
-            "input": &run_input_schema,
-            "place": self.place.as_str(),
-            "long_running": true,
-            "irreversible": run_flags.irreversible,
-        });
-        descriptors.push(CapabilityDescriptor {
-            id: CapabilityId::new("workspace.run"),
-            description: run_description,
-            places: vec![self.place.clone()],
-            flags: run_flags,
-            typical_latency_ms: 1_000u64,
-            capability_schema_hash: capability_schema_hash(&run_schema),
-            sensed_effect: None,
-            parameters: Some(run_input_schema),
-        });
+        let mut commands = Vec::new();
+        if self.confined {
+            commands.push(("workspace.run", format!("Execute a shell command in your folder ({limits}). It writes only there and in /tmp, has no internet, and cannot change .git; what it changes can be undone. {BACKGROUND}")));
+            commands.push(("workspace.run_online", "Like workspace.run, with internet and with .git: to install packages, download, commit, or reach a server that another command started. Use workspace.run for everything else.".to_owned()));
+        } else {
+            commands.push((
+                "workspace.run",
+                format!("Execute a bounded shell command in your folder ({limits}). {BACKGROUND}"),
+            ));
+        }
+        for (id, description) in commands {
+            let flags = CapabilityFlags {
+                irreversible: !self.confined,
+                undoable: self.confined && id == "workspace.run",
+                pin_static_core: self.config.run_enabled,
+                ..CapabilityFlags::default()
+            };
+            let schema = json!({
+                "capability": id,
+                "input": &run_input_schema,
+                "place": self.place.as_str(),
+                "long_running": true,
+                "irreversible": flags.irreversible,
+            });
+            descriptors.push(CapabilityDescriptor {
+                id: CapabilityId::new(id),
+                description,
+                places: vec![self.place.clone()],
+                flags,
+                typical_latency_ms: 1_000u64,
+                capability_schema_hash: capability_schema_hash(&schema),
+                sensed_effect: None,
+                parameters: Some(run_input_schema.clone()),
+            });
+        }
         sort_capabilities(&mut descriptors);
         descriptors
     }
@@ -1194,7 +1209,7 @@ impl WorkspaceBody {
         audience: &Audience,
         headers: &Waist2Headers,
     ) -> Result<Value, OpError> {
-        let actor_key = resolve_actor_key(payload, audience, self.body_id.as_str());
+        let actor_key = resolve_actor_key(headers, audience, self.body_id.as_str());
         let own_root = ensure_actor_root(&self.workspace_root, &actor_key)?;
         let own_quota = effective_quota_bytes(&self.config, payload, self.rbac_enabled);
         if cap == "workspace.folders" {
@@ -1239,6 +1254,7 @@ impl WorkspaceBody {
                 | "workspace.mkdir"
                 | "workspace.write_binary"
                 | "workspace.run"
+                | "workspace.run_online"
         );
         let _write_guard = if is_mutating {
             Some(
@@ -1310,7 +1326,8 @@ impl WorkspaceBody {
             "workspace.grep" => self.cap_grep(&actor_root, payload),
             "workspace.glob" => self.cap_glob(&actor_root, payload),
             "workspace.env_info" => self.cap_env_info(&actor_root, quota_bytes),
-            "workspace.run" => self.cap_run(
+            "workspace.run" | "workspace.run_online" => self.cap_run(
+                cap == "workspace.run_online",
                 &actor_key,
                 &actor_root,
                 &own_root,
@@ -1790,7 +1807,7 @@ impl WorkspaceBody {
             "NODE_PATH": node_path,
         });
         Ok(json!({
-            "environment_mode": self.config.environment_mode.as_str(),
+            "environment_mode": self.environment_mode().as_str(),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "run_enabled": self.config.run_enabled,
@@ -1805,8 +1822,54 @@ impl WorkspaceBody {
         }))
     }
 
+    /// How commands really run on this computer.
+    fn environment_mode(&self) -> config::EnvironmentMode {
+        if self.confined {
+            config::EnvironmentMode::Sandbox
+        } else {
+            config::EnvironmentMode::Local
+        }
+    }
+
+    /// What a command of this person may reach. Other assistants' folders lie in the state folder.
+    fn confinement(
+        &self,
+        actor_key: &str,
+        folder: &Path,
+        home: &Path,
+        online: bool,
+    ) -> Result<confine::Confinement, OpError> {
+        let tmp = std::env::temp_dir().join("monoharness-run").join(actor_key);
+        fs::create_dir_all(&tmp)
+            .map_err(|e| SandboxError::Io(format!("failed to create /tmp for commands: {e}")))?;
+        // `<data>/plugins/<id>` and `<config>/plugins/<id>.toml`.
+        let above = |path: PathBuf| {
+            path.parent()
+                .filter(|dir| dir.file_name().is_some_and(|name| name == "plugins"))
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+        };
+        let mut hidden: Vec<PathBuf> = confine::credentials().collect();
+        hidden.push(self.workspace_root.clone());
+        hidden.push(std::env::temp_dir().join("monoharness-run"));
+        hidden.extend(config::resolve_state_dir_from_env().and_then(above));
+        hidden.extend(
+            std::env::var_os(config::ENV_PLUGIN_CONFIG)
+                .map(PathBuf::from)
+                .and_then(above),
+        );
+        Ok(confine::Confinement {
+            writable: vec![folder.to_path_buf(), home.to_path_buf()],
+            tmp,
+            hidden,
+            online,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn cap_run(
         &self,
+        online: bool,
         actor_key: &str,
         actor_root: &Path,
         home: &Path,
@@ -1821,6 +1884,10 @@ impl WorkspaceBody {
             ));
         }
 
+        let confinement = self
+            .confined
+            .then(|| self.confinement(actor_key, actor_root, home, online))
+            .transpose()?;
         let (run_cwd, is_tmp_cwd) = match payload
             .get("cwd")
             .and_then(Value::as_str)
@@ -1831,9 +1898,13 @@ impl WorkspaceBody {
                 if raw_cwd.split('/').any(|seg| seg == "..") {
                     return Err(SandboxError::PathOutsideSandbox(raw_cwd.to_owned()).into());
                 }
-                let tmp_canon = fs::canonicalize("/tmp")
+                let tmp = confinement
+                    .as_ref()
+                    .map_or(Path::new("/tmp"), |c| c.tmp.as_path());
+                let tmp_canon = fs::canonicalize(tmp)
                     .map_err(|e| SandboxError::Io(format!("failed to resolve /tmp: {e}")))?;
-                let resolved = fs::canonicalize(raw_cwd).map_err(|e| {
+                let inside = raw_cwd.trim_start_matches("/tmp").trim_start_matches('/');
+                let resolved = fs::canonicalize(tmp.join(inside)).map_err(|e| {
                     if e.kind() == std::io::ErrorKind::NotFound {
                         SandboxError::NotFound(format!("no such directory: {raw_cwd}"))
                     } else {
@@ -1849,7 +1920,10 @@ impl WorkspaceBody {
                     ))
                     .into());
                 }
-                (resolved, true)
+                // A confined command sees its own folder under the usual name.
+                let seen =
+                    Path::new("/tmp").join(resolved.strip_prefix(&tmp_canon).unwrap_or(&resolved));
+                (seen, true)
             }
             Some(raw_cwd) => {
                 let resolved = resolve_in_sandbox(actor_root, raw_cwd)?;
@@ -1964,6 +2038,7 @@ impl WorkspaceBody {
             home,
             effective_path: &self.effective_path,
             env_passthrough: &env_passthrough,
+            confinement: confinement.as_ref(),
             timeout: Duration::from_secs(timeout_secs),
             max_output_bytes: cap,
             place: self.place.as_str().to_owned(),
@@ -2823,6 +2898,7 @@ impl BodyHandler for WorkspaceBody {
                 | "workspace.glob"
                 | "workspace.env_info"
                 | "workspace.run"
+                | "workspace.run_online"
                 | "workspace.bg_status"
                 | "workspace.bg_kill"
                 | "workspace.stage_blob"
@@ -2938,7 +3014,7 @@ impl BodyHandler for WorkspaceBody {
             }
         };
 
-        if cap_str == "workspace.run" {
+        if matches!(cap_str, "workspace.run" | "workspace.run_online") {
             // Correlation comes from the dispatch envelope, never model arguments.
             payload_val["_origin_action_id"] = json!(params.action_id.as_str());
         }
@@ -3870,6 +3946,7 @@ mod wave3_tests {
         fs::create_dir_all(&actor_root).unwrap();
         let res = body
             .cap_run(
+                false,
                 "per_owner",
                 &actor_root,
                 &actor_root,
@@ -3921,6 +3998,7 @@ mod wave3_tests {
         fs::write(actor_root.join("big.bin"), vec![b'x'; 4096]).unwrap();
         let res = body
             .cap_run(
+                false,
                 "per_owner",
                 &actor_root,
                 &actor_root,
@@ -3952,6 +4030,7 @@ mod wave3_tests {
 
         let res = body
             .cap_run(
+                false,
                 "per_owner",
                 &actor_root,
                 &actor_root,

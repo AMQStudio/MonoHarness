@@ -1560,7 +1560,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
 }
 
 #[test]
-fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_json() {
+fn render_unwraps_whatsapp_and_telegram_text_envelopes_and_says_media_in_words() {
     use monoharness_core::{EventKind, EventRecord, MemStore, NumericFeatures, Store};
 
     let mut store = MemStore::new();
@@ -1632,6 +1632,23 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
             None,
         ))
         .expect("media");
+    let edit_id = store
+        .append(EventRecord::new_root(
+            EventKind::Percept,
+            t(1_700_000_003_500),
+            ActorId::new("tester"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"type":"edit","message_id":"M4","target_message_id":"M3","text":"foto AC"}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("edit");
 
     let mk_seg = |eid: EventId| ContextSegment {
         slot: ContextSlotKind::Transcript,
@@ -1676,6 +1693,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         mk_seg(wa_quote_id),
         mk_seg(tg_id),
         mk_seg(media_id),
+        mk_seg(edit_id),
         mk_seg(action_id),
     ];
     let mut extras = RenderExtras::default();
@@ -1690,9 +1708,10 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
     );
     assert_eq!(extras.event_payloads[&tg_id], "Halo dari Telegram");
     assert_eq!(extras.event_payloads[&action_id], r#"{"command":"ls"}"#);
-    assert!(
-        extras.event_payloads[&media_id].contains("\"type\":\"media\""),
-        "non-text media envelope must remain structured JSON"
+    assert_eq!(extras.event_payloads[&media_id], "📷 foto");
+    assert_eq!(
+        extras.event_payloads[&edit_id],
+        "[changed \"📷 foto\"; it now says] foto AC"
     );
 }
 
@@ -1908,11 +1927,17 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
     let r_a = render_context_plan_with(&plan_a, &owner_extras);
     let r_b = render_context_plan_with(&plan_b, &guest_extras);
 
+    // One prefix for the owner and one for everybody else, each the same in every place.
+    let elsewhere = render_context_plan_with(&plan_a, &guest_extras);
+    let owner_elsewhere = render_context_plan_with(&plan_b, &owner_extras);
     assert_eq!(
-        r_a.static_prefix, r_b.static_prefix,
-        "static_prefix must be byte-identical across places, budgets, and callers"
+        r_a.static_prefix_digest,
+        owner_elsewhere.static_prefix_digest
     );
-    assert_eq!(r_a.static_prefix_digest, r_b.static_prefix_digest);
+    assert_eq!(r_b.static_prefix_digest, elsewhere.static_prefix_digest);
+    assert!(r_a.static_prefix.contains("people: most know nothing"));
+    assert!(!r_b.static_prefix.contains("people: most know nothing"));
+    assert!(r_b.static_prefix.contains("You speak for the owner"));
 
     // Owner wake sees budget, model, connected_bodies, and live degraded_capabilities in [RUNTIME],
     // while historical CoreSelfCard.degraded_capabilities (web.search) does NOT trigger self-censorship.
@@ -2020,7 +2045,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             model_id: Some("gpt-5.4".to_owned()),
             plugins: plugins.clone(),
             valve_mode: Some("enforcing".to_owned()),
-            guest_access: Some(false),
+            answer_everyone: Some(false),
             valve_toggles: Some(valve_toggles.clone()),
             rbac_fallback_role: Some("guest".to_owned()),
             rbac_guest_can_converse: Some(false),
@@ -2040,7 +2065,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             model_id: Some("gpt-5.4".to_owned()),
             plugins,
             valve_mode: Some("enforcing".to_owned()),
-            guest_access: Some(false),
+            answer_everyone: Some(false),
             valve_toggles: Some(valve_toggles),
             rbac_fallback_role: Some("guest".to_owned()),
             rbac_guest_can_converse: Some(false),
@@ -2059,18 +2084,13 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
         baseline.static_prefix_digest,
         owner_rendered.static_prefix_digest
     );
-    assert_eq!(owner_rendered.static_prefix, guest_rendered.static_prefix);
-    assert_eq!(
-        owner_rendered.static_prefix_digest,
-        guest_rendered.static_prefix_digest
-    );
 
     // Owner receives enriched zero-secret runtime self-awareness in dynamic [RUNTIME].
     assert!(owner_rendered.dynamic_context.contains(
         "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1)]"
     ));
     assert!(owner_rendered.dynamic_context.contains(
-        "valve: mode=enforcing guest_access=false toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=off, taint_blocking=on]"
+        "valve: mode=enforcing answer_everyone=false toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=off, taint_blocking=on]"
     ));
     assert!(
         owner_rendered
@@ -2082,7 +2102,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
     assert!(!guest_rendered.dynamic_context.contains("plugins:"));
     assert!(!guest_rendered.dynamic_context.contains("DISCORD_BOT_TOKEN"));
     assert!(!guest_rendered.dynamic_context.contains("valve:"));
-    assert!(!guest_rendered.dynamic_context.contains("guest_access="));
+    assert!(!guest_rendered.dynamic_context.contains("answer_everyone="));
     assert!(!guest_rendered.dynamic_context.contains("rbac:"));
     assert!(!guest_rendered.dynamic_context.contains("fallback_role="));
 }

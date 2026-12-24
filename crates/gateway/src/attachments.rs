@@ -821,6 +821,58 @@ impl AttachmentStore {
         self.staged_names.get(blob_ref).cloned().unwrap_or_default()
     }
 
+    /// Turns the bytes in `media.bytes_base64` of a connected app's message into an attachment,
+    /// so that neither the log nor a prompt carries them as text.
+    fn take_media_out(
+        &mut self,
+        scope_id: &str,
+        percept: &mut Percept,
+        now: Time,
+    ) -> Result<(), AttachmentCustodyError> {
+        let Ok(mut message) =
+            serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
+        else {
+            return Ok(());
+        };
+        let Some(encoded) = message
+            .get_mut("media")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|media| media.remove("bytes_base64"))
+        else {
+            return Ok(());
+        };
+        let bytes = encoded.as_str().and_then(|text| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(text).ok()
+        });
+        if let Some(bytes) = bytes {
+            let mime = message["mime_type"]
+                .as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| sniff_attachment_mime(&bytes).map(ToOwned::to_owned));
+            let slot = match mime.as_deref().and_then(|mime| mime.split('/').next()) {
+                Some("image") => ModalitySlot::Image,
+                Some("audio") => ModalitySlot::AudioVoice,
+                Some("video") => ModalitySlot::Video,
+                _ => ModalitySlot::SensorBlob,
+            };
+            let handle = self.persist_scoped_blob(
+                scope_id,
+                &percept.actor,
+                None,
+                slot,
+                &bytes,
+                now,
+                now.saturating_add_ms(DEFAULT_CUSTODY_TTL_MS),
+                message["filename"].as_str(),
+                mime.as_deref(),
+            )?;
+            percept.attachments.push(handle);
+        }
+        percept.payload = OpaquePayload::from_bytes(message.to_string().into_bytes());
+        Ok(())
+    }
+
     /// Remembers that a staged blob was sent to `place`, and the handle it got.
     pub fn note_sent(&mut self, blob_ref: &str, place: PlaceId, handle_id: &str) {
         self.sent
@@ -1648,6 +1700,11 @@ impl GatewayAttachmentBridge {
             .purge_expired_staging(now)
             .map_err(|e| SeamError::new("attachments", e.to_string()))?;
 
+        let scope_id = percept.actor.as_str().to_owned();
+        guard
+            .take_media_out(&scope_id, percept, now)
+            .map_err(|e| SeamError::new("attachments", e.to_string()))?;
+
         if percept.payload.len() > MAX_INLINE_ATTACHMENT_BYTES {
             return Err(SeamError::new(
                 "attachments",
@@ -1658,8 +1715,6 @@ impl GatewayAttachmentBridge {
                 ),
             ));
         }
-
-        let scope_id = percept.actor.as_str().to_owned();
 
         // Web chat references uploaded custody handles only as literal
         // `[attachment:<handle_id>]` markers in the turn text. Resolve markers that
@@ -2276,6 +2331,36 @@ mod tests {
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_of_a_connected_app_becomes_an_attachment() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().expect("folder");
+        let now = Time::from_millis(1_000);
+        let key = AttachmentMasterKey::from_secret_str("test-master-key-material-0123");
+        let store = AttachmentStore::open(dir.path(), key).expect("store");
+        let store = Arc::new(Mutex::new(store));
+        let clock = Arc::new(crate::clock::VirtualClock::new(now));
+        let mut bridge = GatewayAttachmentBridge::new(Arc::clone(&store), clock);
+        // Larger as text than what a message may have.
+        let photo = vec![9u8; 220 * 1024];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let message = serde_json::json!({ "type": "media", "kind": "image", "mime_type": "image/jpeg", "caption": "ini", "media": { "bytes_base64": encoded } });
+        let mut percept = Percept::minimal(
+            ActorId::new("guest_1"),
+            monoharness_protocol::PlaceId::new("wa:dm:628"),
+            monoharness_protocol::Audience::new([ActorId::new("guest_1")]),
+            now,
+            OpaquePayload::from_bytes(message.to_string().into_bytes()),
+        );
+        bridge
+            .ingest_percept_attachments(&BodyId::new("whatsapp"), &mut percept)
+            .expect("taken in");
+        assert_eq!(percept.attachments[0].modality_slot, ModalitySlot::Image);
+        assert_eq!(percept.attachments[0].byte_len, photo.len() as u64);
+        let left = String::from_utf8_lossy(percept.payload.as_bytes()).into_owned();
+        assert!(left.contains("ini") && !left.contains("bytes_base64"));
     }
 
     #[test]

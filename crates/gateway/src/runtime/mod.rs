@@ -149,6 +149,8 @@ struct OwnerTaskContext {
     /// approvals, keyed by action id. Inserted only at trusted dispatcher
     /// points (dispatch + pending persist + bundle replay seeding).
     action_owners: std::collections::BTreeMap<ActionId, Vec<ActionOwner>>,
+    /// Messages on their way to another chat than the one of their turn, by assistant.
+    written_elsewhere: std::collections::BTreeMap<(String, ActionId), monoharness_protocol::Action>,
     /// Shared user-memory store (see `user_memory` module); promotion of
     /// soul belief/fact events happens in `process_one` when permitted.
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
@@ -311,6 +313,62 @@ fn forget_settled_owners(
             index_remove_soul(owners, action_id, soul_id);
         }
     }
+}
+
+/// Notes in its own chat what an assistant wrote there from another one, so that whoever opens
+/// that chat reads it and the assistant knows of it when an answer comes. `sent` are the messages
+/// on their way.
+fn note_words_written_elsewhere<S: Store>(
+    core: &mut Core<S>,
+    sent: &mut std::collections::BTreeMap<(String, ActionId), monoharness_protocol::Action>,
+    events: &[EventRecord],
+) -> Result<bool, monoharness_core::CoreError> {
+    let mut noted = false;
+    for event in events {
+        let Some(monoharness_core::EventDetail::Receipt {
+            action_id, outcome, ..
+        }) = &event.detail
+        else {
+            continue;
+        };
+        let soul = core.state().soul_actor_id.clone();
+        let key = (soul.as_str().to_owned(), action_id.clone());
+        if *outcome == monoharness_protocol::ReceiptOutcome::Held || !sent.contains_key(&key) {
+            continue;
+        }
+        let Some(action) = sent.remove(&key) else {
+            continue;
+        };
+        let Some(place) = action.places.first().cloned() else {
+            continue;
+        };
+        if *outcome != monoharness_protocol::ReceiptOutcome::Done {
+            continue;
+        }
+        let text = memory_admin::extract_plain_message_text(action.payload.as_bytes());
+        let mut readers = action.audience.members;
+        readers.insert(soul.clone());
+        core.append_seeded_event(EventRecord::new_root(
+            EventKind::Action,
+            event.timestamp_ms,
+            soul,
+            place,
+            monoharness_protocol::Audience::new(readers),
+            action.origin_actor,
+            action.taint,
+            monoharness_core::NumericFeatures::default(),
+            monoharness_protocol::OpaquePayload(text.into_bytes()),
+            Vec::new(),
+            Some(monoharness_core::EventDetail::Action {
+                action_id: ActionId::new(format!("there-{action_id}")),
+                capability_id: action.capability_id,
+                h_act: None,
+                correlation_id: None,
+            }),
+        ))?;
+        noted = true;
+    }
+    Ok(noted)
 }
 
 struct IngressCloseGuard(IngressQueue);
@@ -736,6 +794,25 @@ fn process_one(
     doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
     sync_peer_loop_state(core.state(), doors);
+    // An assistant that hands something over is not a stranger. Only the gateway delivers trusted
+    // words of another origin.
+    if let Input::Percept(message) = &env.input
+        && message.taint == monoharness_protocol::Taint::Trusted
+        && let Some(origin) = &message.origin_actor
+    {
+        doors.admit_assistants([origin.actor_id().clone()].into());
+    }
+    if let Input::Percept(message) = &env.input
+        && monoharness_valve::AppMarks::of(message).is_owner_talking()
+    {
+        // The owner answers there; what the assistant was about to say is dropped.
+        ctx.model_exec.stop_answering(
+            core.state().soul_actor_id.as_str(),
+            message.place.as_str(),
+            &ctx.ingress,
+            now,
+        );
+    }
     core.set_group_prefixes(&[
         crate::channels::CHANNEL_PLACE_PREFIX,
         crate::channels::PAIR_PLACE_PREFIX,
@@ -815,6 +892,21 @@ fn process_one(
             &new_events,
         );
         queue_channel_peer_forwards(core.state().soul_actor_id.as_str(), &new_events, ctx);
+        match note_words_written_elsewhere(core, &mut ctx.written_elsewhere, &new_events) {
+            Ok(false) => {}
+            Ok(true) => publish_soul_seq(
+                &ctx.event_seqs,
+                &ctx.souls_changed,
+                core.state().soul_actor_id.as_str(),
+                core.state().last_seq.as_u64(),
+            ),
+            Err(e) => ctx.diagnostics.log(
+                now,
+                LogLevel::Warn,
+                "gateway.chat",
+                &format!("words written in another chat are not noted there: {e}"),
+            ),
+        }
     }
     if !pending_digests.is_empty() {
         let mut recorded_any = false;

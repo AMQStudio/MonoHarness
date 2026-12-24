@@ -980,12 +980,27 @@ fn native_act_payload(
     }
 }
 
+/// The arguments of a message that a model wrote out as its text instead of calling the tool.
+/// Without this, words for somebody else would appear in the present chat.
+fn spoken_arguments(capability_id: &str, args: &Value) -> Option<Value> {
+    if capability_id != "chat.speak" {
+        return None;
+    }
+    let inner: Value = serde_json::from_str(args.get("payload")?.as_str()?.trim()).ok()?;
+    let keys = inner.as_object()?;
+    let known = |key: &String| key == "payload" || NATIVE_ACT_META_KEYS.contains(&key.as_str());
+    let is_call = inner["payload"].is_string() && keys.len() > 1 && keys.keys().all(known);
+    is_call.then_some(inner)
+}
+
 fn native_act_json(
     capability_id: &str,
     args: &Value,
     def: Option<&NativeToolDef>,
     communicative_fallback: bool,
 ) -> Value {
+    let written_out = spoken_arguments(capability_id, args);
+    let args = written_out.as_ref().unwrap_or(args);
     let (args, own) = split_native_args(args, def, capability_id);
     let places = native_act_places(&args, def, communicative_fallback);
     let people: Vec<String> = args
@@ -1836,5 +1851,27 @@ mod tests {
         assert_eq!(parsed_speak["acts"][0]["capability_id"], "chat.speak");
 
         assert_eq!(synthesize_single_speak_acts("Raw text", &[]), "Raw text");
+    }
+
+    #[test]
+    fn a_message_written_out_as_arguments_goes_to_its_chat() {
+        let speak = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("web:soul".to_owned()),
+        };
+        let said = |text: &str| -> Value {
+            let acts = synthesize_single_speak_acts(text, std::slice::from_ref(&speak));
+            serde_json::from_str::<Value>(&acts).expect("acts")["acts"][0].clone()
+        };
+        let act = said(r#"{"places":["wa:dm:628"],"payload":"Jam 10 bisa, Bu"}"#);
+        assert_eq!(act["places"], json!(["wa:dm:628"]));
+        assert_eq!(act["payload"], "Jam 10 bisa, Bu");
+        let example = r#"{"payload":"x","color":"red"}"#;
+        assert_eq!(said(example)["payload"], example);
+        assert_eq!(said(example)["places"], json!(["web:soul"]));
     }
 }

@@ -3,7 +3,7 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
-import type { Asked, Proposal, Route,
+import type { AppNative, Asked, Proposal, Route,
   AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
   PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
@@ -64,7 +64,7 @@ export function normConversation(r: Raw): Conversation {
   const members = ids(r.members);
   return {
     place: str(r.place),
-    kind: (["contact", "channel", "pair"] as const).find((k) => k === r.kind) ?? "other",
+    kind: (["contact", "channel", "pair", "app"] as const).find((k) => k === r.kind) ?? "other",
     title: str(r.title),
     members,
     main: str(r.main ?? members[0]),
@@ -75,6 +75,7 @@ export function normConversation(r: Raw): Conversation {
     ...(r.level ? { level: str(r.level) as Conversation["level"] } : {}),
     ...(r.director ? { director: str(r.director) } : {}),
     ...(r.folder ? { folder: str(r.folder) } : {}),
+    ...(r.plugin ? { plugin: str(r.plugin) } : {}),
   };
 }
 
@@ -119,6 +120,11 @@ export function normMessage(r: Raw): UiMessage {
     role: r.role === "assistant" ? "assistant" : r.role === "system" ? "system" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.schedule ? { schedule: str(r.schedule) } : {}),
+    ...(r.sender != null ? { sender: str(r.sender) } : {}),
+    ...(r.app && typeof r.app === "object" ? { app: { type: "text", ...rec(r.app) } as AppNative } : {}),
+    ...(Array.isArray(r.reactions) ? { reactions: arr<Raw>(r.reactions).map((x) => ({ from: str(x.from), emoji: str(x.emoji) })) } : {}),
+    ...(r.edited ? { edited: true } : {}),
+    ...(r.revoked ? { revoked: true } : {}),
     ...(r.route === null ? { route: null } : r.route ? { route: r.route as unknown as Route } : {}),
     ...(r.about ? { about: { task_id: str(rec(r.about).task_id), title: str(rec(r.about).title) } } : {}),
     ...(r.reply_to && typeof r.reply_to === "object" ? { reply_to: { id: str(rec(r.reply_to).id), from: str(rec(r.reply_to).from), text: str(rec(r.reply_to).text) } } : {}),
@@ -197,6 +203,7 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
     ...(q.multiple === true || r.multiple === true ? { multiple: true } : {}),
     ...(q.custom === false || r.custom === false ? { custom: false } : {}),
     ...(q.secret === true ? { secret: true } : {}),
+    ...(q.connects ? { connects: str(q.connects) } : {}),
     ...(q.answered === true || r.answered === true ? { answered: true } : {}),
     ...(q.dismissed === true || r.dismissed === true ? { dismissed: true } : {}),
     ...(Array.isArray(q.answers) ? { answers: q.answers.map((answer: unknown) => str(answer)).filter(Boolean) } : {}),

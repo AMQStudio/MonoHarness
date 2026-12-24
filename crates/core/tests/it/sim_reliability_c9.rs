@@ -516,9 +516,9 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         .pop()
         .expect("dispatched shell.exec");
 
-    // Generate > 6 KiB multi-line output (120 lines).
+    // Generate > 16 KiB multi-line output (240 lines).
     let mut big_output = String::new();
-    for line_no in 1..=120 {
+    for line_no in 1..=240 {
         let _ = writeln!(
             big_output,
             "LOG_LINE_{line_no:03}: compiling module_{line_no} with deterministic trace payload padding 0123456789abcdef"
@@ -551,7 +551,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         .next()
         .expect("stored artifact");
     let short_hash = &full_hash[..16];
-    assert_eq!(art.total_lines, 120);
+    assert_eq!(art.total_lines, 240);
     assert_eq!(art.content, big_output.trim());
 
     let wake_plan = extract_reason_plan(&eff_rec).expect("follow-up wake");
@@ -661,7 +661,10 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
     // Verify LRU eviction cap (MAX_RECEIPT_ARTIFACTS = 64).
     for i in 0..(MAX_RECEIPT_ARTIFACTS + 5) {
         crate::logical_turn::finish_turns(&mut core, 3_995 + (i as u64) * 10)?;
-        let content = format!("artifact_{i}_padding_{}", "x".repeat(4_200));
+        let content = format!(
+            "artifact_{i}_padding_{}",
+            "x".repeat(RECEIPT_SPILLOVER_THRESHOLD_BYTES + 100)
+        );
         let eff_p = core.step(
             Input::Percept(Box::new(owner_percept(
                 &format!("run {i}"),
@@ -1111,9 +1114,9 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
         .pop()
         .expect("dispatched shell.exec");
 
-    // One giant JSON line > 4 KiB (the exact shape that used to loop forever).
+    // One giant JSON line > 16 KiB (the exact shape that used to loop forever).
     let mut json_line = String::from("{\"items\":[");
-    for i in 0..200 {
+    for i in 0..600 {
         if i > 0 {
             json_line.push(',');
         }

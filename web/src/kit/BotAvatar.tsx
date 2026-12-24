@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from "react";
 import type { Soul } from "../api/types";
-import { lookOf, type Icon } from "../lib/look";
+import { lookOf, personColor, type Icon } from "../lib/look";
 import { cn } from "../lib/utils";
 
 const ICON: Record<Icon, ReactNode> = {
@@ -32,6 +32,12 @@ export const BotAvatar = memo(function BotAvatar({ soul, size = 32, className }:
     </span>
   );
 });
+
+/** Somebody who writes from a connected app: round, with the first letters of the name. */
+export function PersonAvatar({ name, size = 32 }: { name: string; size?: number }) {
+  const letters = name.split(/\s+/).map((word) => word.match(/[\p{L}\p{N}]/u)?.[0] ?? "").join("").slice(0, 2).toUpperCase();
+  return <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-full font-semibold text-white" style={{ width: size, height: size, fontSize: size * 0.38, background: personColor(name) }}>{letters || "?"}</span>;
+}
 
 /**
  * The middle square of a picture, at most 256×256, as a data URI.

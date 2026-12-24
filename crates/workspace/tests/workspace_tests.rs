@@ -57,8 +57,13 @@ fn discover_lists_all_capabilities_sorted_with_hashes() {
     assert_eq!(res.body_id.as_str(), "plugin-workspace");
     assert_eq!(res.places, vec![PlaceId::new("cap:workspace")]);
     let ids: Vec<&str> = res.capabilities.iter().map(|c| c.id.as_str()).collect();
+    let everywhere: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| *id != "workspace.run_online")
+        .collect();
     assert_eq!(
-        ids,
+        everywhere,
         vec![
             "artifact.delete",
             "artifact.get",
@@ -120,12 +125,14 @@ fn discover_lists_all_capabilities_sorted_with_hashes() {
         .iter()
         .find(|c| c.id.as_str() == "workspace.run")
         .unwrap();
-    assert!(run_cap.flags.irreversible);
-    assert!(
-        run_cap.description.contains("environment_mode: local"),
-        "expected environment_mode in workspace.run description: {}",
-        run_cap.description
-    );
+    // Either the computer confines commands and their changes can be undone, or it says so.
+    let online = res
+        .capabilities
+        .iter()
+        .find(|c| c.id.as_str() == "workspace.run_online");
+    assert_eq!(run_cap.flags.undoable, online.is_some());
+    assert_eq!(run_cap.flags.irreversible, online.is_none());
+    assert!(online.is_none_or(|c| !c.flags.undoable));
 
     let mut disabled_body = WorkspaceBody::with_config(WorkspaceConfig {
         run_enabled: false,
@@ -476,13 +483,13 @@ fn per_actor_isolation_prevents_cross_actor_access() {
     );
     assert_eq!(parse_detail(&g_b)["matches"], json!([]));
 
-    // Attempted actor spoofing with traversal chars in _who is sanitized safely
+    // Naming somebody else in the call changes nothing.
     let w_spoof = exec_cap(
         &mut body,
         "ws",
         "workspace.write",
         "bob",
-        json!({ "_who": "../tg_user_100", "path": "diary.txt", "text": "hijacked" }),
+        json!({ "_who": "tg_user_100", "actor": "tg_user_100", "path": "diary.txt", "text": "hijacked" }),
     );
     assert_eq!(
         w_spoof.receipt.as_ref().unwrap().outcome,
@@ -1968,7 +1975,6 @@ fn workspace_env_info_and_dynamic_run_description() {
         .iter()
         .find(|c| c.id.as_str() == "workspace.run")
         .unwrap();
-    assert!(run_cap.description.contains("environment_mode: sandbox"));
     assert!(
         run_cap.description.contains("node ("),
         "expected node runtime summary in description: {}",
@@ -2755,4 +2761,91 @@ fn a_chosen_folder_is_where_the_chooser_works_and_nobody_else() {
     fs::remove_dir_all(&project).unwrap();
     let gone = call("workspace.list_dir", "owner", json!({}), context);
     assert_eq!(gone.reason_code.as_deref(), Some("ERR_FOLDER_NOT_FOUND"));
+}
+
+#[test]
+fn a_command_reaches_only_its_own_folder_and_no_network() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let mut body = WorkspaceBody::default().with_workspace_root(tmp.path().join("folders"));
+    let confined = body
+        .discover(BodyDiscoverParams {
+            headers: Waist2Headers::new("disc"),
+            body_id: None,
+        })
+        .unwrap()
+        .capabilities
+        .iter()
+        .any(|c| c.id.as_str() == "workspace.run_online");
+    if !confined {
+        eprintln!("this computer cannot confine commands");
+        return;
+    }
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    let mut run = |id: &str, capability: &str, actor: &str, command: &str| {
+        let done = exec_cap(
+            &mut body,
+            id,
+            capability,
+            actor,
+            json!({ "command": command }),
+        );
+        parse_detail(&done)["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    run(
+        "bob",
+        "workspace.run",
+        "bob",
+        "echo secret > note.txt; mkdir .git; echo a > .git/HEAD",
+    );
+    let own = run(
+        "own",
+        "workspace.run",
+        "bob",
+        "cat note.txt; echo b > .git/HEAD || echo kept",
+    );
+    assert_eq!(own, "secret\nkept");
+
+    let outside = outside.display();
+    let tried = run(
+        "alice",
+        "workspace.run",
+        "alice",
+        &format!(
+            "echo x > {outside} || echo no-write; ls {}/folders | wc -l; echo t > /tmp/t && cat /tmp/t; \
+             tail -n +3 /proc/net/dev | grep -vc lo:",
+            tmp.path().display()
+        ),
+    );
+    assert_eq!(
+        tried, "no-write\n1\nt\n0",
+        "only the own folder is there, and no network"
+    );
+    assert!(!std::path::Path::new("/tmp/t").exists());
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("outside.txt")).unwrap(),
+        "keep"
+    );
+    let online = run(
+        "alice2",
+        "workspace.run_online",
+        "alice",
+        "cat /tmp/t; tail -n +3 /proc/net/dev | grep -c :",
+    );
+    assert!(online.starts_with("t\n") && online != "t\n1", "{online}");
+}
+
+#[test]
+fn the_kernel_says_whose_files_a_call_is_about() {
+    use monoharness_workspace::sandbox::resolve_actor_key;
+    let everybody = Audience::new(["per_doni", "per_owner", "soul"].map(ActorId::new));
+    let mut headers = Waist2Headers::new("k");
+    assert_eq!(resolve_actor_key(&headers, &everybody, "ws"), "per_doni");
+    let owner = serde_json::from_value(json!("per_owner")).expect("meta");
+    headers.meta.insert("person".to_owned(), owner);
+    assert_eq!(resolve_actor_key(&headers, &everybody, "ws"), "per_owner");
 }

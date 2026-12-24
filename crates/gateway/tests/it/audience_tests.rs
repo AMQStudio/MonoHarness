@@ -53,6 +53,7 @@ fn person(actor: &str, is_owner: bool, body: &str, account: &str) -> PersonMappi
             account_id: account.to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     }
 }
 

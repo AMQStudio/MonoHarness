@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_words;
 pub mod display;
 pub mod facts;
 pub mod ids;

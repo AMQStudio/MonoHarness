@@ -1,9 +1,10 @@
-//! Guest access: unregistered senders are admitted with the fallback role, `agent.converse`
+//! Whom assistants answer: strangers are admitted with the fallback role, `agent.converse`
 //! decides whether they may wake the agent, and guests are recognised again after replay.
 
 use monoharness_core::{DoorDecision, Doors, EventKind, EventRecord, LogSeq, NumericFeatures};
 use monoharness_protocol::{
-    ActorId, Audience, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
+    Action, ActionId, ActorId, Audience, CapabilityId, OpaquePayload, OriginActor, Percept,
+    PlaceId, Taint, Time,
 };
 use monoharness_valve::{
     ApprovalMode, PERMISSION_AGENT_CONVERSE, RbacConfig, RbacDecision, RoleDefinition, RoleTier,
@@ -56,9 +57,9 @@ fn rbac(guest_allow: &[&str]) -> RbacConfig {
     cfg
 }
 
-fn valve(guest_access: bool, rbac: Option<RbacConfig>) -> Valve {
+fn valve(answer_everyone: bool, rbac: Option<RbacConfig>) -> Valve {
     let cfg = ValveConfig {
-        guest_access,
+        answer_everyone,
         rbac,
         ..ValveConfig::default()
     };
@@ -73,35 +74,53 @@ fn refusal(decision: &DoorDecision) -> Option<&str> {
 }
 
 #[test]
-fn guest_access_off_keeps_unknown_audience_refusal() {
+fn strangers_are_not_answered_until_the_owner_wants_it() {
     let mut v = valve(false, None);
     let mut p = percept(WA);
     assert_eq!(refusal(&v.inbound(&mut p)), Some("unknown_audience"));
 }
 
 #[test]
-fn guest_is_admitted_when_rbac_grants_converse_and_refused_otherwise() {
-    // The guest role may converse once the owner adds `agent.converse` to its allow list.
-    let mut allowed = valve(true, Some(rbac(&[PERMISSION_AGENT_CONVERSE])));
-    let mut p = percept(WA);
-    assert_eq!(allowed.inbound(&mut p), DoorDecision::Allow);
-
-    // Without the permission the message is refused with `agent_not_permitted`, never
-    // `unknown_audience`.
-    let mut denied = valve(true, Some(rbac(&[])));
-    let mut p = percept(WA);
-    assert_eq!(
-        refusal(&denied.inbound(&mut p)),
-        Some("agent_not_permitted")
-    );
-
-    // No RBAC table: guests may not wake the agent either.
-    let mut no_rbac = valve(true, None);
+fn everyone_is_answered_unless_a_rule_denies_it() {
+    for rules in [None, Some(rbac(&[]))] {
+        let mut p = percept(WA);
+        assert_eq!(valve(true, rules).inbound(&mut p), DoorDecision::Allow);
+    }
+    let mut members_only = rbac(&[]);
+    members_only
+        .permission_bases
+        .insert(PERMISSION_AGENT_CONVERSE.to_owned(), Some(RoleTier::Member));
     let mut p = percept(WA);
     assert_eq!(
-        refusal(&no_rbac.inbound(&mut p)),
+        refusal(&valve(true, Some(members_only)).inbound(&mut p)),
         Some("agent_not_permitted")
     );
+}
+
+#[test]
+fn some_people_are_never_answered() {
+    let answered = |entry: &str, name: &str| {
+        let mut v = Valve::with_default_policies(
+            ValveConfig {
+                answer_everyone: true,
+                never_answer: vec![entry.to_owned()],
+                ..ValveConfig::default()
+            },
+            snapshot(),
+        )
+        .expect("verified");
+        let mut p = percept(WA);
+        let message = format!(r#"{{"sender_name":"{name}","text":"halo"}}"#);
+        p.payload = OpaquePayload::from_bytes(message.as_bytes());
+        refusal(&v.inbound(&mut p)).is_none()
+    };
+    // The number as it is written at home, in full, or the name the person writes under.
+    for entry in ["085111242960", "+62 851-1124-2960", "lina"] {
+        assert!(!answered(entry, "Lina (istri)"), "{entry}");
+    }
+    for entry in ["085111242961", "2960", "Lin", ""] {
+        assert!(answered(entry, "Lina"), "{entry}");
+    }
 }
 
 #[test]
@@ -111,16 +130,6 @@ fn registered_people_and_the_owner_still_converse() {
     assert_eq!(v.inbound(&mut owner), DoorDecision::Allow);
     let mut family = percept("per_family");
     assert_eq!(v.inbound(&mut family), DoorDecision::Allow);
-}
-
-#[test]
-fn explicit_permission_base_lets_guests_converse() {
-    let mut cfg = rbac(&[]);
-    cfg.permission_bases
-        .insert(PERMISSION_AGENT_CONVERSE.to_owned(), Some(RoleTier::Guest));
-    let mut v = valve(true, Some(cfg));
-    let mut p = percept(WA);
-    assert_eq!(v.inbound(&mut p), DoorDecision::Allow);
 }
 
 #[test]
@@ -286,7 +295,7 @@ fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
         false,
         false,
     ));
-    // Registered person still permitted when guest_access = false.
+    // Registered person still permitted when answer_everyone = false.
     assert!(monoharness_valve::agent_converse_permitted(
         Some(&cfg),
         Some(&owner),
@@ -339,7 +348,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
 
     let mut v = Valve::with_default_policies(
         ValveConfig {
-            guest_access: true,
+            answer_everyone: true,
             rbac: Some(cfg),
             ..ValveConfig::default()
         },
@@ -401,4 +410,111 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
             && !all_ids.contains(&"workspace.write"),
         "unauthorized / internal tools must be stripped: {all_ids:?}"
     );
+}
+
+#[test]
+fn a_stranger_gets_talk_and_a_word_to_the_owner_but_no_other_tool() {
+    let mut v = valve(true, None);
+    let mut may = |who: &str, capability: &str| {
+        let mut action = Action {
+            protocol_version: Default::default(),
+            action_id: ActionId::new(format!("{who}-{capability}")),
+            capability_id: CapabilityId::new(capability),
+            places: vec![PlaceId::new("wa:dm:6285111242960@s.whatsapp.net")],
+            audience: Audience::new([ActorId::new(who), ActorId::new("soul")]),
+            origin_actor: OriginActor::new(ActorId::new(who)),
+            taint: Taint::Trusted,
+            payload: OpaquePayload::from_bytes(b"{}"),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: None,
+            timestamp_ms: Time::from_millis(1_000_000),
+        };
+        v.action(&mut action) == DoorDecision::Allow
+    };
+    for capability in ["chat.speak", "chat.react", "owner.tell"] {
+        assert!(may(WA, capability), "{capability}");
+    }
+    for capability in ["workspace.list_dir", "workspace.run", "web.search"] {
+        assert!(!may(WA, capability), "{capability}");
+        assert!(may("per_family", capability), "{capability}");
+    }
+}
+
+#[test]
+fn old_messages_and_chats_where_the_owner_talks_are_left_alone() {
+    let mut v = valve(true, None);
+    let mut says = |payload: &str, minute: u64, named: bool| {
+        let mut snap = snapshot();
+        snap.t_now = Time::from_millis(1_000_000 + minute * 60_000);
+        v.update_snapshot(snap);
+        let mut p = percept(WA);
+        p.payload = OpaquePayload::from_bytes(payload.as_bytes());
+        if named {
+            p.named = vec![ActorId::new("soul")];
+        }
+        refusal(&v.inbound(&mut p)).map(str::to_owned)
+    };
+    let asks = r#"{"type":"text","text":"harga?"}"#;
+    assert_eq!(says(asks, 0, false), None);
+    let old = r#"{"type":"text","text":"harga?","history":true}"#;
+    assert_eq!(says(old, 1, false).as_deref(), Some("only_recorded"));
+    assert_eq!(says(asks, 1, false), None);
+    let owner = r#"{"type":"text","text":"75rb bu","from_me":true}"#;
+    assert_eq!(says(owner, 2, false).as_deref(), Some("only_recorded"));
+    assert_eq!(says(asks, 3, false).as_deref(), Some("owner_is_talking"));
+    assert_eq!(says(asks, 4, true), None);
+    assert_eq!(says(asks, 63, false), None);
+}
+
+#[test]
+fn a_limited_person_sees_what_the_owner_shows_them_and_nothing_else() {
+    // A role that may do more does not widen what the owner said about this person.
+    for rules in [None, Some(rbac(&["*"]))] {
+        looks_only_at_what_is_shown(valve(false, rules));
+    }
+}
+
+fn looks_only_at_what_is_shown(mut v: Valve) {
+    let mut snap = snapshot();
+    snap.limited.insert(
+        ActorId::new("per_family"),
+        vec![monoharness_valve::Share {
+            tool: "workspace.read".to_owned(),
+            with: [("path".to_owned(), "stok.md".to_owned())].into(),
+        }],
+    );
+    v.update_snapshot(snap);
+    let mut look = |capability: &str, payload: &str| {
+        let mut action = Action {
+            protocol_version: Default::default(),
+            action_id: ActionId::new(payload),
+            capability_id: CapabilityId::new(capability),
+            places: vec![PlaceId::new("wa:dm:6285111242960@s.whatsapp.net")],
+            audience: Audience::new([ActorId::new("per_family"), ActorId::new("soul")]),
+            origin_actor: OriginActor::new(ActorId::new("per_family")),
+            taint: Taint::Trusted,
+            payload: OpaquePayload::from_bytes(payload.as_bytes()),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: None,
+            timestamp_ms: Time::from_millis(1_000_000),
+        };
+        let allowed = v.action(&mut action) == DoorDecision::Allow;
+        (allowed, v.owner_shows(&action))
+    };
+    let stock = r#"{"path":"stok.md","offset":0}"#;
+    assert_eq!(look("workspace.read", stock), (true, true));
+    for other in [
+        r#"{"path":"gaji.md"}"#,
+        r#"{"path":"stok.md","folder":"/home"}"#,
+        "{}",
+    ] {
+        assert_eq!(look("workspace.read", other), (false, false), "{other}");
+    }
+    let write = r#"{"path":"stok.md"}"#;
+    assert_eq!(look("workspace.write", write), (false, false));
+    assert_eq!(look("workspace.run", "{}"), (false, false));
+    let tell = r#"{"what":"freon habis"}"#;
+    assert_eq!(look("owner.tell", tell), (true, false));
 }

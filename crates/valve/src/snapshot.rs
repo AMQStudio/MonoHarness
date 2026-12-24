@@ -57,6 +57,36 @@ pub struct SpeaksElsewhere {
     pub readers: Option<Audience>,
 }
 
+/// A look into one of the owner's things that the owner allows somebody else: this tool with
+/// these values, and no others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub tool: String,
+    pub with: BTreeMap<String, String>,
+}
+
+/// Values a shared call may have besides those the owner named: where to read on, and the words
+/// that would ask for permission.
+const FREE_VALUES: &[&str] = &["offset", "limit", "human_prompt"];
+
+impl Share {
+    /// Whether `payload` for `tool` is exactly this look.
+    #[must_use]
+    pub fn covers(&self, tool: &str, payload: &[u8]) -> bool {
+        let Ok(serde_json::Value::Object(asked)) = serde_json::from_slice(payload) else {
+            return false;
+        };
+        self.tool == tool
+            && (self.with.iter())
+                .all(|(key, value)| asked.get(key).and_then(|v| v.as_str()) == Some(value))
+            && (asked.keys())
+                .all(|key| self.with.contains_key(key) || FREE_VALUES.contains(&key.as_str()))
+    }
+}
+
+/// The entry of [`ValveSnapshot::limited`] that counts for everybody.
+pub const EVERYBODY: &str = "everybody";
+
 /// Pure, replayable `(log_seq, t_now)` snapshot of facts consumed by `Valve`.
 ///
 /// No ambient clock, network, or LLM state is ever consulted outside this snapshot.
@@ -67,6 +97,9 @@ pub struct ValveSnapshot {
     pub state_epoch: u64,
     pub owner_actor_id: Option<ActorId>,
     pub known_actors: BTreeSet<ActorId>,
+    /// People who may only talk and look at what the owner shows them, with what that is.
+    #[serde(default)]
+    pub limited: BTreeMap<ActorId, Vec<Share>>,
     /// Unregistered senders seen in the event log (guests); rebuilt by replay, never kept only
     /// in process memory.
     #[serde(default)]
@@ -116,6 +149,13 @@ impl Default for ValveSnapshot {
 }
 
 impl ValveSnapshot {
+    /// What the owner shows `actor`, who is not the owner.
+    pub fn shown_to(&self, actor: &ActorId) -> impl Iterator<Item = &Share> {
+        let own = self.limited.get(actor);
+        let all = self.limited.get(&ActorId::new(EVERYBODY));
+        own.into_iter().chain(all).flatten()
+    }
+
     /// Creates an empty deterministic snapshot at `(log_seq, t_now)`.
     #[must_use]
     pub fn new(log_seq: LogSeq, t_now: Time) -> Self {
@@ -125,6 +165,7 @@ impl ValveSnapshot {
             state_epoch: 0,
             owner_actor_id: None,
             known_actors: BTreeSet::new(),
+            limited: BTreeMap::new(),
             guest_actors: BTreeSet::new(),
             capabilities: BTreeMap::new(),
             place_presences: Vec::new(),

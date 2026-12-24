@@ -567,6 +567,7 @@ struct RouterState {
     /// What each body calls its actions' place when no context is set, by language.
     context_defaults: BTreeMap<BodyId, BTreeMap<String, String>>,
     contexts: crate::plugin_context::PluginContexts,
+    archive: Option<Arc<crate::app_archive::AppArchive>>,
 }
 
 /// Registers `body_id`'s declared places without letting a per-soul plugin instance
@@ -756,6 +757,16 @@ impl BodyRouter {
     pub(crate) fn open_contexts(&self, path: std::path::PathBuf) {
         self.inner.lock_unpoisoned("router lock").contexts =
             crate::plugin_context::PluginContexts::open(path);
+    }
+
+    pub(crate) fn set_archive(&self, archive: Arc<crate::app_archive::AppArchive>) {
+        self.inner.lock_unpoisoned("router lock").archive = Some(archive);
+    }
+
+    /// What was written in connected apps before they were connected.
+    #[must_use]
+    pub fn archive(&self) -> Option<Arc<crate::app_archive::AppArchive>> {
+        self.inner.lock_unpoisoned("router lock").archive.clone()
     }
 
     /// The contexts of the conversation `place`, by plugin.
@@ -1339,12 +1350,13 @@ impl BodyRouter {
 
     /// Spawns a bounded async task to dispatch `action` to the body owning its primary place,
     /// settling in Core AT MOST ONCE under `action_timeout_ms`. The body gets `turn_id` as
-    /// `_meta.task_id`.
+    /// `_meta.task_id`, and in `_meta.person` whose things the action is about.
     pub fn spawn_dispatch_action(
         &self,
         action: Action,
         soul_id: Option<String>,
         turn_id: Option<String>,
+        person: Option<monoharness_protocol::ActorId>,
     ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
@@ -1352,7 +1364,7 @@ impl BodyRouter {
         let ticket = self.enter(&action, soul_id.as_deref());
         tokio::spawn(async move {
             router
-                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, ticket)
+                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, person, ticket)
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1828,7 +1840,8 @@ impl BodyRouter {
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let ticket = self.enter(&action, soul_id);
-        self.dispatch_in_turn(action, soul_id, None, ticket).await;
+        self.dispatch_in_turn(action, soul_id, None, None, ticket)
+            .await;
     }
 
     async fn dispatch_in_turn(
@@ -1836,6 +1849,7 @@ impl BodyRouter {
         mut action: Action,
         soul_id: Option<&str>,
         turn_id: Option<String>,
+        person: Option<monoharness_protocol::ActorId>,
         mut ticket: turnstile::Ticket,
     ) {
         // Hooks of other plugins, and the plugin's own arguments, never contain it.
@@ -2070,6 +2084,10 @@ impl BodyRouter {
         if let Some(turn_id) = turn_id {
             let turn_id = monoharness_protocol::MetaValue::String(turn_id);
             headers.meta.insert("task_id".to_owned(), turn_id);
+        }
+        if let Some(person) = person {
+            let person = monoharness_protocol::MetaValue::String(person.as_str().to_owned());
+            headers.meta.insert("person".to_owned(), person);
         }
         let params = ActionExecuteParams {
             headers,

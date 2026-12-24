@@ -55,7 +55,7 @@ pub const MAX_RECEIPT_ARTIFACTS: usize = 64;
 /// Maximum stored bytes per [`ReceiptArtifact`] (256 KiB).
 pub const MAX_RECEIPT_ARTIFACT_BYTES: usize = 256 * 1024;
 /// Threshold above which tool receipt text spills over into [`CoreState::receipt_artifacts`].
-pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 4_096;
+pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 16_384;
 /// Maximum bytes returned by a single internal `receipt.read` slice.
 pub const ARTIFACT_READ_MAX_BYTES: usize = 32_768;
 /// Maximum recent tool-call fingerprints retained per place for loop detection.

@@ -238,10 +238,10 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
     },
     DomainSpec {
         id: "soul.character",
-        title: "Change assistant character",
-        title_id: "Ubah karakter asisten",
+        title: "Change how an assistant behaves and what it may tell everybody who writes to it: prices, area, hours, rules",
+        title_id: "Ubah cara asisten bersikap dan apa yang boleh ia sampaikan",
         area: "assistants",
-        risk: ActionRisk::Normal,
+        risk: ActionRisk::Light,
         consequence: None,
         consequence_id: None,
         schema: r#"{"soul_id":"string","instructions":"string (the whole new text)"}"#,
@@ -561,6 +561,17 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         secret: None,
     },
     DomainSpec {
+        id: "people.allow",
+        title: "Say what one person may ask the assistant in connected apps",
+        title_id: "Atur apa yang boleh ditanyakan seseorang",
+        area: "people",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"workspace.read","with":{"path":"string: the owner's file"}}]}"#,
+        secret: None,
+    },
+    DomainSpec {
         id: "people.link",
         title: "Manage person or account link",
         title_id: "Kelola orang atau tautan akun",
@@ -812,6 +823,16 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
                 .and_then(|v| v.get("display_name").cloned())
                 .unwrap_or(Value::Null))
         }
+        "people.allow" => Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
+            let number = (person.accounts.iter())
+                .find(|account| account.body_id.as_str() == crate::config::ANY_APP);
+            json!({
+                "name": person.name,
+                "number": number.map(|account| &account.account_id),
+                "may": person.limits.as_ref().map(|limits| &limits.may),
+                "sees": person.limits.as_ref().map(|limits| &limits.sees),
+            })
+        })),
         "soul.look" => {
             let sid = req_str(input, "soul_id")?;
             let record = owner.soul_record(sid);
@@ -1587,6 +1608,22 @@ pub async fn apply_action(
                 undo: None,
             })
         }
+        "people.allow" => {
+            allow_person(owner, input).await?;
+            let to = read_action_value(owner, id, input)?;
+            let name = json!({ "name": input["name"] });
+            Ok(ActionApplied {
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: name.clone(),
+                    applied_to: to.clone(),
+                    undo_input: if from.is_null() { name } else { from.clone() },
+                }),
+                from,
+                result: to.clone(),
+                to,
+            })
+        }
         "people.link" | "people.unlink" => {
             let mut m = input.as_object().cloned().unwrap_or_default();
             if id == "people.unlink" {
@@ -1688,6 +1725,86 @@ pub async fn apply_changes_atomic(
         }
     }
     Ok(applied_undos)
+}
+
+/// The person that `people.allow` means by name, who is never the owner.
+fn person_named(
+    owner: &GatewayOwner,
+    input: &Value,
+) -> Result<Option<crate::config::PersonMappingConfig>, String> {
+    let name = req_str(input, "name")?.trim().to_lowercase();
+    let (_, persons) = owner.rbac_and_persons();
+    let is_meant = |person: &crate::config::PersonMappingConfig| {
+        let called = person.name.as_deref().unwrap_or(person.actor_id.as_str());
+        called.to_lowercase() == name
+    };
+    let person = persons.into_iter().find(is_meant);
+    if person.as_ref().is_some_and(|person| person.is_owner) {
+        return Err("that is the owner, who may do everything".to_owned());
+    }
+    Ok(person)
+}
+
+/// Adds or changes a person who may only do what the owner says; without `may` they are removed.
+async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String> {
+    let name = req_str(input, "name")?.trim();
+    let known = person_named(owner, input)?;
+    let everybody = name.eq_ignore_ascii_case(monoharness_valve::EVERYBODY);
+    let actor_id = known.as_ref().map(|person| person.actor_id.clone());
+    let (_, mut persons) = owner.rbac_and_persons();
+    persons.retain(|person| Some(&person.actor_id) != actor_id.as_ref());
+    if let Some(may) = input["may"].as_str().map(str::trim) {
+        let sees = match input.get("sees").filter(|sees| !sees.is_null()) {
+            Some(sees) => serde_json::from_value(sees.clone()).map_err(|_| {
+                "'sees' is a list of {\"tool\", \"with\"}, with the values as text".to_owned()
+            })?,
+            None => Vec::new(),
+        };
+        let number = input["number"].as_str().map(str::trim);
+        let digits = number.map_or(0, |n| n.chars().filter(char::is_ascii_digit).count());
+        let mut accounts = known.map_or_else(Vec::new, |person| person.accounts);
+        if digits >= 7 {
+            accounts.retain(|account| account.body_id.as_str() != crate::config::ANY_APP);
+            accounts.push(crate::config::PersonAccountConfig {
+                body_id: monoharness_protocol::BodyId::new(crate::config::ANY_APP),
+                account_id: number.unwrap_or_default().to_owned(),
+            });
+        } else if accounts.is_empty() && !everybody {
+            return Err(format!("needs the phone number of {name}: ask the owner"));
+        }
+        let new_id = || {
+            let word: String = name
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join("_");
+            let id = format!("per_{word}");
+            let free = (2..).map(|n| format!("{id}_{n}"));
+            let mut free = std::iter::once(id.clone()).chain(free);
+            free.find(|id| persons.iter().all(|p| p.actor_id.as_str() != id))
+        };
+        let actor_id = if everybody {
+            monoharness_protocol::ActorId::new(monoharness_valve::EVERYBODY)
+        } else {
+            actor_id
+                .or_else(|| new_id().map(monoharness_protocol::ActorId::new))
+                .ok_or("no free id")?
+        };
+        persons.push(crate::config::PersonMappingConfig {
+            actor_id,
+            name: Some(name.to_owned()),
+            is_owner: false,
+            accounts,
+            roles: Vec::new(),
+            limits: Some(crate::config::PersonLimits {
+                may: may.to_owned(),
+                sees,
+            }),
+        });
+    }
+    let patch = crate::concierge::persons_patch_json(&persons);
+    let answer = owner.config_apply(&patch).await;
+    answer.map(|_| ()).map_err(|e| e.message)
 }
 
 /// Restores exact prior values from `records`, refusing if any value was changed since apply.

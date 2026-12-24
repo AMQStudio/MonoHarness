@@ -179,7 +179,8 @@ pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
         max_chain_wakes: cfg.valve.max_chain_wakes,
         daily_token_budget: cfg.daily_token_budget,
         rbac: cfg.rbac.clone(),
-        guest_access: cfg.valve.guest_access,
+        answer_everyone: cfg.valve.answer_everyone,
+        never_answer: cfg.valve.never_answer.clone(),
         ..ValveConfig::default()
     };
     if let Some(h) = cfg.valve.quiet_start_hour() {
@@ -204,26 +205,7 @@ pub fn build_valve_snapshot(
         t_now: now,
         ..monoharness_valve::ValveSnapshot::default()
     };
-    let tz = cfg.soul.timezone.trim();
-    snapshot.assistant_timezone = if tz.is_empty() {
-        "UTC".to_owned()
-    } else {
-        tz.to_owned()
-    };
-    snapshot.known_actors.insert(owner_actor.clone());
-    if !tz.is_empty() {
-        snapshot
-            .recipient_timezones
-            .insert(owner_actor.clone(), tz.to_owned());
-    }
-    for person in cfg.persons {
-        snapshot.known_actors.insert(person.actor_id.clone());
-        if !tz.is_empty() {
-            snapshot
-                .recipient_timezones
-                .insert(person.actor_id.clone(), tz.to_owned());
-        }
-    }
+    crate::seams::put_people(&mut snapshot, cfg.persons, &cfg.soul.timezone);
     snapshot
 }
 

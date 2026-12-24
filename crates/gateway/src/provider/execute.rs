@@ -234,6 +234,23 @@ impl Drop for ProviderSlot {
 }
 
 impl GatewayModelExecutor {
+    /// Drops the answer that `soul_id` is working on at `place`.
+    pub(crate) fn stop_answering(
+        &self,
+        soul_id: &str,
+        place: &str,
+        ingress: &IngressQueue,
+        now: monoharness_protocol::Time,
+    ) {
+        self.turns.cancel_reasoning_for(
+            Some(soul_id),
+            Some(place),
+            ingress,
+            &self.diagnostics,
+            now,
+        );
+    }
+
     /// Executes `req` off the Core owner task under `model_timeout_ms` and returns the
     /// resulting Core [`Input`] (`ModelResult`, `ClassifyResult`, or `ModelFailure`).
     ///

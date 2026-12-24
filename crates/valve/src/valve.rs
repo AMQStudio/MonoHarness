@@ -23,7 +23,7 @@ use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::quiet_hours::{
     HeldDigestSchedule, ProactiveCapTracker, ProactiveEvaluation, evaluate_proactive_notification,
 };
-use crate::rbac::{RbacConfig, RbacDecision, agent_converse_permitted};
+use crate::rbac::{CAP_OWNER_TELL, RbacConfig, RbacDecision, agent_converse_permitted};
 use crate::reason_tags::{ValveReasonTag, build_valve_self_snapshot};
 use crate::roles::compile_attested_roles;
 use crate::snapshot::{MemoryWriteRequest, SpeaksElsewhere, ValveSnapshot};
@@ -32,6 +32,86 @@ use crate::taint::{
     is_cross_audience_action, is_memory_write_taint_blocked,
 };
 use crate::verdict::{ValveAuditLog, ValveDoorKind};
+
+/// Inbound refusal reason of a sender whom the owner wants to answer alone.
+pub const NEVER_ANSWERED: &str = "never_answered";
+
+/// Inbound refusal reason of what is only written down: messages from before a plugin was
+/// connected, and what the owner wrote in that app.
+pub const ONLY_RECORDED: &str = "only_recorded";
+
+/// Inbound refusal reason while the owner talks in a chat of a connected app.
+pub const OWNER_IS_TALKING: &str = "owner_is_talking";
+
+/// How long the assistant leaves a chat to the owner after a message of the owner there.
+const OWNER_TALKS_MS: u64 = 60 * 60 * 1000;
+
+/// What the plugin of a connected app says about a message besides its words.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppMarks {
+    /// It was written before the plugin was connected.
+    pub history: bool,
+    /// The owner wrote it in that app.
+    pub from_me: bool,
+}
+
+impl AppMarks {
+    #[must_use]
+    pub fn of(percept: &Percept) -> Self {
+        if percept.place.as_str().starts_with("web:") {
+            return Self::default();
+        }
+        let message: serde_json::Value =
+            serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
+        let is = |mark: &str| message[mark].as_bool() == Some(true);
+        Self {
+            history: is("history"),
+            from_me: is("from_me"),
+        }
+    }
+
+    /// The owner writes in that chat right now.
+    #[must_use]
+    pub const fn is_owner_talking(self) -> bool {
+        self.from_me && !self.history
+    }
+}
+
+/// Whether `entry` of `never_answer` means this sender: the number in the id of the chat, however
+/// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon".
+fn is_meant(entry: &str, percept: &Percept) -> bool {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return false;
+    }
+    let ids = [percept.place.as_str(), percept.actor.as_str()];
+    if ids.contains(&entry) {
+        return true;
+    }
+    let digits: String = entry.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() >= 7 && !entry.chars().any(char::is_alphabetic) {
+        // 0812… at home is 62812… in the id.
+        let number = digits.trim_start_matches('0');
+        return ids.iter().any(|id| {
+            id.split(|c: char| !c.is_ascii_digit())
+                .any(|n| n.ends_with(number))
+        });
+    }
+    serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
+        .ok()
+        .and_then(|message| {
+            let name = message.get("sender_name")?.as_str()?;
+            let words = |text: &str| -> Vec<String> {
+                text.split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_lowercase)
+                    .collect()
+            };
+            let (meant, written) = (words(entry), words(name));
+            Some(!meant.is_empty() && meant.iter().all(|word| written.contains(word)))
+        })
+        .unwrap_or(false)
+}
 
 /// Inbound refusal reason recorded when a sender lacks `agent.converse`.
 pub const AGENT_NOT_PERMITTED: &str = "agent_not_permitted";
@@ -46,6 +126,8 @@ pub struct Valve {
     proactive_tracker: ProactiveCapTracker,
     pending_digest_holds: Vec<HeldDigestSchedule>,
     context_turn_taint: Option<Taint>,
+    /// When the owner last wrote in a chat of a connected app.
+    owner_wrote: std::collections::BTreeMap<PlaceId, Time>,
     audit_log: ValveAuditLog,
 }
 
@@ -61,6 +143,7 @@ impl Valve {
             proactive_tracker: ProactiveCapTracker::default(),
             pending_digest_holds: Vec::new(),
             context_turn_taint: None,
+            owner_wrote: std::collections::BTreeMap::new(),
             audit_log: ValveAuditLog::new(),
         }
     }
@@ -405,8 +488,44 @@ impl Valve {
             &percept.actor,
             Some(&percept.place),
             attested,
-            self.config.guest_access,
+            self.config.answer_everyone,
         )
+    }
+
+    /// Whether `action` is a look into one of the owner's things that the owner allows the person
+    /// it is made for.
+    #[must_use]
+    pub fn owner_shows(&self, action: &Action) -> bool {
+        let actor = action.origin_actor.actor_id();
+        !self.snapshot.is_owner(actor)
+            && self
+                .snapshot
+                .shown_to(actor)
+                .any(|share| share.covers(action.capability_id.as_str(), action.payload.as_bytes()))
+    }
+
+    /// The role table that counts for `actor`. Somebody the owner limited gets what is for everyone
+    /// (`strangers` is an empty table), whatever roles say. Without a table, other people the owner
+    /// added are not limited, and strangers get what is for everyone.
+    fn rules_for<'a>(
+        &'a self,
+        actor: Option<&ActorId>,
+        strangers: &'a RbacConfig,
+    ) -> Option<&'a RbacConfig> {
+        if !self.config.is_rule_active(ValveRuleToggle::Rbac) {
+            return None;
+        }
+        if actor.is_some_and(|actor| self.snapshot.limited.contains_key(actor)) {
+            return Some(strangers);
+        }
+        self.config.rbac.as_ref().or_else(|| {
+            let known = actor.is_none_or(|actor| {
+                matches!(actor.as_str(), "soul" | "core")
+                    || self.snapshot.is_owner(actor)
+                    || self.snapshot.known_actors.contains(actor)
+            });
+            (!known).then_some(strangers)
+        })
     }
 
     /// Removes capabilities from `plan` that are gateway-internal (`approval.prompt`),
@@ -422,11 +541,8 @@ impl Valve {
         let is_owner_or_internal = caller.as_ref().is_none_or(|actor| {
             self.snapshot.is_owner(actor) || actor.as_str() == "soul" || actor.as_str() == "core"
         });
-        let rbac = if self.config.is_rule_active(ValveRuleToggle::Rbac) {
-            self.config.rbac.as_ref()
-        } else {
-            None
-        };
+        let strangers = RbacConfig::default();
+        let rbac = self.rules_for(caller.as_ref(), &strangers);
         let place = plan.place.as_ref();
         let owner = self.snapshot.owner_actor_id.as_ref();
 
@@ -435,10 +551,16 @@ impl Valve {
                 return false;
             }
             if is_owner_or_internal || cap.id.as_str() == "task.report" {
-                return true;
+                return cap.id.as_str() != CAP_OWNER_TELL;
             }
             if cap.flags.identity_changing {
                 return false;
+            }
+            let shown = |actor: &ActorId| {
+                (self.snapshot.shown_to(actor)).any(|share| share.tool == cap.id.as_str())
+            };
+            if caller.as_ref().is_some_and(shown) {
+                return true;
             }
             if is_concierge_readonly_capability(cap.id.as_str()) {
                 return match (rbac, caller.as_ref()) {
@@ -541,10 +663,37 @@ impl Valve {
         }
     }
 
+    /// Why nobody answers this message of a connected app, in every mode: it is old, the owner
+    /// wrote it, or the owner is talking there. Who calls the assistant by name gets an answer.
+    fn left_to_the_owner(&mut self, percept: &Percept) -> Option<&'static str> {
+        let marks = AppMarks::of(percept);
+        if marks.is_owner_talking() {
+            self.owner_wrote
+                .insert(percept.place.clone(), self.snapshot.t_now);
+        }
+        if marks.from_me || marks.history {
+            return Some(ONLY_RECORDED);
+        }
+        let wrote = self.owner_wrote.get(&percept.place)?;
+        let since = (self.snapshot.t_now.as_millis()).saturating_sub(wrote.as_millis());
+        (since < OWNER_TALKS_MS && percept.named.is_empty()).then_some(OWNER_IS_TALKING)
+    }
+
     fn judge_inbound(
         &mut self,
         percept: &Percept,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
+        if let Some(reason) = self.left_to_the_owner(percept) {
+            return (
+                DoorDecision::Refuse {
+                    rule: "valve.inbound.manners".to_owned(),
+                    reason: reason.to_owned(),
+                },
+                None,
+                "valve.inbound.manners".to_owned(),
+            );
+        }
+
         if self.config.mode == ValveMode::Off || !self.config.any_rule_enabled() {
             return (DoorDecision::Allow, None, "valve.off".to_owned());
         }
@@ -629,9 +778,26 @@ impl Valve {
             }
         }
 
-        // Waking the agent is the RBAC permission `agent.converse`. An unregistered sender
-        // (a guest) needs it granted explicitly or through a tier at least `member`; a
-        // registered person keeps today's access unless a role or place rule denies it.
+        if self.config.mode != ValveMode::Off
+            && !self.snapshot.is_owner(&percept.actor)
+            && self
+                .config
+                .never_answer
+                .iter()
+                .any(|e| is_meant(e, percept))
+        {
+            return (
+                DoorDecision::Refuse {
+                    rule: "valve.inbound.never_answer".to_owned(),
+                    reason: NEVER_ANSWERED.to_owned(),
+                },
+                Some(ValveReasonTag::CedarDenied),
+                "valve.inbound.never_answer".to_owned(),
+            );
+        }
+
+        // Waking the agent is the permission `agent.converse`: registered people have it, others
+        // when everyone is answered, unless a role or place rule denies it.
         if self.config.mode != ValveMode::Off && !self.agent_converse_permitted(percept) {
             return (
                 DoorDecision::Refuse {
@@ -921,12 +1087,14 @@ impl Valve {
         );
         let has_valid_declass = cross_audience && self.has_action_declass_token(action, elsewhere);
         let unauthorized_cross_audience = cross_audience && !has_valid_declass;
+        // The owner can be asked in every mode. Without "require approval" only for what always
+        // needs a decision: steps that must be approved, and steps after words from outside.
+        let asks_every_time = self.config.is_rule_active(ValveRuleToggle::PendingApproval);
+        let can_ask = asks_every_time || (self.config.mode != ValveMode::Off && roles.is_owner);
         // The owner may send something said here to another conversation, after seeing where it
         // goes and what it says. Nobody else can.
-        let owner_decides_cross_audience = unauthorized_cross_audience
-            && elsewhere.is_some()
-            && roles.is_owner
-            && self.config.is_rule_active(ValveRuleToggle::PendingApproval);
+        let owner_decides_cross_audience =
+            unauthorized_cross_audience && elsewhere.is_some() && roles.is_owner && can_ask;
 
         // Going where a person or a result pointed is reading. Nothing leaves with the address.
         let reads = flags.kind == Some(CapabilityKind::Network)
@@ -952,7 +1120,7 @@ impl Valve {
         );
         let computed_h_act = compute_h_act(action, self.snapshot.state_epoch);
 
-        let has_valid_grant = if self.config.is_rule_active(ValveRuleToggle::PendingApproval) {
+        let has_valid_grant = if can_ask {
             match self.approvals.check_approval_or_toctou(
                 action,
                 &computed_h_act,
@@ -981,12 +1149,15 @@ impl Valve {
         // `tool.describe` answers only about capabilities this turn was already shown, and
         // `task.report` ends a task the core already let start; neither needs a role grant of its
         // own.
+        let strangers = RbacConfig::default();
+        let shown = self.owner_shows(action);
         let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac)
+            && !shown
             && !matches!(
                 action.capability_id.as_str(),
                 "tool.describe" | "task.report"
             ) {
-            self.config.rbac.as_ref().map(|rbac| {
+            self.rules_for(Some(&actor), &strangers).map(|rbac| {
                 let evaluate = |place: Option<&PlaceId>| {
                     rbac.evaluate_with_optional_owner(
                         &actor,
@@ -1101,7 +1272,7 @@ impl Valve {
         let bypass_taint_via_rbac = rbac_explicitly_allowed && !flags.identity_changing;
         if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
-            if self.config.is_rule_active(ValveRuleToggle::PendingApproval) {
+            if can_ask {
                 self.snapshot
                     .pending_approvals
                     .retain(|_, p| self.snapshot.t_now <= p.expires_at_ms);
@@ -1151,8 +1322,8 @@ impl Valve {
                 && !requires_mandatory_hold;
         let requires_tier_hold =
             !rbac_explicitly_allowed && !is_safe_concierge_owner_mutation && tier >= RiskTier::R2;
-        if self.config.is_rule_active(ValveRuleToggle::PendingApproval)
-            && (requires_tier_hold
+        if can_ask
+            && ((asks_every_time && requires_tier_hold)
                 || requires_rbac_hold
                 || requires_mandatory_hold
                 || owner_decides_cross_audience)

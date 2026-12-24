@@ -1,6 +1,7 @@
 //! SSE framing helpers and best-effort event-log text extraction shared by
 //! the chat, messages, and global event streams.
 
+use monoharness_gateway::concierge::chats::AppMessage;
 use std::collections::{HashMap, HashSet};
 
 use axum::response::sse::Event;
@@ -670,7 +671,15 @@ pub(crate) fn asker<'a>(ev: &'a Value, place: &str, owner_actor: &str) -> Option
         .filter(|origin| monoharness_gateway::is_pair_place(place) && *origin != owner_actor)
 }
 
+/// A message that somebody wrote in a connected app.
+pub(crate) fn app_message(ev: &Value, place: &str) -> Option<AppMessage> {
+    AppMessage::read(place, value_text(ev.get("payload")?).as_bytes())
+}
+
 pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
+    if let Some(said) = app_message(ev, place) {
+        return extract_user_attachments_and_clean_text(&said.text, ev.get("attachments"));
+    }
     extract_user_attachments_and_clean_text(&event_text(ev, place), ev.get("attachments"))
 }
 
@@ -1039,6 +1048,7 @@ pub fn messages_from_events_for_soul(
         }
     }
     let mut out: Vec<Value> = Vec::new();
+    let mut app = crate::app_chat::AppChat::of(events, place);
     for ev in events {
         let mut kind = event_kind(ev);
         if kind == "verdict"
@@ -1113,6 +1123,12 @@ pub fn messages_from_events_for_soul(
                 && (actor == viewing_soul_id || monoharness_gateway::is_group_place(place));
             if !is_peer && turn_id.is_some_and(|id| !seen_turns.insert(id)) && !is_joined {
                 continue;
+            }
+            if let Some(chat) = &app {
+                let by = app_message(ev, place).and_then(crate::app_chat::sender);
+                if chat.changed(ev, &by.unwrap_or_default(), &mut out) {
+                    continue;
+                }
             }
             let (clean_text, atts) = user_message(ev, place);
             if clean_text.trim().is_empty() && atts.is_empty() {
@@ -1198,6 +1214,15 @@ pub fn messages_from_events_for_soul(
             group_preamble_thought = None;
             out.push(msg);
             continue;
+        } else if kind == "action"
+            && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.react")
+        {
+            if let Some(chat) = &app
+                && event_place(ev) == place
+            {
+                chat.reacted(ev, viewing_soul_id, &mut out);
+            }
+            continue;
         } else if kind == "action" && is_speak_action(ev) {
             let triggered_place = event_caused_by(ev).iter().find_map(|cid| {
                 let (p, k) = index.get(cid)?;
@@ -1272,6 +1297,9 @@ pub fn messages_from_events_for_soul(
                 continue;
             }
             let segment = text.trim().to_owned();
+            if let Some(chat) = &mut app {
+                chat.said(ev, out.len() - 1);
+            }
             if let Some(last) = out.last_mut() {
                 let merged = if existing.trim().is_empty() {
                     text.clone()
@@ -1298,6 +1326,16 @@ pub fn messages_from_events_for_soul(
             "place": place,
             "timestamp_ms": event_timestamp_ms(ev),
         });
+        if let Some(chat) = &mut app {
+            if role == "assistant" {
+                chat.said(ev, out.len());
+            } else {
+                chat.heard(ev, out.len(), &mut msg);
+                if let Some(name) = app_message(ev, place).and_then(crate::app_chat::sender) {
+                    msg["sender"] = json!(name);
+                }
+            }
+        }
         if let Some(id) = turn_id {
             msg["turn_id"] = json!(id);
         }
@@ -1353,6 +1391,57 @@ mod tests {
         let ev = json!({"place": "web:soul", "kind": "action", "payload": payload});
         assert_eq!(event_text(&ev, "web:soul"), "hello web");
         assert_eq!(event_text(&ev, "other"), "");
+    }
+
+    #[test]
+    fn a_connected_app_shows_its_messages_with_what_happened_to_them() {
+        let place = "wa:dm:628111@s.whatsapp.net";
+        let heard = |seq: u64, payload: Value| {
+            json!({"seq": seq, "place": place, "kind": "percept", "actor": "guest_1",
+                "timestamp_ms": seq, "payload": payload.to_string()})
+        };
+        let events = [
+            heard(
+                1,
+                json!({"type": "text", "message_id": "A", "sender_name": "Ratna", "text": "jam 10"}),
+            ),
+            heard(
+                2,
+                json!({"type": "sticker", "message_id": "B", "sender_name": "Ratna", "emoji": "😀"}),
+            ),
+            heard(
+                3,
+                json!({"type": "text", "message_id": "C", "from_me": true, "text": "siap"}),
+            ),
+            heard(
+                4,
+                json!({"type": "edit", "target_message_id": "A", "sender_name": "Ratna", "text": "jam 11"}),
+            ),
+            heard(
+                5,
+                json!({"type": "reaction", "target_message_id": "C", "sender_name": "Ratna", "emoji": "👍"}),
+            ),
+            heard(
+                6,
+                json!({"type": "revoke", "target_message_id": "B", "sender_name": "Ratna"}),
+            ),
+        ];
+        let rows = messages_from_events(&events, place, "per_owner");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["sender"], "Ratna");
+        assert_eq!(
+            (&rows[0]["text"], &rows[0]["edited"]),
+            (&json!("jam 11"), &json!(true))
+        );
+        assert_eq!(
+            (&rows[1]["app"]["type"], &rows[1]["revoked"]),
+            (&json!("sticker"), &json!(true))
+        );
+        assert!(rows[2].get("sender").is_none());
+        assert_eq!(
+            rows[2]["reactions"],
+            json!([{"from": "Ratna", "emoji": "👍"}])
+        );
     }
 
     #[test]

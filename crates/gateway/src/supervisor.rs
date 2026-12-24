@@ -508,15 +508,6 @@ impl PluginSupervisor {
     /// Starts every `enabled = true` plugin in dependency order. A plugin with a missing or
     /// cyclic hard dependency becomes `Failed` with the reason; the others still start.
     pub async fn start_enabled(&self) {
-        self.start_matching(false).await;
-    }
-
-    /// Starts only built-in extensions compiled into this binary.
-    pub async fn start_builtins(&self) {
-        self.start_matching(true).await;
-    }
-
-    async fn start_matching(&self, only_builtins: bool) {
         let weak = Arc::downgrade(&self.inner);
         let activator: crate::waist2::PluginActivator = Arc::new(move |events| {
             let weak = weak.clone();
@@ -536,7 +527,6 @@ impl PluginSupervisor {
                 t.order
                     .iter()
                     .filter_map(|id| t.slots.get(id))
-                    .filter(|s| !only_builtins || s.config.builtin)
                     .map(|s| s.config.clone())
                     .collect::<Vec<_>>(),
                 self.inner.env_ctx().rbac_enabled,

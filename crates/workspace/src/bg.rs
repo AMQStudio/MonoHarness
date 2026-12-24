@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::confine::Confinement;
 use crate::{OpError, spawn_capped_reader, terminate_child_process_group};
 
 const MAX_ACTIVE_OR_RECENT_BG_JOBS: usize = 256;
@@ -110,6 +111,7 @@ pub(crate) struct BgSpawnSpec<'a> {
     pub(crate) home: &'a Path,
     pub(crate) effective_path: &'a str,
     pub(crate) env_passthrough: &'a [(String, String)],
+    pub(crate) confinement: Option<&'a Confinement>,
     pub(crate) timeout: Duration,
     pub(crate) max_output_bytes: usize,
     pub(crate) place: String,
@@ -226,6 +228,7 @@ impl BgJobManager {
             home,
             effective_path,
             env_passthrough,
+            confinement,
             timeout,
             max_output_bytes,
             place,
@@ -256,10 +259,17 @@ impl BgJobManager {
             }
         }
 
-        let mut cmd = Command::new("sh");
+        let mut cmd = match confinement {
+            // The program that confines starts anywhere; the command starts in `cwd_abs`.
+            Some(confinement) => confinement.shell(cwd_abs),
+            None => {
+                let mut sh = Command::new("sh");
+                sh.current_dir(cwd_abs);
+                sh
+            }
+        };
         cmd.arg("-c")
             .arg(command)
-            .current_dir(cwd_abs)
             .env_clear()
             .env("PATH", effective_path)
             .env("HOME", home)

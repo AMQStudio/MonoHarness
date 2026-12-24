@@ -37,12 +37,13 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 /// Default hard upper bound (seconds) on per-call `timeout` in `workspace.run`.
 pub const DEFAULT_MAX_TIMEOUT_SECS: u64 = 300;
 
-/// Execution environment mode reported by `workspace.env_info` and capability descriptions.
+/// How commands run: confined where the computer can do it, or with the rights of the person who
+/// runs MonoHarness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EnvironmentMode {
-    #[default]
     Local,
+    #[default]
     Sandbox,
 }
 
@@ -149,7 +150,7 @@ impl Default for WorkspaceConfig {
             default_quota_bytes: DEFAULT_QUOTA_BYTES,
             role_quotas: default_role_quotas(),
             run_enabled: true,
-            environment_mode: EnvironmentMode::Local,
+            environment_mode: EnvironmentMode::Sandbox,
             extra_path: Vec::new(),
             passthrough_env: Vec::new(),
             pdf_enabled: true,
@@ -295,7 +296,8 @@ impl WorkspaceConfig {
              {}\n\n\
              # Let the user pick a working folder outside the root. Left out: only when no root is set\n\
              {}\n\n\
-             # Execution environment mode (\"local\" or \"sandbox\")\n\
+             # \"sandbox\": commands write only in their own folder and have no network unless they ask\n\
+             # for it, where the computer can confine them (Linux with bwrap). \"local\": no limits\n\
              environment_mode = {}\n\n\
              # Maximum file size allowed for workspace.read / write / edit / grep (bytes)\n\
              max_file_bytes = {}\n\n\
@@ -460,18 +462,18 @@ mod tests {
     #[test]
     fn environment_mode_and_timeout_clamping() {
         let defaults = WorkspaceConfig::from_toml_str("").unwrap();
-        assert_eq!(defaults.environment_mode, EnvironmentMode::Local);
+        assert_eq!(defaults.environment_mode, EnvironmentMode::Sandbox);
         assert_eq!(defaults.max_timeout_secs, DEFAULT_MAX_TIMEOUT_SECS);
         assert!(defaults.extra_path.is_empty());
         assert!(defaults.passthrough_env.is_empty());
 
-        let sandbox_cfg = WorkspaceConfig::from_toml_str(
-            "environment_mode = \"sandbox\"\ntimeout_secs = 0\nmax_timeout_secs = 0\n",
+        let local_cfg = WorkspaceConfig::from_toml_str(
+            "environment_mode = \"local\"\ntimeout_secs = 0\nmax_timeout_secs = 0\n",
         )
         .unwrap();
-        assert_eq!(sandbox_cfg.environment_mode, EnvironmentMode::Sandbox);
-        assert_eq!(sandbox_cfg.timeout_secs, 1);
-        assert_eq!(sandbox_cfg.max_timeout_secs, 1);
+        assert_eq!(local_cfg.environment_mode, EnvironmentMode::Local);
+        assert_eq!(local_cfg.timeout_secs, 1);
+        assert_eq!(local_cfg.max_timeout_secs, 1);
 
         let clamped_to_timeout =
             WorkspaceConfig::from_toml_str("timeout_secs = 420\nmax_timeout_secs = 120\n").unwrap();

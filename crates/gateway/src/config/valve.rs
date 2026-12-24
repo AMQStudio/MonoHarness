@@ -7,7 +7,8 @@ use super::*;
 pub(super) struct RawValve {
     mode: Option<String>,
     max_chain_wakes: Option<i64>,
-    guest_access: Option<bool>,
+    answer_everyone: Option<bool>,
+    never_answer: Option<Vec<String>>,
     cedar_abac: Option<bool>,
     line2_scope: Option<bool>,
     taint_blocking: Option<bool>,
@@ -68,7 +69,8 @@ pub(super) fn validate_valve(
         valve.max_chain_wakes =
             check_u64_range("valve.max_chain_wakes", mcw, 1, 1_000, "1..=1000")? as u32;
     }
-    valve.guest_access = raw.guest_access.unwrap_or(valve.guest_access);
+    valve.answer_everyone = raw.answer_everyone.unwrap_or(valve.answer_everyone);
+    valve.never_answer = raw.never_answer.unwrap_or_default();
     valve.cedar_abac = raw.cedar_abac.unwrap_or(valve.cedar_abac);
     valve.line2_scope = raw.line2_scope.unwrap_or(valve.line2_scope);
     valve.taint_blocking = raw.taint_blocking.unwrap_or(valve.taint_blocking);

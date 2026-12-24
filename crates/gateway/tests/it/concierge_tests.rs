@@ -10,14 +10,13 @@ use std::time::Duration;
 use monoharness_core::{EventDetail, EventKind, EventRecord, Input, LogSeq, ModelPurpose};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
-    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
-    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
-    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, GatewayConfig,
-    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
-    OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig, PluginConfig,
-    PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog, ValveDoorController,
-    VirtualClock, build_valve_config, build_valve_snapshot, friendly_capability_label,
-    write_default_config,
+    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
+    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
+    CONCIERGE_PLACE_ID, Clock, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
+    GatewaySeams, IdentityResolver, InteractionState, OwnerMode, OwnerParams, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
+    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
+    build_valve_snapshot, friendly_capability_label, write_default_config,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityKind, OpaquePayload,
@@ -313,6 +312,7 @@ impl ConciergeHarness {
                     account_id: "owner-cli".to_owned(),
                 }],
                 roles: Vec::new(),
+                limits: None,
             });
         }
         cfg.plugins = plugins.clone();
@@ -641,6 +641,13 @@ impl ConciergeHarness {
     async fn approve_latest_pending(
         &self,
     ) -> monoharness_gateway::governance::PendingApprovalEntry {
+        self.answer_latest_pending(true).await
+    }
+
+    async fn answer_latest_pending(
+        &self,
+        approved: bool,
+    ) -> monoharness_gateway::governance::PendingApprovalEntry {
         let pending = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let list = self
@@ -665,7 +672,7 @@ impl ConciergeHarness {
             &action_id,
             &h_act,
             pending.state_epoch,
-            true,
+            approved,
             resolved_at,
         );
         let res = tokio::time::timeout(
@@ -675,7 +682,7 @@ impl ConciergeHarness {
                 action_id,
                 h_act,
                 state_epoch: pending.state_epoch,
-                approved: true,
+                approved,
                 resolver: ActorId::new(OWNER_ID),
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
@@ -706,7 +713,7 @@ impl ConciergeHarness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_context_filtering() {
     let mut cfg = GatewayConfig::default();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
@@ -733,7 +740,6 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     for ro in [
         CAP_CONFIG_INSPECT,
         CAP_STATUS_DIAGNOSE,
-        CAP_PLUGIN_CATALOG,
         CAP_SUBSCRIPTION_INFO,
         CAP_SKILL_READ,
     ] {
@@ -911,7 +917,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     cfg.soul.language = "en".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
     cfg.valve.mode = "enforcing".to_owned();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.quiet_hours = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
@@ -1029,7 +1035,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         "expected actionable setup guidance: {guidance}"
     );
     assert_eq!(diag_json["valve"]["mode"], "enforcing");
-    assert_eq!(diag_json["valve"]["guest_access"], true);
+    assert_eq!(diag_json["valve"]["answer_everyone"], true);
     assert_eq!(diag_json["valve"]["rule_toggles"]["quiet_hours"], true);
     assert_eq!(diag_json["valve"]["rule_toggles"]["taint_blocking"], true);
     assert_eq!(diag_json["rbac"]["fallback_role"], "guest");
@@ -1249,7 +1255,7 @@ async fn role_deletion_checks_the_assignment_just_saved_by_people_manage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settlement() {
     let mut cfg = GatewayConfig::default();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.taint_blocking = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
@@ -1425,7 +1431,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     // only its own receipts.
     let _ = h.wait_for_receipt_count(before_receipts + 2).await;
 
-    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.guest_access`) ->
+    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.answer_everyone`) ->
     //    Held as PendingApproval -> attested `approvals_resolve` -> executes & reloads live!
     let before_receipts = h
         .owner
@@ -1443,7 +1449,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         &[OWNER_ID],
         &json!({
             "valve.taint_blocking": false,
-            "valve.guest_access": true
+            "valve.answer_everyone": true
         }),
     );
     h.submit_percept(
@@ -1467,7 +1473,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     };
     assert_eq!(*outcome, ReceiptOutcome::Done);
     assert!(!h.owner.config_snapshot().valve.taint_blocking);
-    assert!(h.owner.config_snapshot().valve.guest_access);
+    assert!(h.owner.config_snapshot().valve.answer_everyone);
 
     // 5. `system.rbac_manage`: Held -> approved -> creates role + refuses deleting referenced role!
     let before_receipts = events
@@ -2150,6 +2156,43 @@ async fn plugin_manage_not_installed_points_to_install() {
     );
     assert!(configured(&h, "sample-plugin").is_none());
 
+    // What the catalog offers is read from the network in the middle of a turn.
+    let shop = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!(
+        "http://{}/catalog.json",
+        shop.local_addr().expect("address")
+    );
+    std::thread::spawn(move || {
+        let body = json!({ "schema_version": 2, "entries": [{
+            "id": "sample-plugin", "repo": "acme/sample-plugin", "kind": "adapter",
+            "display_name": { "en": "Sample" }, "summary": { "en": "A sample." },
+        }]})
+        .to_string();
+        for stream in shop.incoming() {
+            use std::io::{Read as _, Write as _};
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.read(&mut [0; 2048]);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all((head + &body).as_bytes());
+        }
+    });
+    h.owner
+        .config_apply(&json!({ "plugin_catalog_url": url }))
+        .await
+        .expect("catalog address");
+    let (outcome, _, found) =
+        run_approved_turn(&h, "what can be had", json!({ "action": "discover" })).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{found}");
+    assert!(
+        found["plugins"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|p| p["id"] == "sample-plugin" && p["installed"] == false)),
+        "{found}"
+    );
+
     // enable on an uninstalled plugin refuses with NOT_INSTALLED and carries its reason code.
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
@@ -2190,6 +2233,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
             account_id: "owner-cli".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     };
     let alice_person = PersonMappingConfig {
         actor_id: ActorId::new("per_alice"),
@@ -2197,6 +2241,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
         is_owner: false,
         accounts: Vec::new(),
         roles: Vec::new(),
+        limits: None,
     };
     let cfg = GatewayConfig {
         persons: vec![owner_person, alice_person],
@@ -2334,7 +2379,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
+async fn soul_schedule_subscription_and_managed_plugin_locks() {
     let managed_plug = PluginConfig {
         id: "managed-plug".to_owned(),
         display_name: None,
@@ -2354,21 +2399,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
 
     let h = ConciergeHarness::boot(GatewayConfig::default(), None, vec![managed_plug]).await;
 
-    // 1. `system.plugin_catalog` returns catalog entries enriched with `assistant_scope` + `managed`.
-    let (outcome, _, cat_val) = h
-        .run_owner_concierge_turn(
-            CAP_PLUGIN_CATALOG,
-            &json!({}),
-            "list installable plugin catalog",
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Done, "{cat_val}");
-    assert!(
-        cat_val.get("entries").and_then(Value::as_array).is_some(),
-        "{cat_val}"
-    );
-
-    // 2. `system.plugin_manage` refuses mutating lifecycle on a `managed = true` plugin.
+    // `system.plugin_manage` refuses mutating lifecycle on a `managed = true` plugin.
     for action in ["disable", "stop", "restart", "remove", "uninstall"] {
         let (outcome, _, err_val) = h
             .run_owner_concierge_turn_approved(
@@ -2385,7 +2416,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         );
     }
 
-    // 3. `system.soul_manage`: create -> list -> update -> delete.
+    // `system.soul_manage`: create -> list -> update -> delete.
     let (outcome, _, created_soul) = h
         .run_owner_concierge_turn_approved(
             CAP_SOUL_MANAGE,
@@ -2780,6 +2811,8 @@ async fn repeated_refusal_stops_turn() {
         .await
         .expect("submit percept");
 
+    // The person says no, and the model asks for the same again.
+    h.answer_latest_pending(false).await;
     let events = h
         .wait_for_events(|evs| {
             evs.iter().any(|e| {
@@ -2799,7 +2832,10 @@ async fn repeated_refusal_stops_turn() {
             )
         })
         .count();
-    assert_eq!(refusals, 2, "the second identical refusal ends the turn");
+    assert_eq!(
+        refusals, 3,
+        "the no of the person, and the second identical refusal ends the turn"
+    );
     let failed = events
         .iter()
         .find(|e| matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.failed"))
@@ -2807,7 +2843,9 @@ async fn repeated_refusal_stops_turn() {
     let why = String::from_utf8_lossy(failed.payload.as_bytes()).to_string();
     assert!(why.contains("repeated_refusal"), "{why}");
     assert!(why.contains("Do not retry"), "{why}");
-    let refused = receipts_for(&events, CAP_CONFIG_SET)[0];
+    let refused = *receipts_for(&events, CAP_CONFIG_SET)
+        .last()
+        .expect("receipt");
     let Some(EventDetail::Receipt {
         reason_code,
         detail,
@@ -2816,7 +2854,10 @@ async fn repeated_refusal_stops_turn() {
     else {
         panic!("expected receipt");
     };
-    assert_eq!(reason_code.as_deref(), Some("valve.taint.quarantine"));
+    assert_eq!(
+        reason_code.as_deref(),
+        Some("valve.approval.dedup_cooldown")
+    );
     assert!(
         detail
             .as_deref()
@@ -2825,8 +2866,8 @@ async fn repeated_refusal_stops_turn() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         h.captured.lock().expect("captured").len(),
-        2,
-        "no third model call"
+        3,
+        "no fourth model call"
     );
     h.shutdown().await;
 }
@@ -2881,4 +2922,68 @@ fn every_built_in_capability_declares_its_kind() {
         let flags = monoharness_core::core_tool_flags(id).expect("known core tool");
         assert!(flags.kind.is_some(), "{id}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
+    use monoharness_gateway::action_registry::{apply_action, undo_changes_checked};
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let whoever = |account: &str| {
+        let people = h.owner.handle().seams().identity.as_ref().expect("people");
+        people.resolve_registered(&BodyId::new("whatsapp"), account)
+    };
+    let doni = "wa:user:6281277770002@s.whatsapp.net";
+    let ask = json!({
+        "name": "Doni", "number": "0812-7777-0002", "may": "lihat stok",
+        "sees": [{ "tool": "workspace.read", "with": { "path": "stok.md" } }],
+    });
+    let without_number = json!({ "name": "Doni", "may": "lihat stok" });
+    let refused = apply_action(&h.owner, "people.allow", &without_number, None).await;
+    assert!(refused.unwrap_err().contains("phone number"));
+
+    let applied = apply_action(&h.owner, "people.allow", &ask, None)
+        .await
+        .expect("allowed");
+    assert_eq!(whoever(doni), Some(ActorId::new("per_doni")));
+    assert_eq!(whoever("wa:user:6281277770003@s.whatsapp.net"), None);
+    assert_eq!(applied.to["may"], "lihat stok");
+    assert_eq!(applied.to["sees"][0]["with"]["path"], "stok.md");
+
+    undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
+        .await
+        .expect("undone");
+    assert_eq!(whoever(doni), None);
+    h.shutdown().await;
+}
+
+/// What the owner said about a person counts from the start of the app, not only after a change.
+#[test]
+fn limits_of_people_are_known_when_the_app_starts() {
+    use monoharness_gateway::governance::{build_valve_snapshot, owner_actor_from_cfg};
+    use monoharness_gateway::seams::DoorController;
+    let doni = PersonMappingConfig {
+        actor_id: ActorId::new("per_doni"),
+        name: Some("Doni".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+        limits: Some(monoharness_gateway::config::PersonLimits {
+            may: "lihat stok".to_owned(),
+            sees: Vec::new(),
+        }),
+    };
+    let mut cfg = GatewayConfig {
+        persons: vec![doni],
+        ..Default::default()
+    };
+    let owner = owner_actor_from_cfg(Some(cfg.policy_sections()));
+    let snapshot = build_valve_snapshot(cfg.policy_sections(), &owner, Time::from_millis(0));
+    assert!(snapshot.limited.contains_key(&ActorId::new("per_doni")));
+    assert!(snapshot.known_actors.contains(&owner));
+
+    let valve = Valve::with_default_policies(Default::default(), snapshot).expect("valve");
+    let mut doors = ValveDoorController::new(valve);
+    cfg.persons.clear();
+    assert!(doors.reload_valve(cfg.policy_sections()));
+    assert!(doors.valve().snapshot().limited.is_empty());
 }

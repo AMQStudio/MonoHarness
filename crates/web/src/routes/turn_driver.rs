@@ -496,8 +496,10 @@ impl TurnDriver {
     /// The step text of an action. Its subject is the argument the manifest names, masked and
     /// cut to a readable length; the request that asks the owner shows it whole.
     fn step_text(&self, capability_id: &str, args: Option<&Value>) -> ActionText {
-        let text = self.owner.handle().router().capability_text(capability_id);
         let parsed = args.and_then(parse_value_json);
+        let text = (self.owner.handle().router())
+            .capability_text(capability_id)
+            .for_call(capability_id, parsed.as_ref());
         let subject = text.subject.as_deref().and_then(|name| {
             let value = parsed.as_ref()?.get(name)?.as_str()?.trim();
             let masked = self.owner.runlog().mask(value);
@@ -936,6 +938,7 @@ impl TurnDriver {
                             multiple: data["multiple"].as_bool().unwrap_or(false),
                             custom: data["custom"].as_bool().unwrap_or(true),
                             secret: data["secret"].as_bool().unwrap_or(false),
+                            connects: None,
                             answered: false,
                             dismissed: false,
                             answers: None,
@@ -1307,7 +1310,10 @@ impl TurnDriver {
     }
 
     async fn emit_interaction_events_from_receipt(&self, cap_id: &str, raw_res: Option<&Value>) {
-        if cap_id != "system.interaction_request" {
+        if !matches!(
+            cap_id,
+            "system.interaction_request" | "system.plugin_manage"
+        ) {
             return;
         }
         let Some(parsed) = raw_res.and_then(parse_value_json) else {
@@ -1334,8 +1340,16 @@ impl TurnDriver {
                 &question,
             )
             .await;
+            if question.connects.is_some() {
+                follow_connection(
+                    Arc::clone(&self.owner),
+                    Arc::clone(&self.turns),
+                    question.id.clone(),
+                );
+            } else {
+                self.phase("waiting_for_question", None);
+            }
             self.publish_question(question);
-            self.phase("waiting_for_question", None);
         }
     }
 }
@@ -1670,14 +1684,15 @@ async fn send_during_turn(
     attachment_handle_ids: &[String],
 ) -> Result<Sent, TurnError> {
     for (exp_id, rec) in list_questions_from_book(&state.owner, false).await {
-        if rec.turn_id == running {
+        // A card for the phone stays while the person writes.
+        if rec.turn_id == running && rec.item.connects.is_none() {
             let skipped = rec.item.secret || text.trim().is_empty();
             let answers = if skipped {
                 Vec::new()
             } else {
                 vec![text.to_owned()]
             };
-            close_question(state, exp_id, rec, answers, skipped).await;
+            close_question(&state.owner, &state.turns, exp_id, rec, answers, skipped).await;
         }
     }
     let owner = &state.owner;

@@ -39,6 +39,24 @@ pub struct PluginSetupStep {
     pub params_schema: Option<serde_json::Value>,
 }
 
+impl PluginSetupStep {
+    /// The first value that the step takes: what a person can give instead of scanning.
+    #[must_use]
+    pub fn asks(&self) -> Option<crate::interactions::InteractionField> {
+        let properties = self.params_schema.as_ref()?["properties"].as_object()?;
+        let (key, about) = properties.iter().next()?;
+        let text = |name: &str| about[name].as_str().unwrap_or_default().to_owned();
+        Some(crate::interactions::InteractionField {
+            key: key.clone(),
+            label: text("title"),
+            description: text("description"),
+            options: Vec::new(),
+            default_value: None,
+            required: false,
+        })
+    }
+}
+
 /// Result of a readiness check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readiness {

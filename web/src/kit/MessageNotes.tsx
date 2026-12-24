@@ -197,12 +197,18 @@ export function KeptNote({ message }: { message: UiMessage }) {
   );
 }
 
+/** One of the owner's things that somebody may look at: a file by its name. */
+function whatIsSeen(value: unknown): string | undefined {
+  const values = Object.values((value as { with?: Record<string, string> } | null)?.with ?? {});
+  return values.length ? values.map((v) => v.split("/").pop()).join(" · ") : undefined;
+}
+
 /** A value of a setting as a person knows it: a list in words, several parts by name, a colour shown and not spelled. */
 function SettingValue({ name, value }: { name: string; value: unknown }): ReactNode {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
   if (value === null || value === undefined || value === "") return name === "daily_limit" ? t.noLimit : t.valueNone;
-  if (Array.isArray(value)) return value.map((v) => settingWords(name, String(v), locale, t)).join(", ") || t.valueNone;
+  if (Array.isArray(value)) return value.map((v) => settingWords(name, whatIsSeen(v) ?? String(v), locale, t)).join(", ") || t.valueNone;
   if (typeof value === "object") {
     const parts = Object.entries(value).filter(([, v]) => v !== null && v !== "");
     if (parts.length === 1) return <SettingValue name={parts[0][0]} value={parts[0][1]} />;
@@ -211,6 +217,20 @@ function SettingValue({ name, value }: { name: string; value: unknown }): ReactN
   const text = String(value);
   if (/^#[0-9a-f]{6}$/i.test(text)) return <span role="img" aria-label={text} className="inline-block size-4 rounded-full align-[-3px]" style={{ background: text }} />;
   return settingWords(name, text, locale, t);
+}
+
+const isLong = (value: unknown) => typeof value === "string" && (value.length > 200 || value.includes("\n"));
+
+/** A text of many lines, such as what an assistant may tell customers: its beginning, and all of it at a press. */
+function LongText({ text }: { text: string }) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  return (
+    <span className="block">
+      <span className={cn("block font-normal whitespace-pre-line", !all && "line-clamp-6")}>{text}</span>
+      <Button type="button" variant="ghost" size="xs" className="-ml-2 mt-1" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t.showLess : t.showAll}</Button>
+    </span>
+  );
 }
 
 /** Settings asked for in words: what changes, before it changes. Only the person applies it. */
@@ -251,7 +271,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
           {shown.map((r, i) => (
             <div key={i} className="contents">
               {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
-              <dd className="min-w-0 break-words">{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</dd>
+              <dd className="min-w-0 break-words">{isLong(r.to) ? <LongText text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
             </div>
           ))}
         </dl>

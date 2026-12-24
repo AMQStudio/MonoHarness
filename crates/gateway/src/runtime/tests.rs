@@ -266,3 +266,68 @@ fn soul_rbac_narrowing_intersects_and_never_widens() {
     assert!(narrowed(&["chat.*"], &["chat.speak"]).is_empty());
     assert!(narrowed(&["tool.shell"], &["chat.*"]).is_empty());
 }
+
+#[test]
+fn what_is_written_in_another_chat_stands_there_too() {
+    use monoharness_core::{EventDetail, EventKind};
+    use monoharness_protocol::{Action, CapabilityId, ReceiptOutcome, Taint};
+    let mut core = Core::open(monoharness_core::MemStore::new(), CoreConfig::default()).unwrap();
+    let ratna = PlaceId::new("wa:dm:628111@s.whatsapp.net");
+    let owner = monoharness_protocol::OriginActor::new(ActorId::new("owner"));
+    let sent = |id: &str| {
+        let action = Action {
+            protocol_version: Default::default(),
+            action_id: ActionId::new(id),
+            capability_id: CapabilityId::new("chat.speak"),
+            places: vec![ratna.clone()],
+            audience: Audience::new([ActorId::new("guest_1")]),
+            origin_actor: owner.clone(),
+            taint: Taint::Trusted,
+            payload: monoharness_protocol::OpaquePayload(br#"{"text":"jam 10 bisa"}"#.to_vec()),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: None,
+            timestamp_ms: Time::from_millis(4),
+        };
+        (("soul".to_owned(), ActionId::new(id)), action)
+    };
+    let receipt = |id: &str, outcome| {
+        EventRecord::new_root(
+            EventKind::Receipt,
+            Time::from_millis(5),
+            ActorId::new("body"),
+            PlaceId::new("web:soul"),
+            Audience::new([ActorId::new("owner")]),
+            owner.clone(),
+            Taint::Trusted,
+            monoharness_core::NumericFeatures::default(),
+            monoharness_protocol::OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::Receipt {
+                action_id: ActionId::new(id),
+                capability_id: CapabilityId::new("chat.speak"),
+                outcome,
+                reason_code: None,
+                detail: None,
+                termination_reason: None,
+                progress: None,
+                delivered_units: None,
+                h_act: None,
+            }),
+        )
+    };
+    let mut on_their_way = [sent("a"), sent("b")].into();
+    let events = [
+        receipt("reply", ReceiptOutcome::Done),
+        receipt("a", ReceiptOutcome::Refused),
+    ];
+    assert!(!note_words_written_elsewhere(&mut core, &mut on_their_way, &events).unwrap());
+    let events = [receipt("b", ReceiptOutcome::Done)];
+    assert!(note_words_written_elsewhere(&mut core, &mut on_their_way, &events).unwrap());
+    assert!(on_their_way.is_empty());
+
+    let all = core.store().read_after_seq(None, usize::MAX).unwrap();
+    let there: Vec<_> = all.iter().filter(|event| event.place == ratna).collect();
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].payload.as_bytes(), b"jam 10 bisa");
+}

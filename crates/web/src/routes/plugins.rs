@@ -165,7 +165,7 @@ pub async fn plugins_list_handler(State(s): State<AppState>, Query(q): Query<Val
 }
 
 pub async fn marketplace_handler(State(s): State<AppState>) -> Response {
-    match s.owner.marketplace_catalog() {
+    match s.owner.marketplace_catalog().await {
         Ok(mut v) => {
             if let Some(arr) = v.get_mut("entries").and_then(Value::as_array_mut) {
                 for item in arr {
@@ -379,89 +379,17 @@ pub async fn plugin_config_put_handler(
     }
 }
 
-/// Follows one pairing; it is cancelled when nobody follows it any more.
-struct PairStream {
-    owner: Arc<GatewayOwner>,
-    interaction: String,
-    seen_ms: u64,
-    ended: bool,
-}
-
-impl Drop for PairStream {
-    fn drop(&mut self) {
-        if !self.ended {
-            let now = self.owner.handle().clock().now().as_millis();
-            self.owner.interactions().cancel(&self.interaction, now);
-        }
-    }
-}
-
-/// `POST /api/plugins/{id}/pair`: pairs a plugin with an app or device, for one assistant with
-/// `soul_id`. Streams what to scan or type (`qr`, `code`, `message`), then `paired` or `error`.
+/// `POST /api/plugins/{id}/pair`: starts connecting a plugin with a phone or a website, for one
+/// assistant with `soul_id`. The card is read from `/api/interactions`.
 pub async fn plugin_pair_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    let session = match s.owner.plugin_pair(&id, opt_soul_id(&q)) {
-        Ok(session) => session,
-        Err(e) => return admin_err(&e),
-    };
-    let follow = PairStream {
-        owner: Arc::clone(&s.owner),
-        interaction: session.id,
-        seen_ms: 0,
-        ended: false,
-    };
-    let stream = futures_util::stream::unfold(follow, |mut st| async move {
-        use monoharness_gateway::interactions::{InteractionKind, InteractionState};
-        while !st.ended {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let now = st.owner.interactions().get(&st.interaction);
-            let event = match now.as_ref().map(|i| (&i.state, &i.kind)) {
-                Some((InteractionState::Completed { .. }, _)) => {
-                    st.ended = true;
-                    sse_event("paired", &json!({ "state": "paired" }))
-                }
-                Some((InteractionState::Failed { error }, _)) => {
-                    st.ended = true;
-                    let error = st.owner.runlog().mask(error);
-                    sse_event("failed", &json!({ "error": error }))
-                }
-                Some((InteractionState::Cancelled, _)) | None => {
-                    st.ended = true;
-                    sse_event("failed", &json!({ "state": "stopped" }))
-                }
-                Some((InteractionState::Pending | InteractionState::Active, kind)) => {
-                    let shown_ms = now.as_ref().map_or(0, |i| i.updated_at_ms);
-                    if shown_ms == st.seen_ms {
-                        continue;
-                    }
-                    st.seen_ms = shown_ms;
-                    let what = match kind {
-                        InteractionKind::QrOrCode { qr_data, code, .. } => {
-                            json!({ "state": "waiting", "qr": qr_data, "code": code })
-                        }
-                        InteractionKind::OAuthLink { url, code } => {
-                            json!({ "state": "waiting", "message": url, "code": code })
-                        }
-                        InteractionKind::LiveStatus { message, .. } => {
-                            json!({ "state": "waiting", "message": message })
-                        }
-                        _ => continue,
-                    };
-                    sse_event("pairing", &what)
-                }
-            };
-            return Some((Ok::<Event, Infallible>(event), st));
-        }
-        None
-    });
-    let mut resp = Sse::new(stream.boxed())
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-        .into_response();
-    resp.headers_mut().extend(headers_event_stream());
-    resp
+    match s.owner.plugin_pair(&id, opt_soul_id(&q)).await {
+        Ok(session) => ok_json(json!({ "ok": true, "interaction": session })),
+        Err(e) => admin_err(&e),
+    }
 }
 
 /// `GET /api/mcp-servers`: lists direct MCP servers declared under `[mcp_servers.*]`,

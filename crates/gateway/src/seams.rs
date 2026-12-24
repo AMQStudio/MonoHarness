@@ -65,6 +65,11 @@ pub trait DoorController: Doors + Send {
     /// Lets in the assistants of the same owner, whose messages the gateway itself delivers.
     fn admit_assistants(&mut self, _assistants: std::collections::BTreeSet<ActorId>) {}
 
+    /// The owner, when `action` looks at one of their things for somebody they show it to.
+    fn shown_by(&self, _action: &Action) -> Option<ActorId> {
+        None
+    }
+
     /// Synchronizes automated peer loop state from Core into the door controller.
     fn sync_peer_loop_state(
         &mut self,
@@ -441,6 +446,31 @@ fn refusal(
     }
 }
 
+/// Puts the people of the configuration into what the valve knows: who they are, what the owner lets
+/// each of them do, and the time they live by.
+pub(crate) fn put_people(
+    snap: &mut monoharness_valve::ValveSnapshot,
+    persons: &[crate::config::PersonMappingConfig],
+    timezone: &str,
+) {
+    let tz = timezone.trim();
+    snap.assistant_timezone = if tz.is_empty() { "UTC" } else { tz }.to_owned();
+    if let Some(owner) = persons.iter().rfind(|person| person.is_owner) {
+        snap.owner_actor_id = Some(owner.actor_id.clone());
+    }
+    snap.limited = persons
+        .iter()
+        .filter_map(|p| Some((p.actor_id.clone(), p.limits.as_ref()?.sees.clone())))
+        .collect();
+    let people = persons.iter().map(|person| &person.actor_id);
+    for actor in people.cloned().chain(snap.owner_actor_id.clone()) {
+        snap.known_actors.insert(actor.clone());
+        if !tz.is_empty() {
+            snap.recipient_timezones.insert(actor, tz.to_owned());
+        }
+    }
+}
+
 impl DoorController for ValveDoorController {
     fn withdraw_approval(&mut self, action_id: &ActionId) {
         self.valve.withdraw_approval(action_id);
@@ -508,7 +538,8 @@ impl DoorController for ValveDoorController {
         next.max_chain_wakes = config.valve.max_chain_wakes;
         next.daily_token_budget = config.daily_token_budget;
         next.rbac = config.rbac.clone();
-        next.guest_access = config.valve.guest_access;
+        next.answer_everyone = config.valve.answer_everyone;
+        next.never_answer.clone_from(&config.valve.never_answer);
         self.valve.set_config(next);
         // `[[person]]` edits take effect on the next message: registered people and the owner
         // come from the configuration, so guests are everyone else.
@@ -517,30 +548,9 @@ impl DoorController for ValveDoorController {
             snap.known_actors.remove(&gone);
             snap.recipient_timezones.remove(&gone);
         }
-        let tz = config.soul.timezone.trim();
-        snap.assistant_timezone = if tz.is_empty() {
-            "UTC".to_owned()
-        } else {
-            tz.to_owned()
-        };
-        for person in config.persons {
-            snap.known_actors.insert(person.actor_id.clone());
-            self.config_persons.insert(person.actor_id.clone());
-            if !tz.is_empty() {
-                snap.recipient_timezones
-                    .insert(person.actor_id.clone(), tz.to_owned());
-            }
-            if person.is_owner {
-                snap.owner_actor_id = Some(person.actor_id.clone());
-                snap.known_actors.insert(person.actor_id.clone());
-            }
-        }
-        if let Some(owner) = snap.owner_actor_id.clone() {
-            snap.known_actors.insert(owner.clone());
-            if !tz.is_empty() {
-                snap.recipient_timezones.insert(owner, tz.to_owned());
-            }
-        }
+        put_people(snap, config.persons, &config.soul.timezone);
+        self.config_persons
+            .extend(config.persons.iter().map(|person| person.actor_id.clone()));
         true
     }
 
@@ -567,6 +577,11 @@ impl DoorController for ValveDoorController {
 
     fn admit_assistants(&mut self, assistants: std::collections::BTreeSet<ActorId>) {
         self.valve.snapshot_mut().known_actors.extend(assistants);
+    }
+
+    fn shown_by(&self, action: &Action) -> Option<ActorId> {
+        let owner = self.valve.snapshot().owner_actor_id.clone();
+        owner.filter(|_| self.valve.owner_shows(action))
     }
 
     fn sync_peer_loop_state(

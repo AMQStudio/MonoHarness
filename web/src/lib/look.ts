@@ -44,3 +44,8 @@ export function tint(soul: Looking | null | undefined): CSSProperties | undefine
   const { color } = lookOf(soul);
   return { "--who": color, "--who-soft": COLORS.find(([c]) => c === color)?.[1] } as CSSProperties;
 }
+
+/** The colour of somebody who writes from a connected app. */
+export function personColor(name: string): string {
+  return COLORS[hash(name) % COLORS.length][0];
+}

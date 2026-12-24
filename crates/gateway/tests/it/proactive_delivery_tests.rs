@@ -69,6 +69,7 @@ fn proactive_gateway_config() -> GatewayConfig {
     cfg.runtime.model_max_retries = 0;
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
     cfg.valve.mode = "enforcing".to_owned();
+    cfg.valve.answer_everyone = true;
     cfg.valve.quiet_hours = true;
     cfg.valve.quiet_hours_start = Some("22:00".to_owned());
     cfg.valve.quiet_hours_end = Some("07:00".to_owned());
@@ -80,6 +81,7 @@ fn proactive_gateway_config() -> GatewayConfig {
             is_owner: true,
             accounts: Vec::new(),
             roles: vec!["owner".to_owned()],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: alice_actor(),
@@ -87,6 +89,7 @@ fn proactive_gateway_config() -> GatewayConfig {
             is_owner: false,
             accounts: Vec::new(),
             roles: vec!["member".to_owned()],
+            limits: None,
         },
     ];
     cfg

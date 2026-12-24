@@ -10,6 +10,8 @@ import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 const CODE = "thin-scroll max-h-44 overflow-auto rounded-md bg-surface2 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-fg";
+/** Words that somebody will read. */
+const WORDS = "thin-scroll max-h-56 overflow-auto rounded-xl bg-surface px-4 py-2.5 font-sans text-base whitespace-pre-wrap wrap-break-word text-fg";
 const MAX_FACTS = 160;
 const TITLES = { read: "askRead", write: "askChange", exec: "askRun", network: "askNetwork" } as const;
 
@@ -33,7 +35,9 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const locale = useStore((s) => s.resolvedLocale);
   // One assistant is "Mono", as everywhere on the page; of several, the one that asks is named.
   const name = useStore((s) => (s.souls.length > 1 ? s.souls.find((x) => x.id === approval.soul_id)?.name ?? approval.soul_name : undefined)) ?? "Mono";
-  const title = (request?.kind ? t[TITLES[request.kind]] : t.askUse).replace("{name}", name).replace("{label}", request?.label ?? t.stepTool);
+  // Words for somebody else: the card says to whom, and shows them as they will be read.
+  const reader = useStore((s) => (approval.action === "chat.speak" ? s.conversations.find((x) => x.place === approval.places?.[0])?.title ?? approval.places?.[0] : undefined));
+  const title = reader ? t.askWriteTo.replace("{name}", name).replace("{chat}", reader) : (request?.kind ? t[TITLES[request.kind]] : t.askUse).replace("{name}", name).replace("{label}", request?.label ?? t.stepTool);
   const place = request?.context;
   const where = typeof place === "object" ? place[locale] ?? place.en : place;
   const args = request && typeof request.arguments === "object" && request.arguments ? request.arguments : {};
@@ -41,6 +45,8 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   // One line of a file name or a link reads well in the sentence; anything longer gets a box of its own.
   const boxed = Boolean(request?.subject) && (!sentence || request?.activity === undefined || /\n/.test(request?.subject ?? "") || (request?.subject?.length ?? 0) > 80);
   const facts = factsOf(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== request?.subject)));
+  // The app's own sentence about a plugin says everything; the ids behind it are under "Everything".
+  const plain = approval.action === "system.plugin_manage" && Boolean(request?.subject);
   const more = facts.length > MAX_FACTS || facts.includes("\n");
   const answer = (decision: "approved" | "denied") => {
     setBusy(true);
@@ -55,9 +61,9 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
       </div>
       {request ? (
         <>
-          {boxed ? <pre data-testid="approval-subject" tabIndex={0} aria-label={title} className={cn(focusRing, CODE)}>{request.subject}</pre> : null}
-          <p data-testid="approval-facts" className={cn("break-words text-mutedfg", more && "line-clamp-2")}>
-            {[boxed ? says && title : sentence && sentenceText(sentence), where && t.askIn.replace("{label}", where), facts].filter(Boolean).join(" · ")}
+          {boxed ? <pre data-testid="approval-subject" tabIndex={0} aria-label={title} className={cn(focusRing, reader ? WORDS : CODE)}>{request.subject}</pre> : null}
+          <p data-testid="approval-facts" className={cn("break-words text-mutedfg", !plain && more && "line-clamp-2")}>
+            {[boxed ? says && title : sentence && sentenceText(sentence), where && t.askIn.replace("{label}", where), !plain && facts].filter(Boolean).join(" · ")}
           </p>
           <Reveal>{all ? <pre data-testid="approval-arguments" tabIndex={0} aria-label={t.askEverything} className={cn(focusRing, CODE)}>{asLines(request.arguments)}</pre> : null}</Reveal>
         </>

@@ -88,6 +88,7 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         mcp_servers: vec![stdio_fixture_server(), dead_server()],
         ..GatewayConfig::default()
     };
+    cfg.valve.answer_everyone = true;
     let mut roles = BTreeMap::new();
     roles.insert(
         "member".to_owned(),

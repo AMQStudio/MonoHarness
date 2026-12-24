@@ -18,7 +18,7 @@ use crate::common::{
 const PLACE: &str = "web:soul:waits";
 const ASKED: &str = "I need your permission for that.";
 const SECOND: &str = "Here is the answer to your second message.";
-const AFTER: &str = "The schedule is there now.";
+const AFTER: &str = "The assistant is there now.";
 
 /// Streams the scripted replies in order; chat titles do not use them up.
 struct Conversation(ScriptedModelProvider);
@@ -70,10 +70,9 @@ fn speak(text: &str) -> String {
 
 /// Asks for an action that the guardrails hold.
 fn held() -> String {
-    let schedule = json!({"action": "create", "label": "Check-in", "prompt": "Check status",
-        "delay_secs": 600, "place": PLACE});
+    let assistant = json!({"action": "create", "display_name": "Checker"});
     json!({"acts": [
-        act("system.schedule_manage", "system:gateway", &schedule.to_string()),
+        act("system.soul_manage", "system:gateway", &assistant.to_string()),
         act("chat.speak", PLACE, ASKED),
     ]})
     .to_string()

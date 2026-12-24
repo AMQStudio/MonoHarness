@@ -354,7 +354,7 @@ pub(super) async fn handle_status_diagnose(
         &synthetic_guest,
         None,
         false,
-        cfg.valve.guest_access,
+        cfg.valve.answer_everyone,
     );
     let registry_loaded = owner.registry_view().is_some();
     let model_configured = registry_loaded && !cfg.model.model.trim().is_empty();
@@ -369,7 +369,8 @@ pub(super) async fn handle_status_diagnose(
         "plugins": plugins_out,
         "valve": {
             "mode": cfg.valve.mode,
-            "guest_access": cfg.valve.guest_access,
+            "answer_everyone": cfg.valve.answer_everyone,
+            "never_answer": cfg.valve.never_answer,
             "max_chain_wakes": cfg.valve.max_chain_wakes,
             "quiet_hours_enabled": cfg.valve.quiet_hours,
             "quiet_hours_start": cfg.valve.quiet_hours_start,

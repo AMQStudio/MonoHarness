@@ -250,6 +250,7 @@ async fn boot_inner_full(
             is_owner: true,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_alice"),
@@ -257,6 +258,7 @@ async fn boot_inner_full(
             is_owner: false,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_bob"),
@@ -264,6 +266,7 @@ async fn boot_inner_full(
             is_owner: false,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
     ];
     start_owner_with_doors(
@@ -313,6 +316,7 @@ async fn boot_live_valve_with<S: Store + Send + 'static>(
         is_owner: true,
         accounts: vec![],
         roles: vec![],
+        limits: None,
     }];
     let clock = Arc::new(SystemClock::new());
     let mut snap = build_valve_snapshot(
@@ -1360,6 +1364,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         make_action("act-default-1", "for-default", 1_700_000_101_000),
         Some("soul".to_owned()),
         None,
+        None,
     );
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let recorded = read_record();
@@ -1371,6 +1376,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
     handle.router().spawn_dispatch_action(
         make_action("act-aux-1", "for-aux", 1_700_000_102_000),
         Some("bot-a".to_owned()),
+        None,
         None,
     );
     let mut delivered = false;
@@ -1472,7 +1478,7 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         };
         handle
             .router()
-            .spawn_dispatch_action(action, Some("bot-a".to_owned()), None);
+            .spawn_dispatch_action(action, Some("bot-a".to_owned()), None, None);
         let mut inside = false;
         for _ in 0..100 {
             if record_inside.exists() {

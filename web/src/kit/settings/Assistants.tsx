@@ -90,7 +90,7 @@ export function AssistantPlugins({ soul }: { soul: Soul }) {
             disabled={p.managed}
             onSave={async (next) => { await api.pluginAction(p.id, next ? "enable" : "disable", soul.id); await load(); }}
             testId={`assistant-plugin-${p.id}`}
-            extra={own ? <Button size="sm" variant="ghost" aria-label={`${t.setSetUp} ${name}`} onClick={() => setSettings(true, "plugins", `${p.id}@${soul.id}`)}>{t.setSetUp}</Button> : null}
+            extra={own ? <Button size="sm" variant="ghost" aria-label={`${t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", `${p.id}@${soul.id}`)}>{t.setManage}</Button> : null}
           />
         );
       })}

@@ -103,7 +103,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const main = souls.find((x) => x.id === chat?.main)?.name || "Mono";
   const placeholder = answering ? t.placeholderRequest.replace("{name}", main) : working ? t.placeholderWorking : t.messageTo.replace("{name}", chat?.kind === "channel" ? chatName(chat, souls, t) : main);
 
-  if (chat?.kind === "pair") return <PairFoot chat={chat} />;
+  if (chat?.kind === "pair" || chat?.kind === "app") return <ReadOnlyFoot chat={chat} />;
   return (
     <>
       {connectionLost ? (
@@ -202,8 +202,8 @@ function Aim({ chat, open, onOpenChange }: { chat: Conversation; open: boolean; 
   );
 }
 
-/** Two assistants talk here; the person reads along and writes to either of them in their own conversation. */
-function PairFoot({ chat }: { chat: Conversation }) {
+/** The person reads along where two assistants talk or somebody writes from another app, and writes to an assistant in its own chat. */
+function ReadOnlyFoot({ chat }: { chat: Conversation }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const selectSession = useStore((s) => s.selectSession);
@@ -212,7 +212,7 @@ function PairFoot({ chat }: { chat: Conversation }) {
   const two = chat.members.flatMap((id) => souls.find((x) => x.id === id) ?? []);
   return (
     <div data-testid="pair-foot" className="flex flex-wrap items-center gap-2 rounded-3xl bg-surface2 px-4 py-3 text-sm text-mutedfg">
-      <span className="min-w-0 flex-1 basis-48">{t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
+      <span className="min-w-0 flex-1 basis-48">{chat.kind === "app" ? t.appChatNote.replace("{name}", chat.title).replace("{assistant}", two[0]?.name ?? "Mono") : t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
       {working ? <Button size="sm" variant="outline" onClick={() => void cancelStream()}>{t.stop}</Button> : null}
       {two.map((soul) => <Button key={soul.id} size="sm" variant="outline" onClick={() => void selectSession(`web:${soul.id}`)}><BotAvatar soul={soul} size={18} />{t.writeTo.replace("{name}", soul.name)}</Button>)}
     </div>

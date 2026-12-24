@@ -9,8 +9,6 @@ pub const DEFAULT_SOUL_LANGUAGE: &str = "en";
 /// Categories of user-visible notices synthesized by the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayNoticeKind {
-    GuestDisabled,
-    GuestNotPermitted,
     ModelFailure,
     DeliveryFailure,
     BudgetExhausted,
@@ -61,12 +59,6 @@ pub fn render_welcome(language: &str, soul_name: &str) -> String {
 pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
     let lang = normalize_soul_language(language).unwrap_or(DEFAULT_SOUL_LANGUAGE);
     match (lang, kind) {
-        ("id", GatewayNoticeKind::GuestDisabled) => {
-            "Akses tamu sedang dinonaktifkan. Kirim /whoami atau /link untuk meminta akses ke pemilik."
-        }
-        ("id", GatewayNoticeKind::GuestNotPermitted) => {
-            "Akun ini belum diizinkan mengobrol dengan agen. Kirim /whoami atau /link untuk meminta akses ke pemilik."
-        }
         ("id", GatewayNoticeKind::ModelFailure) => {
             "Maaf, terjadi gangguan sementara sehingga saya belum bisa membalas sekarang. Silakan coba lagi sebentar lagi."
         }
@@ -78,12 +70,6 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         }
         ("id", GatewayNoticeKind::GaveUp) => {
             "Maaf, saya berhenti karena cara yang saya coba terus gagal."
-        }
-        (_, GatewayNoticeKind::GuestDisabled) => {
-            "Guest access is currently disabled. Send /whoami or /link to request access from the owner."
-        }
-        (_, GatewayNoticeKind::GuestNotPermitted) => {
-            "This account is not permitted to chat with the agent yet. Send /whoami or /link to request access from the owner."
         }
         (_, GatewayNoticeKind::ModelFailure) => {
             "Sorry, I ran into a temporary error and couldn't reply right now. Please try again shortly."
@@ -237,9 +223,6 @@ mod tests {
         assert!(render_notice("en", GatewayNoticeKind::ModelFailure).contains("temporary error"));
         assert!(
             render_notice("id", GatewayNoticeKind::ModelFailure).contains("gangguan sementara")
-        );
-        assert!(
-            render_notice("ID", GatewayNoticeKind::GuestNotPermitted).contains("belum diizinkan")
         );
         assert!(render_notice("id", GatewayNoticeKind::BudgetExhausted).contains("anggaran token"));
         assert_eq!(

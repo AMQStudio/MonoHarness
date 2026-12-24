@@ -44,8 +44,8 @@ pub use quiet_hours::{
     next_digest_slot_ms,
 };
 pub use rbac::{
-    ApprovalMode, PERMISSION_AGENT_CONVERSE, PlaceAccessRule, RbacConfig, RbacDecision,
-    RoleDefinition, RoleTier, agent_converse_permitted, matches_pattern,
+    ApprovalMode, CAP_OWNER_TELL, PERMISSION_AGENT_CONVERSE, PlaceAccessRule, RbacConfig,
+    RbacDecision, RoleDefinition, RoleTier, agent_converse_permitted, matches_pattern,
 };
 pub use reason_tags::{
     ValveGuideEntry, ValveReasonTag, build_valve_self_snapshot, valve_guide_entry,
@@ -60,12 +60,12 @@ pub use self_guide::{
     classify_segment_provenance, has_authoritative_valve_block, render_valve_self_guide_framing,
 };
 pub use snapshot::{
-    AttestedPhysicalPresence, AttestedPlacePresence, MemoryWriteRequest, SpeaksElsewhere,
-    ValveSnapshot, WakeDispatchHint,
+    AttestedPhysicalPresence, AttestedPlacePresence, EVERYBODY, MemoryWriteRequest, Share,
+    SpeaksElsewhere, ValveSnapshot, WakeDispatchHint,
 };
 pub use taint::{
     TaintActionCheck, check_action_under_taint, combine_taint, evaluate_context_turn_taint,
     is_cross_audience_action, is_memory_write_taint_blocked, join_compaction_taint,
 };
-pub use valve::Valve;
+pub use valve::{AppMarks, NEVER_ANSWERED, ONLY_RECORDED, OWNER_IS_TALKING, Valve};
 pub use verdict::{ValveAuditLog, ValveDoorKind, ValveVerdictRecord};

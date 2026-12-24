@@ -45,6 +45,6 @@ from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guar
 - Gateway admin RPC: `marketplace.catalog` and `marketplace.info`.
 - WebUI: the Plugins tab displays catalog entries when `plugin_catalog_url` is configured, and
   always allows installing directly from `owner/repo`.
-- Concierge: `system.plugin_manage` never auto-registers plugins. Calling `enable`, `start`, or
-  `setup` for an uninstalled plugin returns `NOT_INSTALLED` with an install hint (and the catalog
-  `repo` when present).
+- Assistants: `system.plugin_manage` with action `install` and the id installs a plugin of the
+  catalog, and `setup` shows the person a card with the next step. `enable`, `start` and `setup` of a
+  plugin that is not installed return `NOT_INSTALLED` with a hint for the assistant.

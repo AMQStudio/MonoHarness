@@ -1313,7 +1313,6 @@ fn web_subcommand_parses_flags_accurately() {
         "--port",
         "4199",
         "--no-open",
-        "--with-plugins",
         "--data-dir",
         "/tmp/wd",
         "--dev-proxy",
@@ -1325,13 +1324,11 @@ fn web_subcommand_parses_flags_accurately() {
             port,
             no_open,
             data_dir,
-            with_plugins,
             dev_proxy,
         })) => {
             assert_eq!(port, 4199);
             assert!(no_open);
             assert_eq!(data_dir, Some(PathBuf::from("/tmp/wd")));
-            assert!(with_plugins);
             assert_eq!(dev_proxy.as_deref(), Some("http://127.0.0.1:5173"));
         }
         other => panic!("expected Commands::Web, got {other:?}"),

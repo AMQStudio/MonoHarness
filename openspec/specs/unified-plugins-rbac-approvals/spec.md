@@ -46,7 +46,7 @@ When RBAC evaluates an action to `RbacDecision::Allow`, Valve SHALL execute it w
 - **THEN** Valve evaluates the second turn as `Trusted` rather than retaining stale `Untrusted` taint from the earlier turn
 
 #### Scenario: Security-sensitive owner config mutation still requires out-of-band PendingApproval
-- **WHEN** a `Trusted` owner with default RBAC `Allow` triggers a security-sensitive mutation (`valve.mode = "off"`, `valve.guest_access = true`, `system.rbac_manage`, or `system.people_manage`)
+- **WHEN** a `Trusted` owner with default RBAC `Allow` triggers a security-sensitive mutation (`valve.mode = "off"`, `valve.answer_everyone = true`, `system.rbac_manage`, or `system.people_manage`)
 - **THEN** Valve holds the action as `PendingApproval` bound to canonical `H_act` until attested out-of-band `approval/resolve` is received, while safe preference updates (such as `soul.language`) proceed without a hold
 
 ### Requirement: Held Actions Dispatch Approval Prompts and Never Cause Silent Batch Hangs

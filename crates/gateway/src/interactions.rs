@@ -113,6 +113,9 @@ pub struct InteractionSession {
     /// Non-secret structured submission result (always `None` for [`InteractionKind::SecretInput`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// A value that the person can give instead, such as a phone number for a code to type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<InteractionField>,
     /// Internal hint: plugin id to start/reload automatically after successful completion.
     #[serde(skip)]
     pub auto_start_plugin: Option<String>,
@@ -172,6 +175,38 @@ struct InteractionStore {
     order: Vec<String>,
     sessions: HashMap<String, InteractionSession>,
     cancels: HashMap<String, oneshot::Sender<()>>,
+    runs: HashMap<String, SetupRun>,
+}
+
+/// The command of a plugin that connects it, and what follows when it succeeded.
+#[derive(Clone)]
+pub struct SetupRun {
+    pub command: String,
+    pub args: Vec<String>,
+    pub envs: Vec<(String, String)>,
+    /// The plugin that starts once it is connected.
+    pub starts: Option<(crate::PluginSupervisor, String)>,
+}
+
+impl SetupRun {
+    /// The same command with the values that a person gave, as `--name value`.
+    fn with(&self, params: &serde_json::Map<String, Value>) -> Self {
+        let mut run = self.clone();
+        for (name, value) in params {
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if let Some(value) = value.as_str().map(str::trim)
+                && plain
+                && !name.is_empty()
+                && !value.is_empty()
+            {
+                run.args.push(format!("--{name}"));
+                run.args.push(value.to_owned());
+            }
+        }
+        run
+    }
 }
 
 /// Thread-safe registry of active and recent [`InteractionSession`]s owned by [`crate::GatewayOwner`].
@@ -211,6 +246,7 @@ impl InteractionManager {
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
             result: None,
+            asks: None,
             auto_start_plugin,
         };
         store.order.push(id.clone());
@@ -223,6 +259,53 @@ impl InteractionManager {
     pub fn attach_cancel(&self, id: &str, tx: oneshot::Sender<()>) {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         store.cancels.insert(id.to_owned(), tx);
+    }
+
+    /// Runs the command that answers the card `id`. `asks` is what the person can give instead.
+    pub fn run_setup(
+        &self,
+        id: &str,
+        run: SetupRun,
+        params: &serde_json::Map<String, Value>,
+        asks: Option<InteractionField>,
+    ) {
+        {
+            let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            store.runs.insert(id.to_owned(), run.clone());
+            if let Some(session) = store.sessions.get_mut(id) {
+                session.asks = asks;
+            }
+        }
+        spawn_setup_subprocess(self.clone(), id.to_owned(), run.with(params));
+    }
+
+    /// Starts the command of an unanswered card again, for a new code or with other values.
+    /// The one that runs is stopped. `None` when the card is closed or has no command.
+    pub fn run_again(
+        &self,
+        id: &str,
+        params: &serde_json::Map<String, Value>,
+        now_ms: u64,
+    ) -> Option<InteractionSession> {
+        let (run, session) = {
+            let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let run = store.runs.get(id)?.clone();
+            let session = store.sessions.get_mut(id)?;
+            if !session.state.is_open() && !matches!(session.state, InteractionState::Failed { .. })
+            {
+                return None;
+            }
+            session.state = InteractionState::Pending;
+            session.kind = InteractionKind::LiveStatus {
+                message: String::new(),
+                progress_pct: None,
+                can_confirm: false,
+            };
+            session.updated_at_ms = now_ms;
+            (run, session.clone())
+        };
+        spawn_setup_subprocess(self.clone(), id.to_owned(), run.with(params));
+        Some(session)
     }
 
     /// Lists interactions (open interactions first, then most recently updated).
@@ -338,6 +421,7 @@ fn prune_closed(store: &mut InteractionStore) {
             let removed = store.order.remove(pos);
             store.sessions.remove(&removed);
             store.cancels.remove(&removed);
+            store.runs.remove(&removed);
         } else {
             break;
         }
@@ -350,21 +434,15 @@ fn now_epoch_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Spawns a generic self-describing plugin setup subprocess and streams its NDJSON stdout events
-/// into `manager` until completion, failure, or cancellation.
-///
-/// Calls `on_completed` asynchronously if the setup succeeds (e.g., to auto-start the plugin).
-pub fn spawn_setup_subprocess<F, Fut>(
-    manager: InteractionManager,
-    interaction_id: String,
-    command: String,
-    args: Vec<String>,
-    envs: Vec<(String, String)>,
-    on_completed: F,
-) where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
-{
+/// Runs a plugin's setup command and streams its NDJSON events into the card until it is
+/// completed, failed or cancelled.
+fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, run: SetupRun) {
+    let SetupRun {
+        command,
+        args,
+        envs,
+        starts,
+    } = run;
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
     manager.attach_cancel(&interaction_id, cancel_tx);
 
@@ -484,8 +562,8 @@ pub fn spawn_setup_subprocess<F, Fut>(
             }
         }
 
-        if succeeded {
-            on_completed().await;
+        if succeeded && let Some((supervisor, plugin)) = starts {
+            let _ = supervisor.start(&plugin).await;
         }
     });
 }

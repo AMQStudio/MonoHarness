@@ -10,6 +10,7 @@
 
 pub mod action_registry;
 pub mod admin;
+pub mod app_archive;
 pub mod attachments;
 pub mod capabilities;
 pub mod channel_routing;
@@ -86,8 +87,8 @@ pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
     CAP_ASSISTANT_ASK, CAP_ASSISTANT_HAND_OVER, CAP_CONFIG_INSPECT, CAP_CONFIG_SET,
     CAP_HARNESS_CHANGE, CAP_HARNESS_STATE, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
-    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
+    CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE, CAP_SKILL_READ,
+    CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
     CONCIERGE_PLACE_ID, ConciergeBody, PEER_NOTE_PREFIX, change_schedule, concierge_capabilities,
     execute_concierge_action, fired_schedule, list_schedules,
 };
@@ -121,7 +122,7 @@ pub use identity::{
 };
 pub use interactions::{
     InteractionField, InteractionKind, InteractionManager, InteractionSession, InteractionState,
-    SetupStreamEvent, parse_setup_stream_line, spawn_setup_subprocess,
+    SetupStreamEvent, parse_setup_stream_line,
 };
 pub use lock::{
     DataDirLock, FileLock, GATEWAY_LOCK_FILENAME, LockError, LockHeld, acquire_data_dir_lock,

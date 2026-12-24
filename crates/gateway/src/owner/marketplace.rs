@@ -9,16 +9,47 @@ impl GatewayOwner {
     }
 
     /// Loads the configured external plugin catalog (`schema_version: 2`).
-    pub fn load_plugin_catalog(&self) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
+    pub async fn load_plugin_catalog(
+        &self,
+    ) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
         let url = self.plugin_catalog_url();
-        crate::marketplace::load_catalog_from_url(&url, &self.data_dir)
-            .map_err(|e| AdminError::server(e.to_string()))
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::marketplace::load_catalog_from_url(&url, &data_dir)
+        })
+        .await
+        .map_err(|e| AdminError::server(format!("catalog task failed: {e}")))?
+        .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub(crate) async fn is_in_catalog(&self, plugin_id: &str) -> bool {
+        self.load_plugin_catalog()
+            .await
+            .is_ok_and(|loaded| loaded.catalog.find_entry(plugin_id).is_some())
+    }
+
+    /// Plugins that are here or can be installed, for an assistant: only ids and state. What a
+    /// catalog says about them was written by others, and must not reach an assistant as fact.
+    pub(crate) async fn plugins_to_have(&self) -> Vec<Value> {
+        let mut plugins: Vec<Value> = self
+            .effective_plugins()
+            .iter()
+            .map(|p| json!({ "id": p.id, "installed": true, "enabled": p.enabled }))
+            .collect();
+        if let Ok(loaded) = self.load_plugin_catalog().await {
+            for entry in &loaded.catalog.entries {
+                if !plugins.iter().any(|p| p["id"] == entry.id.as_str()) {
+                    plugins.push(json!({ "id": entry.id, "installed": false }));
+                }
+            }
+        }
+        plugins
     }
 
     /// `marketplace.catalog`: entries from the configured `plugin_catalog_url`
     /// (with cache fallback and local configured/enabled status).
-    pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
-        let loaded = self.load_plugin_catalog()?;
+    pub async fn marketplace_catalog(&self) -> Result<Value, AdminError> {
+        let loaded = self.load_plugin_catalog().await?;
         let declared = self.declared_plugins();
         let locale = self.config_snapshot().soul.language.clone();
         let locale_opt = (!locale.trim().is_empty()).then_some(locale.as_str());
@@ -53,8 +84,12 @@ impl GatewayOwner {
     }
 
     /// `marketplace.info`: one entry from the configured `plugin_catalog_url`.
-    pub fn marketplace_info(&self, id: &str, locale: Option<&str>) -> Result<Value, AdminError> {
-        let loaded = self.load_plugin_catalog()?;
+    pub async fn marketplace_info(
+        &self,
+        id: &str,
+        locale: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let loaded = self.load_plugin_catalog().await?;
         let entry = loaded
             .catalog
             .find_entry(id)
@@ -127,7 +162,7 @@ impl GatewayOwner {
             let id = spec.default_plugin_id();
             (id, spec, "capability".to_owned())
         } else {
-            let loaded = self.load_plugin_catalog()?;
+            let loaded = self.load_plugin_catalog().await?;
             let entry = loaded.catalog.find_entry(trimmed).ok_or_else(|| {
                     AdminError::invalid_params(format!(
                         "plugin '{trimmed}' was not found in the configured catalog; pass 'owner/repo' or a local binary path"

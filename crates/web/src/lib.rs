@@ -12,6 +12,7 @@ use monoharness_gateway::{
 };
 use serde_json::Value;
 
+mod app_chat;
 pub mod artifacts;
 pub mod assets;
 pub mod auth;

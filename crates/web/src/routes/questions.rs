@@ -15,6 +15,9 @@ const QUESTION_EXPIRY_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 /// What the chat, its log and the assistant get instead of a secret that was typed.
 const SECRET_SAVED: &str = "The secret is saved. Its value is hidden from you.";
 
+/// The answer of a phone or a website to the card that connects it.
+const CONNECTED: &str = "connected";
+
 fn soul_opt(soul_id: &str) -> Option<&str> {
     (soul_id != DEFAULT_SOUL_ID && !soul_id.trim().is_empty()).then_some(soul_id)
 }
@@ -110,7 +113,7 @@ pub(super) async fn find_question_in_book(
 
 /// Settles an open book question record and fires its live turn waker if one exists.
 pub(super) async fn settle_question_in_book(
-    s: &AppState,
+    owner: &GatewayOwner,
     exp_id: u64,
     mut rec: BookQuestionRecord,
     answers: Vec<String>,
@@ -137,16 +140,18 @@ pub(super) async fn settle_question_in_book(
         } else {
             answers.join(", ")
         };
+        let connected = rec.item.connects.as_deref().filter(|_| joined == CONNECTED);
         (
             ExpectationLifecycleState::Kept,
-            format!(
+            connected.map(|plugin| {
+                format!("{plugin} is connected now. {} Go on with what the person asked for.", owner.who_is_answered())
+            }).unwrap_or_else(|| format!(
                 "User has answered your question \"{}\": \"{}\". You can now continue with the user's answer in mind.",
                 rec.item.question, joined
-            ),
+            )),
         )
     };
-    let ok = s
-        .owner
+    let ok = owner
         .handle()
         .update_commitment(
             soul_opt(&rec.soul_id),
@@ -174,23 +179,24 @@ pub(super) async fn settle_question_in_book(
 /// Closes an open question everywhere: in the book, on its card and in the turn that shows it.
 /// `None` when it was closed before.
 pub(super) async fn close_question(
-    s: &AppState,
+    owner: &Arc<GatewayOwner>,
+    turns: &Arc<ActiveTurnRegistry>,
     exp_id: u64,
     rec: BookQuestionRecord,
     answers: Vec<String>,
     dismissed: bool,
 ) -> Option<ResolvedQuestionRecord> {
-    let resolved = settle_question_in_book(s, exp_id, rec, answers.clone(), dismissed).await?;
-    let now = now_ms(&s.owner);
-    if s.owner
+    let resolved = settle_question_in_book(owner, exp_id, rec, answers.clone(), dismissed).await?;
+    let now = now_ms(owner);
+    if owner
         .interactions()
         .get(&resolved.item.id)
         .is_some_and(|x| x.state.is_open())
     {
         let updated = if dismissed {
-            s.owner.interactions().cancel(&resolved.item.id, now)
+            owner.interactions().cancel(&resolved.item.id, now)
         } else {
-            s.owner.interactions().complete(
+            owner.interactions().complete(
                 &resolved.item.id,
                 "Question answered",
                 Some(json!({ "answers": answers })),
@@ -198,10 +204,10 @@ pub(super) async fn close_question(
             )
         };
         if let Some(ix) = updated {
-            s.turns.emit_global(json!({ "type": "interaction_resolved", "id": resolved.item.id, "cancelled": dismissed, "interaction": ix }));
+            turns.emit_global(json!({ "type": "interaction_resolved", "id": resolved.item.id, "cancelled": dismissed, "interaction": ix }));
         }
     }
-    s.turns.publish(
+    turns.publish(
         &resolved.turn_id,
         TurnEvent::QuestionResolved {
             id: resolved.item.id.clone(),
@@ -221,10 +227,11 @@ async fn finish_book_question(
     answers: Vec<String>,
     dismissed: bool,
 ) -> Response {
-    let Some(resolved) = close_question(s, exp_id, rec, answers, dismissed).await else {
+    let Some(resolved) = close_question(&s.owner, &s.turns, exp_id, rec, answers, dismissed).await
+    else {
         return err_json(StatusCode::CONFLICT, "question_already_resolved");
     };
-    if let Err(err) = resume_question(s, &resolved, !dismissed).await {
+    if let Err(err) = resume_question(&s.owner, &s.turns, &resolved, !dismissed).await {
         return admin_err(&err);
     }
     let key = if dismissed { "dismissed" } else { "answered" };
@@ -233,11 +240,43 @@ async fn finish_book_question(
     )
 }
 
+/// Follows a card that a phone or a website answers, and tells the assistant how it ended.
+pub(super) fn follow_connection(
+    owner: Arc<GatewayOwner>,
+    turns: Arc<ActiveTurnRegistry>,
+    interaction: String,
+) {
+    tokio::spawn(async move {
+        let answer = loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            match owner.interactions().get(&interaction).map(|i| i.state) {
+                // A code that ran out is asked for again on the card.
+                Some(
+                    InteractionState::Pending
+                    | InteractionState::Active
+                    | InteractionState::Failed { .. },
+                ) => {}
+                Some(InteractionState::Completed { .. }) => break CONNECTED.to_owned(),
+                Some(InteractionState::Cancelled) | None => return,
+            }
+        };
+        let open = list_questions_from_book(&owner, false).await;
+        let Some((exp_id, rec)) = open.into_iter().find(|(_, r)| r.item.id == interaction) else {
+            return;
+        };
+        if let Some(resolved) =
+            close_question(&owner, &turns, exp_id, rec, vec![answer], false).await
+        {
+            let _ = resume_question(&owner, &turns, &resolved, true).await;
+        }
+    });
+}
+
 /// Marks every open book question belonging to `turn_id` dismissed (user Stop / regenerate).
 pub(super) async fn cancel_questions_for_turn(s: &AppState, turn_id: &str) {
     for (exp_id, rec) in list_questions_from_book(&s.owner, false).await {
         if rec.turn_id == turn_id {
-            let _ = settle_question_in_book(s, exp_id, rec, Vec::new(), true).await;
+            let _ = settle_question_in_book(&s.owner, exp_id, rec, Vec::new(), true).await;
         }
     }
 }
@@ -256,12 +295,22 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
     } else {
         sess.title.clone()
     };
-    let mut question = if sess.prompt.trim().is_empty() {
+    let mut question = if sess.prompt.trim().is_empty() && sess.plugin_id.is_none() {
         header.clone()
     } else {
         sess.prompt.clone()
     };
-    let mut custom = true;
+    // It changes while it is open (a new code every few seconds), so the card reads it live.
+    let live = matches!(
+        &sess.kind,
+        InteractionKind::QrOrCode { .. }
+            | InteractionKind::OAuthLink { .. }
+            | InteractionKind::LiveStatus {
+                can_confirm: false,
+                ..
+            }
+    ) && sess.plugin_id.is_some();
+    let mut custom = !live;
     let options = match &sess.kind {
         InteractionKind::Form { fields } => {
             if let Some(field) = fields.iter().find(|f| !f.options.is_empty()) {
@@ -283,6 +332,7 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
             }
             Vec::new()
         }
+        InteractionKind::QrOrCode { .. } | InteractionKind::OAuthLink { .. } if live => Vec::new(),
         InteractionKind::QrOrCode { code, .. } => {
             custom = false;
             if let Some(c) = code.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -310,6 +360,7 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
         multiple: false,
         custom,
         secret: matches!(sess.kind, InteractionKind::SecretInput { .. }),
+        connects: live.then(|| sess.plugin_id.clone()).flatten(),
         answered,
         dismissed,
         answers: None,
@@ -360,6 +411,21 @@ pub async fn interactions_submit_handler(
     }
 }
 
+/// `POST /api/interactions/{id}/again` with `{"params": {...}}`: a new code, or one for the value
+/// that the person gave.
+pub async fn interactions_again_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let params = body["params"].as_object().cloned().unwrap_or_default();
+    let now = now_ms(&s.owner);
+    match s.owner.interactions().run_again(&id, &params, now) {
+        Some(session) => ok_json(json!({ "ok": true, "interaction": session })),
+        None => err_json(StatusCode::CONFLICT, "interaction_closed"),
+    }
+}
+
 pub async fn interactions_cancel_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -389,14 +455,14 @@ fn waiting_model_phase() -> TurnEvent {
 }
 
 async fn resume_question(
-    s: &AppState,
+    owner: &Arc<GatewayOwner>,
+    turns: &Arc<ActiveTurnRegistry>,
     resolved: &ResolvedQuestionRecord,
     start_if_stopped: bool,
 ) -> Result<(), AdminError> {
-    if s.turns.contains_running(&resolved.turn_id) {
-        s.turns
-            .publish(&resolved.turn_id, waiting_model_phase(), now_ms(&s.owner));
-        s.owner
+    if turns.contains_running(&resolved.turn_id) {
+        turns.publish(&resolved.turn_id, waiting_model_phase(), now_ms(owner));
+        owner
             .chat_turn_submit_with_id(
                 &resolved.soul_id,
                 &resolved.place,
@@ -409,7 +475,7 @@ async fn resume_question(
     }
     // After a restart, the waiting turn is gone: start a normal turn with the answer.
     if start_if_stopped {
-        let owner = Arc::clone(&s.owner);
+        let owner = Arc::clone(owner);
         let soul_id = resolved.soul_id.clone();
         let place = resolved.place.clone();
         let continuation = resolved.continuation_text.clone();

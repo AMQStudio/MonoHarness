@@ -1942,6 +1942,7 @@ mod tests {
                     multiple: false,
                     custom: true,
                     secret: false,
+                    connects: None,
                     answered: false,
                     dismissed: false,
                     answers: None,

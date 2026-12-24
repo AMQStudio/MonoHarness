@@ -7,7 +7,7 @@ import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
 import { BrandSymbol } from "./Brand";
-import { chatName } from "../lib/chats";
+import { chatName, standings } from "../lib/chats";
 import { tint } from "../lib/look";
 import { sentenceText, statusOf } from "../lib/steps";
 import { isVisibleSpeech } from "../lib/turnParts";
@@ -187,6 +187,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     return out;
   }, [messages]);
 
+  const standing = useMemo(() => standings(messages), [messages]);
+
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].role === "assistant" && (messages[i].text || messages[i].error)) return messages[i].id;
@@ -239,6 +241,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   const actions: Actions = {
     attachmentsByMessage,
     messageById,
+    standing,
     isLastAssistant: (id) => id === lastAssistantId,
     isInlineHtmlActive: (key) => activeInlineHtmlKeys.has(key),
     onRegenerate: () => void regenerate(),

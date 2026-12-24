@@ -772,6 +772,14 @@ mod projection {
         /// RBAC roles assigned to this person.
         #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
         roles: Vec<String>,
+        /// # What This Person May Ask
+        /// In your words. Without it this person is not limited.
+        #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-view" = "people"))]
+        may: Option<String>,
+        /// # What This Person Can See
+        /// Your files the assistant may read for this person.
+        #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
+        sees: Vec<String>,
         /// # Linked Accounts
         /// Platform (body_id, account_id) accounts linked to this person.
         #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
@@ -1381,7 +1389,7 @@ mod tests {
             .map(|s| s.key.as_str())
             .collect();
         assert!(
-            (15..=20).contains(&flat_primary.len()),
+            (15..=21).contains(&flat_primary.len()),
             "expected ~15-20 everyday Primary controls, got {}: {flat_primary:?}",
             flat_primary.len()
         );
@@ -1392,7 +1400,7 @@ mod tests {
             "model.alias",
             "model.daily_token_budget",
             "valve.mode",
-            "valve.guest_access",
+            "valve.answer_everyone",
             "valve.quiet_hours",
         ] {
             let desc = find_setting(key).unwrap_or_else(|| panic!("missing '{key}'"));

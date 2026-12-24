@@ -311,6 +311,17 @@ pub struct IdentityResolver {
     inner: Arc<RwLock<IdentityInner>>,
 }
 
+/// Whether a phone number, however it is written (`0812…` or `+62 812…`), is in the id of an
+/// account (`wa:user:62812…@s.whatsapp.net`).
+fn is_number_of(number: &str, account_id: &str) -> bool {
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_start_matches('0');
+    digits.len() >= 7
+        && account_id
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|n| n.ends_with(digits))
+}
+
 impl IdentityResolver {
     /// Constructs a new [`IdentityResolver`] from [`IdentityConfig`] and `[[person]]` mappings.
     pub fn new(
@@ -409,8 +420,14 @@ impl IdentityResolver {
         let key = (body_id.clone(), account_id.to_owned());
         st.config_map
             .get(&key)
+            .or_else(|| st.active_links.get(&key).map(|l| &l.to_actor))
+            .or_else(|| {
+                let numbers = (st.config_map.iter())
+                    .filter(|((body, _), _)| body.as_str() == crate::config::ANY_APP);
+                let mut mine = numbers.filter(|((_, n), _)| is_number_of(n, account_id));
+                mine.next().map(|(_, actor)| actor)
+            })
             .cloned()
-            .or_else(|| st.active_links.get(&key).map(|l| l.to_actor.clone()))
     }
 
     /// Replaces the static `[[person]]` mapping (and re-reads the link log) so edits made in

@@ -393,6 +393,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/interactions/{id}/submit",
             post(interactions_submit_handler),
         )
+        .route("/interactions/{id}/again", post(interactions_again_handler))
         .route(
             "/interactions/{id}/cancel",
             post(interactions_cancel_handler),
@@ -466,6 +467,7 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             result: None,
+            asks: None,
             auto_start_plugin: None,
         };
         let q = interaction_to_turn_question(&sess).expect("question");

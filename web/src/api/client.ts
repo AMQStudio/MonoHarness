@@ -11,7 +11,7 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
-  MessagePage, ParkReason, FoundMessage, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
+  MessagePage, ParkReason, FoundMessage, Interaction, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -861,27 +861,10 @@ export const api = {
       };
     });
   },
-  async *streamPairing(id: string, soulId?: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
-    if (isMockApi()) {
-      yield { type: "pairing", qr: "mock-qr-payload", message: "Scan this code (mock)" };
-      yield { type: "paired" };
-      return;
-    }
-    const headers = new Headers();
-    const csrf = readCsrf();
-    if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(prefixApiUrl(`/api/plugins/${encodeURIComponent(id)}/pair${soulId ? `?soul_id=${encodeURIComponent(soulId)}` : ""}`), { method: "POST", headers, credentials: "same-origin", signal });
-    if (!res.ok || !res.body) throw new Error(`Pairing failed (${res.status})`);
-    // Reuse SSE reader by collecting through a queue.
-    const queue: GlobalEvent[] = [];
-    let done = false;
-    void readSseStream(res, (r) => queue.push(r as GlobalEvent)).then(() => { done = true; }, () => { done = true; });
-    for (;;) {
-      while (queue.length) yield queue.shift() as GlobalEvent;
-      if (done || signal?.aborted) break;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    while (queue.length) yield queue.shift() as GlobalEvent;
+  async pairPlugin(id: string, soulId?: string): Promise<Interaction> {
+    if (isMockApi()) return { id: "mock", kind: { kind: "qr_or_code", qr_data: "mock-qr-payload" }, state: { status: "active" }, asks: { key: "phone" } };
+    const { interaction } = await request<{ interaction: Interaction }>(`/api/plugins/${encodeURIComponent(id)}/pair${soulId ? `?soul_id=${encodeURIComponent(soulId)}` : ""}`, post({}));
+    return interaction;
   },
 
   async listApprovals(): Promise<Approval[]> {
@@ -1036,6 +1019,20 @@ export const api = {
     } catch {
       return [];
     }
+  },
+  async interaction(id: string): Promise<Interaction | undefined> {
+    if (isMockApi()) return undefined;
+    const { interactions } = await request<{ interactions: Interaction[] }>("/api/interactions");
+    return interactions.find((i) => i.id === id);
+  },
+  /** A new code, or one for the value that the person gave. */
+  async interactionAgain(id: string, params: Record<string, string>): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/interactions/${encodeURIComponent(id)}/again`, post({ params }));
+  },
+  async cancelInteraction(id: string): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/interactions/${encodeURIComponent(id)}/cancel`, post({}));
   },
   async replyQuestion(id: string, answers: string[]): Promise<ApprovalResolution | void> {
     if (isMockApi()) return;

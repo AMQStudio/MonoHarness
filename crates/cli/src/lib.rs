@@ -170,9 +170,6 @@ pub struct WebArgs {
     /// Optional data/store directory override for this session.
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Auto-start configured enabled plugins on launch.
-    #[arg(long)]
-    pub with_plugins: bool,
     /// Frontend dev-server base URL for asset proxying (e.g. http://127.0.0.1:5173).
     #[arg(long)]
     pub dev_proxy: Option<String>,

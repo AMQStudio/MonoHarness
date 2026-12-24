@@ -2140,19 +2140,19 @@ async fn a_second_message_joins_the_running_turn() {
 async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells()
  {
     let place = "web:soul";
-    // Step 1: schedule_manage (Held by Valve) + natural awaiting-approval note.
+    // Step 1: soul_manage (Held by Valve) + natural awaiting-approval note.
     // Hold the original turn open. Approval must not produce a second assistant.
     let step1_reply = json!({
         "acts": [
             {
                 "act": "act",
-                "capability_id": "system.schedule_manage",
+                "capability_id": "system.soul_manage",
                 "places": ["system:gateway"],
                 "people": [],
                 "motivation": 5,
                 "confidence_0_20": 18,
                 "used_ids": [],
-                "payload": r#"{"action":"create","label":"Daily check-in","prompt":"Check status","delay_secs":600,"place":"web:soul"}"#
+                "payload": r#"{"action":"create","display_name":"Checker"}"#
             },
             {
                 "act": "act",
@@ -2162,12 +2162,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
                 "motivation": 4,
                 "confidence_0_20": 15,
                 "used_ids": [],
-                "payload": "Saya memerlukan persetujuan Anda untuk membuat jadwal ini."
+                "payload": "Saya memerlukan persetujuan Anda untuk membuat asisten ini."
             }
         ]
     })
     .to_string();
-    // Step 2 (after approval executes schedule_manage): real confirmation reply.
+    // Step 2 (after approval executes soul_manage): real confirmation reply.
     let step2_reply = json!({
         "acts": [{
             "act": "act",
@@ -2177,7 +2177,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
             "motivation": 4,
             "confidence_0_20": 18,
             "used_ids": [],
-            "payload": "Schedule created after approval."
+            "payload": "Assistant created after approval."
         }]
     })
     .to_string();
@@ -2196,7 +2196,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
     let chat_req = json_req(
         "POST",
         "/api/sessions/web%3Asoul/chat",
-        &json!({ "text": "Ingatkan saya cek status tiap hari" }),
+        &json!({ "text": "Buatkan asisten Checker" }),
         &env,
         true,
     );
@@ -2241,12 +2241,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         .and_then(|a| a.first())
         .and_then(|first| first.get("action_id"))
         .and_then(Value::as_str)
-        .expect("pending approval must appear for system.schedule_manage")
+        .expect("pending approval must appear for system.soul_manage")
         .to_owned();
     // The request states what will run, read from the held action, and so does the turn.
     let shown = &av["approvals"][0];
     assert_eq!(shown["displayable"], true);
-    assert_eq!(shown["arguments"]["prompt"], "Check status");
+    assert_eq!(shown["arguments"]["display_name"], "Checker");
     assert!(shown["label"].as_str().is_some_and(|l| !l.is_empty()));
     // The action goes to the gateway, but the chat that asked is where it is answered.
     assert_eq!(shown["places"], json!(["system:gateway"]));
@@ -2298,7 +2298,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         "stream must carry the same turn speech: {sse_body}"
     );
     assert!(
-        sse_body.contains("Schedule created after approval."),
+        sse_body.contains("Assistant created after approval."),
         "expected post-approval follow-up reply: {sse_body}"
     );
     assert_eq!(latest_part(&sse_body, &step_id)["state"], "completed");
@@ -2364,26 +2364,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         "client-only-turn-fold must not emit server-folded resync: {late}"
     );
 
-    let (p_st, _, p_body) = call(
+    let (_, _, souls) = call(
         &env.app,
-        json_req("GET", "/api/promises", &json!({}), &env, false),
+        json_req("GET", "/api/souls", &json!({}), &env, false),
     )
     .await;
-    assert_eq!(p_st, StatusCode::OK, "{p_body}");
-    assert!(p_body.contains("Daily check-in"), "{p_body}");
-
-    let (s_st, _, s_body) = call(
-        &env.app,
-        json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false),
-    )
-    .await;
-    assert_eq!(s_st, StatusCode::OK, "{s_body}");
-    let sv: Value = serde_json::from_str(&s_body).expect("sessions json");
-    let web_soul = sv["sessions"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|s| s["place"] == "web:soul"))
-        .expect("web:soul session");
-    assert_eq!(web_soul["active_schedule_count"], json!(1), "{web_soul}");
+    assert!(souls.contains("Checker"), "{souls}");
 
     drop(env.rt);
 }

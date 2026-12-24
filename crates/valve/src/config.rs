@@ -124,11 +124,14 @@ pub struct ValveConfig {
     #[serde(default)]
     pub rbac: Option<RbacConfig>,
 
-    /// Admits unregistered senders as guests (attested role from the RBAC fallback) instead of
-    /// refusing them as `unknown_audience`. Whether a guest may wake the agent is the RBAC
-    /// permission `agent.converse`.
+    /// Whether people who are not registered are answered too. Off, their messages are kept and
+    /// wake nobody.
     #[serde(default)]
-    pub guest_access: bool,
+    pub answer_everyone: bool,
+    /// People and chats that are never answered: a phone number, an id, or the name they write
+    /// under. Their messages are kept.
+    #[serde(default)]
+    pub never_answer: Vec<String>,
 }
 
 impl Default for ValveConfig {
@@ -164,7 +167,8 @@ impl Default for ValveConfig {
             digest_hours_local: DIGEST_HOURS_LOCAL,
             rbac_enabled: true,
             rbac: None,
-            guest_access: false,
+            answer_everyone: false,
+            never_answer: Vec::new(),
         }
     }
 }

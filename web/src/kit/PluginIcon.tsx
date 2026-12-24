@@ -111,6 +111,11 @@ export function PluginIcon({
   const Symbol = symbol ? SYMBOLS[symbol] : undefined;
   if (Symbol) return <Symbol aria-hidden="true" style={{ width: size, height: size }} className={cn("shrink-0", className)} />;
 
+  // A logo with colours of its own is shown as it is.
+  if (svgDataUri && !iconSvg?.includes("currentColor")) {
+    return <img src={svgDataUri} alt="" aria-hidden="true" data-testid="plugin-icon-img" data-icon-src={svgDataUri} style={{ width: size, height: size }} className={cn("shrink-0", className)} />;
+  }
+
   if (svgDataUri) {
     // Render inline SVG icons via CSS mask + bg-current so stroke="currentColor"
     // inherits theme foreground contrast in both Light and Dark modes.

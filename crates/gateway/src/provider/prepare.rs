@@ -28,7 +28,7 @@ pub(crate) struct RenderRuntimeConfig {
     pub plugin_kinds: BTreeMap<String, String>,
     pub plugins: Vec<crate::config::PluginConfig>,
     pub valve_mode: String,
-    pub valve_guest_access: bool,
+    pub valve_answer_everyone: bool,
     pub valve_toggles: BTreeMap<String, bool>,
     pub data_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
@@ -75,7 +75,7 @@ impl RenderRuntimeConfig {
             plugin_kinds,
             plugins: config.plugins.clone(),
             valve_mode: config.valve.mode.clone(),
-            valve_guest_access: config.valve.guest_access,
+            valve_answer_everyone: config.valve.answer_everyone,
             valve_toggles,
             data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,
@@ -93,6 +93,41 @@ impl RenderRuntimeConfig {
             .find(|p| p.is_owner)
             .map_or_else(|| ActorId::new("per_owner"), |p| p.actor_id.clone())
     }
+}
+
+/// What the owner lets `caller` do, for the assistant that answers them. `None` when the owner said
+/// nothing about them or did not limit them.
+fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<String> {
+    let person = persons.iter().find(|p| p.actor_id == *caller);
+    let everybody = (persons.iter())
+        .find(|p| p.actor_id.as_str() == monoharness_valve::EVERYBODY)
+        .filter(|_| person.is_none_or(|p| p.limits.is_some()));
+    let mut text = person.and_then(|p| p.name.clone()).map_or_else(
+        || "somebody the owner has not named.".to_owned(),
+        |name| format!("{name}, whom the owner knows."),
+    );
+    let limits: Vec<_> = (person.into_iter().chain(everybody))
+        .filter_map(|p| p.limits.as_ref())
+        .collect();
+    if limits.is_empty() {
+        return None;
+    }
+    let may: Vec<_> = limits.iter().map(|l| l.may.as_str()).collect();
+    text.push_str(&format!(" The owner allows: {}.", may.join("; ")));
+    let looks: Vec<_> = (limits.iter().flat_map(|l| &l.sees))
+        .map(|look| {
+            let tool = look.tool.replace('.', "_");
+            format!("{tool} with {}", serde_json::json!(look.with))
+        })
+        .collect();
+    if !looks.is_empty() {
+        text.push_str(&format!(
+            " When they ask about it, look it up now, even if you could not answer it earlier in this chat: {}.",
+            looks.join(", ")
+        ));
+    }
+    text.push_str(" Anything else is for the owner to answer.");
+    Some(text)
 }
 
 /// Per-blob cap for multimodal provider pass-through.
@@ -806,7 +841,11 @@ impl GatewayModelExecutor {
             "system".to_owned()
         };
 
+        let allowed = caller_actor
+            .filter(|_| !caller_is_owner)
+            .and_then(|caller| what_is_allowed(&rcfg.persons, caller));
         let mut rt_snap = RuntimeRenderSnapshot {
+            allowed,
             soul_name: Some(rcfg.soul_name.clone()),
             soul_language: Some(rcfg.soul_language.clone()),
             caller_role: Some(caller_role),
@@ -867,7 +906,7 @@ impl GatewayModelExecutor {
                     .collect();
             }
             rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
-            rt_snap.guest_access = Some(rcfg.valve_guest_access);
+            rt_snap.answer_everyone = Some(rcfg.valve_answer_everyone);
             rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
             rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
             let synthetic_guest = ActorId::new("__guest_probe__");
@@ -877,7 +916,7 @@ impl GatewayModelExecutor {
                 &synthetic_guest,
                 None,
                 false,
-                rcfg.valve_guest_access,
+                rcfg.valve_answer_everyone,
             ));
             rt_snap.available_catalog_plugins = Vec::new();
         }

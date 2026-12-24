@@ -171,6 +171,7 @@ async fn boot(
             is_owner: true,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_alice"),
@@ -178,6 +179,7 @@ async fn boot(
             is_owner: false,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
     ];
     let secrets = ProviderSecrets::default();

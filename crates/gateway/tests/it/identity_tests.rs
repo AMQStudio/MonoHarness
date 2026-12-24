@@ -296,6 +296,7 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
             account_id: "local-owner".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     });
 
     let resolver =
@@ -349,6 +350,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
             account_id: "@owner:matrix.org".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     });
 
     let resolver = std::sync::Arc::new(
@@ -618,6 +620,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         name: None,
         is_owner: true,
         roles: vec!["owner".to_owned()],
+        limits: None,
         accounts: vec![
             PersonAccountConfig {
                 body_id: BodyId::new("body-whatsapp"),
@@ -955,6 +958,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         name: Some("Muqsith".to_owned()),
         is_owner: true,
         roles: vec!["owner".to_owned()],
+        limits: None,
         accounts: vec![
             PersonAccountConfig {
                 body_id: BodyId::new("body-matrix"),
@@ -1269,6 +1273,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                 account_id: "owner@cli".to_owned(),
             }],
             roles: vec!["owner".to_owned()],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_alice"),
@@ -1279,6 +1284,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                 account_id: "alice@wa".to_owned(),
             }],
             roles: vec!["member".to_owned()],
+            limits: None,
         },
     ];
 

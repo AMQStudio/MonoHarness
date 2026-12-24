@@ -68,8 +68,14 @@ fn decode_attachment_handle_param(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Whose file `handle` (`att:<scope>:<hash>`) is: the owner's, or of somebody who sent it in a
+/// connected app. Only the owner opens the page, and every chat is theirs to read.
+fn sender_scope(handle: &str) -> Option<&str> {
+    let (scope, _) = handle.strip_prefix("att:")?.split_once(':')?;
+    Some(scope)
+}
+
 pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
-    let owner_scope = s.owner.owner_actor().as_str().to_owned();
     let meta_map = s.attachment_meta.lock().unwrap_or_else(|e| e.into_inner());
     let store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
     for msg in messages {
@@ -90,13 +96,9 @@ pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
                 continue;
             }
             let cached = meta_map.get(&handle);
-            let stored = store.get_scoped_metadata("web", &handle).or_else(|| {
-                if handle.starts_with(&format!("att:{owner_scope}:")) {
-                    store.get_scoped_metadata(&owner_scope, &handle)
-                } else {
-                    None
-                }
-            });
+            let stored = store
+                .get_scoped_metadata("web", &handle)
+                .or_else(|| store.get_scoped_metadata(sender_scope(&handle)?, &handle));
             let existing_name = obj
                 .get("filename")
                 .and_then(Value::as_str)
@@ -240,19 +242,17 @@ pub async fn attachment_get_handler(
         return err_json(StatusCode::BAD_REQUEST, "invalid_attachment_handle");
     };
     let now = s.owner.handle().clock().now();
-    let owner_scope = s.owner.owner_actor().as_str().to_owned();
     let (bytes_res, stored_meta) = {
         let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
         match store.fetch_scoped_bytes("web", &handle, now) {
             Ok(data) => (Ok(data), store.get_scoped_metadata("web", &handle)),
-            Err(monoharness_gateway::AttachmentCustodyError::NotFound { .. })
-                if handle.starts_with(&format!("att:{owner_scope}:")) =>
-            {
-                let res = store.fetch_scoped_bytes(&owner_scope, &handle, now);
-                let meta = store.get_scoped_metadata(&owner_scope, &handle);
-                (res, meta)
-            }
-            Err(e) => (Err(e), None),
+            Err(e) => match sender_scope(&handle) {
+                Some(scope) => (
+                    store.fetch_scoped_bytes(scope, &handle, now),
+                    store.get_scoped_metadata(scope, &handle),
+                ),
+                None => (Err(e), None),
+            },
         }
     };
     match bytes_res {

@@ -93,6 +93,27 @@
 - A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw
   results without the calls that led to them, and repeated calls it had already made. Existing logs are not rewritten.
 
+### Chats of connected apps (breaking)
+
+- `valve.guest_access` is now `valve.answer_everyone`, and it is off by default. `valve.never_answer` names
+  people who are never answered. Who is refused gets no notice any more.
+- Somebody the owner has not added gets only `chat.*` and the new `owner.tell`, and a prompt of its own; what
+  they may be told stands in the assistant's instructions.
+- The owner tells an assistant what one person may do, such as family or staff: `people.allow` with a name, a
+  number, the owner's words and the files the assistant may read for them (`[[person]]` has `may` and `sees`).
+  Such a person gets nothing else, whatever their role says. An account with the body id `*` is a phone number.
+- Tools get in `_meta.person` whose things a call is about. The file tools no longer take it from the call's own
+  values (`_who`, `actor`).
+- An assistant stays silent for an hour in a chat where the owner writes.
+- An assistant can write in another chat (`chat.speak` with `places`); the owner sees the words first.
+- Messages from before the app was connected (`history: true`) go to `app_archive.db`; `chats.read` finds
+  them with `words`.
+- `GET /api/conversations` has the kind `app` with `plugin`. Messages of such chats have `sender`, `app`,
+  `reactions`, `edited` and `revoked`.
+- Enabled plugins start with the app; `monoharness web --with-plugins` is gone.
+- The model sees tool results up to 16 KiB at once (it was 4 KiB).
+- `soul.character` applies at once and can be undone.
+
 ### A messenger for assistants
 
 - Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of
@@ -245,9 +266,9 @@
 - **Breaking:** a key entered for one assistant is kept in `souls/<id>/secrets.toml` and given only to
   its plugins. It used to replace the shared one. Plugins for all assistants get the secrets that
   they declare in `config_schema` in every assistant.
-- `POST /api/plugins/{id}/pair` runs the plugin's `pair --json` and streams `qr`, `code` and
-  `message`, then `paired` or `failed`; `soul_id` names the assistant. It used to report only whether
-  the plugin runs.
+- `POST /api/plugins/{id}/pair` answers with the first step of a card as JSON (`interaction_id`, what it
+  shows and asks) instead of a stream; `POST /api/interactions/{id}/again` starts it anew with other
+  answers, such as a phone number for a code instead of a QR. `soul_id` names the assistant.
 - Fixed: clearing memory from the WebUI was always refused. The text now says that all assistants
   forget.
 - Fixed: people sent with `PATCH /api/rbac` were written under a key nothing reads.
@@ -571,7 +592,9 @@
 
 ### Breaking changes
 
-- A new installation starts with "Approve for me": assistants do what they are asked without a question at each step, and risky steps that come from other people, files or pages stay blocked. Choose "Strict" in the profile of an assistant to be asked. Existing settings stay as they are.
+- Commands of an assistant (`workspace.run`) run confined where the computer can do it (Linux with `bwrap`): they write only in their folder, see neither credentials nor the data of MonoHarness, and have no network. Their changes can be undone, so they run without a question. `workspace.run_online` has network and `.git`. `environment_mode` is now `sandbox` by default and does what it says; `local` keeps commands without limits.
+- `system.plugin_catalog` is gone: `harness.state` and `system.plugin_manage` name the plugins that can be had, by id only, so that the words of a catalog never steer an assistant.
+- A new installation starts with "Approve for me": assistants do what they are asked without a question at each step. They ask for big things such as a new plugin, and before a risky step that comes after reading a page, a file or a message; risky requests of other people stay blocked. Choose "Strict" in the profile of an assistant to be asked. Existing settings stay as they are.
 - `POST /api/sessions/{place}/welcome` lets the main assistant speak first to somebody who just arrived, and takes over the language and the time zone of the device.
 - A group chooses who answers from what was said before: one, several, all or nobody. The route of a message can have `why: "nobody"` with an empty `to`, and there is no upper limit of three.
 - An assistant is reminded of messages word for word only from the same group, or from private chats when it is in one. Other groups give it only their summaries. `RecallQuery` has the new field `verbatim`.
@@ -949,6 +972,7 @@ Web sign-in:
 
 ### Fixed
 
+- The plugin catalog could not be loaded in a running gateway: the page "Plugin" and the assistant waited until the time was over. An assistant can now install a plugin of the catalog and set it up by itself.
 - A file that is in the chat already is not sent a second time when the assistant tries again. A file waits ten minutes to be sent, not one.
 - Reminders came at the wrong hour until the time zone was set by hand: a new installation now takes the time zone of the device.
 - Assistants speak in plain words, ask about the person before they offer anything, and keep records themselves instead of making sheets to fill in.

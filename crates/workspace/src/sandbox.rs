@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::waist2_io::Audience;
+use crate::waist2_io::{Audience, MetaValue, Waist2Headers};
 use serde_json::Value;
 
 use crate::config::WorkspaceConfig;
@@ -76,26 +76,17 @@ impl fmt::Display for SandboxError {
     }
 }
 
-/// Determines the actor identifier from payload `_who` / `actor` or the first non-self
-/// audience member, sanitized strictly to `[A-Za-z0-9_-]`.
+/// Whose files a call works on, as a safe folder name: the person the kernel names in
+/// `_meta.person`, else the first member of the audience that is not the body itself. Nothing in
+/// the call's own values can name somebody else.
 #[must_use]
-pub fn resolve_actor_key(payload: &Value, audience: &Audience, body_id: &str) -> String {
-    let from_payload = payload
-        .get("_who")
-        .or_else(|| payload.get("actor"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let raw = from_payload.or_else(|| {
-        audience
-            .members
-            .iter()
-            .map(|a| a.as_str().trim())
-            .find(|s| !s.is_empty() && *s != "self" && *s != body_id)
-            .or_else(|| audience.members.first().map(|a| a.as_str().trim()))
-    });
-
+pub fn resolve_actor_key(headers: &Waist2Headers, audience: &Audience, body_id: &str) -> String {
+    if let Some(MetaValue::String(person)) = headers.meta.get("person") {
+        return sanitize_actor_key(person);
+    }
+    let mut members = audience.members.iter().map(|a| a.as_str().trim());
+    let person = members.find(|s| !s.is_empty() && *s != "self" && *s != body_id);
+    let raw = person.or_else(|| audience.members.first().map(|a| a.as_str().trim()));
     sanitize_actor_key(raw.unwrap_or("unknown"))
 }
 

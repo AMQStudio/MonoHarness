@@ -299,11 +299,18 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
 /// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
 pub(super) fn send_action(
     soul: &Soul,
-    ctx: &OwnerTaskContext,
+    ctx: &mut OwnerTaskContext,
     action: monoharness_protocol::Action,
 ) {
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let turn = soul.core.turn_of_action(&action.action_id);
+    if action.capability_id.as_str() == "chat.speak"
+        && let (Some(turn), Some(place)) = (&turn, action.places.first())
+        && turn.place != *place
+    {
+        let key = (soul_id.clone(), action.action_id.clone());
+        ctx.written_elsewhere.insert(key, action.clone());
+    }
     if crate::concierge::needs_provenance(action.capability_id.as_str()) {
         let origin = action.origin_actor.actor_id();
         let from_person = turn
@@ -324,8 +331,13 @@ pub(super) fn send_action(
             },
         );
     }
+    let asked = action.origin_actor.actor_id();
+    let is_person = !matches!(asked.as_str(), "core" | "soul")
+        && asked.as_str() != soul_id
+        && !soul.core.state().is_automated_actor(asked);
+    let person = (soul.doors.shown_by(&action)).or_else(|| is_person.then(|| asked.clone()));
     ctx.router
-        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id));
+        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), person);
 }
 
 pub(super) fn dispatch_step_effects(

@@ -385,10 +385,14 @@ pub struct ValveSectionConfig {
     /// Circuit-breaker limit for consecutive self-triggered wakes.
     #[schemars(range(min = 1, max = 1_000), extend("x-subsection" = "Enforcement", "x-apply" = "live"))]
     pub max_chain_wakes: u32,
-    /// # Allow Guests
-    /// Admit unregistered senders as guests; RBAC agent.converse decides whether they may use the agent.
+    /// # Answer Everyone
+    /// Whether assistants also answer people you have not added, in connected apps such as WhatsApp. Off, their messages are kept but not answered.
     #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
-    pub guest_access: bool,
+    pub answer_everyone: bool,
+    /// # Never Answer
+    /// People and chats that you answer yourself: phone numbers, or the names they write under.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
+    pub never_answer: Vec<String>,
     /// # Cedar Access Rules
     /// Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
@@ -498,7 +502,8 @@ impl Default for ValveSectionConfig {
         Self {
             mode: "enforcing".to_owned(),
             max_chain_wakes: 8,
-            guest_access: true,
+            answer_everyone: false,
+            never_answer: Vec::new(),
             cedar_abac: toggles.cedar_abac,
             line2_scope: toggles.line2_scope,
             taint_blocking: toggles.taint_blocking,
@@ -528,7 +533,21 @@ pub struct PersonMappingConfig {
     pub is_owner: bool,
     pub accounts: Vec<PersonAccountConfig>,
     pub roles: Vec<String>,
+    /// What this person may ask the assistant; without it they are not limited.
+    pub limits: Option<PersonLimits>,
 }
+
+/// What the owner lets somebody else do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonLimits {
+    /// In the owner's words, for the assistant that answers this person.
+    pub may: String,
+    /// The owner's things the assistant may look at for this person.
+    pub sees: Vec<monoharness_valve::Share>,
+}
+
+/// Body id of an account that is a phone number, whatever app it writes from.
+pub const ANY_APP: &str = "*";
 
 /// Cross-body identity linking configuration (`4.3`, `R-44`).
 ///
@@ -1225,7 +1244,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     let mut valve = Table::new();
     valve["mode"] = value(cfg.valve.mode.clone());
     valve["max_chain_wakes"] = value(i64::from(cfg.valve.max_chain_wakes));
-    valve["guest_access"] = value(cfg.valve.guest_access);
+    valve["answer_everyone"] = value(cfg.valve.answer_everyone);
     valve["pending_approval"] = value(cfg.valve.pending_approval);
     doc["valve"] = Item::Table(valve);
 

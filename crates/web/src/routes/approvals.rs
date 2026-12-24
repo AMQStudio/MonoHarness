@@ -90,6 +90,7 @@ pub(super) fn approval_request(
 ) -> Option<ApprovalRequest> {
     let text = owner.handle().router().capability_text(capability_id);
     let (subject, arguments, chosen) = shown_payload(payload_utf8, text.subject.as_deref())?;
+    let text = text.for_call(capability_id, Some(&arguments));
     let context = chosen.map(ContextText::Chosen).or_else(|| {
         (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))
     });

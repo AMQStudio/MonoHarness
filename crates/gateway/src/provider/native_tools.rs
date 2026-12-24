@@ -131,6 +131,15 @@ fn tool_parameters(desc: &CapabilityDescriptor, addressed: bool) -> serde_json::
     };
     if capability_id == "chat.speak" {
         properties.insert(
+            "places".to_owned(),
+            serde_json::json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "maxItems": 1,
+                "description": "The chat it is written in, by its id from chats_read. Left out: this chat."
+            }),
+        );
+        properties.insert(
             "people".to_owned(),
             serde_json::json!({
                 "type": "array",

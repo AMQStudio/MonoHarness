@@ -18,7 +18,7 @@ pub struct CommandContext {
     pub rbac: Option<RbacConfig>,
     /// Actors of `[[person]]` entries (everyone else is a guest).
     pub registered: BTreeSet<ActorId>,
-    pub guest_access: bool,
+    pub answer_everyone: bool,
     pub soul_name: String,
     pub soul_language: String,
     pub soul_timezone: String,
@@ -53,7 +53,7 @@ impl CommandContext {
             owner: Some(owner),
             rbac: cfg.rbac.clone(),
             registered: cfg.persons.iter().map(|p| p.actor_id.clone()).collect(),
-            guest_access: cfg.valve.guest_access,
+            answer_everyone: cfg.valve.answer_everyone,
             soul_name: cfg.soul.name.clone(),
             soul_language: cfg.soul.language.clone(),
             soul_timezone: cfg.soul.timezone.clone(),
@@ -130,11 +130,11 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
         actor,
         Some(place),
         registered,
-        ctx.guest_access,
+        ctx.answer_everyone,
     );
     let use_agent_str = if may {
         "yes"
-    } else if !registered && !ctx.guest_access {
+    } else if !registered && !ctx.answer_everyone {
         "no (guest access disabled)"
     } else {
         "no (agent.converse not granted)"

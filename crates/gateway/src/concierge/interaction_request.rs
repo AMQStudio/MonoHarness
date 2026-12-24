@@ -407,12 +407,7 @@ pub(super) async fn build_plugin_status_row(
     } else {
         needs.is_empty() && state != PluginState::NeedsSetup
     };
-    let guidance = if !ready || state == PluginState::NeedsSetup {
-        plugin_setup_guidance(plugin_id, &needs)
-    } else {
-        Vec::new()
-    };
-    json!({
+    let mut row = json!({
         "id": plugin_id,
         "kind": kind,
         "enabled": enabled,
@@ -421,6 +416,12 @@ pub(super) async fn build_plugin_status_row(
         "body_id": info.as_ref().and_then(|i| i.body_id.as_deref()),
         "ready": ready,
         "needs": needs,
-        "guidance": guidance,
-    })
+    });
+    if !ready || state == PluginState::NeedsSetup {
+        row["next"] = json!("setup, which shows the person what to do");
+    }
+    if kind == crate::config::PluginKind::Adapter.as_str() {
+        row["who_is_answered"] = json!(owner.who_is_answered());
+    }
+    row
 }

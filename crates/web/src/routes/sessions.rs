@@ -244,12 +244,24 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
         if !s.owner.soul_routable_known(sid) {
             continue;
         }
-        let chats = s.chats.lock().await.chats(&s.owner, sid).await;
+        let mut chats = s.chats.lock().await.chats(&s.owner, sid).await;
+        if let Some(archive) = s.owner.handle().router().archive() {
+            for (last, _) in archive.chats(sid) {
+                let Some(old) = ChatState::of_archive(&last) else {
+                    continue;
+                };
+                let chat = chats.entry(last.place.clone()).or_insert(old);
+                if chat.title.is_none() {
+                    chat.title = archive.title(sid, &last.place);
+                }
+            }
+        }
         summaries_by_soul.insert(sid.clone(), chats);
         let schedules = monoharness_gateway::list_schedules(&s.owner, Some(sid)).await;
         schedules_by_soul.insert(sid.clone(), schedules);
     }
 
+    let plugins = s.owner.body_to_plugin_map();
     let channels_all = s.owner.channels_list();
     let meta = session_meta(&s);
 
@@ -294,13 +306,24 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 {
                     continue;
                 }
-                let title = meta.title_for(place).unwrap_or(place);
+                let kind = if monoharness_gateway::concierge::chats::is_connected_app(place) {
+                    "app"
+                } else {
+                    "other"
+                };
+                // Somebody without a name is known by their number.
+                let number = place.rsplit(':').next().and_then(|id| id.split('@').next());
+                let title = meta
+                    .title_for(place)
+                    .or(st.title.as_deref())
+                    .or(number.filter(|_| kind == "app"))
+                    .unwrap_or(place);
                 let sched_cnt = schedules_by_soul
                     .get(sid)
                     .map_or(0, |sc| active_schedule_count_for(sc, place, sid));
-                other.push(conversation_obj(
+                let mut row = conversation_obj(
                     place,
-                    "other",
+                    kind,
                     title,
                     vec![sid.clone()],
                     sid,
@@ -312,7 +335,13 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     None,
                     None,
                     None,
-                ));
+                );
+                let app = (s.owner.handle().router())
+                    .body_of_place_or_prefix(&monoharness_protocol::PlaceId::new(place));
+                if let Some(body) = app.filter(|_| kind == "app") {
+                    row["plugin"] = json!(plugins.get(body.as_str()));
+                }
+                other.push(row);
             }
         }
     }

@@ -495,6 +495,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
             name: None,
             is_owner: false,
             roles: Vec::new(),
+            limits: None,
             accounts: vec![monoharness_gateway::PersonAccountConfig {
                 body_id: BodyId::new("body-media"),
                 account_id: "per_alice".to_owned(),

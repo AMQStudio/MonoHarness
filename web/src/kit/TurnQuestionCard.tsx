@@ -3,10 +3,17 @@ import { useState } from "react";
 import { cn, focusRing } from "../lib/utils";
 import { useStore } from "../store";
 import { type TurnQuestionItem } from "../api/types";
+import { ConnectPluginCard } from "./ConnectPluginCard";
 import { Button } from "./ui/button";
 import { useT } from "./useT";
 
-export function TurnQuestionCard({
+export function TurnQuestionCard({ messageId, item }: { messageId: string; item: TurnQuestionItem }) {
+  return item.connects
+    ? <ConnectPluginCard messageId={messageId} item={item} pluginId={item.connects} />
+    : <AnswerCard messageId={messageId} item={item} />;
+}
+
+function AnswerCard({
   messageId,
   item,
 }: {

@@ -72,6 +72,10 @@ pub struct TurnQuestionItem {
     /// The answer is a key or password: it goes to the secrets and is never shown or kept here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// The plugin that this card connects. A phone or a website answers it, and what to scan or
+    /// type is read from the interaction with this id while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connects: Option<String>,
     #[serde(default)]
     pub answered: bool,
     #[serde(default)]
@@ -379,6 +383,7 @@ mod tests {
                 multiple: false,
                 custom: true,
                 secret: false,
+                connects: None,
                 answered: false,
                 dismissed: false,
                 answers: None,

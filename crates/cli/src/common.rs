@@ -178,7 +178,6 @@ pub(crate) fn load_ready_gateway_env(
 
 pub(crate) struct BootGatewayParams {
     pub data_dir: Option<PathBuf>,
-    pub known_actors: Vec<ActorId>,
     pub provider_override: Option<Arc<dyn ModelProvider>>,
     pub json_mode: bool,
 }
@@ -206,22 +205,11 @@ where
 {
     let owner_actor = owner_actor_from_cfg(Some(loaded.config.policy_sections()));
     let valve_cfg = build_valve_config(loaded.config.policy_sections());
-    let mut snapshot = build_valve_snapshot(
+    let snapshot = build_valve_snapshot(
         loaded.config.policy_sections(),
         &owner_actor,
         SystemClock::new().now(),
     );
-    let tz = loaded.config.soul.timezone.trim();
-    for actor in params.known_actors {
-        if !tz.is_empty() {
-            snapshot
-                .recipient_timezones
-                .entry(actor.clone())
-                .or_insert_with(|| tz.to_owned());
-        }
-        snapshot.known_actors.insert(actor);
-    }
-
     let approval_secrets =
         load_approval_secrets(Some(&loaded.paths.secrets_path), |k| std::env::var(k).ok())
             .map_err(|e| e.to_string())?;

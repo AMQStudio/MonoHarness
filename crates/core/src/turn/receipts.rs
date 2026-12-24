@@ -954,14 +954,16 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
 }
 
 /// Capabilities of the built-in gateway concierge that report only the gateway's own
-/// state. Their receipts never carry content from other people, the web, files or plugins.
-/// The plugin catalog (third-party repository text) and schedules (text others may have
-/// asked for) are left out on purpose: they can carry outside content.
+/// state. Their receipts never carry content from other people, the web or files, and of a plugin
+/// only what it says about its own setup.
+/// Schedules (text others may have asked for) are left out on purpose: they can carry outside
+/// content. Of the plugin catalog an assistant gets only the ids, never its text.
 const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
     "system.subscription_info",
     "system.plugin_config",
+    "system.plugin_manage",
     "system.soul_manage",
     "harness.state",
     "harness.change",

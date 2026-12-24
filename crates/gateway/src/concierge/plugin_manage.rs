@@ -1,22 +1,16 @@
 //! `system.plugin_manage`: owner-approved plugin install, enable, start/stop and removal.
 use super::*;
 
-fn not_installed_refusal(
+async fn not_installed_refusal(
     owner: &GatewayOwner,
     pid: &str,
     action: &str,
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let catalog_repo = owner
-        .load_plugin_catalog()
-        .ok()
-        .and_then(|loaded| loaded.catalog.find_entry(pid).map(|e| e.repo.clone()));
-    let install_hint = match &catalog_repo {
-        Some(repo) => format!(
-            "Install '{pid}' first with `monoharness plugin install {repo}` or `marketplace.install`."
-        ),
-        None => format!(
-            "Install '{pid}' first with `monoharness plugin install <owner/repo>` or register a local binary path."
-        ),
+    let install_hint = if owner.is_in_catalog(pid).await {
+        "Install it with action \"install\", then run action \"setup\"."
+    } else {
+        "It cannot be had here yet. Tell the person so in plain words, without technical terms, and \
+         go on with what works without it."
     };
     refuse(
         "NOT_INSTALLED",
@@ -24,11 +18,52 @@ fn not_installed_refusal(
             "code": "NOT_INSTALLED",
             "plugin_id": pid,
             "action": action,
-            "catalog_repo": catalog_repo,
             "install_hint": install_hint,
             "message": format!("plugin '{pid}' is not installed. {install_hint}"),
         }),
     )
+}
+
+/// Installs a plugin of the configured catalog and says what is left to set up.
+async fn install_from_catalog(
+    owner: &GatewayOwner,
+    pid: &str,
+) -> (ReceiptOutcome, Option<String>, Value) {
+    if !owner.is_in_catalog(pid).await {
+        return not_installed_refusal(owner, pid, "install").await;
+    }
+    match owner.marketplace_install(pid, None, false).await {
+        Ok(installed) => {
+            let (ready, setup_steps) = setup_left(owner, pid).await;
+            done(json!({
+                "ok": true,
+                "action": "install",
+                "plugin_id": pid,
+                "version": installed["version"],
+                "ready": ready,
+                "setup_steps": setup_steps,
+            }))
+        }
+        Err(err) => refuse(
+            "PLUGIN_INSTALL_FAILED",
+            json!({ "code": "PLUGIN_INSTALL_FAILED", "plugin_id": pid, "message": err.message }),
+        ),
+    }
+}
+
+async fn setup_left(
+    owner: &GatewayOwner,
+    pid: &str,
+) -> (bool, Vec<crate::readiness::PluginSetupStep>) {
+    let env_ctx = owner.plugin_env_context();
+    match owner.effective_plugins().into_iter().find(|p| p.id == pid) {
+        Some(plugin) => {
+            let readiness = crate::readiness::probe_plugin_setup(&plugin, &env_ctx).await;
+            let steps = readiness.effective_setup_steps(pid);
+            (readiness.ready, steps)
+        }
+        None => (true, Vec::new()),
+    }
 }
 
 pub(super) async fn handle_plugin_manage(
@@ -49,9 +84,7 @@ pub(super) async fn handle_plugin_manage(
         "discover" => {
             let env_ctx = owner.plugin_env_context();
             let mut rows = Vec::new();
-            let mut seen = std::collections::BTreeSet::new();
             for p in &configured {
-                seen.insert(p.id.clone());
                 let r = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
                 let steps = r.effective_setup_steps(&p.id);
                 let mut status_row =
@@ -65,24 +98,13 @@ pub(super) async fn handle_plugin_manage(
                 }
                 rows.push(status_row);
             }
-            if let Ok(loaded) = owner.load_plugin_catalog() {
-                let locale = owner.config_snapshot().soul.language.clone();
-                let locale_opt = (!locale.trim().is_empty()).then_some(locale.as_str());
-                for entry in &loaded.catalog.entries {
-                    if seen.contains(&entry.id) {
-                        continue;
-                    }
-                    rows.push(json!({
-                        "id": entry.id,
-                        "display_name": crate::marketplace::resolve_localized_text(&entry.display_name, locale_opt),
-                        "description": crate::marketplace::resolve_localized_text(&entry.summary, locale_opt),
-                        "kind": entry.kind.as_str(),
-                        "repo": entry.repo,
-                        "installed": false,
-                        "enabled": false,
-                    }));
-                }
-            }
+            rows.extend(
+                owner
+                    .plugins_to_have()
+                    .await
+                    .into_iter()
+                    .filter(|p| p["installed"] == false),
+            );
             done(json!({ "ok": true, "action": "discover", "plugins": rows }))
         }
         "register" | "install" => {
@@ -115,43 +137,35 @@ pub(super) async fn handle_plugin_manage(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let plugin_entry = if let Some(socket_path) =
-                args.get("socket_path").and_then(Value::as_str)
-            {
-                json!({
-                    "kind": kind_str,
-                    "enabled": enabled,
-                    "transport": "unix_socket",
-                    "socket_path": socket_path,
-                })
-            } else if let Some(command) = args.get("command").and_then(Value::as_str) {
-                let cmd_args: Vec<String> = args
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                json!({
-                    "kind": kind_str,
-                    "enabled": enabled,
-                    "transport": "stdio",
-                    "command": command,
-                    "args": cmd_args,
-                })
-            } else {
-                return refuse(
-                    "MISSING_TRANSPORT",
+            let plugin_entry =
+                if let Some(socket_path) = args.get("socket_path").and_then(Value::as_str) {
                     json!({
-                        "code": "MISSING_TRANSPORT",
-                        "plugin_id": pid,
-                        "message": format!("provide 'command' (and optional 'args') or 'socket_path' to register plugin '{pid}', or install from owner/repo"),
-                    }),
-                );
-            };
+                        "kind": kind_str,
+                        "enabled": enabled,
+                        "transport": "unix_socket",
+                        "socket_path": socket_path,
+                    })
+                } else if let Some(command) = args.get("command").and_then(Value::as_str) {
+                    let cmd_args: Vec<String> = args
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({
+                        "kind": kind_str,
+                        "enabled": enabled,
+                        "transport": "stdio",
+                        "command": command,
+                        "args": cmd_args,
+                    })
+                } else {
+                    return install_from_catalog(owner, pid).await;
+                };
             let patch = json!({
                 "plugins": {
                     pid: plugin_entry
@@ -159,16 +173,7 @@ pub(super) async fn handle_plugin_manage(
             });
             match owner.config_apply(&patch).await {
                 Ok(report) => {
-                    let env_ctx = owner.plugin_env_context();
-                    let (ready, setup_steps) = if let Some(pcfg) =
-                        owner.effective_plugins().into_iter().find(|p| p.id == pid)
-                    {
-                        let r = crate::readiness::probe_plugin_setup(&pcfg, &env_ctx).await;
-                        let steps = r.effective_setup_steps(pid);
-                        (r.ready, steps)
-                    } else {
-                        (true, Vec::new())
-                    };
+                    let (ready, setup_steps) = setup_left(owner, pid).await;
                     done(json!({
                         "ok": true,
                         "action": action,
@@ -240,7 +245,7 @@ pub(super) async fn handle_plugin_manage(
                 );
             };
             let Some(p) = configured.iter().find(|p| p.id == pid) else {
-                return not_installed_refusal(owner, pid, action);
+                return not_installed_refusal(owner, pid, action).await;
             };
             let env_ctx = owner.plugin_env_context();
             let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
@@ -308,62 +313,26 @@ pub(super) async fn handle_plugin_manage(
                     }))
                 }
                 "subprocess_stream" => {
-                    let crate::config::BodyTransportConfig::Stdio { command, .. } = &p.transport
-                    else {
+                    let explain = req_non_empty_str(&args, "explain").unwrap_or_default();
+                    let none = serde_json::Map::new();
+                    let params = args.get("params").and_then(Value::as_object);
+                    let Some(session) = owner.connect_plugin(
+                        p,
+                        &step,
+                        &env_ctx,
+                        explain,
+                        params.unwrap_or(&none),
+                        auto_start,
+                    ) else {
                         return refuse(
                             "UNSUPPORTED_SETUP_TRANSPORT",
                             json!({
                                 "code": "UNSUPPORTED_SETUP_TRANSPORT",
                                 "plugin_id": pid,
-                                "message": "subprocess_stream setup requires a stdio plugin binary",
+                                "message": "this setup step needs a plugin with a command of its own",
                             }),
                         );
                     };
-                    let mut cmd_args = step.command_args.clone();
-                    if let Some(Value::Object(param_map)) = args.get("params") {
-                        for (k, v) in param_map {
-                            if !is_valid_plugin_slug(k) {
-                                continue;
-                            }
-                            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                                cmd_args.push(format!("--{k}"));
-                                cmd_args.push(s.to_owned());
-                            }
-                        }
-                    }
-                    let session = owner.interactions().create(
-                        step.title,
-                        if step.description.is_empty() {
-                            format!("Running interactive setup for '{pid}'")
-                        } else {
-                            step.description
-                        },
-                        Some(pid.to_owned()),
-                        crate::interactions::InteractionKind::LiveStatus {
-                            message: format!("Starting setup for '{pid}'…"),
-                            progress_pct: None,
-                            can_confirm: false,
-                        },
-                        auto_start.clone(),
-                        now_ms,
-                    );
-                    let envs = crate::plugins::build_plugin_env(pid, &env_ctx);
-                    let mgr = owner.interactions().clone();
-                    let ix_id = session.id.clone();
-                    let supervisor = owner.supervisor().clone();
-                    let start_pid = auto_start;
-                    crate::interactions::spawn_setup_subprocess(
-                        mgr,
-                        ix_id,
-                        command.clone(),
-                        cmd_args,
-                        envs,
-                        move || async move {
-                            if let Some(pid_to_start) = start_pid {
-                                let _ = supervisor.start(&pid_to_start).await;
-                            }
-                        },
-                    );
                     done(json!({
                         "ok": true,
                         "action": action,
@@ -371,7 +340,7 @@ pub(super) async fn handle_plugin_manage(
                         "step_id": step.id,
                         "interaction_id": session.id,
                         "interaction": session,
-                        "status": "streaming",
+                        "status": "awaiting_user_interaction",
                     }))
                 }
                 other => {
@@ -443,7 +412,7 @@ pub(super) async fn handle_plugin_manage(
             };
             let Some(p) = configured.iter().find(|p| p.id == pid) else {
                 if matches!(action, "enable" | "start") {
-                    return not_installed_refusal(owner, pid, action);
+                    return not_installed_refusal(owner, pid, action).await;
                 }
                 return refuse(
                     "UNKNOWN_PLUGIN",

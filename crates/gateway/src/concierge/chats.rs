@@ -8,6 +8,50 @@ use monoharness_core::{EventKind, EventRecord, LogSeq};
 const LOOK_BACK: u64 = 4_000;
 const MOST: usize = 200;
 
+/// What a connected app says about one message of a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppMessage {
+    /// The group's name, or the name of the person in a private chat.
+    pub chat: Option<String>,
+    pub from: Option<String>,
+    /// The owner wrote it in that app.
+    pub from_me: bool,
+    /// Its words. Something without words has a sign and what is known about it; a reaction, an
+    /// edit or a deletion has none.
+    pub text: String,
+}
+
+impl AppMessage {
+    /// Reads the payload of a message at `place`. `None` for a chat of the web app.
+    #[must_use]
+    pub fn read(place: &str, payload: &[u8]) -> Option<Self> {
+        if !is_connected_app(place) {
+            return None;
+        }
+        let more: Value = serde_json::from_slice(payload).unwrap_or_default();
+        let name = |key: &str| more[key].as_str().map(ToOwned::to_owned);
+        let text = words_of(&more, payload);
+        let from = name("sender_name");
+        // Only a private chat has the name of who writes.
+        let from_me = more["from_me"].as_bool() == Some(true);
+        let private = !from_me && !matches!(more["chat_kind"].as_str(), Some("group" | "channel"));
+        Some(Self {
+            chat: name("chat_title").or_else(|| from.clone().filter(|_| private)),
+            from,
+            from_me,
+            text: text.trim().to_owned(),
+        })
+    }
+}
+
+fn words_of(message: &Value, payload: &[u8]) -> String {
+    use monoharness_protocol::app_words::{words_of_change, words_of_thing};
+    if words_of_change(message, None).is_some() {
+        return String::new();
+    }
+    words_of_thing(message).unwrap_or_else(|| crate::runtime::extract_plain_message_text(payload))
+}
+
 /// One message of a person in a connected app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Heard {
@@ -21,28 +65,53 @@ pub(super) struct Heard {
 
 impl Heard {
     fn of(event: &EventRecord) -> Option<Self> {
-        if event.kind != EventKind::Percept || !is_connected_app(event.place.as_str()) {
+        if event.kind != EventKind::Percept {
             return None;
         }
-        let text = crate::runtime::extract_plain_message_text(event.payload.as_bytes());
-        let more: Value = serde_json::from_slice(event.payload.as_bytes()).unwrap_or_default();
-        let name = |key: &str| more[key].as_str().map(ToOwned::to_owned);
-        let sender = name("sender_name");
-        let text = match more["type"].as_str() {
-            Some("reaction") => return None,
-            Some("media") => format!(
-                "[{}] {}",
-                more["kind"].as_str().unwrap_or("file"),
-                more["caption"].as_str().unwrap_or_default()
-            ),
-            _ => text,
+        let place = event.place.as_str();
+        let said = AppMessage::read(place, event.payload.as_bytes())?;
+        Self::new(place, said, event.timestamp_ms.as_millis())
+    }
+
+    /// One that the assistant itself wrote there.
+    fn own(event: &EventRecord) -> Option<Self> {
+        let Some(monoharness_core::EventDetail::Action { capability_id, .. }) = &event.detail
+        else {
+            return None;
+        };
+        let place = event.place.as_str();
+        if capability_id.as_str() != "chat.speak" || !is_connected_app(place) {
+            return None;
+        }
+        Some(Self {
+            chat: None,
+            place: place.to_owned(),
+            from: "you, sent".to_owned(),
+            text: crate::runtime::extract_plain_message_text(event.payload.as_bytes()),
+            at_ms: event.timestamp_ms.as_millis(),
+        })
+    }
+
+    /// One from before the app was connected.
+    fn old(message: &crate::app_archive::Archived) -> Option<Self> {
+        Self::new(&message.place, message.message()?, message.at_ms)
+    }
+
+    fn new(place: &str, said: AppMessage, at_ms: u64) -> Option<Self> {
+        if said.text.is_empty() {
+            return None;
+        }
+        let from = if said.from_me {
+            "the owner".to_owned()
+        } else {
+            said.from.unwrap_or_default()
         };
         Some(Self {
-            chat: name("chat_title").or_else(|| sender.clone()),
-            place: event.place.as_str().to_owned(),
-            from: sender.unwrap_or_else(|| event.actor.as_str().to_owned()),
-            text,
-            at_ms: event.timestamp_ms.as_millis(),
+            chat: said.chat,
+            place: place.to_owned(),
+            from,
+            text: said.text,
+            at_ms,
         })
     }
 
@@ -51,7 +120,7 @@ impl Heard {
         if let Some(start) = chat.strip_suffix('*') {
             return self.place.starts_with(start);
         }
-        self.place == chat
+        (chat.len() >= 5 && self.place.contains(chat))
             || self
                 .chat
                 .as_ref()
@@ -60,7 +129,8 @@ impl Heard {
 }
 
 /// Chats of the web app, tasks and the gateway's own records are not a connected app.
-fn is_connected_app(place: &str) -> bool {
+#[must_use]
+pub fn is_connected_app(place: &str) -> bool {
     let app = place.split_once(':').map_or("", |(app, _)| app);
     !matches!(
         app,
@@ -74,12 +144,38 @@ pub(super) async fn heard_after(
     soul_id: &str,
     seq: u64,
 ) -> Result<(u64, Vec<Heard>), crate::runtime::GatewayError> {
+    let (read, events) = events_after(owner, soul_id, seq).await?;
+    Ok((read, events.iter().filter_map(Heard::of).collect()))
+}
+
+async fn events_after(
+    owner: &GatewayOwner,
+    soul_id: &str,
+    seq: u64,
+) -> Result<(u64, Vec<EventRecord>), crate::runtime::GatewayError> {
     let (last, events) = owner
         .handle()
         .read_events_after_seq(Some(soul_id), Some(LogSeq::new(seq)), LOOK_BACK as usize)
         .await?;
-    let read = events.last().map_or(last, |e| e.seq.as_u64());
-    Ok((read, events.iter().filter_map(Heard::of).collect()))
+    Ok((events.last().map_or(last, |e| e.seq.as_u64()), events))
+}
+
+/// What people and the assistant itself wrote, each with the name of its chat where one is known.
+fn both_sides(events: &[EventRecord]) -> Vec<Heard> {
+    let mut names = std::collections::BTreeMap::new();
+    let mut said: Vec<Heard> = events
+        .iter()
+        .filter_map(|event| Heard::of(event).or_else(|| Heard::own(event)))
+        .collect();
+    for m in &said {
+        if let Some(name) = &m.chat {
+            names.insert(m.place.clone(), name.clone());
+        }
+    }
+    for m in &mut said {
+        m.chat = m.chat.take().or_else(|| names.get(&m.place).cloned());
+    }
+    said
 }
 
 pub(super) async fn handle_chats_read(
@@ -100,33 +196,156 @@ pub(super) async fn handle_chats_read(
     let since = hours.map_or(0, |h| now.saturating_sub(h.saturating_mul(3_600_000)));
     let last = owner.handle().last_seq_for_soul(Some(asker)).await;
     let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
-    let heard = match heard_after(owner, asker, from).await {
-        Ok((_, heard)) => heard,
+    let mut heard = match events_after(owner, asker, from).await {
+        Ok((_, events)) => both_sides(&events),
         Err(e) => return failed("STORE_ERROR", e.to_string()),
     };
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50);
+    let limit = usize::try_from(limit).unwrap_or(MOST).clamp(1, MOST);
+    let archive = owner.handle().router().archive();
+    let old_chats = archive.as_ref().map_or_else(Vec::new, |a| a.chats(asker));
+    let words = words_to_find(&args);
+    let words = words.as_deref();
+    let chat = req_non_empty_str(&args, "chat");
+    if let Some(words) = words {
+        let words = crate::app_archive::beginnings(words);
+        heard.retain(|m| {
+            let text = m.text.to_lowercase();
+            words.iter().any(|word| text.contains(word))
+        });
+    }
+    if let Some(archive) = &archive {
+        let mut old = Vec::new();
+        if let Some(words) = words {
+            old = archive.search(asker, words, MOST);
+        } else if let Some(chat) = chat {
+            let named = old_chats.iter().filter_map(|(last, _)| Heard::old(last));
+            for place in named.filter(|last| last.is_in(chat)).map(|last| last.place) {
+                old.extend(archive.before(asker, &place, crate::app_archive::Before::END, limit));
+            }
+        }
+        heard.extend(old.iter().filter_map(Heard::old));
+        heard.sort_by_key(|m| m.at_ms);
+    }
     let heard = heard.into_iter().filter(|m| m.at_ms >= since);
     let at = |ms: u64| {
         monoharness_reason::format_absolute_utc(monoharness_protocol::Time::from_millis(ms))
     };
-    if let Some(chat) = req_non_empty_str(&args, "chat") {
-        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50);
-        let limit = usize::try_from(limit).unwrap_or(MOST).clamp(1, MOST);
-        let of_chat: Vec<Heard> = heard.filter(|m| m.is_in(chat)).collect();
-        let shown = &of_chat[of_chat.len().saturating_sub(limit)..];
+    if words.is_some() || chat.is_some() {
+        let found: Vec<Heard> = heard
+            .filter(|m| chat.is_none_or(|chat| m.is_in(chat)))
+            .collect();
+        let shown = &found[found.len().saturating_sub(limit)..];
+        if shown.is_empty() {
+            return done(json!({
+                "messages": [],
+                "hint": "nothing found; people spell words in many ways, so try other words, or read the chat without words",
+            }));
+        }
         return done(json!({
-            "messages": shown.iter().map(|m| json!({ "chat": m.chat, "from": m.from, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
-            "older_left_out": of_chat.len() - shown.len(),
+            "messages": shown.iter().map(|m| json!({ "id": m.place, "chat": m.chat, "from": m.from, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
+            "older_left_out": found.len() - shown.len(),
         }));
     }
     let mut chats: std::collections::BTreeMap<String, (Option<String>, u64, u64)> =
         std::collections::BTreeMap::new();
+    for (last, messages) in old_chats {
+        if let Some(m) = Heard::old(&last).filter(|m| m.at_ms >= since) {
+            chats.insert(m.place, (m.chat, messages, m.at_ms));
+        }
+    }
     for m in heard {
         let chat = chats.entry(m.place).or_default();
         *chat = (m.chat.or(chat.0.take()), chat.1 + 1, m.at_ms);
     }
+    let mut chats: Vec<_> = chats.into_iter().collect();
+    chats.sort_by_key(|(_, (_, _, last))| std::cmp::Reverse(*last));
+    let more = chats.len().saturating_sub(MOST);
+    chats.truncate(MOST);
     done(json!({
         "chats": chats.iter().map(|(id, (name, count, last))| json!({ "id": id, "name": name, "messages": count, "last": at(*last) })).collect::<Vec<_>>(),
+        "more_chats": more,
     }))
+}
+
+/// How long one message to the owner may be.
+const TOLD_CHARS: usize = 350;
+/// How many times one chat can write to the owner within an hour.
+const TOLD_PER_HOUR: usize = 12;
+
+/// Puts what somebody wants from the owner into the owner's chat with the assistant.
+pub(super) async fn handle_owner_tell(
+    owner: &GatewayOwner,
+    payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
+) -> ConciergeOutcome {
+    static TOLD: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u64>>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let args = match parse_concierge_args(payload) {
+        Ok(args) => args,
+        Err(refusal) => return refusal,
+    };
+    let Some(what) = req_non_empty_str(&args, "what") else {
+        return invalid_params("owner.tell requires 'what'");
+    };
+    let Some(prov) = prov else {
+        return refuse(
+            "FORBIDDEN",
+            json!({ "code": "FORBIDDEN", "message": "owner.tell works in a chat with somebody" }),
+        );
+    };
+    // The owner reads it like a message; a report with everything belongs in a file or the chat.
+    if what.chars().count() > TOLD_CHARS || what.contains(&prov.place) {
+        return refuse(
+            "TOO_LONG",
+            json!({ "code": "TOO_LONG", "message": format!("nothing was sent. Say it again as you would tell the owner in passing: at most {TOLD_CHARS} characters, only what is new and what you need from the owner, no ids; the owner can open that chat") }),
+        );
+    }
+    let now = owner.handle().clock().now().as_millis();
+    {
+        let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+        let times = told.entry(prov.place.clone()).or_default();
+        times.retain(|at| now.saturating_sub(*at) < 3_600_000);
+        if times.len() >= TOLD_PER_HOUR {
+            return refuse(
+                "TOLD_ENOUGH",
+                json!({ "code": "TOLD_ENOUGH", "message": "the owner got many messages from this chat already; collect what is new for later" }),
+            );
+        }
+        times.push(now);
+    }
+    let from = name_of_chat(owner, &prov.soul_id, &prov.place).await;
+    let first = crate::runtime::SeedSessionMessage {
+        role: "assistant".to_owned(),
+        text: format!("**{from}**\n\n{what}"),
+        timestamp_ms: now,
+        untrusted: true,
+        source: Some(prov.place.clone()),
+    };
+    match owner
+        .session_seed_messages(&prov.soul_id, &format!("web:{}", prov.soul_id), vec![first])
+        .await
+    {
+        Ok(_) => done(json!({ "ok": true, "told": true })),
+        Err(e) => failed("STORE_ERROR", e.message),
+    }
+}
+
+/// The name of a chat of a connected app, as its last message gave it.
+async fn name_of_chat(owner: &GatewayOwner, soul_id: &str, place: &str) -> String {
+    let last = owner
+        .handle()
+        .place_tail_for_soul(
+            Some(soul_id),
+            monoharness_protocol::PlaceId::new(place),
+            &[EventKind::Percept],
+            None,
+            5,
+        )
+        .await
+        .unwrap_or_default();
+    let named = last.iter().rev().find_map(|event| Heard::of(event)?.chat);
+    named.unwrap_or_else(|| place.to_owned())
 }
 
 #[cfg(test)]
@@ -151,5 +370,47 @@ mod tests {
         assert!(is_connected_app("tg:dm:42"));
         assert!(!is_connected_app("web:soul"));
         assert!(!is_connected_app("wa:system"));
+    }
+
+    #[test]
+    fn a_chat_shows_what_the_assistant_answered() {
+        use monoharness_protocol::{ActorId, Audience, CapabilityId, PlaceId, Taint, Time};
+        let event = |kind, words: &str, detail| {
+            EventRecord::new_root(
+                kind,
+                Time::from_millis(1),
+                ActorId::new("guest_1"),
+                PlaceId::new("wa:dm:628"),
+                Audience::new([ActorId::new("guest_1")]),
+                monoharness_protocol::OriginActor::new(ActorId::new("guest_1")),
+                Taint::Untrusted,
+                monoharness_core::NumericFeatures::default(),
+                monoharness_protocol::OpaquePayload(words.as_bytes().to_vec()),
+                Vec::new(),
+                detail,
+            )
+        };
+        let asked = r#"{"type":"text","sender_name":"Bu Ratna","text":"jam 10 bisa?"}"#;
+        let answer = monoharness_core::EventDetail::Action {
+            action_id: monoharness_protocol::ActionId::new("a"),
+            capability_id: CapabilityId::new("chat.speak"),
+            h_act: None,
+            correlation_id: None,
+        };
+        let both = both_sides(&[
+            event(EventKind::Percept, asked, None),
+            event(EventKind::Action, "bisa bu", Some(answer)),
+        ]);
+        let lines: Vec<_> = both
+            .iter()
+            .map(|m| (m.chat.as_deref(), m.from.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Some("Bu Ratna"), "Bu Ratna", "jam 10 bisa?"),
+                (Some("Bu Ratna"), "you, sent", "bisa bu")
+            ]
+        );
     }
 }

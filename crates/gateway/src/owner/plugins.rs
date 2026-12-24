@@ -497,48 +497,92 @@ impl GatewayOwner {
         }
     }
 
-    /// Runs the pairing command of plugin `id` for one assistant (the main one without
-    /// `soul_id`). The interaction shows the code to scan or type, and how it ended.
-    pub fn plugin_pair(
+    /// Runs the step that connects plugin `id` for one assistant (the main one without
+    /// `soul_id`) and returns its card.
+    pub async fn plugin_pair(
         &self,
         id: &str,
         soul_id: Option<&str>,
     ) -> Result<crate::interactions::InteractionSession, AdminError> {
         self.require_soul_known(soul_id)?;
         let plugins = self.effective_plugins();
-        let command = plugins.iter().find(|p| p.id == id).map(|p| &p.transport);
-        let Some(crate::config::BodyTransportConfig::Stdio { command, .. }) = command else {
-            return Err(AdminError::invalid_params(format!(
-                "plugin '{id}' has no pairing command"
-            )));
-        };
+        let plugin = plugins.iter().find(|p| p.id == id);
         let env_ctx = self.plugin_env_context_for(soul_id)?;
+        let step = match plugin {
+            Some(plugin) => crate::readiness::probe_plugin_setup(plugin, &env_ctx)
+                .await
+                .effective_setup_steps(id)
+                .into_iter()
+                .find(|step| step.kind == "subprocess_stream"),
+            None => None,
+        };
+        plugin
+            .zip(step)
+            .and_then(|(plugin, step)| {
+                let none = serde_json::Map::new();
+                self.connect_plugin(plugin, &step, &env_ctx, "", &none, None)
+            })
+            .ok_or_else(|| {
+                AdminError::invalid_params(format!("plugin '{id}' has nothing to connect"))
+            })
+    }
+
+    /// Shows the card of a setup step whose command talks to a phone or a website. `None` for a
+    /// plugin without a command of its own.
+    pub(crate) fn connect_plugin(
+        &self,
+        plugin: &crate::config::PluginConfig,
+        step: &crate::readiness::PluginSetupStep,
+        env_ctx: &crate::plugins::PluginEnvContext,
+        explain: &str,
+        params: &serde_json::Map<String, Value>,
+        auto_start: Option<String>,
+    ) -> Option<crate::interactions::InteractionSession> {
+        let crate::config::BodyTransportConfig::Stdio { command, .. } = &plugin.transport else {
+            return None;
+        };
         if let Some(dir) = &env_ctx.data_dir {
-            std::fs::create_dir_all(dir.join("plugins").join(id))
-                .map_err(|e| AdminError::server(format!("plugin state directory: {e}")))?;
+            let _ = std::fs::create_dir_all(dir.join("plugins").join(&plugin.id));
         }
-        let interactions = self.interactions();
-        let session = interactions.create(
-            format!("Link device for {id}"),
-            String::new(),
-            Some(id.to_owned()),
+        let session = self.interactions().create(
+            step.title.clone(),
+            explain,
+            Some(plugin.id.clone()),
             crate::interactions::InteractionKind::LiveStatus {
                 message: String::new(),
                 progress_pct: None,
                 can_confirm: false,
             },
-            None,
+            auto_start.clone(),
             self.handle.clock().now().as_millis(),
         );
-        crate::interactions::spawn_setup_subprocess(
-            interactions.clone(),
-            session.id.clone(),
-            command.clone(),
-            vec!["pair".to_owned(), "--json".to_owned()],
-            crate::plugins::build_plugin_env(id, &env_ctx),
-            || async {},
-        );
-        Ok(session)
+        let run = crate::interactions::SetupRun {
+            command: command.clone(),
+            args: step.command_args.clone(),
+            envs: crate::plugins::build_plugin_env(&plugin.id, env_ctx),
+            starts: auto_start.map(|id| (self.supervisor().clone(), id)),
+        };
+        self.interactions()
+            .run_setup(&session.id, run, params, step.asks());
+        self.interactions().get(&session.id)
+    }
+
+    /// Whom assistants answer in connected apps, for an assistant that connects or explains one.
+    #[must_use]
+    pub fn who_is_answered(&self) -> String {
+        let valve = &self.config_snapshot().valve;
+        let mut text = if valve.answer_everyone {
+            "Everyone who writes there is answered.".to_owned()
+        } else {
+            "Only the owner and people the owner added are answered there. Messages of everybody else are kept (chats.read shows them) but get no answer, so do not say that you answer them. If the owner wants customers or others answered, ask who should never be answered (family, suppliers), then call system.config_set once with {\"valve.answer_everyone\": true, \"valve.never_answer\": [\"<phone number, or the name they write under>\"]}, and answer what people wrote before that (chats.read). Those people get only what the instructions of the assistant say (harness.change soul.character: prices, area, hours, what it must not promise), nothing from this chat; so ask for that, and never put anything private there. A single person, such as family or staff, is added with harness.change people.allow.".to_owned()
+        };
+        if !valve.never_answer.is_empty() {
+            text.push_str(&format!(
+                " Never answered: {}.",
+                valve.never_answer.join(", ")
+            ));
+        }
+        text
     }
 
     /// Reads redacted configuration and schema for `id` (global or per-soul).
