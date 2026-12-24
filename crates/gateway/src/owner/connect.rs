@@ -133,6 +133,24 @@ fn is_loopback_url(raw: &str) -> bool {
     })
 }
 
+/// For a server that no preset describes: the models it lists that any preset recommends, the
+/// cheapest first. Without this the first of a long list would answer everything.
+fn well_known(listed: &[DiscoveredModel], presets: &[ProviderPreset]) -> Vec<String> {
+    let name = |id: &str| id.rsplit('/').next().unwrap_or(id).to_owned();
+    let known: Vec<String> = presets
+        .iter()
+        .flat_map(|p| &p.recommended_models)
+        .map(|id| name(id))
+        .collect();
+    let mut found: Vec<&DiscoveredModel> = listed
+        .iter()
+        .filter(|m| known.contains(&name(&m.id)))
+        .collect();
+    let cost = |m: &DiscoveredModel| m.price.map_or(f64::INFINITY, |p| p.input + p.output);
+    found.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
+    found.into_iter().map(|m| m.id.clone()).collect()
+}
+
 /// Models to try, in order: the requested one alone, or the recommended ones the account
 /// lists followed by the provider's own order.
 fn models_to_try(
@@ -406,7 +424,10 @@ impl GatewayOwner {
                 None => Vec::new(),
             },
         };
-        let recommended = preset.as_ref().map_or(&[][..], |p| &p.recommended_models);
+        let recommended = preset
+            .map(|p| p.recommended_models)
+            .filter(|models| !models.is_empty())
+            .unwrap_or_else(|| well_known(&listed, &crate::provider_presets::provider_presets()));
         let wanted = req
             .model_id
             .as_deref()
@@ -414,7 +435,7 @@ impl GatewayOwner {
             .filter(|m| !m.is_empty());
 
         let mut last = (ConnectReason::NoModels, String::new());
-        for model_id in models_to_try(&listed, recommended, wanted) {
+        for model_id in models_to_try(&listed, &recommended, wanted) {
             let meta = listed.iter().find(|m| m.id == model_id);
             let candidate = candidate_for(&doc, &registry, &id, &model_id, meta)?;
             let result = self.test_completion(&candidate, &id, &secrets).await?;
@@ -629,6 +650,25 @@ mod tests {
                 ..DiscoveredModel::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn an_own_server_answers_with_the_cheapest_well_known_model() {
+        let presets = crate::provider_presets::provider_presets();
+        let known: Vec<&String> = presets.iter().flat_map(|p| &p.recommended_models).collect();
+        let mut models = listed(&["odd-first", known[0], known[4]]);
+        let price = |output| {
+            Some(monoharness_reason::model::registry::Price {
+                input: 1.0,
+                cached_input: None,
+                output,
+            })
+        };
+        (models[1].price, models[2].price) = (price(9.0), price(2.0));
+        assert_eq!(
+            well_known(&models, &presets),
+            [known[4].clone(), known[0].clone()]
+        );
     }
 
     #[test]

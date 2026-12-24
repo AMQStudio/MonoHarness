@@ -499,6 +499,8 @@ async function consumeChatStream(
       }
     }
     if (!cancelledByUser && sawSoulMutation) void get().loadAssistants();
+    // What the answer used is counted at the assistant.
+    else if (terminal) void Promise.resolve(api.listSouls?.()).then((souls) => { if (souls) set({ souls }); }).catch(() => undefined);
     if (!reconnecting && changedMeanwhile.has(place)) rereadMessages(place, set, get);
     if (terminal && get().activePlace === place && !document.hidden) seenLive.add(place);
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
