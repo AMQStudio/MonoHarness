@@ -156,7 +156,8 @@ export interface State {
   loadContexts: () => Promise<void>;
   setContext: (pluginId: string, context: PluginContext | null) => Promise<boolean>;
   setPaneWidth: (pane: keyof PaneWidths, width: number | null) => void;
-  updateSoul: (id: string, body: SoulBody) => Promise<void>;
+  /** Whether it was saved; if not, the person was told. */
+  updateSoul: (id: string, body: SoulBody) => Promise<boolean>;
   deleteSoul: (id: string) => Promise<void>;
   /** Changes one message of the open conversation, after the server took the change. */
   patchMessage: (id: string, patch: Partial<UiMessage>) => void;

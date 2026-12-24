@@ -1216,8 +1216,10 @@ export const useStore = create<State>((set, get) => ({
     try {
       const updated = await api.updateSoul(id, body);
       set((s) => ({ souls: s.souls.map((x) => (x.id === id ? { ...x, ...updated } : x)) }));
+      return true;
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Update failed");
+      return false;
     }
   },
 

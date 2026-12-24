@@ -478,7 +478,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                         match key.as_str() {
                             "icon" => LOOK_ICONS.contains(&value),
                             "color" => LOOK_COLORS.contains(&value),
-                            "photo" => !value.is_empty() && value.len() <= 64,
+                            "photo" => !value.is_empty() && value.len() <= 160,
                             _ => false,
                         }
                     }),

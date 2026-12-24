@@ -134,6 +134,31 @@ async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenera
   if (failure) throw failure;
 }
 
+/** The settings of an assistant in the shape of the server. The photo goes its own way. */
+function soulRequest({ avatar_url: _photo, epoch, instructions, timezone, model, effort, ...rest }: Partial<SoulBody>): Raw {
+  const soul = { ...(instructions == null ? {} : { instructions }), ...(timezone?.trim() ? { timezone } : {}) };
+  const thinks = { ...(model?.trim() ? { alias: model } : {}), ...(effort?.trim() ? { reasoning_effort: effort } : {}) };
+  return {
+    ...rest,
+    ...(rest.name ? { display_name: rest.name } : {}),
+    ...(epoch == null ? {} : { expected_epoch: epoch }),
+    config_patch: { ...(Object.keys(soul).length ? { soul } : {}), ...(Object.keys(thinks).length ? { model: thinks } : {}) },
+  };
+}
+
+/** Saves a new photo (a data URL) of an assistant, or takes it away (`null`). */
+async function withPhoto(soul: Soul, photo: string | null | undefined): Promise<Soul> {
+  const path = `/api/souls/${encodeURIComponent(soul.id)}/photo`;
+  if (photo === null) {
+    await request(path, { method: "DELETE" });
+    return { ...soul, avatar_url: undefined };
+  }
+  if (!photo?.startsWith("data:")) return soul;
+  const bytes = Uint8Array.from(atob(photo.slice(photo.indexOf(",") + 1)), (c) => c.charCodeAt(0));
+  const saved = rec(await request<Raw>(path, { method: "POST", body: bytes }));
+  return { ...soul, avatar_url: prefixApiUrl(str(saved.photo)) };
+}
+
 export const api = {
   isMock: isMockApi,
 
@@ -205,21 +230,8 @@ export const api = {
       const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio ?? undefined, avatar_url: body.avatar_url ?? undefined, look: body.look, is_default: false, timezone: body.timezone, epoch: 1 };
       mockSouls.push(s); return s;
     }
-    // Canonical gateway shape: display_name at top level, profile fields in
-    // the allowlisted config_patch sections (the server also normalizes
-    // flat aliases defensively for other clients).
-    const soulPatch: Record<string, unknown> = {};
-    if (body.instructions != null) soulPatch.instructions = body.instructions;
-    if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
-    const modelPatch: Record<string, unknown> = {};
-    if (body.model?.trim()) modelPatch.alias = body.model;
-    if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
-    const patchBody: Record<string, unknown> = { name: body.name, display_name: body.name };
-    if (body.bio != null) patchBody.bio = body.bio;
-    if (body.avatar_url != null) patchBody.avatar_url = body.avatar_url;
-    if (Object.keys(soulPatch).length) patchBody.config_patch = { soul: soulPatch };
-    if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
-    return normSoul(rec(await request("/api/souls", post(patchBody))));
+    const made = normSoul(rec(await request("/api/souls", post(soulRequest(body)))));
+    return withPhoto(made, body.avatar_url);
   },
   async updateSoul(id: string, body: SoulBody): Promise<Soul> {
     if (isMockApi()) {
@@ -228,21 +240,8 @@ export const api = {
       if (s) Object.assign(s, body, { epoch: (s.epoch ?? 1) + 1 });
       return s ?? normSoul({ id, ...body });
     }
-    // Canonical shape + optimistic-concurrency token when known. The server
-    // injects/refreshes the epoch defensively, so a stale or missing token
-    // still edits successfully instead of erroring.
-    const patchBody: Record<string, unknown> = { ...body };
-    if (body.name) patchBody.display_name = body.name;
-    const soulPatch: Record<string, unknown> = {};
-    if (body.instructions != null) soulPatch.instructions = body.instructions;
-    if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
-    const modelPatch: Record<string, unknown> = {};
-    if (body.model?.trim()) modelPatch.alias = body.model;
-    if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
-    if (Object.keys(soulPatch).length) patchBody.config_patch = { soul: soulPatch };
-    if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
-    if (body.epoch != null) patchBody.expected_epoch = body.epoch;
-    return normSoul(rec(await request(`/api/souls/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patchBody) })));
+    const saved = normSoul(rec(await request(`/api/souls/${encodeURIComponent(id)}`, { method: "PATCH", ...json(soulRequest(body)) })));
+    return withPhoto(saved, body.avatar_url);
   },
   async deleteSoul(id: string): Promise<void> {
     if (isMockApi()) {

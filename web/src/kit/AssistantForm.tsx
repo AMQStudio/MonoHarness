@@ -47,10 +47,12 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
     const body = {
       name: form.name.trim(), instructions: form.instructions, look, timezone: form.timezone || undefined,
       // `null` takes away what was there.
-      bio: form.bio.trim() || null, avatar_url: photo ?? null,
+      bio: form.bio.trim() || null, avatar_url: photo === editing?.avatar_url ? undefined : photo ?? null,
     };
     if (editing) {
-      await updateSoul(editing.id, body);
+      const saved = await updateSoul(editing.id, body);
+      setBusy(false);
+      if (!saved) return;
       toast("ok", t.saved);
     } else {
       const soul = await createSoul(body);

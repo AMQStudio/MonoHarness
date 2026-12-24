@@ -130,7 +130,7 @@ describe("portal Modal + EditBot avatar", () => {
 
   it("assistant form: a photo replaces the icon, and taking it away is saved", async () => {
     const { container } = renderWithStore(<aside><AssistantForm /></aside>, {
-      souls: [{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }],
+      souls: [{ id: "sushi", name: "Sushi", instructions: "food", is_default: false, avatar_url: "/api/souls/sushi/photo?v=1" }],
       assistantForm: "sushi",
     });
     const dialog = await screen.findByRole("dialog", { name: /Edit assistant/i });
@@ -140,7 +140,7 @@ describe("portal Modal + EditBot avatar", () => {
     expect(input).not.toBeNull();
     const file = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
     fireEvent.change(input as HTMLInputElement, { target: { files: [file] } });
-    const update = vi.fn(async () => undefined);
+    const update = vi.fn(async () => true);
     act(() => useStore.setState({ updateSoul: update }));
     fireEvent.click(await screen.findByRole("button", { name: "Use an icon" }));
     fireEvent.click(screen.getByRole("button", { name: "Change icon" }));
