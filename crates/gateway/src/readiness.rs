@@ -72,7 +72,7 @@ pub struct Readiness {
 }
 
 impl Readiness {
-    fn ok() -> Self {
+    pub(crate) fn ok() -> Self {
         Self {
             ready: true,
             needs: Vec::new(),

@@ -78,7 +78,8 @@ impl AppMarks {
 }
 
 /// Whether `entry` of `never_answer` means this sender: the number in the id of the chat, however
-/// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon".
+/// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon", and the
+/// full name of a group means everybody in it.
 fn is_meant(entry: &str, percept: &Percept) -> bool {
     let entry = entry.trim();
     if entry.is_empty() {
@@ -99,18 +100,19 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     }
     serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
         .ok()
-        .and_then(|message| {
-            let name = message.get("sender_name")?.as_str()?;
+        .is_some_and(|message| {
             let words = |text: &str| -> Vec<String> {
                 text.split(|c: char| !c.is_alphanumeric())
                     .filter(|word| !word.is_empty())
                     .map(str::to_lowercase)
                     .collect()
             };
-            let (meant, written) = (words(entry), words(name));
-            Some(!meant.is_empty() && meant.iter().all(|word| written.contains(word)))
+            let meant = words(entry);
+            let named = |key: &str| message.get(key).and_then(|n| n.as_str()).map(words);
+            let by =
+                named("sender_name").is_some_and(|name| meant.iter().all(|w| name.contains(w)));
+            !meant.is_empty() && (by || named("chat_title").is_some_and(|title| title == meant))
         })
-        .unwrap_or(false)
 }
 
 /// Inbound refusal reason recorded when a sender lacks `agent.converse`.

@@ -107,6 +107,9 @@
 - An assistant stays silent for an hour in a chat where the owner writes.
 - A connected app that stops by itself, such as a phone that removed the device, is told to the owner in the
   assistant's own chat, with what to say to connect it again.
+- `valve.never_answer` also takes the full name of a group.
+- Installing a plugin tells the assistant its settings (`config_schema` of `status --json`), so that a number can be
+  set to read only before it is linked.
 - `chats.read` gives the phone number of who wrote (`phone`, from the plugin's `sender_phone`), so that no
   assistant has to read it out of an id.
 - A request for approval goes into a connected app only when the owner alone reads that chat (it could reach the

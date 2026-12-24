@@ -110,15 +110,16 @@ fn some_people_are_never_answered() {
         )
         .expect("verified");
         let mut p = percept(WA);
-        let message = format!(r#"{{"sender_name":"{name}","text":"halo"}}"#);
+        let message =
+            format!(r#"{{"chat_title":"RT 04 Guyub","sender_name":"{name}","text":"halo"}}"#);
         p.payload = OpaquePayload::from_bytes(message.as_bytes());
         refusal(&v.inbound(&mut p)).is_none()
     };
-    // The number as it is written at home, in full, or the name the person writes under.
-    for entry in ["085111242960", "+62 851-1124-2960", "lina"] {
+    // The number as it is written at home, in full, the name the person writes under, or a group.
+    for entry in ["085111242960", "+62 851-1124-2960", "lina", "RT 04 guyub"] {
         assert!(!answered(entry, "Lina (istri)"), "{entry}");
     }
-    for entry in ["085111242961", "2960", "Lin", ""] {
+    for entry in ["085111242961", "2960", "Lin", "", "Guyub"] {
         assert!(answered(entry, "Lina"), "{entry}");
     }
 }

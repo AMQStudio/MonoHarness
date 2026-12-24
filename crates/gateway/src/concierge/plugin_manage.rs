@@ -34,14 +34,23 @@ async fn install_from_catalog(
     }
     match owner.marketplace_install(pid, None, false).await {
         Ok(installed) => {
-            let (ready, setup_steps) = setup_left(owner, pid).await;
+            let left = setup_left(owner, pid).await;
+            let settings = left.config_schema.as_ref().and_then(Value::as_array);
+            let settings: Vec<Value> = (settings.into_iter().flatten())
+                .map(|field| {
+                    let about = &field["description"];
+                    json!({ "key": field["key"], "default": field["default"], "about": about.get("en").unwrap_or(about) })
+                })
+                .collect();
             done(json!({
                 "ok": true,
                 "action": "install",
                 "plugin_id": pid,
                 "version": installed["version"],
-                "ready": ready,
-                "setup_steps": setup_steps,
+                "ready": left.ready,
+                "setup_steps": left.effective_setup_steps(pid),
+                "settings": settings,
+                "next": "First set what the person asked for with system.plugin_config set (such as only reading), then setup, which links it.",
             }))
         }
         Err(err) => refuse(
@@ -51,18 +60,11 @@ async fn install_from_catalog(
     }
 }
 
-async fn setup_left(
-    owner: &GatewayOwner,
-    pid: &str,
-) -> (bool, Vec<crate::readiness::PluginSetupStep>) {
+async fn setup_left(owner: &GatewayOwner, pid: &str) -> crate::readiness::Readiness {
     let env_ctx = owner.plugin_env_context();
     match owner.effective_plugins().into_iter().find(|p| p.id == pid) {
-        Some(plugin) => {
-            let readiness = crate::readiness::probe_plugin_setup(&plugin, &env_ctx).await;
-            let steps = readiness.effective_setup_steps(pid);
-            (readiness.ready, steps)
-        }
-        None => (true, Vec::new()),
+        Some(plugin) => crate::readiness::probe_plugin_setup(&plugin, &env_ctx).await,
+        None => crate::readiness::Readiness::ok(),
     }
 }
 
@@ -173,7 +175,8 @@ pub(super) async fn handle_plugin_manage(
             });
             match owner.config_apply(&patch).await {
                 Ok(report) => {
-                    let (ready, setup_steps) = setup_left(owner, pid).await;
+                    let left = setup_left(owner, pid).await;
+                    let (ready, setup_steps) = (left.ready, left.effective_setup_steps(pid));
                     done(json!({
                         "ok": true,
                         "action": action,
