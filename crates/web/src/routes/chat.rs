@@ -993,6 +993,12 @@ pub async fn chat_handler(
                     wake_targets = ex.round.start(&route, &main_bg, asked_by);
                 }
                 owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
+                // The person wrote on. Whoever answers the newer message reads this one too.
+                if route.why == monoharness_gateway::RouteWhy::Unsure
+                    && latest_owner_percept_seq(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
+                {
+                    return;
+                }
                 if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
                     for target in wake_targets {
                         spawn_director_wake(

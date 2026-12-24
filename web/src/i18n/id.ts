@@ -433,6 +433,7 @@ export const id: Dictionary = {
   questionSecretSave: "Simpan",
   questionSecretSaved: "Tersimpan sebagai rahasia",
   questionSecretEnded: "Kolom ini sudah tidak berlaku, dan kuncinya tidak disimpan. Minta asisten menyiapkan yang baru.",
+  everyone: "semua",
   questionAnswered: "Terjawab",
   questionSkipped: "Dilewati",
   feedbackHelpful: "Membantu",

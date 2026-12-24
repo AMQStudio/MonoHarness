@@ -558,6 +558,12 @@ async function sendToOpenTurn(
     do {
       const next = await stream.next();
       if (next.done) throw new Error(DICTS[get().resolvedLocale].errorGeneric);
+      if (next.value.ev.type === "route_pending") {
+        // In a channel, it is first decided whom the message is for; the answers come by themselves.
+        const { message_id } = next.value.ev;
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))));
+        return;
+      }
       waited.push(next.value);
     } while (!waited.at(-1)?.turn_id);
   } catch (e) {

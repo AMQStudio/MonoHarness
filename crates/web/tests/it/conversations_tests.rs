@@ -1519,6 +1519,43 @@ async fn round2_item1_non_blocking_director_keeps_other_places_responsive() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_quick_messages_for_nobody_in_particular_get_one_answer() {
+    let answers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&answers);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let unsure = r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"unclear"}"#;
+            return make_classify_ok(req, unsure);
+        }
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        make_speak_ok(req, json!({ "text": "Here is one answer" }))
+    }));
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let dir = common::test_dir("conv-two-quick-");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let here = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &here.join("monoharness.toml"), here).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let helper = json!({ "display_name": "Helper", "bio": "Handles deployments" });
+    let (_, helper) = send_json(&env, "POST", "/api/souls", Some(helper)).await;
+    let channel = json!({ "title": "Team", "members": ["soul", helper["soul_id"]],
+        "main": "soul", "director": "auto" });
+    let (st, channel) = send_json(&env, "POST", "/api/channels", Some(channel)).await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap();
+    for text in ["so, about tomorrow", "what do we still need"] {
+        let (st, _) = post_chat_and_drain(&env, place, json!({ "text": text })).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    assert_eq!(answers.load(std::sync::atomic::Ordering::SeqCst), 1);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = Arc::clone(&step);

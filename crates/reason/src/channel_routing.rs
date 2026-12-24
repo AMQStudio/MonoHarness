@@ -108,7 +108,10 @@ fn is_word_boundary_char(c: Option<char>) -> bool {
     }
 }
 
-/// Matches `@Name`, `@all`, or a member name at the start or right after a comma.
+/// Everybody in a channel, in each language of the page.
+const EVERYONE: [&str; 2] = ["all", "semua"];
+
+/// Matches `@Name`, `@all` (`@semua`), or a member name at the start or right after a comma.
 /// Whole names only, longest first, case-insensitive, zero language-specific word lists.
 #[must_use]
 pub fn match_called_members(
@@ -125,14 +128,15 @@ pub fn match_called_members(
                 continue;
             }
             let rest = &lower[byte_pos + 1..];
-            if let Some(after_all) = rest.strip_prefix("all") {
-                let after = after_all.chars().next();
-                if is_word_boundary_char(after) {
-                    return Some((
-                        members.iter().map(|m| m.soul_id.clone()).collect(),
-                        RouteWhy::All,
-                    ));
-                }
+            let everyone = EVERYONE.iter().any(|word| {
+                rest.strip_prefix(word)
+                    .is_some_and(|after| is_word_boundary_char(after.chars().next()))
+            });
+            if everyone {
+                return Some((
+                    members.iter().map(|m| m.soul_id.clone()).collect(),
+                    RouteWhy::All,
+                ));
             }
         }
     }
@@ -970,6 +974,9 @@ mod tests {
         assert_eq!(to, vec!["alice", "soul"]);
         assert_eq!(why, RouteWhy::Called);
 
+        let (_, why) = match_called_members("@Semua, siapa yang bisa?", &m).unwrap();
+        assert_eq!(why, RouteWhy::All);
+        assert!(match_called_members("@semuanya", &m).is_none());
         let (to, why) = match_called_members("hey @all what do you think?", &m).unwrap();
         assert_eq!(to, vec!["soul", "alice", "alice2"]);
         assert_eq!(why, RouteWhy::All);

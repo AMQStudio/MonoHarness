@@ -75,7 +75,7 @@ export function useSuggestions({ text, setText, input, chooseFiles }: {
         }),
       ],
       "@": [
-        ...(chat?.kind === "channel" && chat.members.length > 1 ? [{ id: "all", label: "@all", hint: t.assistantsCount.replace("{n}", String(chat.members.length)), icon: <UsersRound />, insert: "@all " }] : []),
+        ...(chat?.kind === "channel" && chat.members.length > 1 ? [{ id: "all", label: `@${t.everyone}`, hint: t.assistantsCount.replace("{n}", String(chat.members.length)), icon: <UsersRound />, insert: `@${t.everyone} ` }] : []),
         ...souls.filter((s) => (chat?.kind === "channel" ? chat.members.includes(s.id) : s.id !== chat?.main)).map((s): Suggestion => ({ id: `bot-${s.id}`, label: `@${s.name}`, hint: s.bio, icon: <BotAvatar soul={s} size={16} />, insert: `@${s.name} ` })),
         ...plugins.map((p): Suggestion => {
           const name = getPluginDisplayName(p);
@@ -88,7 +88,7 @@ export function useSuggestions({ text, setText, input, chooseFiles }: {
   }, [t, managed, commands, souls, plugins, chat, chooseFiles]);
 
   const items = token && dismissed !== token.start
-    ? token.mark === ":" ? findEmoji(token.query) : all[token.mark].filter((s) => [s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
+    ? token.mark === ":" ? findEmoji(token.query) : all[token.mark].filter((s) => [s.id, s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
     : [];
   const at = Math.min(index, items.length - 1);
   useEffect(() => { setIndex(0); }, [token?.mark, token?.query]);

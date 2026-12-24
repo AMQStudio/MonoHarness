@@ -21,7 +21,7 @@ beforeEach(() => {
 afterEach(() => { setMonoApiClient(null); vi.restoreAllMocks(); });
 
 /** Turns that stay open until the test ends them. */
-function openTurns({ joins = false, refuses = false } = {}) {
+function openTurns({ joins = false, refuses = false, asks = false } = {}) {
   const sent: { text: string; model?: string; effort?: string; to?: string[]; reply_to?: string; attachments?: string[]; place: string }[] = [];
   const ends: ((last: TurnEnvelope[]) => void)[] = [];
   setMonoApiClient(Object.assign(Object.create(defaultApiClient) as MonoApiClient, {
@@ -30,6 +30,7 @@ function openTurns({ joins = false, refuses = false } = {}) {
     streamChat: async function* (place: string, body: { text: string }) {
       const n = sent.push({ ...body, place });
       if (n > 1 && refuses) throw new Error("offline");
+      if (n > 1 && asks) { yield { v: 2, turn_id: "", seq: 0, ts: 1, ev: { type: "route_pending", place, message_id: "77" } } as TurnEnvelope; return; }
       if (n > 1 && joins) { yield* frames("turn-1", [ev.status("running")]); return; }
       yield* frames(`turn-${n}`, [ev.status("running")]);
       yield* await new Promise<TurnEnvelope[]>((resolve) => { ends.push(resolve); });
@@ -104,6 +105,19 @@ describe("sending", () => {
     await waitFor(() => expect(useStore.getState().messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]));
     await end("completed", [], 2);
     await waitFor(() => expect(useStore.getState().messages.at(-1)).toMatchObject({ text: "ok", status: "completed", turn_id: "turn-2" }));
+  });
+
+  it("a message in a channel is sent, also when it is not yet known whom it is for", async () => {
+    const { end } = openTurns({ asks: true });
+    renderWithStore(<Chat />);
+    type("one");
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop" });
+    type("two");
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(useStore.getState().messages.at(-1)).toMatchObject({ id: "77", role: "user", text: "two", route: null }));
+    expect(field()).toHaveValue("");
+    await end("completed", [], 1);
   });
 
   it("a message that could not be sent goes back into the field", async () => {

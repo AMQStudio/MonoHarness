@@ -431,6 +431,7 @@ export const en = {
   questionSecretSave: "Save",
   questionSecretSaved: "Saved as a secret",
   questionSecretEnded: "This field is no longer valid, and the key was not saved. Ask the assistant for a new one.",
+  everyone: "all",
   questionAnswered: "Answered",
   questionSkipped: "Skipped",
   feedbackHelpful: "Helpful",
