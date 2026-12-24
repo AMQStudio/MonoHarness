@@ -365,7 +365,9 @@ export interface TaskChanges {
   state: "applied" | "restored" | "partial";
   /** A command of the turn still works in the background. */
   running: boolean;
-  files: { path: string; kind: string }[];
+  /** One with a `handle` is still there and can be opened at the plugin. */
+  files: { path: string; kind: string; handle?: string; mime?: string }[];
+  plugin_id?: string;
   /** Files that were left as they are. */
   skipped: string[];
 }
@@ -545,6 +547,7 @@ export function flattenContributions(r: RawRecord, locale = "en"): PluginContrib
         title: asStr((c.titles as RawRecord | undefined)?.[locale] ?? c.title ?? c.id),
         entry: c.entry ? asStr(c.entry) : undefined,
         icon: c.icon ? asStr(c.icon) : undefined,
+        under: c.under === "files" ? "files" : undefined,
       });
     }
   };

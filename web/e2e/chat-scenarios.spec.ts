@@ -38,9 +38,7 @@ test.describe("chat turn tapes", () => {
     const second = question(page, "ix-2");
     await expect(second, "T30: second Ask card must appear live without reload").toBeVisible();
     await expect(page.getByTestId("turn-steps"), "the thought, then one group of steps between the questions").toHaveCount(2);
-    // Pinned task card: docked above the composer while the turn is active, not inline.
-    await expect(page.getByTestId("composer-plan"), "tasks pinned above the composer while active").toBeVisible();
-    await expect(page.getByTestId("chat-thread").getByTestId("turn-plan")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread").getByTestId("turn-plan"), "the plan stands in the turn").toBeVisible();
     await expect(page.getByTestId("turn-step").filter({ hasText: /Asked for input/ }), "U5: no tool row for the Ask card").toHaveCount(0);
     await expectScreenshot(page, "two-questions-live-pinned");
 
@@ -48,7 +46,6 @@ test.describe("chat turn tapes", () => {
     await second.getByRole("button", { name: "Submit" }).click();
     await waitTurnSettled(page);
     await expect(second).toContainText("Answered");
-    await expect(page.getByTestId("composer-plan"), "pinned card returns to history when the turn ends").toHaveCount(0);
     await expect(page.getByTestId("turn-plan")).toHaveCount(1);
 
     await expectScreenshot(page, "two-questions");

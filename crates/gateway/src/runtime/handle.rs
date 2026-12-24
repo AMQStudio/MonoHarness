@@ -354,6 +354,7 @@ pub(crate) enum ControlCommand {
     SearchMessages {
         query: String,
         owner_actor: ActorId,
+        of_soul: Option<String>,
         limit: usize,
         reply: oneshot::Sender<Result<Vec<MessageSearchHit>, GatewayError>>,
     },
@@ -507,11 +508,13 @@ impl GatewayHandle {
     }
 
     /// Searches messages (`percept` and `chat.speak` actions) newest-first across all
-    /// hot and archived FTS5 shards visible to `owner_actor`.
+    /// hot and archived FTS5 shards visible to `owner_actor`; `of_soul` looks only at the chats of
+    /// that assistant and gives longer pieces, as it reads them itself.
     pub async fn search_messages(
         &self,
         query: &str,
         owner_actor: ActorId,
+        of_soul: Option<&str>,
         limit: usize,
     ) -> Result<Vec<MessageSearchHit>, GatewayError> {
         let (tx, rx) = oneshot::channel();
@@ -519,6 +522,7 @@ impl GatewayHandle {
             .send(ControlCommand::SearchMessages {
                 query: query.to_owned(),
                 owner_actor,
+                of_soul: of_soul.map(ToOwned::to_owned),
                 limit: limit.clamp(1, 50),
                 reply: tx,
             })

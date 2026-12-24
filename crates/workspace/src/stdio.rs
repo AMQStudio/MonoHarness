@@ -119,8 +119,8 @@ impl PdfBlobResolver for StdioBlobBridge {
             .ok_or_else(|| "blob/get returned no inline bytes".to_owned())
     }
 
-    fn put_blob(&self, bytes: &[u8], content_type: Option<&str>) -> Result<String, String> {
-        let val = self.call_rpc("blob/put", |b| b.blob_put(bytes, content_type, None))?;
+    fn put_blob(&self, bytes: &[u8], filename: &str, mime: &str) -> Result<String, String> {
+        let val = self.call_rpc("blob/put", |b| b.blob_put(bytes, filename, mime))?;
         let res: BlobPutResult =
             serde_json::from_value(val).map_err(|e| format!("invalid blob/put result: {e}"))?;
         Ok(res.blob_ref)

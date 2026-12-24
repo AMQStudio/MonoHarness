@@ -198,11 +198,27 @@ impl CoreState {
         if let Some(EventDetail::EpisodeClosed {
             episode_id,
             state_label,
+            place,
+            event_ids,
             gist_id,
             superseded_gist_id,
             ..
         }) = &record.detail
         {
+            // After a restart only this event tells which thought was a summary.
+            if let Some(id) = gist_id
+                && !event_ids.is_empty()
+                && !self.memory_entries.get(id).is_some_and(|m| m.is_gist)
+            {
+                let vector = crate::recall::centroid_of(event_ids, &self.memory_entries);
+                self.upsert_memory_entry(crate::recall::gist_entry(
+                    record,
+                    *id,
+                    place.clone(),
+                    event_ids.clone(),
+                    vector.into_iter().collect(),
+                ));
+            }
             if let Some(old_gist) = superseded_gist_id
                 && let Some(new_gist) = gist_id
             {

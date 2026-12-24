@@ -1259,6 +1259,7 @@ impl WorkspaceBody {
                 let task_id = required_nonempty_str(payload, "task_id")?;
                 self.changes
                     .describe(task_id)
+                    .map(|set| with_file_handles(set, &actor_key, &own_root))
                     .map_err(|e| OpError::failed("ERR_CHANGES_NOT_FOUND", e.to_json().to_string()))
             }
             "changes.restore" | "changes.reapply" => {
@@ -1280,6 +1281,7 @@ impl WorkspaceBody {
                     self.changes
                         .reapply(task_id, &force, self.current_timestamp_ms())
                 };
+                let res = res.map(|set| with_file_handles(set, &actor_key, &own_root));
                 res.map_err(|e| {
                     let code = match e {
                         changes::ChangeError::Conflict { .. } => "ERR_CONFLICT",
@@ -2133,14 +2135,14 @@ impl WorkspaceBody {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| infer_mime_type(&rel_path).to_owned());
-        let blob_ref = resolver
-            .put_blob(&bytes, Some(&mime))
-            .map_err(|detail| OpError::failed("ERR_BLOB_EXPORT", detail))?;
         let filename = target
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_owned();
+        let blob_ref = resolver
+            .put_blob(&bytes, &filename, &mime)
+            .map_err(|detail| OpError::failed("ERR_BLOB_EXPORT", detail))?;
         Ok(json!({
             "blob_ref": blob_ref,
             "path": rel_path,
@@ -3137,6 +3139,26 @@ fn tail_str(text: &str) -> String {
         .collect()
 }
 
+/// Gives each changed file that is still there the handle and type with which a page opens it.
+fn with_file_handles(mut set: Value, actor_key: &str, own_root: &Path) -> Value {
+    let files = set.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten().filter_map(Value::as_object_mut) {
+        let text = |key: &str| file.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (root, path) = (PathBuf::from(text("root")), text("path").to_owned());
+        if !root.join(&path).is_file() {
+            continue;
+        }
+        let scope = if root == own_root {
+            format!("ws/{actor_key}")
+        } else {
+            format!("folder/{actor_key}/{}", folders::token(&root))
+        };
+        file.insert("handle".to_owned(), json!(format!("{scope}/{path}")));
+        file.insert("mime".to_owned(), json!(infer_mime_type(&path)));
+    }
+    set
+}
+
 fn artifact_blob_handle(obj: &serde_json::Map<String, Value>, actor_key: &str) -> String {
     let artifact_id = obj.get("id").and_then(Value::as_str).unwrap_or("");
     let source_path = obj
@@ -3817,12 +3839,8 @@ mod wave3_tests {
         fn fetch_blob(&self, _blob_ref: &str) -> Result<Vec<u8>, String> {
             Err("not used".to_owned())
         }
-        fn put_blob(&self, bytes: &[u8], mime_type: Option<&str>) -> Result<String, String> {
-            Ok(format!(
-                "blob:{}:{}",
-                bytes.len(),
-                mime_type.unwrap_or("bin")
-            ))
+        fn put_blob(&self, bytes: &[u8], filename: &str, mime: &str) -> Result<String, String> {
+            Ok(format!("blob:{}:{filename}:{mime}", bytes.len()))
         }
     }
 
@@ -3952,6 +3970,9 @@ mod wave3_tests {
             .expect("export_blob");
         assert_eq!(exported["mime"], "application/pdf");
         assert_eq!(exported["filename"], "deliverable.pdf");
-        assert_eq!(exported["blob_ref"], "blob:14:application/pdf");
+        assert_eq!(
+            exported["blob_ref"],
+            "blob:14:deliverable.pdf:application/pdf"
+        );
     }
 }

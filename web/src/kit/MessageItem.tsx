@@ -95,9 +95,9 @@ function Spoken({ id, by, children }: { id: string; by?: string; children: React
   if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative">{children}</div></div>;
   return (
     <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none flex w-full items-start gap-2.5 px-4 py-1.5" style={tint(soul)}>
-      <BotAvatar soul={soul} size={30} className="mt-5.5" />
+      <BotAvatar soul={soul} size={30} />
       <div className="relative min-w-0 flex-1">
-        <p className="pb-1 pl-4 text-sm leading-none font-semibold text-whotext">{soul.name}</p>
+        <p className="mb-1.5 flex h-[30px] items-center text-sm font-semibold text-whotext"><span className="truncate">{soul.name}</span></p>
         {children}
       </div>
     </div>

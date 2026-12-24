@@ -213,6 +213,8 @@ pub struct AttachmentStore {
     conn: Connection,
     decoded_cache: BTreeMap<(String, String), Vec<u8>>,
     next_staging_seq: u64,
+    /// Name and type of staged blobs, for the minute they are kept.
+    staged_names: BTreeMap<String, (Option<String>, Option<String>)>,
     default_embed_model_ver: String,
 }
 
@@ -322,6 +324,7 @@ impl AttachmentStore {
             conn,
             decoded_cache: BTreeMap::new(),
             next_staging_seq: 1,
+            staged_names: BTreeMap::new(),
             default_embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
         })
     }
@@ -589,6 +592,9 @@ impl AttachmentStore {
         write_atomic_bytes(&abs_path, &sealed)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
 
+        let meta = &params.headers.meta;
+        let known = (meta_text(meta, "filename"), meta_text(meta, "mime_type"));
+        self.staged_names.insert(blob_ref.clone(), known);
         let expires_at_ms = now_ms.saturating_add_ms(STAGING_TTL_MS);
         self.conn
             .execute(
@@ -806,6 +812,12 @@ impl AttachmentStore {
         )
     }
 
+    /// The name and type that the plugin gave with a staged blob.
+    #[must_use]
+    pub fn staged_name(&self, blob_ref: &str) -> (Option<String>, Option<String>) {
+        self.staged_names.get(blob_ref).cloned().unwrap_or_default()
+    }
+
     /// Promotes a staged `blob/put` blob with optional original `filename` and `mime_type`.
     #[allow(clippy::too_many_arguments)]
     pub fn promote_staged_blob_named(
@@ -893,6 +905,7 @@ impl AttachmentStore {
         )?;
         zero_bytes(&mut plaintext);
 
+        self.staged_names.remove(blob_ref);
         self.conn
             .execute(
                 "DELETE FROM staged_blobs WHERE blob_ref = ?1",
@@ -925,6 +938,7 @@ impl AttachmentStore {
         }
 
         for (blob_ref, rel_path) in &expired {
+            self.staged_names.remove(blob_ref);
             let _ = secure_overwrite_and_unlink(&self.root_dir.join(rel_path))?;
             self.conn
                 .execute(
@@ -1862,6 +1876,13 @@ fn modality_to_str(slot: ModalitySlot) -> &'static str {
         ModalitySlot::AudioVoice => "audio_voice",
         ModalitySlot::Video => "video",
         ModalitySlot::SensorBlob => "sensor_blob",
+    }
+}
+
+fn meta_text(meta: &BTreeMap<String, MetaValue>, key: &str) -> Option<String> {
+    match meta.get(key) {
+        Some(MetaValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        _ => None,
     }
 }
 

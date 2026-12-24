@@ -549,6 +549,7 @@ pub(super) fn search_messages_inner(
     ctx: &OwnerTaskContext,
     query: &str,
     owner_actor: &ActorId,
+    of_soul: Option<&str>,
     limit: usize,
 ) -> Result<Vec<crate::runtime::handle::MessageSearchHit>, GatewayError> {
     let trimmed = query.trim();
@@ -556,6 +557,8 @@ pub(super) fn search_messages_inner(
         return Ok(Vec::new());
     }
     let per_store_limit = limit.saturating_mul(4).clamp(50, 200);
+    let piece = if of_soul.is_some() { 600 } else { 140 };
+    let wanted = |sid: &str| of_soul.is_none_or(|id| id == sid);
     let mut hits: Vec<crate::runtime::handle::MessageSearchHit> = Vec::new();
     let mut seen: std::collections::BTreeSet<(String, u64, String, String)> =
         std::collections::BTreeSet::new();
@@ -610,20 +613,23 @@ pub(super) fn search_messages_inner(
                 place: place.to_owned(),
                 message_id: rec.seq.as_u64(),
                 soul_id: hit_soul,
-                text: snippet_around_query(&text, trimmed, 140),
+                text: snippet_around_query(&text, trimmed, piece),
                 timestamp_ms: ts,
             });
         }
     };
 
-    for (sid, soul) in souls {
+    for (sid, soul) in souls.iter().filter(|(sid, _)| wanted(sid)) {
         collect_from_store(
             sid,
             soul.core.store(),
             Some(&soul.core.state().memory_entries),
         );
     }
-    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
+    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls)
+        .into_iter()
+        .filter(|(sid, _)| wanted(sid))
+    {
         if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir)) {
             collect_from_store(&sid, &store, None);
         }

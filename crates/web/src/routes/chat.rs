@@ -992,7 +992,11 @@ pub async fn chat_handler(
                     }
                 }
                 if level_bg != monoharness_gateway::ChannelLevel::Called
-                    && route.why == monoharness_gateway::RouteWhy::Unsure
+                    && matches!(
+                        route.why,
+                        monoharness_gateway::RouteWhy::Unsure
+                            | monoharness_gateway::RouteWhy::Nobody
+                    )
                 {
                     spawn_channel_pause_check(
                         owner_bg, place_bg, main_bg, members_bg, rm_bg, level_bg,

@@ -253,6 +253,11 @@ function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolea
 /** Full pages lie over the chat, so what opens beside it closes them. */
 const CLOSE_PAGES = { settingsOpen: false };
 
+/** What the panel shows apart from an opened file: there it goes back to when the file is closed. */
+function besideFiles(s: State): string | null {
+  return s.panel === PREVIEW_TAB || s.panel === CHANGES_TAB ? s.panelBefore : s.panel;
+}
+
 /** A file preview, a turn's changes and the contexts belong to the chat they were opened in. */
 function closePreview(s: State): Partial<State> {
   return { pluginPreview: null, changes: null, contexts: [], panel: s.panel === PREVIEW_TAB || s.panel === CHANGES_TAB ? null : s.panel };
@@ -776,6 +781,7 @@ export const useStore = create<State>((set, get) => ({
   panel: null,
   pluginPreview: null,
   changes: null,
+  panelBefore: null,
   contexts: [],
   paneWidths: storedPaneWidths(),
   souls: [],
@@ -844,14 +850,18 @@ export const useStore = create<State>((set, get) => ({
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
   setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
+  closeTab: (tab) => set((s) => ({
+    ...(tab === PREVIEW_TAB ? { pluginPreview: null } : { changes: null }),
+    ...(s.panel === tab ? { panel: s.panelBefore } : {}),
+  })),
   openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null, changes: null }),
-  openChanges: (changes) => set({ changes, panel: CHANGES_TAB, ...CLOSE_PAGES }),
+  openChanges: (changes) => set((s) => ({ changes, panel: CHANGES_TAB, panelBefore: besideFiles(s), ...CLOSE_PAGES })),
   setPaneWidth: (pane, width) => {
     const paneWidths = { ...get().paneWidths, [pane]: width };
     storePaneWidths(paneWidths);
     set({ paneWidths });
   },
-  setPluginPreview: (pluginPreview) => set(pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, ...CLOSE_PAGES } : { pluginPreview, panel: null }),
+  setPluginPreview: (pluginPreview) => set((s) => pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, panelBefore: besideFiles(s), ...CLOSE_PAGES } : { pluginPreview, panel: null }),
   loadContexts: async () => {
     const place = get().activePlace;
     if (!place) return;

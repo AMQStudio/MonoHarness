@@ -6,14 +6,13 @@ title = "Artifacts"
 titles.id = "Artefak"
 entry = "artifacts.html"
 icon = "layers"
+under = "files"
 
 [[contributes.ui.chat_panels]]
 id = "files"
-title = "Working folder"
-titles.id = "Folder"
+title = "Workspace"
 entry = "files.html"
 icon = "folder"
-under = "files"
 
 [[contributes.ui.message_parts]]
 id = "artifact"

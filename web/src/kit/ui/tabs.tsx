@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { SPRINGS, reducedMotion, springCurve } from "../../lib/motion";
 import { cn } from "../../lib/utils";
@@ -7,7 +8,8 @@ interface ChoiceProps<T extends string> {
   label: string;
   value: T | undefined;
   onChange: (value: T) => void;
-  items: { id: T; label: string; icon?: ReactNode }[];
+  /** `close` puts a cross on the tab; the Delete key does the same. */
+  items: { id: T; label: string; icon?: ReactNode; close?: { label: string; run: () => void } }[];
   className?: string;
 }
 
@@ -48,11 +50,12 @@ function Choice<T extends string>({ label, value, onChange, items, className, ta
   useMark(mark, value);
   const stop = items.some((x) => x.id === value) ? value : items[0]?.id;
   return (
-    <div role={tabs ? "tablist" : "radiogroup"} aria-label={label} className={cn("relative", className)} onKeyDown={(e) => moveFocus(e, "button")?.click()}>
+    <div role={tabs ? "tablist" : "radiogroup"} aria-label={label} className={cn("relative", className)} onKeyDown={(e) => moveFocus(e, "[role=tab], [role=radio]")?.click()}>
       <span ref={mark} hidden aria-hidden="true" className={cn("pointer-events-none absolute origin-left", markClass)} />
       {items.map((item) => {
         const selected = item.id === value;
-        return (
+        const { close } = item;
+        const tab = (
           <button
             key={item.id}
             type="button"
@@ -61,11 +64,20 @@ function Choice<T extends string>({ label, value, onChange, items, className, ta
             aria-checked={tabs ? undefined : selected}
             tabIndex={item.id === stop ? 0 : -1}
             onClick={() => onChange(item.id)}
-            className={cn("relative flex min-w-0 items-center gap-2 whitespace-nowrap transition-colors", itemClass(selected))}
+            onKeyDown={close ? (e) => { if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); close.run(); } } : undefined}
+            className={cn("relative flex min-w-0 items-center gap-2 whitespace-nowrap transition-colors", itemClass(selected), close && "pr-9")}
           >
             {item.icon}
             <span className="truncate">{item.label}</span>
           </button>
+        );
+        if (!close) return tab;
+        // A tab may hold no button of its own, so the cross lies beside it, over its end.
+        return (
+          <span key={item.id} role="none" className="flex shrink-0 items-center">
+            {tab}
+            <span aria-hidden="true" title={close.label} data-testid={`close-${item.id}`} onClick={close.run} className="relative -ml-8 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-mutedfg transition-colors hover:bg-borderstrong hover:text-fg max-md:size-8"><X className="size-4" /></span>
+          </span>
         );
       })}
     </div>

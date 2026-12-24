@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, Copy, FileText, History, Redo2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, Eye, FileText, History, Redo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ApiRequestError } from "../api/http";
 import type { DisplayItem, TaskChanges } from "../api/types";
@@ -163,9 +163,18 @@ function ChangeFacts({ file }: { file: FileChange }) {
   );
 }
 
-/** Files that changed in ways the steps do not show, such as by a command, are named by the server. */
-function withKept(files: readonly FileChange[], kept: TaskChanges | null): readonly FileChange[] {
-  const more = (kept?.files ?? []).filter((k) => !files.some((f) => f.path === k.path || f.path.endsWith(`/${k.path}`)));
+const isSame = (f: FileChange, k: { path: string }) => f.path === k.path || f.path.endsWith(`/${k.path}`);
+
+/**
+ * Files that changed in ways the steps do not show, such as by a command, are named by the server.
+ * What it does not name and the steps say nothing more about ended as it was, like a folder that
+ * was made and deleted again. `kept` is undefined while the server has not answered.
+ */
+function withKept(shown: readonly FileChange[], kept: TaskChanges | null | undefined): readonly FileChange[] {
+  if (kept === undefined) return shown;
+  const named = kept?.files ?? [];
+  const files = shown.filter((f) => f.change || named.some((k) => isSame(f, k)));
+  const more = named.filter((k) => !files.some((f) => isSame(f, k)));
   return [...files, ...more.map((k): FileChange => ({ path: k.path, change: k.kind === "created" || k.kind === "deleted" ? k.kind : undefined, edits: [], added: 0, removed: 0 }))];
 }
 
@@ -174,7 +183,8 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
   const t = useT();
   const api = useMonoApi();
   const openChanges = useStore((s) => s.openChanges);
-  const [kept, setKept] = useState<TaskChanges | null>(null);
+  const [kept, setKept] = useState<TaskChanges | null>();
+  const preview = useStore((s) => s.setPluginPreview);
   const [conflicts, setConflicts] = useState<string[]>([]);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -231,12 +241,18 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
               <ChangeFacts file={file} />
             </>
           );
-          const look = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-fg2 max-md:min-h-11";
+          const look = "flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-fg2 max-md:min-h-11";
+          const there = kept?.files.find((k) => k.handle && isSame(file, k));
+          const openFile = there?.handle && kept?.plugin_id
+            ? () => preview({ name: file.path.split("/").pop() ?? file.path, mime: there.mime, streamUrl: pluginBlobUrl(kept.plugin_id!, there.handle!) })
+            : undefined;
+          const seeChange = file.change && shown.includes(file) ? () => openChanges({ messageId, path: file.path }) : undefined;
+          // A new file is all new: the file itself says more than its difference to nothing.
+          const first = file.change === "created" ? openFile ?? seeChange : seeChange ?? openFile;
           return (
-            <li key={file.path}>
-              {file.change && shown.includes(file)
-                ? <button type="button" className={cn(focusRing, look, "hover:bg-hover hover:text-fg")} onClick={() => openChanges({ messageId, path: file.path })}>{row}</button>
-                : <span className={look}>{row}</span>}
+            <li key={file.path} className="flex items-center">
+              {first ? <button type="button" className={cn(focusRing, look, "hover:bg-hover hover:text-fg")} onClick={first}>{row}</button> : <span className={look}>{row}</span>}
+              {openFile && first !== openFile ? <IconButton label={t.openFile} className="mr-1.5" onClick={openFile}><Eye /></IconButton> : null}
             </li>
           );
         })}

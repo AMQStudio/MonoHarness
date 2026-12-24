@@ -44,6 +44,7 @@ export const SidePanel = memo(function SidePanel() {
   const preview = useStore((s) => s.pluginPreview);
   const contributions = useStore((s) => s.contributions);
   const openPanel = useStore((s) => s.openPanel);
+  const closeTab = useStore((s) => s.closeTab);
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const hasChanges = useOpenChanges().length > 0;
   const width = useStore((s) => s.paneWidths.panel);
@@ -94,15 +95,17 @@ export const SidePanel = memo(function SidePanel() {
   );
   if (!open || !panel) return frame(last.current);
   const views = (contributions?.chat_panels ?? []).filter((c) => !(chat && c.under === "files"));
-  const inFiles = Boolean(chat && view?.under === "files");
-  const listed = view && !inFiles && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
+  // Such a view is a part of Files, wherever it is opened from.
+  const own = chat && view?.under === "files" ? FILES_TAB : OWN_TABS.includes(panel) ? panel : undefined;
+  const listed = view && !own && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
   const tabs = [
-    ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: FILES_TAB, label: t.files }, { id: PROFILE_TAB, label: t.profile }] : []),
+    ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: FILES_TAB, label: t.files }] : []),
     ...listed.map((c) => ({ id: panelKey(c), label: c.title })),
-    ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" /> }] : []),
-    ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" /> }] : []),
+    ...(chat ? [{ id: PROFILE_TAB, label: t.profile }] : []),
+    ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(CHANGES_TAB) } }] : []),
+    ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(PREVIEW_TAB) } }] : []),
   ];
-  const current = inFiles ? FILES_TAB : view ? panelKey(view) : panel;
+  const current = own ?? (view ? panelKey(view) : panel);
   last.current = (
     <>
       {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={320} keep={CHAT_MIN} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
@@ -112,9 +115,9 @@ export const SidePanel = memo(function SidePanel() {
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto">
-        {chat && OWN_TABS.includes(panel) ? (
-          <div key={`${chat.place} ${panel}`} className="mono-place px-3 pb-6">
-            {panel === TASKS_TAB ? <Tasks chat={chat} /> : panel === FILES_TAB ? <Files /> : <Profile chat={chat} />}
+        {chat && own ? (
+          <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">
+            {own === TASKS_TAB ? <Tasks chat={chat} /> : own === FILES_TAB ? <Files /> : <Profile chat={chat} />}
           </div>
         ) : panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
           <div className="p-3">

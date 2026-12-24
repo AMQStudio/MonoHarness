@@ -56,7 +56,7 @@ export function Tasks({ chat }: { chat: Conversation }) {
       <Reveal className={SECTION}>{asked.length ? <List title={t.needsYou}><Each of={asked} id={byId}>{(a) => <Cell icon={<CircleHelp className="text-warn!" />} title={a.summary || a.human_prompt || t.waitingForYou} hint={line(who(a.soul_id), where(a.chat))} onClick={open(a.chat)} />}</Each></List> : null}</Reveal>
       <Reveal className={SECTION}>{now || running.length ? (
         <List title={t.tasksRunning}>
-          <Reveal>{now ? plan ? <Plan tasks={plan} attached /> : <Cell icon={<Loader2 className="animate-spin motion-reduce:animate-none" />} title={t.chatWorking} /> : null}</Reveal>
+          <Reveal>{now ? plan ? <Plan tasks={plan} live /> : <Cell icon={<Loader2 className="animate-spin motion-reduce:animate-none" />} title={t.chatWorking} /> : null}</Reveal>
           <Each of={running} id={byId}>{(j) => <Cell icon={<Loader2 className="animate-spin motion-reduce:animate-none" />} title={j.title} hint={line(j.step, who(j.soul_id), where(j.place))} onClick={open(j.place)} />}</Each>
         </List>
       ) : null}</Reveal>

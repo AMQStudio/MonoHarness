@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetSta
 import { flushSync } from "react-dom";
 import type { Conversation, PluginContribution, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
-import { activeTurnTasks } from "../lib/turnParts";
 import { PHONE } from "../lib/useMedia";
 import { cn } from "../lib/utils";
 import { chatName } from "../lib/chats";
@@ -16,7 +15,6 @@ import { useMonoApi } from "./MonoClientProvider";
 import { PendingAttachments } from "./PendingAttachments";
 import { EmojiPicker } from "./EmojiPicker";
 import { BotAvatar } from "./BotAvatar";
-import { Plan } from "./Plan";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { useConfig } from "./useConfig";
@@ -47,7 +45,6 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const background = useStore((s) => inBackground(s.messages));
   const working = useStore((s) => selectIsPlaceStreaming(s, s.activePlace)) || background;
   const cancelStream = useStore((s) => s.cancelStream);
-  const messages = useStore((s) => s.messages);
   const approvals = useStore((s) => s.approvals);
   const conversations = useStore((s) => s.conversations);
   const chat = useStore((s) => chatAt(s, s.activePlace));
@@ -68,7 +65,6 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const requests = requestsAt(approvals, place, conversations);
   // Only a request of this chat takes the text as its answer.
   const answering = requestsOf(approvals, place).length > 0;
-  const tasks = activeTurnTasks(messages);
   const blocked = needsModel || attachments.some((a) => a.uploading || Boolean(a.error));
   const canSend = Boolean(text.trim()) && !blocked;
 
@@ -118,7 +114,6 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       <AssistantState />
       {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
       <div className="mx-3 divide-y divide-border rounded-t-xl border-border bg-surface2 [&:not(:empty)]:border [&:not(:empty)]:border-b-0" data-testid="composer-attached">
-        <Reveal>{tasks ? <Plan tasks={tasks} attached /> : null}</Reveal>
         <NotifyOffer />
       </div>
       <div className={cn("relative rounded-3xl bg-surface2 transition-colors")} data-testid="composer">

@@ -1,6 +1,39 @@
 //! Assistants (souls): listing, per-assistant config, grants and lifecycle.
 use super::*;
 
+/// How long the choice of who answers may take before it is asked for a second time.
+const DIRECTOR_PATIENCE: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+/// Asks once more when no answer came within `patience`, and takes whichever comes first. A short
+/// question mostly waits in the queue of the provider, and the queues differ a lot.
+fn first_answer<T: Send + 'static, E: Send + 'static>(
+    patience: std::time::Duration,
+    ask: impl Fn() -> Result<T, E> + Send + Sync + 'static,
+) -> Result<T, E> {
+    let ask = Arc::new(ask);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = |tx: std::sync::mpsc::Sender<_>| {
+        let ask = Arc::clone(&ask);
+        std::thread::spawn(move || drop(tx.send(ask())));
+    };
+    start(tx.clone());
+    let mut first = rx.recv_timeout(patience).ok();
+    if first.is_none() {
+        start(tx.clone());
+    }
+    drop(tx);
+    if first.is_none() {
+        first = rx.recv().ok();
+    }
+    match first {
+        // The other one may still have an answer.
+        Some(Err(failure)) => rx.recv().unwrap_or(Err(failure)),
+        Some(answer) => answer,
+        // Neither thread said anything, which only a panic does.
+        None => ask(),
+    }
+}
+
 impl GatewayOwner {
     pub fn souls_grant_list(&self) -> Result<Value, AdminError> {
         self.souls
@@ -247,38 +280,6 @@ impl GatewayOwner {
             }
         }
         (soul_id.to_owned(), soul_id.to_owned())
-    }
-
-    /// Pending approvals for a registered non-default soul (`events` and `valve` are scoped to
-    /// that soul). Default soul callers use [`Self::approvals_pending`] for incremental caching.
-    pub async fn approvals_pending_for_soul(
-        &self,
-        sid: &str,
-    ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
-        self.require_soul_known(Some(sid))?;
-        let eff_cfg = self.soul_effective_config(sid)?;
-        let events = self
-            .handle
-            .read_events_for_soul(Some(sid))
-            .await
-            .map_err(|e| AdminError::server(e.to_string()))?;
-        let secrets = crate::secrets::load_approval_secrets(Some(&self.secrets_path), |k| {
-            std::env::var(k).ok()
-        })
-        .map_err(|e| AdminError::server(e.to_string()))?;
-        let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
-        let b2p = self.body_to_plugin_map();
-        let (soul_id, soul_name) = self.approval_soul_identity(sid);
-        Ok(crate::governance::pending_approvals_with_router_for_soul(
-            &events,
-            &self.owner_actor,
-            &crate::governance::build_valve_config(eff_cfg.policy_sections()),
-            mac_key,
-            Some(self.handle.router()),
-            &b2p,
-            &soul_id,
-            &soul_name,
-        ))
     }
 
     pub async fn all_souls_memory_stats(
@@ -602,7 +603,7 @@ impl GatewayOwner {
             crate::souls::DEFAULT_SOUL_ID,
             ModelPurpose::Classify,
         );
-        match provider.invoke(&req) {
+        match first_answer(DIRECTOR_PATIENCE, move || provider.invoke(&req)) {
             Ok(success) => {
                 crate::channel_routing::parse_director_output(&success.raw_text, members, main)
             }
@@ -661,7 +662,7 @@ impl GatewayOwner {
         limit: usize,
     ) -> Result<Vec<crate::runtime::MessageSearchHit>, AdminError> {
         self.handle
-            .search_messages(query, self.owner_actor.clone(), limit)
+            .search_messages(query, self.owner_actor.clone(), None, limit)
             .await
             .map_err(|e| AdminError::server(e.to_string()))
     }
@@ -739,4 +740,36 @@ fn take_keys(
     keys.iter()
         .filter_map(|key| Some(((*key).to_owned(), from.remove(*key)?)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_answer;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_slow_queue_is_asked_a_second_time_and_a_quick_one_only_once() {
+        // The first call takes `slow` and says `first`; every later one answers at once.
+        let run = |slow: Duration, first: Result<u64, u64>| {
+            let calls = Arc::new(AtomicU64::new(0));
+            let counted = Arc::clone(&calls);
+            let begun = Instant::now();
+            let answer = first_answer(Duration::from_millis(50), move || {
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    return Ok(2);
+                }
+                std::thread::sleep(slow);
+                first
+            });
+            (answer, calls.load(Ordering::SeqCst), begun.elapsed())
+        };
+        let (answer, calls, _) = run(Duration::ZERO, Ok(1));
+        assert_eq!((answer, calls), (Ok(1), 1));
+        let (answer, calls, took) = run(Duration::from_secs(5), Ok(1));
+        assert_eq!((answer, calls), (Ok(2), 2));
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(run(Duration::ZERO, Err(7)).0, Err(7));
+    }
 }

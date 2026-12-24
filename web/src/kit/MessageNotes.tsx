@@ -1,4 +1,4 @@
-import { AtSign, Check, ChevronDown, CircleAlert, KeyRound, Loader2, Plus, Sparkles, Undo2 } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, KeyRound, Loader2, Plus, Sparkles, Undo2 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { Asked, Job, Proposal, Quoted, UiMessage } from "../api/types";
 import { chatName } from "../lib/chats";
@@ -77,6 +77,7 @@ export function RouteNote({ message }: { message: UiMessage }) {
   const souls = useStore((s) => s.souls);
   const patch = useStore((s) => s.patchMessage);
   const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
   const { route } = message;
   if (route === undefined || !chat || chat.kind !== "channel") return null;
   if (route === null) return <p className={cn(NOTE, "mono-late")}>{t.routeFinding}</p>;
@@ -86,24 +87,24 @@ export function RouteNote({ message }: { message: UiMessage }) {
     setOpen(false);
     void attempt(() => api.routeMessage(message.id, { to })).then((ok) => { if (ok) patch(message.id, { route: { to, in_turn: false, sure: true, why: "chosen" } }); });
   };
-  if (!route.sure) {
-    return (
-      <div role="group" aria-label={t.routeAsk} className="flex flex-wrap items-center justify-end gap-1.5 pt-1 text-xs text-mutedfg">
-        {t.routeAsk}
-        {chat.members.map(soulOf).map((x) => x ? <Button key={x.id} size="xs" variant="outline" aria-pressed={route.to.includes(x.id)} onClick={() => send([x.id])}><BotAvatar soul={x} size={16} />{x.name}</Button> : null)}
-      </div>
-    );
-  }
-  const why = route.note || (t as unknown as Record<string, string>)[`routeWhy_${route.why}`] || "";
+  const why = route.sure ? (t as unknown as Record<string, string>)[`routeWhy_${route.why}`] || route.note || "" : t.routeAsk;
   const names = everyone ? t.aimAll : route.to.map((id) => soulOf(id)?.name ?? id).join(route.in_turn ? t.listThen : t.listAnd);
+  const label = !route.sure ? t.routeAsk : route.to.length ? names : t.routeNobody;
   return (
     <Popover
-      open={open} onOpenChange={setOpen} align="end" className="w-60" aria-label={why}
-      trigger={<button type="button" aria-haspopup="menu" title={why} className={TAP}>{t.routeTo}{route.to.map(soulOf).map((x) => x ? <BotAvatar key={x.id} soul={x} size={16} /> : null)}<span key={names} className="mono-swap truncate">{names}</span><ChevronDown aria-hidden="true" /></button>}
+      open={open} onOpenChange={(next) => { setPicked(route.sure ? route.to : []); setOpen(next); }} align="end" className="w-60" aria-label={why}
+      trigger={<button type="button" aria-haspopup="menu" title={why} className={TAP}>{route.sure && route.to.length ? <>{t.routeTo}{route.to.map(soulOf).map((x) => x ? <BotAvatar key={x.id} soul={x} size={16} /> : null)}</> : null}<span key={label} className="mono-swap truncate">{label}</span><ChevronDown aria-hidden="true" /></button>}
     >
-      {why ? <p className="px-2 pt-1.5 pb-1 text-xs text-mutedfg">{why}</p> : null}
-      {chat.members.map(soulOf).map((x) => x ? <MenuItem key={x.id} role="menuitemradio" aria-checked={!everyone && route.to.includes(x.id)} icon={<BotAvatar soul={x} size={22} />} trailing={!everyone && route.to.includes(x.id) ? <Check /> : null} onClick={() => send([x.id])}>{x.name}</MenuItem> : null)}
-      {chat.members.length > 1 ? <MenuItem role="menuitemradio" aria-checked={everyone} icon={<AtSign />} trailing={everyone ? <Check /> : null} onClick={() => send(chat.members)}>{t.aimAll}</MenuItem> : null}
+      <p className="px-2 pt-1.5 pb-1 text-xs text-mutedfg">{route.note && route.sure ? route.note : why}</p>
+      {chat.members.map(soulOf).map((x) => {
+        if (!x) return null;
+        const on = picked.includes(x.id);
+        return <MenuItem key={x.id} role="menuitemcheckbox" aria-checked={on} icon={<BotAvatar soul={x} size={22} />} trailing={on ? <Check /> : null} onClick={() => setPicked(on ? picked.filter((id) => id !== x.id) : [...picked, x.id])}>{x.name}</MenuItem>;
+      })}
+      <div className="flex gap-1.5 p-1.5">
+        {chat.members.length > 1 ? <Button size="sm" variant="outline" className="flex-1" onClick={() => send(chat.members)}>{t.aimAll}</Button> : null}
+        <Button size="sm" className="flex-1" disabled={!picked.length} onClick={() => send(picked)}>{t.routeSend}</Button>
+      </div>
     </Popover>
   );
 }

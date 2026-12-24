@@ -167,7 +167,7 @@ describe("side panel", () => {
     fireEvent.click(screen.getByTestId("side-panel-button"));
     const panel = await screen.findByTestId("side-panel");
     expect(await within(panel).findByText("Compare three suppliers")).toBeInTheDocument();
-    expect(within(panel).getAllByRole("tab").slice(0, 3).map((x) => x.textContent)).toEqual(["Tasks", "Files", "Profile"]);
+    expect(within(panel).getAllByRole("tab").map((x) => x.textContent)).toEqual(["Tasks", "Files", "Workspace Preview", "Profile"]);
     fireEvent.click(within(panel).getByRole("tab", { name: "Workspace Preview" }));
     expect(within(panel).getByRole("tab", { name: "Workspace Preview" })).toHaveAttribute("aria-selected", "true");
     expect(new URLSearchParams(window.location.search).get("panel")).toBe("plugin-workspace:ws-preview");

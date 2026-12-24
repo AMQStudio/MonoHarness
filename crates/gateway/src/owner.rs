@@ -174,7 +174,7 @@ pub struct GatewayOwner {
     /// In-memory cache of `/models` discovery results per provider; cleared on registry reload.
     discovery_cache: Arc<monoharness_reason::DiscoveryCache>,
     jobs: Arc<crate::governance::Jobs>,
-    approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
+    approvals: Arc<tokio::sync::Mutex<BTreeMap<String, ApprovalsCache>>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
     interactions: crate::interactions::InteractionManager,
     mcp: crate::mcp_client::McpRegistry,
@@ -192,11 +192,15 @@ pub struct GatewayOwner {
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
 
-/// Pending approvals derived from the event log, kept between `approvals.list` polls.
+/// Pending approvals of one assistant, derived from its event log and kept between polls.
 #[derive(Default)]
 struct ApprovalsCache {
-    /// Id of the last event folded into `entries` (`None` before the first poll).
-    last_id: Option<monoharness_protocol::EventId>,
+    /// Number of the last event folded into `entries` (`None` before the first poll).
+    last: Option<monoharness_core::LogSeq>,
+    /// Nothing up to this event can open an approval any more, so a replay starts after it.
+    settled: Option<monoharness_core::LogSeq>,
+    /// The last erasure up to `settled`: it holds the epoch that approvals are bound to.
+    forget: Option<monoharness_core::EventRecord>,
     entries: Vec<crate::governance::PendingApprovalEntry>,
 }
 
@@ -267,7 +271,7 @@ impl GatewayOwner {
             registry_seen: Arc::new(Mutex::new(registry_seen)),
             discovery_cache,
             jobs: Arc::new(crate::governance::Jobs::default()),
-            approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
+            approvals: Arc::default(),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             interactions: crate::interactions::InteractionManager::new(),
             mcp: crate::mcp_client::McpRegistry::default(),
@@ -575,56 +579,80 @@ impl GatewayOwner {
         }
     }
 
-    /// Pending approvals, maintained incrementally: an idle poll only asks the store for events
-    /// after the cursor (O(new events)); the log is replayed in full only when a new event
-    /// can change the approval projection (hold, verdict, receipt, expectation, forget).
+    /// Pending approvals of the default assistant.
     pub async fn approvals_pending(
         &self,
     ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
+        self.approvals_pending_for_soul(crate::souls::DEFAULT_SOUL_ID)
+            .await
+    }
+
+    /// Pending approvals of an assistant, maintained incrementally: an idle poll only asks the
+    /// store for events after the cursor. When a new event can change the projection (hold,
+    /// verdict, receipt, expectation, forget), the log is replayed from where all approvals were
+    /// settled, not from its beginning.
+    pub async fn approvals_pending_for_soul(
+        &self,
+        sid: &str,
+    ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
         use monoharness_core::EventKind;
         use std::sync::atomic::Ordering;
-        let mut cache = self.approvals.lock().await;
-        let mut stale = cache.last_id.is_none();
-        if let Some(after) = cache.last_id {
-            match self.handle.read_events_after(after).await {
-                Ok(new) => {
-                    if let Some(last) = new.last() {
-                        stale = new.iter().any(|e| {
-                            matches!(
-                                e.kind,
-                                EventKind::HardForget
-                                    | EventKind::Action
-                                    | EventKind::Receipt
-                                    | EventKind::ExpectationChanged
-                            ) || matches!(
-                                &e.detail,
-                                Some(monoharness_core::EventDetail::DoorVerdict {
-                                    door: monoharness_core::DoorKind::Action,
-                                    ..
-                                })
-                            )
-                        });
-                        cache.last_id = Some(last.id);
-                    }
-                }
-                Err(_) => stale = true,
+        /// An action and the decision to hold it are written closer together than this.
+        const HELD_WITHIN_MS: u64 = 60_000;
+
+        self.require_soul_known(Some(sid))?;
+        let read = async |after| {
+            self.handle
+                .read_events_after_seq(Some(sid), after, usize::MAX)
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))
+        };
+        let mut caches = self.approvals.lock().await;
+        let cache = caches.entry(sid.to_owned()).or_default();
+        let mut stale = cache.last.is_none();
+        if cache.last.is_some() {
+            let (total, new) = read(cache.last).await?;
+            if cache.last.is_some_and(|last| total < last.as_u64()) {
+                // Another assistant took over the name.
+                *cache = ApprovalsCache::default();
+                stale = true;
+            } else if let Some(last) = new.last() {
+                stale = new.iter().any(|e| {
+                    matches!(
+                        e.kind,
+                        EventKind::HardForget
+                            | EventKind::Action
+                            | EventKind::Receipt
+                            | EventKind::ExpectationChanged
+                    ) || matches!(
+                        &e.detail,
+                        Some(monoharness_core::EventDetail::DoorVerdict {
+                            door: monoharness_core::DoorKind::Action,
+                            ..
+                        })
+                    )
+                });
+                cache.last = Some(last.seq);
             }
         }
+        let b2p = self.body_to_plugin_map();
+        let (soul_id, soul_name) = self.approval_soul_identity(sid);
         if stale {
-            self.approvals_full_replays.fetch_add(1, Ordering::Relaxed);
-            let events = self
-                .handle
-                .read_events()
-                .await
-                .map_err(|e| AdminError::server(e.to_string()))?;
-            let cfg = self.config_snapshot();
+            if cache.settled.is_none() {
+                self.approvals_full_replays.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut events: Vec<_> = cache.forget.iter().cloned().collect();
+            events.extend(read(cache.settled).await?.1);
+            let cfg = if sid == crate::souls::DEFAULT_SOUL_ID {
+                self.config_snapshot()
+            } else {
+                self.soul_effective_config(sid)?
+            };
             let secrets = crate::secrets::load_approval_secrets(Some(&self.secrets_path), |k| {
                 std::env::var(k).ok()
             })
             .map_err(|e| AdminError::server(e.to_string()))?;
             let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
-            let b2p = self.body_to_plugin_map();
-            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
             cache.entries = crate::governance::pending_approvals_with_router_for_soul(
                 &events,
                 &self.owner_actor,
@@ -635,11 +663,23 @@ impl GatewayOwner {
                 &soul_id,
                 &soul_name,
             );
-            cache.last_id = events.last().map(|e| e.id);
-        } else if !cache.entries.is_empty() {
-            let b2p = self.body_to_plugin_map();
+            if let Some(last) = events.last() {
+                cache.last = Some(last.seq);
+                let recent = last.timestamp_ms.as_millis().saturating_sub(HELD_WITHIN_MS);
+                let settled = events
+                    .iter()
+                    .take_while(|e| e.timestamp_ms.as_millis() < recent)
+                    .count();
+                if cache.entries.is_empty() && settled > 0 {
+                    events.truncate(settled);
+                    cache.settled = events.last().map(|e| e.seq);
+                    cache.forget = events
+                        .into_iter()
+                        .rfind(|e| e.kind == EventKind::HardForget);
+                }
+            }
+        } else {
             let router = self.handle.router();
-            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
             for entry in &mut cache.entries {
                 entry.soul_id.clone_from(&soul_id);
                 entry.soul_name.clone_from(&soul_name);
@@ -718,7 +758,7 @@ impl GatewayOwner {
             .and_then(|sup| sup.info(&plugin_id))
             .and_then(|i| i.body_id)
             .or_else(|| self.supervisor.info(&plugin_id).and_then(|i| i.body_id))
-            .unwrap_or(plugin_id);
+            .unwrap_or_else(|| plugin_id.clone());
         let audience = monoharness_protocol::Audience::new(vec![self.owner_actor.clone()]);
         let payload = if op == "list" {
             json!({ "task_id": task_id })
@@ -738,8 +778,10 @@ impl GatewayOwner {
             })?
             .ok_or_else(|| (404, json!({ "error": "changes_provider_not_connected" })))?;
         let detail_raw = receipt.detail.unwrap_or_else(|| "{}".to_owned());
-        let detail_val: Value =
+        let mut detail_val: Value =
             serde_json::from_str(&detail_raw).unwrap_or_else(|_| json!({ "message": detail_raw }));
+        // A page opens the files at this plugin.
+        detail_val["plugin_id"] = json!(plugin_id);
         if receipt.outcome == monoharness_protocol::ReceiptOutcome::Done {
             return Ok(detail_val);
         }
@@ -2484,7 +2526,7 @@ impl GatewayOwner {
 
         *self.config.lock_unpoisoned("owner config lock") = new_cfg.clone();
         // Valve / RBAC settings feed the approval projection: rebuild it on the next poll.
-        self.approvals.lock().await.last_id = None;
+        self.approvals.lock().await.clear();
 
         if !report.restart_required.is_empty() {
             self.runlog.info(

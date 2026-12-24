@@ -1406,8 +1406,8 @@ fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
     );
 }
 
-#[test]
-fn a_gist_is_kept_when_the_turn_of_its_first_message_is_over() {
+/// Four messages in `room_a`, summarised with `summary`; also gives the messages asked about.
+fn summarised(summary: &str) -> (Core<MemStore>, Vec<EventId>) {
     let cfg = CoreConfig::default();
     let mut core = Core::open(MemStore::new(), cfg).unwrap();
     let mut doors = NoopDoors;
@@ -1474,7 +1474,7 @@ fn a_gist_is_kept_when_the_turn_of_its_first_message_is_over() {
             request_id,
             acts: vec![ThoughtAct::Consolidate {
                 output: ConsolidateOutput::Gist {
-                    summary: "Alice said a".to_owned(),
+                    summary: summary.to_owned(),
                     about_ids: vec![EventId::new(999_999)],
                     places: vec![PlaceId::new("elsewhere")],
                     people: vec![ActorId::new("alice")],
@@ -1486,13 +1486,32 @@ fn a_gist_is_kept_when_the_turn_of_its_first_message_is_over() {
         &mut doors,
     )
     .unwrap();
-    let gist = core
-        .state()
-        .memory_entries
-        .values()
-        .find(|m| m.is_gist)
-        .expect("the gist is kept");
-    assert_eq!(gist.place, PlaceId::new("room_a"));
-    assert_eq!(gist.source_ids, plan.items);
     assert!(core.state().pending_sleep_run.is_none());
+    (core, plan.items)
+}
+
+#[test]
+fn a_gist_is_kept_and_is_the_same_when_the_log_is_read_again() {
+    let (core, asked) = summarised("Alice said a");
+    let mut again = monoharness_core::CoreState::new();
+    for event in core.store().read_in_order(None, usize::MAX).unwrap() {
+        again.apply_event(&event);
+    }
+    let gists = |state: &monoharness_core::CoreState| {
+        let kept = state.memory_entries.values().filter(|m| m.is_gist);
+        kept.map(|m| (m.event_id, m.place.clone(), m.source_ids.clone(), m.taint))
+            .collect::<Vec<_>>()
+    };
+    let live = gists(core.state());
+    assert_eq!(live.len(), 1);
+    assert_eq!((&live[0].1, &live[0].2), (&PlaceId::new("room_a"), &asked));
+    assert_eq!(gists(&again), live);
+}
+
+#[test]
+fn an_empty_gist_ends_the_episode_and_leaves_no_memory() {
+    let (core, asked) = summarised("");
+    assert!(core.state().memory_entries.values().all(|m| !m.is_gist));
+    let book = &core.state().episode_book;
+    assert!(asked.iter().all(|id| book.consolidated_events.contains(id)));
 }

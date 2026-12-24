@@ -37,7 +37,8 @@ function asTaskChanges(raw: Raw): TaskChanges {
   return {
     state: state === "restored" || state === "partial" ? state : "applied",
     running: raw.running === true,
-    files: arr<unknown>(raw.files).map((f) => ({ path: str(rec(f).path), kind: str(rec(f).kind) })).filter((f) => f.path),
+    files: arr<unknown>(raw.files).map((f) => ({ path: str(rec(f).path), kind: str(rec(f).kind), handle: str(rec(f).handle) || undefined, mime: str(rec(f).mime) || undefined })).filter((f) => f.path),
+    plugin_id: str(raw.plugin_id) || undefined,
     skipped: arr<unknown>(raw.skipped).map((f) => str(rec(f).path)).filter(Boolean),
   };
 }
@@ -595,7 +596,15 @@ export const api = {
   async getTaskChanges(turnId: string, soulId?: string): Promise<TaskChanges | null> {
     if (isMockApi()) return mockChanges[turnId] ?? { state: "applied", running: false, files: [], skipped: [] };
     const query = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
-    const changes = asTaskChanges(await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/changes${query}`));
+    let raw: Raw;
+    try {
+      raw = await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/changes${query}`);
+    } catch (e) {
+      // The plugin that keeps the changes knows of none in this turn.
+      if (e instanceof ApiRequestError && e.status === 404 && e.data?.plugin_id) return null;
+      throw e;
+    }
+    const changes = asTaskChanges(raw);
     return changes.files.length || changes.skipped.length ? changes : null;
   },
   /** Puts the files back as they were before the turn, or applies the turn again. `force` names files that may be overwritten although they changed since. */

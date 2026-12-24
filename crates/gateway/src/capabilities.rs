@@ -59,7 +59,12 @@ impl CapabilityText {
     ) -> Self {
         let reads = matches!(
             id,
-            "skill.read" | "receipt.read" | "tool.describe" | "task.start" | "task.report"
+            "skill.read"
+                | "memory.search"
+                | "receipt.read"
+                | "tool.describe"
+                | "task.start"
+                | "task.report"
         );
         Self {
             context_default,
@@ -147,6 +152,12 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Looked at settings",
             "Melihat pengaturan",
             "Pengaturan dilihat",
+        ],
+        "memory.search" => [
+            "Looking in earlier chats",
+            "Looked in earlier chats",
+            "Mencari di obrolan lama",
+            "Obrolan lama dicari",
         ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",

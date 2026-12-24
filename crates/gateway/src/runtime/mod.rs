@@ -736,6 +736,10 @@ fn process_one(
     doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
     sync_peer_loop_state(core.state(), doors);
+    core.set_group_prefixes(&[
+        crate::channels::CHANNEL_PLACE_PREFIX,
+        crate::channels::PAIR_PLACE_PREFIX,
+    ]);
     core.set_model_context_window(
         ctx.model_exec
             .live_model()
@@ -1210,10 +1214,12 @@ async fn handle_control_command(
         ControlCommand::SearchMessages {
             query,
             owner_actor,
+            of_soul,
             limit,
             reply,
         } => {
-            let res = search_messages_inner(souls, ctx, &query, &owner_actor, limit);
+            let of_soul = of_soul.as_deref();
+            let res = search_messages_inner(souls, ctx, &query, &owner_actor, of_soul, limit);
             let _ = reply.send(res);
             false
         }

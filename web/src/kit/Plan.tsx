@@ -16,32 +16,32 @@ function taskState(status: string, halted: boolean): TaskState {
 
 const ICONS = { done: Check, now: CircleDot, next: Circle, ended: CircleSlash };
 
-/** The plan of a turn. `attached` is the live one at the composer, which folds to its current step. A finished plan folds to one line. */
-export function Plan({ tasks, halted = false, attached = false }: { tasks: TurnTaskInfo[]; halted?: boolean; attached?: boolean }) {
+/** The plan of a turn, in the chat where the turn works. While it works it folds to its current step, and when all is done to one line. */
+export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskInfo[]; live?: boolean; halted?: boolean }) {
   const t = useT();
   const phone = useMedia(PHONE);
   const [choice, setChoice] = useState<boolean | null>(null);
   const rows = tasks.map((task) => ({ task, state: taskState(task.status, halted) }));
   const labels: Record<TaskState, string> = { done: t.taskDone, now: t.taskNow, next: t.taskNext, ended: t.taskEnded };
   const done = rows.filter((row) => row.state === "done").length;
-  const folds = attached || done === rows.length;
-  const open = folds ? (choice ?? (attached && !phone)) : true;
+  const folds = live || done === rows.length;
+  const open = folds ? (choice ?? (live && done < rows.length && !phone)) : true;
   const at = rows.findIndex((row) => row.state === "now");
   const current = at >= 0 ? at : rows.findIndex((row) => row.state === "next");
   const step = (n: number) => t.planStep.replace("{n}", String(n)).replace("{total}", String(rows.length));
-  const title = attached && current >= 0
-    ? <><span className="font-medium text-fg">{step(current + 1)}</span> {rows[current].task.title}</>
+  const title = live && current >= 0
+    ? <><span className="font-medium text-fg">{step(current + 1)}</span>{open ? null : ` ${rows[current].task.title}`}</>
     : <span className="font-medium text-fg">{t.planDone.replace("{n}", String(done)).replace("{total}", String(rows.length))}</span>;
   return (
-    <section aria-label={t.plan} data-testid={attached ? "composer-plan" : "turn-plan"} className={cn("text-sm text-mutedfg", !attached && "rounded-lg border border-border", !folds && "px-3 py-2")}>
+    <section aria-label={t.plan} data-testid="turn-plan" className={cn("rounded-lg border border-border text-sm text-mutedfg", !folds && "px-3 py-2")}>
       {folds ? (
-        <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={cn(focusRing, "flex min-h-9 w-full items-center gap-2 rounded-md text-left max-md:min-h-11", attached ? "px-3.5" : "px-3")}>
+        <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={cn(focusRing, "flex min-h-9 w-full items-center gap-2 rounded-md px-3 text-left max-md:min-h-11")}>
           <span className="min-w-0 flex-1 truncate">{title}</span>
           <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
         </button>
       ) : <p>{title}</p>}
       <Reveal>{open ? (
-        <ul className={cn("space-y-2", attached ? "thin-scroll max-h-48 overflow-y-auto px-3.5 pb-3" : folds ? "px-3 pb-3" : "mt-2")}>
+        <ul className={cn("space-y-2", folds ? "px-3 pb-3" : "mt-2")}>
           {rows.map(({ task, state }) => {
             const Icon = ICONS[state];
             return (

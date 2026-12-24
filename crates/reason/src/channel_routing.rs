@@ -68,6 +68,8 @@ pub enum RouteWhy {
     Replied,
     Asked,
     Director,
+    /// People talk to each other: no assistant answers.
+    Nobody,
     Unsure,
     Off,
 }
@@ -357,7 +359,7 @@ pub fn route_deterministic(
 /// Strict output parsed from the harness director `Classify` call.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DirectorOutput {
-    #[serde(default)]
+    /// Empty when nobody of the assistants should answer.
     pub to: Vec<String>,
     #[serde(default)]
     pub mode: String,
@@ -412,18 +414,24 @@ pub fn build_director_request(
         s
     };
     let prompt = format!(
-        "You are a stateless message router for a group channel. Return JSON ONLY matching \
-         {{\"to\":[\"<soul_id>\"],\"mode\":\"parallel\"|\"sequential\",\"sure\":true|false,\"reason\":\"<short>\",\"task_id\":null|\"<id>\"}}.\n\
-         Pick 1 to 3 member soul_ids. Use \"sequential\" when one answer depends on the previous one, else \"parallel\". \
-         When the message asks one member to ask or tell another, pick only the one that acts: it contacts the other itself. \
-         Set sure=false when ambiguous. For a contact with running tasks, set task_id only when the message clearly belongs to that running task; otherwise null.\n\n\
+        "You decide which assistants of a group chat answer the new message, as the people in the group would understand it. Return JSON ONLY matching {{\"to\":[\"<soul_id>\"],\"mode\":\"parallel\"|\"sequential\",\"sure\":true|false,\"reason\":\"<short>\",\"task_id\":null|\"<id>\"}}.\n\
+         Read the recent messages first: the new message is often an answer to one of them.\n\
+         - \"to\" is one, several or all members, or empty when nobody of them should answer.\n\
+         - Empty: people talk to each other, or tell each other what an assistant said or did, or say something that needs no answer. A name alone does not make a message a request.\n\
+         - All: a greeting, a call or a question to the whole group, whatever words it uses (\"you all\", \"kalian\"). People often leave out the question mark and names.\n\
+         - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it, else the member whose field it is.\n\
+         - A message that corrects who is meant (\"not A, B\") is for B. A message that stops or changes work is for the one who does it.\n\
+         - When the message asks one member to ask or tell another, only the one that acts.\n\
+         - \"sequential\" when one needs the answer of the one before, else \"parallel\".\n\
+         - sure is false when something is asked for, but neither the new message nor the recent ones say what it is about (\"note that down\", \"help me with this\") or which member it is for. Do not guess.\n\
+         - For a contact with running tasks, set task_id only when the message clearly belongs to that running task; otherwise null.\n\n\
          Members:\n{member_lines}{task_block}\nRecent messages:\n{history}\nNew message from person:\n{user_text}"
     );
     let mut req = ModelRequest::text(
         EventId::new(0),
         ModelPurpose::Classify,
         model,
-        "You are a stateless message router for a group channel. Return JSON ONLY.",
+        "You decide who answers in a group chat. Return JSON ONLY.",
         prompt,
     );
     req.response_schema = ResponseSchemaMode::None;
@@ -450,14 +458,24 @@ pub fn parse_director_output(
         );
     };
     let valid = |sid: &str| members.iter().any(|m| m.soul_id == sid);
+    let named_nobody = out.to.is_empty();
     let mut picked: Vec<String> = Vec::new();
     for id in out.to {
         if valid(&id) && !picked.contains(&id) {
             picked.push(id);
-            if picked.len() == 3 {
-                break;
-            }
         }
+    }
+    if out.sure && named_nobody {
+        return (
+            RouteInfo {
+                to: Vec::new(),
+                in_turn: false,
+                sure: true,
+                why: RouteWhy::Nobody,
+                note: None,
+            },
+            None,
+        );
     }
     if !out.sure || picked.is_empty() {
         return (
@@ -1047,5 +1065,34 @@ mod tests {
             ExchangeProgressVerdict::Looping
         );
         assert_eq!(exchange_cost_cap_usd(Some(2.0), 0.25), Some(0.5));
+    }
+
+    #[test]
+    fn the_director_can_pick_some_all_or_nobody() {
+        let ms = members();
+        let read = |raw: &str| parse_director_output(raw, &ms, "soul").0;
+        let everyone: Vec<String> = ms.iter().map(|m| m.soul_id.clone()).collect();
+        let all = serde_json::json!({"to": everyone, "sure": true}).to_string();
+        assert_eq!(read(&all).to, everyone);
+
+        let nobody = read(r#"{"to":[],"sure":true,"reason":"they talk to each other"}"#);
+        assert_eq!(
+            (nobody.to.len(), nobody.why, nobody.sure),
+            (0, RouteWhy::Nobody, true)
+        );
+
+        // An answer without the field, or with names nobody has, is no decision for silence.
+        for raw in [
+            r#"{"sure":true}"#,
+            r#"{"to":["ghost"],"sure":true}"#,
+            r#"{"to":[],"sure":false}"#,
+        ] {
+            let r = read(raw);
+            assert_eq!(
+                (r.to, r.why),
+                (vec!["soul".to_owned()], RouteWhy::Unsure),
+                "{raw}"
+            );
+        }
     }
 }

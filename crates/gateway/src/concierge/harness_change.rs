@@ -18,15 +18,20 @@ use crate::channels::ProposalItem;
 use crate::waist2::ActionProvenance;
 use monoharness_protocol::Taint;
 
-fn is_owner_trusted(owner: &GatewayOwner, prov: Option<&ActionProvenance>) -> Result<(), String> {
+fn is_owner_trusted(
+    owner: &GatewayOwner,
+    capability: &str,
+    prov: Option<&ActionProvenance>,
+) -> Result<(), String> {
     let Some(p) = prov else {
-        return Err("harness.change requires verified owner turn provenance".to_owned());
+        return Err(format!(
+            "{capability} requires verified owner turn provenance"
+        ));
     };
     if !p.from_person_turn {
-        return Err(
-            "harness.change refused: only a person's direct message may start a change proposal"
-                .to_owned(),
-        );
+        return Err(format!(
+            "{capability} refused: only a direct message of a person may start it"
+        ));
     }
     let cfg = owner.config_snapshot();
     let owner_actors: Vec<&str> = cfg
@@ -43,10 +48,55 @@ fn is_owner_trusted(owner: &GatewayOwner, prov: Option<&ActionProvenance>) -> Re
     };
     if !ok {
         return Err(format!(
-            "harness.change refused: actor '{origin}' is not the owner"
+            "{capability} refused: actor '{origin}' is not the owner"
         ));
     }
     Ok(())
+}
+
+/// Finds messages in the chats of the assistant that asks. Only for the owner: another person in a
+/// channel must not learn what was said elsewhere.
+pub(super) async fn handle_memory_search(
+    owner: &GatewayOwner,
+    payload: &[u8],
+    prov: Option<&ActionProvenance>,
+) -> ConciergeOutcome {
+    let args = match parse_concierge_args(payload) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let words = args
+        .get("words")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if words.is_empty() {
+        return invalid_params("memory.search requires 'words'");
+    }
+    if let Err(why) = is_owner_trusted(owner, super::CAP_MEMORY_SEARCH, prov) {
+        return refuse("FORBIDDEN", json!({ "code": "FORBIDDEN", "message": why }));
+    }
+    let asker = prov.map_or(crate::souls::DEFAULT_SOUL_ID, |p| p.soul_id.as_str());
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10);
+    let limit = usize::try_from(limit).unwrap_or(10).clamp(1, 20);
+    let found = owner
+        .handle()
+        .search_messages(words, owner.owner_actor().clone(), Some(asker), limit)
+        .await;
+    match found {
+        Ok(hits) => done(json!({
+            "messages": hits.iter().map(|hit| json!({
+                "chat": name_of_target(owner, &hit.place),
+                "from": if hit.soul_id == "person" { "person".to_owned() } else { owner.soul_display_name(&hit.soul_id) },
+                "at": monoharness_reason::format_absolute_utc(monoharness_protocol::Time::from_millis(hit.timestamp_ms)),
+                "text": hit.text,
+            })).collect::<Vec<_>>(),
+        })),
+        Err(e) => refuse(
+            "SEARCH_FAILED",
+            json!({ "code": "SEARCH_FAILED", "message": e.to_string() }),
+        ),
+    }
 }
 
 pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> ConciergeOutcome {
@@ -177,7 +227,7 @@ pub(super) async fn handle_harness_change(
     payload: &[u8],
     prov: Option<&ActionProvenance>,
 ) -> ConciergeOutcome {
-    if let Err(msg) = is_owner_trusted(owner, prov) {
+    if let Err(msg) = is_owner_trusted(owner, super::CAP_HARNESS_CHANGE, prov) {
         return refuse(
             "OWNER_TRUSTED_ONLY",
             json!({ "code": "OWNER_TRUSTED_ONLY", "message": msg }),

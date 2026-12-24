@@ -150,7 +150,7 @@ export function isTurnHalted(message: Pick<UiMessage, "status" | "pending" | "er
   return message.status === "failed" || message.status === "interrupted" || Boolean(message.error);
 }
 
-/** Latest task list of the open place's active turn (pinned above the composer). */
+/** Latest task list of the open place's active turn (for the page Tasks). */
 export function activeTurnTasks(messages: readonly UiMessage[]): TurnTaskInfo[] | null {
   const last = messages.at(-1);
   if (!last || last.role !== "assistant" || !last.parts || !isTurnActive(last)) return null;

@@ -192,6 +192,10 @@ fn infer_media_mime_and_kind(
             (_, "xlsx") => {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned()
             }
+            (_, "md" | "markdown") => "text/markdown".to_owned(),
+            (_, "csv") => "text/csv".to_owned(),
+            (_, "json") => "application/json".to_owned(),
+            (_, "txt" | "log") => "text/plain".to_owned(),
             _ => "application/octet-stream".to_owned(),
         });
     let canonical_kind: &'static str = match kind {
@@ -315,8 +319,22 @@ async fn execute_web_send_media(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let (kind, default_mime) =
-            infer_media_mime_and_kind(raw_path.or(explicit_filename), raw_kind, raw_mime);
+        // What the plugin or the upload said about the file, when the assistant does not say it.
+        let (known_name, known_mime) = raw_blob
+            .zip(attachments)
+            .map(|(blob, store)| {
+                let store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store
+                    .get_scoped_metadata("web", blob)
+                    .unwrap_or_else(|| store.staged_name(blob))
+            })
+            .unwrap_or_default();
+        let explicit_filename = explicit_filename.or(known_name.as_deref());
+        let (kind, default_mime) = infer_media_mime_and_kind(
+            raw_path.or(explicit_filename),
+            raw_kind,
+            raw_mime.or(known_mime.as_deref()),
+        );
         let presentation = "inline";
 
         if let Some(content_str) = raw_content {

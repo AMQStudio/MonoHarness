@@ -323,15 +323,20 @@ impl OutboundBuilder {
     pub fn blob_put(
         &mut self,
         bytes: &[u8],
-        _content_type: Option<&str>,
-        _blob_ref: Option<String>,
+        filename: &str,
+        mime: &str,
     ) -> Waist2Request<BlobPutParams> {
         let sha256 = sha256_hex(bytes);
+        let mut headers = self.headers("blob-put");
+        for (key, value) in [("filename", filename), ("mime_type", mime)] {
+            let value = MetaValue::String(value.to_owned());
+            headers.meta.insert(key.to_owned(), value);
+        }
         Waist2Request::new(
             Some(self.next_rpc_id()),
             Waist2Method::BlobPut,
             BlobPutParams {
-                headers: self.headers("blob-put"),
+                headers,
                 sha256,
                 byte_len: bytes.len() as u64,
                 inline_bytes: Some(OpaquePayload::from_bytes(bytes)),

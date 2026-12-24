@@ -1,5 +1,6 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { flattenContributions } from "../../api/types";
 import { FILES_TAB, useStore } from "../../store";
 import { mockApi } from "../../test-utils/mockApi";
 import { chat, chatStoreState, renderWithStore } from "../../test-utils/render";
@@ -105,15 +106,27 @@ it("files: the newest version once, made here and sent apart; a press opens it",
   expect(useStore.getState().pluginPreview).toMatchObject({ name: "plan.pdf", streamUrl: expect.stringContaining(encodeURIComponent("att:two")) });
 });
 
-it("a plugin's view of files is found under File, not as one more tab", async () => {
+it("a plugin's list of files is part of Files, also when it is opened by its own name", () => {
   const none = { sidebar_views: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] };
-  const view = (id: string, title: string, more = {}) => ({ id, title, plugin_id: "work", plugin_name: "Work", entry: `${id}.html`, ...more });
-  renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: FILES_TAB, pluginPreview: null, contributions: { ...none, chat_panels: [view("made", "Artifacts"), view("folder", "Working folder", { under: "files" })] } });
+  const raw = { contributions: [{ plugin_id: "work", chat_panels: [{ id: "made", title: "Artifacts", entry: "made.html", under: "files" }, { id: "folder", title: "Workspace", entry: "folder.html" }] }] };
+  const contributions = { ...none, ...flattenContributions(raw) };
+  renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: "work:made", pluginPreview: null, messages: [], contributions });
   const tabs = () => screen.getAllByRole("tab").map((x) => [x.textContent, x.getAttribute("aria-selected")]);
-  expect(tabs()).toEqual([["Tasks", "false"], ["Files", "true"], ["Profile", "false"], ["Artifacts", "false"]]);
-  fireEvent.click(screen.getByRole("button", { name: "Working folder" }));
+  expect(tabs()).toEqual([["Tasks", "false"], ["Files", "true"], ["Workspace", "false"], ["Profile", "false"]]);
+  expect(screen.getByRole("heading", { name: "Artifacts" })).toBeInTheDocument();
+  expect(screen.queryByText(/No files yet/)).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Workspace" }));
   expect(useStore.getState().panel).toBe("work:folder");
-  expect(tabs()[1]).toEqual(["Files", "true"]);
-  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
-  expect(await screen.findByRole("button", { name: "Working folder" })).toBeInTheDocument();
+});
+
+it("an opened file has a cross; the panel goes back to what it showed", () => {
+  renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: FILES_TAB, pluginPreview: null, messages: [] });
+  const open = () => act(() => useStore.getState().setPluginPreview({ name: "notes.txt", text: "rice" }));
+  open();
+  expect(screen.getByRole("tab", { name: "notes.txt" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByTitle("Close"));
+  expect(useStore.getState()).toMatchObject({ panel: FILES_TAB, pluginPreview: null });
+  open();
+  fireEvent.keyDown(screen.getByRole("tab", { name: "notes.txt" }), { key: "Delete" });
+  expect(screen.queryByRole("tab", { name: "notes.txt" })).toBeNull();
 });

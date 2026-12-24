@@ -327,6 +327,7 @@ pub struct Core<S: Store> {
     queue: ThreeClassQueue<Input>,
     recovery_report: RecoveryReport,
     model_context_window: Option<u64>,
+    group_prefixes: Vec<String>,
 }
 
 impl<S: Store> Core<S> {
@@ -348,7 +349,19 @@ impl<S: Store> Core<S> {
             queue: ThreeClassQueue::new(),
             recovery_report,
             model_context_window: None,
+            group_prefixes: Vec::new(),
         }
+    }
+
+    /// Names the places that are groups; messages said in one stay out of the others.
+    pub fn set_group_prefixes(&mut self, prefixes: &[&str]) {
+        self.group_prefixes = prefixes.iter().map(|&p| p.to_owned()).collect();
+    }
+
+    /// How the names of places begin that are groups, whoever is in them.
+    #[must_use]
+    pub fn group_prefixes(&self) -> &[String] {
+        &self.group_prefixes
     }
 
     /// Updates the active reasoning model's context window (in tokens) used for recall scaling

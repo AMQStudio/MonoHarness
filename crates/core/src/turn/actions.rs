@@ -790,11 +790,13 @@ fn handle_consolidate_act<S: Store>(
 ) -> Result<(), CoreError> {
     match output {
         ConsolidateOutput::Gist {
+            summary,
             about_ids,
             places,
             people,
             ..
         } => {
+            let worth_keeping = !summary.trim().is_empty();
             // What the harness asked about counts, not what the model says that it covered.
             let asked = ctx
                 .episode
@@ -857,38 +859,29 @@ fn handle_consolidate_act<S: Store>(
                     .into_iter()
                     .collect();
                 if ep_embs.is_empty() {
-                    centroid_from_about_ids(&about_ids, &core.state().memory_entries)
+                    crate::recall::centroid_of(&about_ids, &core.state().memory_entries)
                         .into_iter()
                         .collect()
                 } else {
                     ep_embs
                 }
             };
-            let mut trace = crate::activation::ActivationTrace::default();
-            trace.record(ctx.now);
             let gist_entry_embs = gist_embeddings.clone();
-            let entry = MemoryEntry {
-                event_id: ctx.stored_thought.id,
-                source_ids: about_ids.clone(),
-                is_gist: true,
-                timestamp_ms: ctx.now,
-                place: place.clone(),
-                actor: ActorId::new("soul"),
-                origin_actor: ctx.stored_thought.origin_actor.clone(),
-                basis: MemoryBasis::Inferred,
-                taint: min_taint,
-                audience: ctx.stored_thought.audience.clone(),
-                attachments: Vec::new(),
-                activation: trace,
-                importance: Default::default(),
-                embeddings: gist_embeddings,
-                concepts: people.into_iter().map(|p| p.into_inner()).collect(),
-                superseded_by: None,
-                erased: false,
-            };
-            core.state_mut().upsert_memory_entry(entry);
-            for emb in gist_entry_embs {
-                core.store_mut().index_vector(ctx.stored_thought.id, emb)?;
+            let mut entry = crate::recall::gist_entry(
+                &ctx.stored_thought,
+                ctx.stored_thought.id,
+                place.clone(),
+                about_ids.clone(),
+                gist_embeddings,
+            );
+            entry.taint = min_taint;
+            entry.timestamp_ms = ctx.now;
+            entry.concepts = people.into_iter().map(|p| p.into_inner()).collect();
+            if worth_keeping {
+                core.state_mut().upsert_memory_entry(entry);
+                for emb in gist_entry_embs {
+                    core.store_mut().index_vector(ctx.stored_thought.id, emb)?;
+                }
             }
 
             if let Some(ep_id) = matched_ep_id {
@@ -902,6 +895,8 @@ fn handle_consolidate_act<S: Store>(
                     } else {
                         (None, "sealed".to_owned(), about_ids.clone())
                     };
+                // An empty summary covers nothing: the episode is done and leaves no memory.
+                let ep_events = if worth_keeping { ep_events } else { Vec::new() };
                 let ep_closed = EventRecord::derived_from(
                     &ctx.stored_thought,
                     EventKind::EpisodeClosed,
@@ -930,7 +925,7 @@ fn handle_consolidate_act<S: Store>(
             // The verdict is a classification (faithful / conflict) over the
             // gist and its sources, so it is requested as `Classify`; a
             // `Consolidate` request would be answered with a new gist instead.
-            if !about_ids.is_empty() {
+            if worth_keeping && !about_ids.is_empty() {
                 let scope = core.state().visible_scope_for(
                     ctx.stored_thought.audience.clone(),
                     Some(ctx.stored_thought.place.clone()),
@@ -1806,50 +1801,6 @@ pub(crate) fn redirect_communicative_places(
     } else {
         places
     }
-}
-
-fn centroid_from_about_ids(
-    about_ids: &[EventId],
-    memories: &std::collections::BTreeMap<EventId, MemoryEntry>,
-) -> Option<monoharness_protocol::TaggedEmbedding> {
-    let mut target_tag: Option<monoharness_protocol::EmbeddingTag> = None;
-    let mut sum: Vec<f64> = Vec::new();
-    let mut count = 0_usize;
-    for &sid in about_ids {
-        let Some(entry) = memories.get(&sid) else {
-            continue;
-        };
-        let Some(emb) = (match &target_tag {
-            None => entry.embeddings.first(),
-            Some(tag) => entry.embeddings.iter().find(|e| &e.tag == tag),
-        }) else {
-            continue;
-        };
-        if target_tag.is_none() {
-            target_tag = Some(emb.tag.clone());
-            sum.resize(emb.values.len(), 0.0);
-        }
-        if emb.values.len() == sum.len() {
-            for (acc, &v) in sum.iter_mut().zip(emb.values.iter()) {
-                *acc += f64::from(v);
-            }
-            count += 1;
-        }
-    }
-    let tag = target_tag?;
-    if count == 0 {
-        return None;
-    }
-    let norm_sq: f64 = sum.iter().map(|v| v * v).sum();
-    let inv = if norm_sq > 0.0 && norm_sq.is_finite() {
-        1.0 / norm_sq.sqrt()
-    } else {
-        1.0 / (count as f64)
-    };
-    Some(monoharness_protocol::TaggedEmbedding {
-        tag,
-        values: sum.into_iter().map(|v| (v * inv) as f32).collect(),
-    })
 }
 
 fn clip_utf8_prefix(s: &str, max_bytes: usize) -> String {

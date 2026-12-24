@@ -33,7 +33,7 @@ impl Folder {
     }
 }
 
-fn token(path: &Path) -> String {
+pub(crate) fn token(path: &Path) -> String {
     sha256_hex(path.to_string_lossy().as_bytes())[..16].to_owned()
 }
 

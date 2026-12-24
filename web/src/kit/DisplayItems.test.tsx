@@ -76,6 +76,16 @@ describe("putting files back", () => {
     expect(asked.mock.calls[2]![0]).toContain("/api/tasks/turn-1/reapply");
   });
 
+  it("opens a file that is still there, and leaves out what ended as it was", async () => {
+    const files = [{ path: "b.md", kind: "created", handle: "ws/bot-2/b.md", mime: "text/markdown" }];
+    vi.stubGlobal("fetch", vi.fn(async () => answer(200, { ...kept, plugin_id: "work", files })));
+    const folder = { path: "made-and-gone", edits: [], added: 0, removed: 0 };
+    render(<ChangesCard messageId="a1" turnId="turn-1" files={[folder]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /b\.md/ }));
+    expect(screen.queryByText("made-and-gone")).toBeNull();
+    expect(useStore.getState().pluginPreview).toMatchObject({ name: "b.md", mime: "text/markdown", streamUrl: expect.stringContaining("/api/plugins/work/blob/") });
+  });
+
   it("asks before it overwrites a file that changed since", async () => {
     const asked = server(answer(200, kept), answer(409, { error: "conflict", conflicts: ["b.md"] }), answer(200, { ...kept, state: "restored" }));
     fireEvent.click(await screen.findByRole("button", { name: "Put back" }));

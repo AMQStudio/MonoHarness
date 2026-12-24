@@ -668,7 +668,8 @@ pub async fn message_route_handler(
 
     let mut started_turns = Vec::new();
     if !orig_text.is_empty() {
-        for target in &to {
+        // Whoever answered already keeps the answer.
+        for target in to.iter().filter(|id| !prev_to.contains(id)) {
             if let Ok(res) = s
                 .owner
                 .chat_turn_submit_with_addressing(target, &place, &orig_text, &[], None, true, None)

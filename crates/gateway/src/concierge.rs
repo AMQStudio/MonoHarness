@@ -113,11 +113,14 @@ pub const CAP_HARNESS_CHANGE: &str = "harness.change";
 /// Inspect live changeable values and plain descriptions across the action registry.
 pub const CAP_HARNESS_STATE: &str = "harness.state";
 
+/// What was said in the other conversations of the assistant that asks.
+pub const CAP_MEMORY_SEARCH: &str = "memory.search";
+
 /// Whether the harness must say who called a capability and from which conversation.
 pub(crate) fn needs_provenance(capability_id: &str) -> bool {
     matches!(
         capability_id,
-        CAP_HARNESS_CHANGE | CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER
+        CAP_HARNESS_CHANGE | CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER | CAP_MEMORY_SEARCH
     )
 }
 
@@ -277,6 +280,12 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         make_descriptor(
             CAP_HARNESS_STATE,
             "What can be changed in this app, with the present values and the ids for harness.change. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
+            false,
+            60,
+        ),
+        make_descriptor(
+            CAP_MEMORY_SEARCH,
+            "Look up what was said word for word in your chats, also in other channels, when the person refers to something that is not in this conversation. JSON payload: {\"words\": \"one to three words that were said\", \"limit\"?: 10}.",
             false,
             60,
         ),
@@ -518,6 +527,7 @@ async fn execute_concierge_action_with_provenance(
     match capability_id {
         CAP_HARNESS_CHANGE => handle_harness_change(owner, payload, prov).await,
         CAP_HARNESS_STATE => handle_harness_state(owner, payload),
+        CAP_MEMORY_SEARCH => handle_memory_search(owner, payload, prov).await,
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,

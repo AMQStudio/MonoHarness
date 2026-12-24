@@ -157,6 +157,9 @@ export interface State {
   openPanel: (panel: string | null) => void;
   /** Shows a file in the side panel; null closes it. */
   setPluginPreview: (p: FilePreview | null) => void;
+  /** Closes an opened file or change; the panel shows again what it showed before. */
+  closeTab: (tab: string) => void;
+  panelBefore: string | null;
   openChanges: (changes: OpenChanges) => void;
   loadContexts: () => Promise<void>;
   setContext: (pluginId: string, context: PluginContext | null) => Promise<boolean>;

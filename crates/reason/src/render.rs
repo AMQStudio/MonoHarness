@@ -1628,6 +1628,14 @@ fn render_transcript_messages(
     out
 }
 
+/// Memories come from every conversation of the assistant. Without these words a model takes one
+/// for part of the talk at hand and goes on with the matter of another channel.
+const RECALLED_INTRO: &str = "[RECALLED]\n\
+     Your memories, picked by likeness: from other conversations and earlier days, see place and time. \
+     They are not part of this conversation, the people here may not know them, and nobody asks for them now. \
+     Answer the message itself. Use a memory only where the message needs it, then say where it is from; \
+     never bring up or go on with a matter you find only here.\n";
+
 fn render_recalled_opt(sections: &ContextSections, extras: &RenderExtras) -> Option<String> {
     let already_shown_ids: BTreeSet<EventId> = sections
         .transcript
@@ -1651,7 +1659,7 @@ fn render_recalled_opt(sections: &ContextSections, extras: &RenderExtras) -> Opt
             seg.event_id.map_or(u64::MAX, EventId::as_u64),
         )
     });
-    let mut out = String::from("[RECALLED]\n");
+    let mut out = String::from(RECALLED_INTRO);
     for seg in ordered {
         let credence = resolve_recalled_credence(seg, &sections.source_cards, extras);
         out.push_str(&render_segment(seg, extras, credence));
@@ -1731,7 +1739,7 @@ fn render_task(task: &monoharness_core::ModelTask, extras: &RenderExtras) -> Str
         }
         ModelTask::ConsolidateEpisode { events } => {
             out.push_str(
-                "Consolidate this finished episode into lossless memory. Reply with exactly one `consolidate` act whose output has consolidate_kind \"gist\": a self-contained summary preserving (1) conversational episodes: exact entities, actors, places, absolute ISO-8601 dates, stated preferences, and preference updates; AND (2) technical/coding episodes: exact file paths, line ranges, symbol names, command outputs, error messages/traces, architectural decisions, and remaining subtasks. Set about_ids to the event ids it covers, plus places and people involved.\n",
+                "Consolidate this finished episode into lossless memory. Reply with exactly one `consolidate` act whose output has consolidate_kind \"gist\": a self-contained summary preserving (1) conversational episodes: exact entities, actors, places, absolute ISO-8601 dates, stated preferences, and preference updates; AND (2) technical/coding episodes: exact file paths, line ranges, symbol names, command outputs, error messages/traces, architectural decisions, and remaining subtasks. Write only what is worth knowing later in another conversation; when there is nothing of that kind (greetings, small talk, tests), use an empty summary instead of saying that there was nothing. Set about_ids to the event ids it covers, plus places and people involved.\n",
             );
             out.push_str("events:\n");
             if events.is_empty() {

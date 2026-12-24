@@ -29,9 +29,30 @@ pub struct DatasetMessage {
     pub text: String,
 }
 
+/// Who should answer: named members, `"all"` of them, or nobody because it was said to a `"person"`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ExpectedTo {
+    Members(Vec<String>),
+    Everybody(EverybodyWord),
+    Nobody(NobodyWord),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub enum EverybodyWord {
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub enum NobodyWord {
+    #[serde(rename = "person")]
+    Person,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DatasetTurnExpect {
-    pub to: Vec<String>,
+    pub to: ExpectedTo,
     #[serde(default)]
     pub sure: bool,
 }
@@ -88,9 +109,17 @@ impl ChannelTurnsReport {
             self.total,
             self.director_calls,
             self.called_rate * 100.0,
-            if self.called_rate >= 1.0 { "PASS" } else { "FAIL" },
+            if self.called_rate >= 1.0 {
+                "PASS"
+            } else {
+                "FAIL"
+            },
             self.implied_rate * 100.0,
-            if self.implied_rate >= 0.85 { "PASS" } else { "FAIL" },
+            if self.implied_rate >= 0.85 {
+                "PASS"
+            } else {
+                "FAIL"
+            },
         )
     }
 }
@@ -176,7 +205,9 @@ pub fn load_channel_timing_dataset(
     split: Option<&str>,
     limit: Option<usize>,
 ) -> Result<Vec<ChannelTimingCase>, String> {
-    load_jsonl(path, split, limit, |c: &ChannelTimingCase| c.split.as_deref())
+    load_jsonl(path, split, limit, |c: &ChannelTimingCase| {
+        c.split.as_deref()
+    })
 }
 
 fn member_soul_id(name: &str) -> String {
@@ -229,21 +260,25 @@ pub fn run_channel_turns_with_provider(
                 .is_some_and(|ts| ts.iter().any(|t| t.eq_ignore_ascii_case(&last.from)));
             (is_member && asks_sender && prev.text.contains('?')).then_some(prev_id)
         });
-        let route = match route_deterministic(&last.text, &members, None, None, last_asking.as_deref())
-        {
-            Some(r) => r,
-            None => {
-                director_calls += 1;
-                let req = build_director_request(model, &members, &history, &last.text, &[]);
-                match provider.invoke(&req) {
-                    Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
-                    Err(_) => parse_director_output("", &members, &main).0,
+        let route =
+            match route_deterministic(&last.text, &members, None, None, last_asking.as_deref()) {
+                Some(r) => r,
+                None => {
+                    director_calls += 1;
+                    let req = build_director_request(model, &members, &history, &last.text, &[]);
+                    match provider.invoke(&req) {
+                        Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
+                        Err(_) => parse_director_output("", &members, &main).0,
+                    }
                 }
-            }
-        };
+            };
         let mut got = route.to;
         got.sort();
-        let mut exp: Vec<String> = c.expect.to.iter().map(|n| member_soul_id(n)).collect();
+        let mut exp: Vec<String> = match &c.expect.to {
+            ExpectedTo::Members(names) => names.iter().map(|n| member_soul_id(n)).collect(),
+            ExpectedTo::Everybody(_) => members.iter().map(|m| m.soul_id.clone()).collect(),
+            ExpectedTo::Nobody(_) => Vec::new(),
+        };
         exp.sort();
         let ok = if c.expect.sure {
             got == exp
@@ -263,7 +298,13 @@ pub fn run_channel_turns_with_provider(
         }
     }
 
-    let ratio = |ok: usize, total: usize| if total == 0 { 1.0 } else { ok as f64 / total as f64 };
+    let ratio = |ok: usize, total: usize| {
+        if total == 0 {
+            1.0
+        } else {
+            ok as f64 / total as f64
+        }
+    };
     let called_rate = ratio(called_correct, called_total);
     let implied_rate = ratio(implied_correct, implied_total);
     ChannelTurnsReport {
@@ -395,15 +436,26 @@ mod tests {
                 group: Some("g1".into()),
                 split: Some("dev".into()),
                 members: vec![
-                    DatasetMember { name: "Mono".into(), about: "main".into(), main: true },
-                    DatasetMember { name: "Sari".into(), about: "recipes".into(), main: false },
+                    DatasetMember {
+                        name: "Mono".into(),
+                        about: "main".into(),
+                        main: true,
+                    },
+                    DatasetMember {
+                        name: "Sari".into(),
+                        about: "recipes".into(),
+                        main: false,
+                    },
                 ],
                 messages: vec![DatasetMessage {
                     from: "Mama".into(),
                     to: None,
                     text: "Sari, bikinin resep sup iga dong".into(),
                 }],
-                expect: DatasetTurnExpect { to: vec!["Sari".into()], sure: true },
+                expect: DatasetTurnExpect {
+                    to: ExpectedTo::Members(vec!["Sari".into()]),
+                    sure: true,
+                },
                 kind: "name_without_at".into(),
             },
             ChannelTurnCase {
@@ -411,15 +463,26 @@ mod tests {
                 group: Some("g1".into()),
                 split: Some("dev".into()),
                 members: vec![
-                    DatasetMember { name: "Mono".into(), about: "main".into(), main: true },
-                    DatasetMember { name: "Bayu".into(), about: "budget".into(), main: false },
+                    DatasetMember {
+                        name: "Mono".into(),
+                        about: "main".into(),
+                        main: true,
+                    },
+                    DatasetMember {
+                        name: "Bayu".into(),
+                        about: "budget".into(),
+                        main: false,
+                    },
                 ],
                 messages: vec![DatasetMessage {
                     from: "Papa".into(),
                     to: None,
                     text: "tagihan listrik bulan ini berapa ya".into(),
                 }],
-                expect: DatasetTurnExpect { to: vec!["Bayu".into()], sure: true },
+                expect: DatasetTurnExpect {
+                    to: ExpectedTo::Members(vec!["Bayu".into()]),
+                    sure: true,
+                },
                 kind: "topic_match".into(),
             },
         ];
@@ -484,8 +547,10 @@ mod tests {
 
         // Smoke-parse the real checked-in datasets without calling any paid provider.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("datasets");
-        let parsed_turns = load_channel_turns_dataset(&root.join("channel-turns.jsonl"), None, Some(5)).unwrap();
-        let parsed_timing = load_channel_timing_dataset(&root.join("channel-timing.jsonl"), None, Some(5)).unwrap();
+        let parsed_turns =
+            load_channel_turns_dataset(&root.join("channel-turns.jsonl"), None, Some(5)).unwrap();
+        let parsed_timing =
+            load_channel_timing_dataset(&root.join("channel-timing.jsonl"), None, Some(5)).unwrap();
         assert_eq!(parsed_turns.len(), 5);
         assert_eq!(parsed_timing.len(), 5);
     }

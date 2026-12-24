@@ -77,18 +77,16 @@ describe("a turn", () => {
 });
 
 describe("the plan", () => {
-  it("sits at the composer while the turn works, folds to the current step, and moves into the turn afterwards", () => {
+  it("stands in the turn, folds to the current step while it works, and says what was not finished", () => {
     const live = show(asstMsg("a1", [ev.tasks(TASKS)], { status: "running" }));
-    expect(screen.queryByTestId("turn-plan")).toBeNull();
-    const plan = screen.getByTestId("composer-plan");
+    const plan = within(screen.getByTestId("turn")).getByTestId("turn-plan");
     const toggle = within(plan).getByRole("button");
-    expect(toggle).toHaveTextContent("Step 2 of 3 Render the video");
     expect(within(plan).getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(toggle);
     expect(within(plan).queryByRole("list")).toBeNull();
+    expect(toggle).toHaveTextContent("Step 2 of 3 Render the video");
     live.unmount();
     show(asstMsg("a1", [ev.tasks(TASKS)], { status: "failed", extra: { error: "x" } }));
-    expect(screen.queryByTestId("composer-plan")).toBeNull();
     const rows = within(screen.getByTestId("turn-plan")).getAllByRole("listitem");
     expect(rows.map((r) => /not finished/.test(r.textContent ?? ""))).toEqual([false, true, true]);
   });
@@ -179,9 +177,9 @@ describe("a request", () => {
     const command = `rm -rf build && ${"x".repeat(2_000)}`;
     show(waiting, { approvals: [request({ subject: command, arguments: { command } })] });
     const card = screen.getByTestId("approval-request");
-    expect(within(card).getByRole("heading")).toHaveTextContent("Mono wants to run a command");
+    expect(within(card).getByRole("heading")).toHaveTextContent("Mono: “The old build is in the way.”");
+    expect(within(card).getByTestId("approval-facts")).toHaveTextContent("Mono wants to run a command");
     expect(within(card).getByTestId("approval-subject").textContent).toBe(command);
-    expect(card).toHaveTextContent("Mono says: “The old build is in the way.”");
     expect(card).not.toHaveTextContent("x.run");
     expect(card.contains(document.activeElement)).toBe(false);
   });
@@ -193,23 +191,23 @@ describe("a request", () => {
 
   it("names the assistant that asks when there are several", () => {
     const souls = [{ id: "soul", name: "Home" }, { id: "b", name: "Travel" }] as never;
-    show(waiting, { souls, approvals: [request({ soul_id: "b" })] });
+    show(waiting, { souls, approvals: [request({ soul_id: "b", human_prompt: undefined })] });
     expect(within(screen.getByTestId("approval-request")).getByRole("heading")).toHaveTextContent("Travel wants to run a command");
   });
 
-  it("never hides other arguments: short ones are shown, long ones are announced by a button", () => {
+  it("never hides other arguments: they stand in one line, and all of them behind a button", () => {
     const first = show(waiting, { approvals: [request({ subject: "make", arguments: { command: "make", env: { TARGET: "wipe" } } })] });
-    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("TARGET: wipe");
+    expect(screen.getByTestId("approval-facts")).toHaveTextContent("TARGET: wipe");
     first.unmount();
     show(waiting, { approvals: [request({ kind: "write", subject: "a.md", arguments: { path: "a.md", text: "y".repeat(900) } })] });
     expect(screen.queryByTestId("approval-arguments")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show everything" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("approval-arguments")).toHaveTextContent("yyy");
   });
 
   it("shows every argument when there is no subject", () => {
     show(waiting, { approvals: [request({ subject: undefined, arguments: { path: "a.md", content: "hello" } })] });
-    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("content: hello");
+    expect(screen.getByTestId("approval-facts")).toHaveTextContent("path: a.md · content: hello");
   });
 
   it("is answered by the buttons", async () => {

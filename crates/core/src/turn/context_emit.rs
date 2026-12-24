@@ -23,7 +23,9 @@ use crate::event::{
 };
 use crate::expectations::{ExpectationRecord, PendingClassifyKind, is_positive_verdict_label};
 use crate::ports::{ContextPlan, DoorDecision, Doors, ModelPurpose, Store};
-use crate::recall::{MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall};
+use crate::recall::{
+    MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, VerbatimFrom, run_recall,
+};
 use crate::state::{CoreState, WakeSnapshotRecord};
 use crate::working_memory::{
     WorkingMemoryState, parse_working_memory_update_json, reads_the_web, runs_commands,
@@ -154,6 +156,11 @@ pub(super) fn wake_reasoning_about<S: Store>(
         query.limit = effective_recall_limit;
         query.record_uses = true;
         query.time_mode = RecallTimeMode::CurrentOnly;
+        query.verbatim = Some(VerbatimFrom::talk_at(
+            trigger.place.clone(),
+            &trigger.audience,
+            core.group_prefixes(),
+        ));
         run_recall(core.store(), core.state(), &query, now, core.config())?
     };
 

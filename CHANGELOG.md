@@ -571,6 +571,10 @@
 
 ### Breaking changes
 
+- A group chooses who answers from what was said before: one, several, all or nobody. The route of a message can have `why: "nobody"` with an empty `to`, and there is no upper limit of three.
+- An assistant is reminded of messages word for word only from the same group, or from private chats when it is in one. Other groups give it only their summaries. `RecallQuery` has the new field `verbatim`.
+- A plugin names the files it stores: `blob/put` takes `filename` and `mime_type` in `headers.meta`, and the attachment keeps both.
+- The Workspace plugin has one tab, "Workspace"; what an assistant made is listed in the tab "Files". A panel view can say `under = "files"`.
 - `GET /api/sessions/{place}/messages` gives the last page of a chat, not the whole chat. `older` in the answer goes back as `before` to get the page before it.
 - The default assistant is called "Mono" (`soul.name`); a home that names it keeps its name.
 
@@ -952,6 +956,12 @@ Web sign-in:
 - While the model writes a long step, such as a page, the chat says what it is ("Saving…") instead of "Thinking", and the time next to it counts from the start of that step. A page that is opened midway shows the text written so far.
 - A chat that is opened while an answer is being written no longer shows that answer twice and hides your message.
 - A chat stays fast and small however long it gets. A message no longer reads the whole history again: a chat of 14,000 events now opens in a tenth of a second instead of two, and the program needs a tenth of the memory.
+- The card that asks for permission begins with the question of the assistant, says in one line what happens, and keeps the exact values under Details. The plan of a turn stands in the chat, no longer on top of the message box.
+- The list of open approvals no longer reads the whole history of an assistant after each step.
+- A greeting to a whole group is answered by everybody, several assistants can be asked at once under "Who is it for", and a message between people stays without an answer. A slow choice is asked a second time and the first result counts.
+- An assistant no longer takes up the matter of another group, and a summary without content leaves no memory. `memory.search` lets it look into its own earlier chats when the owner asks.
+- A file sent to the chat keeps its name and type, and a file without a known type is shown as text when it reads as text. Before, it opened as "application/octet-stream".
+- The card of changed files opens the file itself and leaves out what was made and deleted again. A file tab can be closed.
 - A provider that keeps a connection open but sends no part of the answer for five minutes is asked again. Before, the chat could say "Thinking" for hours.
 - Long tasks: the summary of a conversation is only written again when there is enough new to add, and it has a length limit. Before, a long task could summarise its own summary at every step, which took more time than the work.
 - **Security:** a key that you type in a card of the assistant goes to the secrets file only. Before, it was taken as an ordinary answer: it stood in the chat and its log, was sent to the model, and was not saved as a secret. The field now also hides what you type. Change keys that you gave this way.

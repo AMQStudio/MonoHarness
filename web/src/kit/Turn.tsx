@@ -240,13 +240,10 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
       {message.pending && message.preview_text ? (
         <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}
+      {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} live={active} halted={isTurnHalted(message)} /></div> : null}
       {/* A finished step takes the place of the line that announced it; the next line starts below. */}
       {active ? <StatusLine key={blocks.length} message={message} /> : (
-        <>
-          {/* While the turn works its plan is attached to the composer. */}
-          {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} halted={isTurnHalted(message)} /></div> : null}
-          <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(parts)} />
-        </>
+        <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(parts)} />
       )}
     </div>
   );

@@ -47,6 +47,9 @@ const CODE_EXTS = new Set([
   "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt", "vue", "svelte", "log", "env", "ini", "conf",
 ]);
 
+/** A larger file without a known type is not loaded to look at it. */
+const MAX_SNIFFED = 2_000_000;
+
 const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46]; // "%PDF"
 
 function hasPdfSignature(bytes: Uint8Array): boolean {
@@ -89,6 +92,14 @@ export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
     return "code";
   }
   return "binary";
+}
+
+/** What a file without a known type is after all: text when all of it reads as text. */
+function sniffTextKind(bytes: Uint8Array): PreviewKind {
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return "binary"; }
+  if (!text || text.includes("\0")) return "binary";
+  return text.split("\n", 200).some((line) => /^#{1,6} \S/.test(line)) ? "markdown" : "code";
 }
 
 export function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
@@ -197,7 +208,7 @@ export function UniversalFilePreview({
   className,
 }: UniversalFilePreviewProps) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  const kind = useMemo(() => classifyPreviewKind(name, mime), [name, mime]);
+  const named = useMemo(() => classifyPreviewKind(name, mime), [name, mime]);
   const [zoom, setZoom] = useState(1);
   const [fetchedBytes, setFetchedBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -217,7 +228,11 @@ export function UniversalFilePreview({
     return null;
   }, [bytes, contentBase64, textContent]);
 
+  const loaded = inlineBytes ?? fetchedBytes;
+  const mayBeText = named === "binary" && /^($|application\/octet-stream)/.test(mime) && (sizeBytes ?? 0) <= MAX_SNIFFED;
+  const kind = useMemo(() => (mayBeText && loaded ? sniffTextKind(loaded) : named), [mayBeText, named, loaded]);
   const needsInMemoryBuffer =
+    mayBeText ||
     kind === "spreadsheet" ||
     kind === "docx" ||
     kind === "pptx" ||
@@ -259,7 +274,7 @@ export function UniversalFilePreview({
     return () => ctrl.abort();
   }, [inlineBytes, streamUrl, needsInMemoryBuffer, t.errorGeneric]);
 
-  const effectiveBytes = inlineBytes ?? fetchedBytes;
+  const effectiveBytes = loaded;
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   useEffect(() => {

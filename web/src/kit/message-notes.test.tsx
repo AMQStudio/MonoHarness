@@ -22,7 +22,9 @@ describe("whom a message was for", () => {
     expect(screen.getByText("Finding out whom you mean")).toBeInTheDocument();
     act(() => useStore.setState({ messages: [mine({ to: ["sushi"], in_turn: false, sure: true, why: "director" })] }));
     fireEvent.click(screen.getByTitle("This fits what they do"));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Mono" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Mono" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Sushi" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let them answer" }));
     expect(api.routeMessage).toHaveBeenCalledWith("u1", { to: ["soul"] });
     expect(await screen.findByTitle("You chose this")).toHaveTextContent("toMono");
   });
@@ -31,11 +33,22 @@ describe("whom a message was for", () => {
     const api = mockApi({ routeMessage: undefined });
     api.routeMessage.mockRejectedValueOnce(new Error("busy"));
     show([mine({ to: ["soul"], in_turn: false, sure: false, why: "unsure" })]);
-    const ask = () => screen.getByRole("group", { name: "Who is this for?" });
-    fireEvent.click(within(ask()).getByRole("button", { name: "Sushi" }));
+    const everybody = async () => { fireEvent.click(screen.getByRole("button", { name: "Who is this for?" })); fireEvent.click(await screen.findByRole("button", { name: "Everybody" })); };
+    await everybody();
     await waitFor(() => expect(useStore.getState().toasts.at(-1)?.text).toBe("busy"));
-    fireEvent.click(within(ask()).getByRole("button", { name: "Sushi" }));
-    await waitFor(() => expect(screen.queryByRole("group", { name: "Who is this for?" })).toBeNull());
+    await everybody();
+    expect(api.routeMessage).toHaveBeenLastCalledWith("u1", { to: ["soul", "sushi"] });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Who is this for?" })).toBeNull());
+  });
+
+  it("says that nobody answers, and several can be asked after all", async () => {
+    const api = mockApi({ routeMessage: undefined });
+    show([mine({ to: [], in_turn: false, sure: true, why: "nobody" })], { conversations: [{ ...channel, members: ["soul", "sushi", "x"] }], souls: [...SOULS, { id: "x", name: "Third", instructions: "", is_default: false }] });
+    fireEvent.click(screen.getByRole("button", { name: "No answer needed" }));
+    expect(await screen.findByRole("button", { name: "Let them answer" })).toBeDisabled();
+    for (const name of ["Third", "Sushi"]) fireEvent.click(screen.getByRole("menuitemcheckbox", { name }));
+    fireEvent.click(screen.getByRole("button", { name: "Let them answer" }));
+    expect(api.routeMessage).toHaveBeenCalledWith("u1", { to: ["x", "sushi"] });
   });
 
   it("names several in their order and all of them as everybody", () => {

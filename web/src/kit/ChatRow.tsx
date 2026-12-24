@@ -64,7 +64,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
         style={tint(souls.find((x) => x.id === chat.main))}
         className={cn(
           "group/row flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors",
-          coloured ? "bg-who text-white" : active ? "bg-canvas" : "hover:bg-canvas active:bg-hover",
+          coloured ? "bg-who text-white" : active ? "bg-canvas" : "hover:bg-canvas/55 active:bg-hover",
         )}
       >
         <ChatFace chat={chat} souls={souls} />

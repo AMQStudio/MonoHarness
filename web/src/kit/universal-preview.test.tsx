@@ -300,4 +300,12 @@ describe("UniversalFilePreview & Asset Cards", () => {
     }
   });
 
+
+  it("shows a file without a known type as what it reads like", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("# Dinner for six\n\n- rice")));
+    const { rerender } = renderWithStore(<MonoClientProvider><UniversalFilePreview name="attachment" streamUrl="/api/attachments/a" /></MonoClientProvider>);
+    expect(await screen.findByRole("heading", { name: "Dinner for six" })).toBeInTheDocument();
+    rerender(<MonoClientProvider><UniversalFilePreview name="attachment" bytes={new Uint8Array([0x89, 0xff, 0, 1])} /></MonoClientProvider>);
+    expect(await screen.findByTestId("universal-binary-fallback")).toBeInTheDocument();
+  });
 });
