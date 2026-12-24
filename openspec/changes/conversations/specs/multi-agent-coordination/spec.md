@@ -17,5 +17,22 @@ The gateway SHALL resolve channel recipients in priority order (`to`, `@Name`/`@
 ### Requirement: Scoped peer contact with reuse
 Assistants SHALL contact peers through `assistant.ask` and `assistant.hand_over` over the delegation queue, refusing with `peers_off` when disabled on either assistant and reusing still-valid durable answers from the pair log before waking the target.
 
+#### Scenario: A question that was answered before
+- **WHEN** an assistant asks a peer something that the pair log already answers and the answer is still valid
+- **THEN** it gets that answer with its date and the peer makes no model call
+
+#### Scenario: Contact is turned off
+- **WHEN** either assistant has contact with others turned off
+- **THEN** the call is refused with `peers_off`
+
+
 ### Requirement: Unified action registry and non-light proposals
 Every settable `config_schema` key and domain management action SHALL have a risk-classified entry in `action_registry`. Non-`Light` proposals SHALL remain `open` regardless of approval mode until approved by the owner, and supplied secrets SHALL go directly to the secret store without entering logs, prompts, or messages.
+
+#### Scenario: An assistant proposes a deletion
+- **WHEN** an assistant that is always approved asks to delete another assistant
+- **THEN** a card shows the consequence and nothing is deleted until the owner applies it
+
+#### Scenario: A small change
+- **WHEN** an assistant changes its own colour
+- **THEN** the change applies at once and the card offers to undo it
