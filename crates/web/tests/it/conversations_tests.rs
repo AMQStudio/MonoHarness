@@ -1873,17 +1873,17 @@ async fn round2_item10_channel_pause_resets_and_records_quiet_and_react() {
         &env,
         "PATCH",
         &format!("/api/channels/{ch_place}"),
-        Some(json!({ "pause_ms": 150 })),
+        Some(json!({ "pause_ms": 1500 })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "patch pause_ms: {patched}");
 
-    // Send message 1 then message 2 before 150ms elapses -> pause resets, only 1 Classify call.
+    // The second message comes within the pause, which begins again: one check for both.
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "haha nice joke" })).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "lol totally" })).await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     assert_eq!(
         classify_calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
