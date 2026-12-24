@@ -17,7 +17,7 @@ pub(crate) fn t(ms: u64) -> Time {
     Time::from_millis(ms)
 }
 
-fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
+pub(crate) fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(id),
         description: format!("capability {id}"),

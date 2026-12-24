@@ -23,6 +23,11 @@ pub(super) fn ask_action_door<S: Store>(
 ) -> Result<DoorDecision, CoreError> {
     let home = conversation_of(core, source)?;
     doors.observe_conversation(&action.action_id, home.as_ref());
+    if let Some(home) = &home
+        && super::known_address::goes_only_to_known_addresses(core, action, home)?
+    {
+        doors.observe_known_address(&action.action_id);
+    }
     if is_communicative_capability(core.state(), &action.capability_id) {
         let fallback = [source.place.clone()];
         let places = if action.places.is_empty() {

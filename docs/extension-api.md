@@ -229,6 +229,11 @@ Guardrails judge a capability only by what it declares, never by its name:
 - `kind` (in the manifest or in the `body/discover` flags): declare `read` for tools that only read.
   Without a `kind` the capability counts as changing state and needs the owner's approval in a turn
   that contains outside text. When both places declare a kind, the stricter one counts.
+- `kind: network` is for tools that reach the internet. In a turn that contains outside text they run
+  without approval as long as every address in their arguments was named by a person or by an
+  earlier network result. Mark each argument that decides where the tool goes with
+  `"format": "uri"` in its JSON Schema, also a bare host name. A network tool without a schema needs
+  approval.
 - `irreversible`, `identity_changing` and `handles_credentials_or_money` (in the `body/discover`
   flags): the owner approves every use.
 

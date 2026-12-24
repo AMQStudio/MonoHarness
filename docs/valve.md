@@ -70,6 +70,7 @@ The tier comes only from the flags a capability declares, never from its name. A
   - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`.
   - Under `tau_turn < Trusted`: `R0` replies remain allowed; `>= R2` or owner `identity_changing` require explicit `ApprovalGrant(H_act)`; cross-audience acts without `DeclassToken` are refused (`valve_v2::three_door_taint_quarantine_prompt_injection_torture_suite`).
   - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; the plugin catalog and schedules still do, because they can carry outside text; receipts of other tools carrying output (web, files, plugins) still do.
+  - A `network` tool stays allowed under outside text when every address in its arguments was named by a person or by the result of an earlier network tool in the conversation. An address the assistant wrote first could carry private data out, so it needs approval. A tool without an argument schema always needs approval.
   - A refused action returns a receipt with the rule, a plain-language reason and an instruction not to retry; a second identical refusal in one turn ends the turn with that explanation.
 - **Token Budget & Chain Brake**:
   - Enforces optional `model.daily_token_budget` (`Option<u64>`, absent/`null` means unlimited) and `max_chain_wakes` (`8` default), blocking excess monitors/wakes (`BudgetExhausted`, `ChainBrake`) while exempting single-shot promises.

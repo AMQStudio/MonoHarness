@@ -856,6 +856,35 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
         DoorDecision::Hold { ref reason, .. } if reason == ValveReasonTag::TaintBlocked.as_str()
     ));
 
+    // A network tool may still go where a person or a result pointed; anywhere else is held.
+    let opens = make_action(
+        "opens",
+        "net.open",
+        "room:main",
+        ("owner:muqsith", &["owner:muqsith"]),
+        Taint::Trusted,
+        br#"{"url":"https://a.org/"}"#,
+        now,
+    );
+    let mut with_net = snap.clone();
+    with_net.turn_taint = Taint::Untrusted;
+    let mut net = with_net.capabilities[&CapabilityId::new("fs.delete")].clone();
+    net.id = CapabilityId::new("net.open");
+    net.flags.irreversible = false;
+    net.flags.kind = Some(CapabilityKind::Network);
+    with_net.register_capability(net);
+    let judged = |known: Option<&str>| {
+        let mut valve =
+            Valve::with_default_policies(ValveConfig::default(), with_net.clone()).expect("v");
+        if let Some(id) = known {
+            valve.observe_known_address(&ActionId::new(id));
+        }
+        valve.action(&mut opens.clone())
+    };
+    assert!(matches!(judged(None), DoorDecision::Hold { .. }));
+    assert!(matches!(judged(Some("another")), DoorDecision::Hold { .. }));
+    assert_eq!(judged(Some("opens")), DoorDecision::Allow);
+
     // Owner ApprovalGrant(H_act) unlocks the held R_2 action cleanly
     valve.approve_action_signed(&r2_delete, false, ActorId::new("owner:muqsith"));
     assert_eq!(valve.action(&mut r2_delete), DoorDecision::Allow);

@@ -494,6 +494,11 @@ pub trait Doors {
     /// Default: ignored.
     fn observe_destination(&mut self, _action_id: &ActionId, _readers: Option<Audience>) {}
 
+    /// Tells the action door, right before it judges `action_id`, that this network action goes only
+    /// to addresses a person or an earlier result named, so its address carries nothing out.
+    /// Default: ignored.
+    fn observe_known_address(&mut self, _action_id: &ActionId) {}
+
     /// Tells the action door, right before it judges `action_id`, which conversation the action
     /// came from; `None` when that is unknown. Default: ignored.
     fn observe_conversation(&mut self, _action_id: &ActionId, _place: Option<&PlaceId>) {}

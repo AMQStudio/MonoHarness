@@ -4,6 +4,7 @@ pub(crate) mod actions;
 pub(crate) mod context_emit;
 mod destination;
 pub(crate) mod inbound;
+mod known_address;
 pub(crate) mod logical;
 pub(crate) mod open;
 pub(crate) mod receipts;

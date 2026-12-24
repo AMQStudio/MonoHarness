@@ -942,6 +942,7 @@ Web sign-in:
 
 ### Fixed
 
+- After reading a web page, the assistant opens addresses that a person or a web result named without asking. Addresses it wrote itself still need approval, since they could carry private data out.
 - A message sent while the call to the model fails gets its own attempt. It was dropped without an answer.
 - A message to a channel no longer shows twice when another member wrote it down before the main assistant.
 - An answer no longer shows a second, unfinished copy of itself when its last streamed words arrive together with the finished answer.

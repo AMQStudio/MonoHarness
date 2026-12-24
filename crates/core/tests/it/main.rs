@@ -5,6 +5,7 @@ mod dependency_boundary;
 mod expectations_c4;
 mod gate_c2;
 mod gate_recall_c3;
+mod known_address;
 mod learning_tck_c7;
 mod logical_turn;
 mod prior_loaded;

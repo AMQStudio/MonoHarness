@@ -928,8 +928,18 @@ impl Valve {
             && roles.is_owner
             && self.config.is_rule_active(ValveRuleToggle::PendingApproval);
 
+        // Going where a person or a result pointed is reading. Nothing leaves with the address.
+        let reads = flags.kind == Some(CapabilityKind::Network)
+            && self.snapshot.to_known_address.as_ref() == Some(&action.action_id);
         let tier = classify_action_risk(
-            flags,
+            CapabilityFlags {
+                kind: if reads {
+                    Some(CapabilityKind::Read)
+                } else {
+                    flags.kind
+                },
+                ..flags
+            },
             roles.is_owner,
             unauthorized_cross_audience,
             effective_taint,
@@ -1457,6 +1467,10 @@ impl Doors for Valve {
             action_id: action_id.clone(),
             readers,
         });
+    }
+
+    fn observe_known_address(&mut self, action_id: &ActionId) {
+        self.snapshot.to_known_address = Some(action_id.clone());
     }
 
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {

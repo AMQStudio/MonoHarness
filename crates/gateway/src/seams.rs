@@ -175,6 +175,10 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
         self.0.observe_destination(action_id, readers);
     }
+
+    fn observe_known_address(&mut self, action_id: &ActionId) {
+        self.0.observe_known_address(action_id);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -297,6 +301,10 @@ impl Doors for ValveDoorController {
 
     fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
         self.valve.observe_destination(action_id, readers);
+    }
+
+    fn observe_known_address(&mut self, action_id: &ActionId) {
+        self.valve.observe_known_address(action_id);
     }
 
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {

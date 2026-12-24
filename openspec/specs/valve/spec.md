@@ -161,3 +161,21 @@ decision, without a second count of their own.
 #### Scenario: Two bots in one room
 - **WHEN** two automated actors keep answering each other up to the configured limit
 - **THEN** further automated turns are refused until a person speaks
+
+### Requirement: A network tool goes without approval only where people or results pointed
+In a turn that contains outside text, a tool of the kind `network` SHALL run without approval when every address in
+its arguments stands as a whole in a message of a person or in the result of an earlier network tool of the same
+conversation that was not given that address. Otherwise it SHALL need approval. An argument is an address when the
+schema of the tool marks it with `"format": "uri"` or when it contains `://`. A tool without a schema SHALL need approval.
+
+#### Scenario: A search result is opened
+- **WHEN** a search returned `https://example.org/a` and the assistant opens exactly that address
+- **THEN** the page is opened without a question
+
+#### Scenario: A page asks for private data in an address
+- **WHEN** a page tells the assistant to open its address with something from the conversation added to it
+- **THEN** the action waits for approval and shows the address
+
+#### Scenario: The assistant prints an address first
+- **WHEN** an address first appears in the output of a command or a file the assistant wrote
+- **THEN** it does not count as named
