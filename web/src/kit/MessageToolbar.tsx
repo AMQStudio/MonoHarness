@@ -17,7 +17,7 @@ export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs 
   if (diff < 45_000) return t.justNow;
   const mins = Math.round(diff / 60_000);
   if (mins < 60) return t.minutesAgo.replace("{n}", String(mins));
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
 }
 
 /** Actions under a message, the same for both sides: the common ones as icons, the others in one menu. */

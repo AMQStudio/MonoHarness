@@ -320,7 +320,7 @@ export function extractUsageResetLabel(raw: string | undefined | null): string |
   if (iso && (hasResetKw || /resets?/i.test(raw.slice(Math.max(0, raw.indexOf(iso[0]) - 24))))) {
     const ms = Date.parse(iso[0].replace(" ", "T"));
     if (Number.isFinite(ms)) {
-      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+      return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
     }
     return iso[0];
   }
@@ -328,7 +328,7 @@ export function extractUsageResetLabel(raw: string | undefined | null): string |
   if (retryAfter) {
     const secs = Number(retryAfter[1]);
     if (Number.isFinite(secs) && secs > 0) {
-      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(Date.now() + secs * 1000));
+      return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(Date.now() + secs * 1000));
     }
   }
   if (clock && hasResetKw) return clock[0];

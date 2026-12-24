@@ -39,12 +39,12 @@ export function weekday(day: number, locale: string): string {
 /** "HH:MM" the way the language writes a time. */
 export function clock(time: string, locale: string): string {
   const [hour, minute] = time.split(":").map(Number);
-  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2023, 0, 1, hour, minute));
+  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2023, 0, 1, hour, minute));
 }
 
 /** Day and time in the time zone of this browser. */
 export function moment(ms: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(ms);
+  return new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms);
 }
 
 /** Value of a `datetime-local` field for a moment. */
