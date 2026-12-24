@@ -429,7 +429,7 @@ impl ModelProvider for GenAiModelProvider {
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        on_activity: &mut dyn FnMut(),
+        on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         self.invoke_inner(
             request,
@@ -440,12 +440,14 @@ impl ModelProvider for GenAiModelProvider {
     }
 }
 
+type ActivitySink<'b> = dyn FnMut(Option<&str>) + 'b;
+
 enum StreamBridgeMsg {
     Text(String),
     Reasoning(String),
     /// Any wire frame arrived (including SSE keep-alive comment frames),
-    /// proving the upstream call is still alive.
-    Activity,
+    /// proving the upstream call is still alive. Names the tool when a call to it begins.
+    Activity(Option<String>),
     Done(Result<ModelCallSuccess, ModelCallFailure>),
 }
 
@@ -543,7 +545,7 @@ impl GenAiModelProvider {
         request: &ModelRequest,
         mut on_text: Option<&'a mut (dyn FnMut(&str) + 'b)>,
         mut on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
-        mut on_activity: Option<&'a mut (dyn FnMut() + 'b)>,
+        mut on_activity: Option<&'a mut ActivitySink<'b>>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let timeout_ms = if request.timeout_ms > 0 {
             request.timeout_ms
@@ -645,9 +647,9 @@ impl GenAiModelProvider {
                         cb(&chunk);
                     }
                 }
-                StreamBridgeMsg::Activity => {
+                StreamBridgeMsg::Activity(tool) => {
                     if let Some(cb) = on_activity.as_deref_mut() {
-                        cb();
+                        cb(tool.as_deref());
                     }
                 }
                 StreamBridgeMsg::Done(res) => {
@@ -1004,6 +1006,7 @@ async fn run_streaming_attempt(
             .await?;
         let mut draft_text = String::new();
         let mut draft_reasoning = String::new();
+        let mut writing = String::new();
         let mut emitted_text = false;
         let mut terminal_end = None;
 
@@ -1011,7 +1014,7 @@ async fn run_streaming_attempt(
             match item {
                 Ok(ChatStreamEvent::Start) => {}
                 Ok(ChatStreamEvent::Heartbeat) => {
-                    let _ = tx.send(StreamBridgeMsg::Activity);
+                    let _ = tx.send(StreamBridgeMsg::Activity(None));
                 }
                 Ok(ChatStreamEvent::Chunk(chunk)) => {
                     if !chunk.content.is_empty() {
@@ -1041,8 +1044,13 @@ async fn run_streaming_attempt(
                     // Pi AI isolation: thought signatures are never leaked into Mono text or
                     // cross-provider history.
                 }
-                Ok(ChatStreamEvent::ToolCallChunk(_)) => {
-                    // Reconstructed cleanly in `StreamEnd::captured_into_tool_calls()`.
+                Ok(ChatStreamEvent::ToolCallChunk(chunk)) => {
+                    // The call itself is read whole from `StreamEnd::captured_into_tool_calls()`.
+                    let name = chunk.tool_call.fn_name;
+                    if !name.is_empty() && name != writing {
+                        writing.clone_from(&name);
+                        let _ = tx.send(StreamBridgeMsg::Activity(Some(name)));
+                    }
                 }
                 Ok(ChatStreamEvent::End(mut end)) => {
                     let usage = end.captured_usage.as_ref().and_then(map_genai_usage);
@@ -1587,7 +1595,7 @@ fn build_genai_chat_options(
             // gateway idle deadline.
             opts = opts.with_raw_frame_fn(move |_ctx, _frame| {
                 if let Ok(tx) = tx.lock() {
-                    let _ = tx.send(StreamBridgeMsg::Activity);
+                    let _ = tx.send(StreamBridgeMsg::Activity(None));
                 }
             });
         }

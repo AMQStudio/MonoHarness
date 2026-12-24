@@ -79,6 +79,11 @@ describe("the status line", () => {
     expect(line([], { status: "running", extra: { preview_text: "Hel" } })).toEqual(["work", "Writing"]);
     expect(line([ev.retry(2)], { status: "running" })).toEqual(["work", "Retrying (#2)…"]);
   });
+  it("says which step the model is writing, before its subject is known", () => {
+    const activity = { kind: "model" as const, label_key: "activity.writing_call", since_ms: 5, last_event_ms: 5, action: { label: "Search", activity: { en: { running: "Searching for “{subject}”", done: "Searched" } } } };
+    expect(line([], { status: "running", extra: { activity } })).toEqual(["work", "Searching for…"]);
+    expect(line([ev.tool("1", "x", "running", { action: RUN })], { status: "running", extra: { activity } })).toEqual(["work", "Running npm test"]);
+  });
   it("tells waiting for the person from waiting for a background job", () => {
     expect(line([ev.approval("1", "pending")], { status: "requires_action", reason: "approval" })).toEqual(["you", "Waiting for your answer"]);
     expect(line([ev.job("j", "running", { command: "make" })], { status: "requires_action", reason: "background_job" })).toEqual(["work", "Running make in the background"]);

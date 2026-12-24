@@ -3,6 +3,15 @@ use super::*;
 use crate::turn_fold::ShownItem;
 use monoharness_protocol::DisplayItem;
 
+/// Calls that show as something else than a step, or that only wrap another call.
+const UNSEEN_CALLS: &[&str] = &[
+    "chat.send_media",
+    "chat.speak",
+    "tool.call",
+    "tool.describe",
+    "working_memory.update",
+];
+
 /// Deduplicates final `chat.speak` texts against already-streamed draft text
 /// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
 /// the full reply or near-identical preambles as duplicate deltas.
@@ -1476,12 +1485,20 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
                 if phase == "retry" {
                     drv.current_draft.clear();
                 }
-                drv.publish(TurnEvent::Phase {
-                    phase,
-                    tool_name,
-                    attempt: attempt.map(u64::from),
-                    detail,
-                });
+                if phase == "writing_call" {
+                    let shown = tool_name.filter(|cap| !UNSEEN_CALLS.contains(&cap.as_str()));
+                    if let Some(cap) = shown {
+                        let action = drv.step_text(&cap, None);
+                        drv.publish(TurnEvent::WritesCall { action });
+                    }
+                } else {
+                    drv.publish(TurnEvent::Phase {
+                        phase,
+                        tool_name,
+                        attempt: attempt.map(u64::from),
+                        detail,
+                    });
+                }
                 drv.touch();
             }
             Wake::Preview(Some(call @ PreviewEvent::ModelCall { .. })) => {

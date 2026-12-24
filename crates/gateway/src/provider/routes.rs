@@ -764,7 +764,7 @@ impl ModelProvider for MeteredModelProvider {
         request: &monoharness_reason::ModelRequest,
         on_delta: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        on_activity: &mut dyn FnMut(),
+        on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let res =
             self.inner

@@ -244,13 +244,20 @@ fn genai_streaming_tool_call_reconstruction_across_all_three_dialects() {
     let oa = GenAiModelProvider::new(oa_cfg).expect("oa provider");
     let mut oa_text = String::new();
     let mut oa_reasoning = String::new();
+    let mut oa_writes = Vec::new();
     let oa_res = oa
-        .invoke_streaming_with_reasoning(
+        .invoke_streaming_with_activity(
             &reason_request("gpt-4o"),
             &mut |d| oa_text.push_str(d),
             &mut |r| oa_reasoning.push_str(r),
+            &mut |tool| oa_writes.extend(tool.map(ToOwned::to_owned)),
         )
         .expect("oa stream succeeds");
+    assert_eq!(
+        oa_writes,
+        ["workspace_run"],
+        "said once, when the call begins"
+    );
     assert_eq!(oa_text, "Let me check.");
     assert_eq!(oa_reasoning, "Checking directory");
     let ModelOutput::ThoughtActs(oa_acts) = oa_res.output else {

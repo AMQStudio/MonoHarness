@@ -222,6 +222,7 @@ async fn chat_sse_response(
                 label_key: "activity.queued".to_owned(),
                 tool_name: None,
                 part_id: None,
+                action: None,
                 since_ms: now,
                 last_event_ms: now,
             },

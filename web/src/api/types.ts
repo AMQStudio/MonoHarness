@@ -326,6 +326,8 @@ export interface TurnActivity {
   label_key: string;
   tool_name?: string;
   part_id?: string;
+  /** What the model is writing a call for, before the step itself exists. */
+  action?: ActionText;
   since_ms: number;
   last_event_ms: number;
 }

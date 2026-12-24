@@ -47,6 +47,12 @@ export function actionSentence(action: ActionText | undefined, phase: "running" 
   return fill((phase === "running" ? t.stepUsing : t.stepUsed).replace("{label}", action?.label ?? t.stepTool), undefined);
 }
 
+/** The words for a step that the model is still writing: what it works on is not known yet. */
+function beginningSentence(action: ActionText, locale: string, t: Dictionary): Sentence {
+  const words = action.activity?.[locale]?.running.replace(/["“”']?\{subject\}["“”']?/, "").trim();
+  return words ? fill(`${words}…`, undefined) : actionSentence(action, "running", locale, t);
+}
+
 export function sentenceText({ before, subject = "", after }: Sentence): string {
   return `${before}${subject}${after}`;
 }
@@ -243,7 +249,8 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
   const parts = message.parts ?? [];
   const running = runningPartOf(parts);
   const started = message.started_at ? Date.parse(message.started_at) : Number.NaN;
-  const since = Math.max(message.activity?.since_ms ?? (Number.isFinite(started) ? started : Date.now()), running?.t0 ?? 0);
+  const lastStep = Math.max(0, ...parts.map((p) => p.t1 ?? 0));
+  const since = Math.max(message.activity?.since_ms ?? (Number.isFinite(started) ? started : Date.now()), running?.t0 ?? lastStep);
   const line = (mark: Status["mark"], sentence: Sentence, reasoning?: string): Status => ({ mark, sentence, since, reasoning });
   if (message.status === "requires_action") {
     if (message.park_reason !== "background_job") return line("you", fill(t.waitingForAnswer, undefined));
@@ -261,6 +268,7 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
     return line("work", fill(text.replace("{n}", String(retry.attempt)), undefined));
   }
   if (running?.kind === "tool") return line("work", actionSentence(running.action, "running", locale, t));
+  if (message.activity?.action) return line("work", beginningSentence(message.activity.action, locale, t));
   if (message.preview_text) return line("work", fill(t.statusWriting, undefined));
   return line("work", fill(t.thinking, undefined), running?.kind === "reasoning" ? running.text : undefined);
 }

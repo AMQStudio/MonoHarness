@@ -95,7 +95,7 @@ export function applyDelta(view: TurnView, partId: string, delta: string, now = 
 }
 
 /** Applies any frame (durable, delta, or resync) to the view. */
-export function applyFrame(view: TurnView, env: TurnEnvelope, now = Date.now()): TurnView {
+export function applyFrame(view: TurnView, env: TurnEnvelope, now = env.ts || Date.now()): TurnView {
   return env.ev.type === "part.delta" ? applyDelta(view, env.ev.part_id, env.ev.delta, now) : applyEnvelope(view, env);
 }
 

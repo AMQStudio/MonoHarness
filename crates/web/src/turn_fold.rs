@@ -394,7 +394,7 @@ pub enum ActivityKind {
     Queued,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
     pub kind: ActivityKind,
     pub label_key: String,
@@ -402,6 +402,9 @@ pub struct Activity {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_id: Option<String>,
+    /// What the model is writing a call for, before the step itself exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Box<ActionText>>,
     pub since_ms: u64,
     pub last_event_ms: u64,
 }

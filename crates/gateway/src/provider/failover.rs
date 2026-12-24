@@ -212,12 +212,22 @@ fn invoke_once_with_preview(
             };
             let activity_call = Arc::clone(call_for_worker);
             let activity_notify = stream_activity.cloned();
-            let mut activity_sink = || {
+            let mut activity_sink = |tool: Option<&str>| {
                 if activity_call.is_claimed() {
                     return;
                 }
                 if let Some(n) = &activity_notify {
                     n.notify_one();
+                }
+                let known = tool.and_then(|name| req.native_tools.iter().find(|t| t.name == name));
+                if let (Some(tool), Some(hub)) = (known, phase_hub) {
+                    hub.publish(&crate::preview::PreviewEvent::Phase {
+                        request_id: id,
+                        phase: "writing_call".to_owned(),
+                        tool_name: Some(tool.capability_id.clone()),
+                        attempt: None,
+                        detail: None,
+                    });
                 }
             };
             provider.invoke_streaming_with_activity(

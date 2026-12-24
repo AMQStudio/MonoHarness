@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::turn_fold::{
-    Activity, ActivityKind, ApprovalDecision, CostSource, JobState, METRICS_PART_ID, NoticeLevel,
-    ParkReason, Part, PartBody, PartStatus, QuestionState, RetryState, SPEECH_DRAFT_ID, ShownItem,
-    TURN_LOG_CAPACITY, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv, TurnMetrics, TurnStatus,
+    ActionText, Activity, ActivityKind, ApprovalDecision, CostSource, JobState, METRICS_PART_ID,
+    NoticeLevel, ParkReason, Part, PartBody, PartStatus, QuestionState, RetryState,
+    SPEECH_DRAFT_ID, ShownItem, TURN_LOG_CAPACITY, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv,
+    TurnMetrics, TurnStatus,
 };
 
 /// Retention duration for completed/failed turn tombstones so reloads and
@@ -154,6 +155,10 @@ pub enum TurnEvent {
         tool_name: Option<String>,
         attempt: Option<u64>,
         detail: Option<String>,
+    },
+    /// The model began to write a call; its step comes when the call is whole.
+    WritesCall {
+        action: ActionText,
     },
     Thinking {
         text: String,
@@ -324,6 +329,41 @@ fn activity_for_phase(
 }
 
 impl TurnRecord {
+    /// What is not in the log yet: the thought or the text that is being written, and what the
+    /// turn does right now.
+    fn unsettled(&self) -> impl Iterator<Item = TurnEnvelope> + '_ {
+        let draft = |part_id: String, delta: String, ts: u64| {
+            let field = "text".to_owned();
+            (!delta.is_empty()).then_some((
+                ts,
+                TurnEv::PartDelta {
+                    part_id,
+                    field,
+                    delta,
+                },
+            ))
+        };
+        let thought = join_reasoning_chunks(&self.reasoning);
+        [
+            draft(
+                format!("reasoning:{}", self.step),
+                thought,
+                self.reasoning_t0,
+            ),
+            draft(
+                SPEECH_DRAFT_ID.to_owned(),
+                self.speech_draft.clone(),
+                self.last_event_ms,
+            ),
+            self.activity
+                .clone()
+                .map(|activity| (self.last_event_ms, TurnEv::Activity { activity })),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(ts, ev)| TurnEnvelope::new(&self.turn_id, self.last_seq, ts, ev))
+    }
+
     fn latest_part(&self, id: &str) -> Option<&Part> {
         self.log.iter().rev().find_map(|env| match &env.ev {
             TurnEv::PartUpsert { part } if part.id == id => Some(part),
@@ -498,11 +538,26 @@ impl TurnRecord {
             Some(a) if a.kind == kind && a.tool_name.as_deref() == tool => a.since_ms,
             _ => now,
         };
+        self.show_activity(kind, label_key, tool, None, since_ms, now, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_activity(
+        &mut self,
+        kind: ActivityKind,
+        label_key: &str,
+        tool: Option<&str>,
+        action: Option<Box<ActionText>>,
+        since_ms: u64,
+        now: u64,
+        out: &mut Applied,
+    ) {
         let activity = Activity {
             kind,
             label_key: label_key.to_owned(),
             tool_name: tool.map(ToOwned::to_owned),
             part_id: None,
+            action,
             since_ms,
             last_event_ms: now,
         };
@@ -754,6 +809,20 @@ impl TurnRecord {
                 attempt,
                 detail,
             } => self.on_phase(&phase, tool_name.as_deref(), attempt, detail, now, &mut out),
+            TurnEvent::WritesCall { action } => {
+                if !self.waits_for_a_person() {
+                    self.flush_reasoning(now, &mut out);
+                    self.show_activity(
+                        ActivityKind::Model,
+                        "activity.writing_call",
+                        None,
+                        Some(Box::new(action)),
+                        now,
+                        now,
+                        &mut out,
+                    );
+                }
+            }
             TurnEvent::Thinking { text } => {
                 if self.reasoning.is_empty() {
                     if self
@@ -1003,6 +1072,17 @@ impl TurnRecord {
             TurnEvent::ModelCall(sample) => {
                 self.calls.push(sample);
                 self.upsert_metrics(false, now, &mut out);
+                // The calls are written; their steps follow.
+                if self.activity.as_ref().is_some_and(|a| a.action.is_some()) {
+                    self.activity = None;
+                    self.set_activity(
+                        ActivityKind::Model,
+                        "activity.thinking",
+                        None,
+                        now,
+                        &mut out,
+                    );
+                }
             }
             TurnEvent::Error { payload } => {
                 let info = error_info_from_payload(&payload);
@@ -1617,6 +1697,7 @@ impl ActiveTurnRegistry {
             label_key: "activity.thinking".to_owned(),
             tool_name: None,
             part_id: None,
+            action: None,
             since_ms: rec.started_at_ms,
             last_event_ms: rec.last_event_ms,
         });
@@ -1681,8 +1762,11 @@ impl ActiveTurnRegistry {
         let rec = inner.turns.get(turn_id)?;
         let rx = (!rec.status.is_terminal()).then(|| rec.tx.subscribe());
         let cursor = after.unwrap_or(0);
-        let initial: Vec<TurnEnvelope> =
+        let mut initial: Vec<TurnEnvelope> =
             rec.log.iter().filter(|e| e.seq > cursor).cloned().collect();
+        if cursor == 0 && rx.is_some() {
+            initial.extend(rec.unsettled());
+        }
         Some(TurnAttach { initial, rx })
     }
 
@@ -1690,7 +1774,12 @@ impl ActiveTurnRegistry {
     /// atomically, so nothing stale remains queued behind the snapshot.
     #[must_use]
     pub fn resubscribe(&self, turn_id: &str, now_ms: u64) -> Option<TurnAttach> {
-        self.reattach(turn_id, None, now_ms)
+        let mut attach = self.reattach(turn_id, None, now_ms)?;
+        // The page still has the draft it was following.
+        attach
+            .initial
+            .retain(|env| !matches!(env.ev, TurnEv::PartDelta { .. }));
+        Some(attach)
     }
 }
 
@@ -1927,6 +2016,49 @@ mod tests {
             fold_apply(&mut client, env);
         }
         assert_eq!(client.parts, full.parts);
+    }
+
+    #[test]
+    fn a_page_opened_midway_gets_what_is_being_written() {
+        let reg = ActiveTurnRegistry::new();
+        let (tid, _rx) = start(&reg, 1000);
+        let think = |text: &str| TurnEvent::Thinking {
+            text: text.to_owned(),
+        };
+        reg.publish(&tid, think("Let me "), 1100);
+        reg.publish(&tid, think("see."), 1200);
+        let shown = |after| {
+            let initial = reg.reattach(&tid, after, 0).expect("attach").initial;
+            let texts = initial.into_iter().filter_map(|env| match env.ev {
+                TurnEv::PartDelta { delta, .. } => Some((env.ts, delta)),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(None), [(1100, "Let me see.".to_owned())]);
+        assert!(shown(Some(1)).is_empty(), "that page has it already");
+        let again = reg.resubscribe(&tid, 0).expect("attach").initial;
+        assert!(
+            again
+                .iter()
+                .all(|e| !matches!(e.ev, TurnEv::PartDelta { .. }))
+        );
+
+        let action = ActionText {
+            kind: None,
+            label: "Write file".to_owned(),
+            subject: None,
+            activity: std::collections::BTreeMap::new(),
+        };
+        reg.publish(&tid, TurnEvent::WritesCall { action }, 1300);
+        assert!(shown(None).is_empty(), "the thought is over");
+        let writes =
+            |ev: &TurnEv| matches!(ev, TurnEv::Activity { activity } if activity.action.is_some());
+        let initial = reg.reattach(&tid, None, 0).expect("attach").initial;
+        assert!(writes(&initial.last().expect("activity").ev));
+        reg.publish(&tid, call(None, None, 1, None), 1400);
+        let initial = reg.reattach(&tid, None, 0).expect("attach").initial;
+        assert!(!writes(&initial.last().expect("activity").ev));
     }
 
     #[test]

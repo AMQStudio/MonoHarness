@@ -477,7 +477,7 @@ impl ModelProvider for ReasoningProvider {
         request: &monoharness_reason::ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        _on_activity: &mut dyn FnMut(),
+        _on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
         on_reasoning("weighing the options");
         self.0.invoke_streaming(request, on_text)

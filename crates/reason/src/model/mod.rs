@@ -481,14 +481,15 @@ pub trait ModelProvider: Send + Sync {
 
     /// Like [`ModelProvider::invoke_streaming_with_reasoning`], plus an observer for raw
     /// upstream activity (including SSE keep-alive comment frames) so long reasoning
-    /// calls are not killed by an idle deadline while the provider is still alive.
+    /// calls are not killed by an idle deadline while the provider is still alive. It gets the wire
+    /// name of a tool when the model begins to write a call to it.
     /// The default delegates to [`ModelProvider::invoke_streaming_with_reasoning`].
     fn invoke_streaming_with_activity(
         &self,
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        on_activity: &mut dyn FnMut(),
+        on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let _ = on_activity;
         self.invoke_streaming_with_reasoning(request, on_text, on_reasoning)
