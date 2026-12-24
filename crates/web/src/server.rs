@@ -67,7 +67,7 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
         };
         resp.headers_mut().insert(
             header::SET_COOKIE,
-            HeaderValue::from_str(&AuthState::cookie_value_for(&sid))
+            HeaderValue::from_str(&state.auth.cookie_value_for(&sid))
                 .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
         );
     } else if !state.owner_auth.is_registered()

@@ -76,7 +76,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         .unwrap_or_default()
         .to_owned();
     assert!(
-        !set_cookie.contains("mono_session="),
+        !set_cookie.contains("mono_session_4173="),
         "unregistered boot must not issue a session: {set_cookie}"
     );
 
@@ -98,7 +98,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    assert!(set_cookie.contains("mono_session="), "{set_cookie}");
+    assert!(set_cookie.contains("mono_session_4173="), "{set_cookie}");
     assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
     assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
 
@@ -519,7 +519,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let set_cookie = session_cookie_value(&headers);
-    assert!(set_cookie.contains("mono_session="), "{set_cookie}");
+    assert!(set_cookie.contains("mono_session_4173="), "{set_cookie}");
     assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
     assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
     let v: Value = serde_json::from_str(&body).expect("json");
@@ -530,7 +530,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("session id")
         .to_owned();
 
@@ -551,7 +551,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = req("GET", "/api/status");
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -565,7 +565,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = bare_json_req("POST", "/api/auth/logout", &json!({}));
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -575,7 +575,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = req("GET", "/api/status");
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -603,7 +603,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(session_cookie_value(&headers).contains("mono_session="));
+    assert!(session_cookie_value(&headers).contains("mono_session_4173="));
 
     // Rate limiting: 10 failures per minute, then even correct credentials 429.
     for _ in 0..10 {
@@ -1150,10 +1150,10 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("session id")
         .to_owned();
-    let cookie = format!("mono_session={session_id}");
+    let cookie = format!("mono_session_4173={session_id}");
     drop(app1);
     drop(rt1);
 
@@ -1228,10 +1228,10 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("boot session id")
         .to_owned();
-    let boot_cookie = format!("mono_session={boot_sid}");
+    let boot_cookie = format!("mono_session_4173={boot_sid}");
     drop(app3);
     drop(rt3);
 
@@ -1262,7 +1262,7 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
         &registry.display().to_string(),
     );
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
-    let boot_cookie = format!("mono_session={}", state.auth.session_id());
+    let boot_cookie = state.auth.cookie_value_for(state.auth.session_id());
     let boot_csrf = state.auth.csrf_token().to_owned();
 
     // Before owner registration and before provider configuration.
@@ -1542,7 +1542,7 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
     let toml_text = "version = 1\n";
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), toml_text, 4173).await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,
@@ -2767,7 +2767,7 @@ async fn boot_token_signs_in_only_once() {
     let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
     assert_eq!(status, StatusCode::FOUND);
     assert!(
-        session_cookie_value(&headers).contains("mono_session="),
+        session_cookie_value(&headers).contains("mono_session_4173="),
         "the first exchange signs the CLI-opened browser in"
     );
 
@@ -2849,7 +2849,7 @@ async fn owner_registration_needs_the_boot_link() {
     assert_eq!(status, StatusCode::FOUND);
     let setup = session_cookie_value(&headers);
     let setup = setup.split(';').next().unwrap_or_default().to_owned();
-    assert!(setup.starts_with("mono_setup="), "{setup}");
+    assert!(setup.starts_with("mono_setup_4173="), "{setup}");
     let mut r = bare_json_req("POST", "/api/auth/register", &creds);
     r.headers_mut()
         .insert("cookie", setup.parse().expect("cookie"));

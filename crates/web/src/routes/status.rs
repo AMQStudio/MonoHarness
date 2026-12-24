@@ -26,9 +26,8 @@ pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Re
     let csrf_token = if s.hosted.is_some() {
         String::new()
     } else {
-        headers
-            .get(header::COOKIE)
-            .and_then(|v| session_cookie(v.to_str().ok()))
+        s.auth
+            .session_in(&headers)
             .and_then(|id| s.auth.csrf_for_session(id))
             .unwrap_or_default()
     };

@@ -125,6 +125,8 @@
 - Search also finds messages and opens the chat at the message found.
 - What was finished while nobody was here is said once, above the list.
 - A plugin can be used by some assistants only, each with values of its own.
+- **Breaking:** the sign-in cookie carries the port (`mono_session_<port>`), so two installations on one computer no
+  longer sign each other out. Sign in once more after the update.
 - **Breaking:** the web client reads `GET /api/conversations` instead of the list of sessions of each assistant.
 
 ### Always in reach

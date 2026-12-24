@@ -22,11 +22,11 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use sha2::Digest as _;
 use sha2::Sha256;
 
-/// Cookie carrying the session id.
-pub const SESSION_COOKIE: &str = "mono_session";
+/// Cookie carrying the session id; see [`AuthState::cookie_name`].
+const SESSION_COOKIE: &str = "mono_session";
 /// Cookie the boot link sets before the owner exists; it proves the register request comes
 /// from the browser the boot link opened.
-pub const SETUP_COOKIE: &str = "mono_setup";
+const SETUP_COOKIE: &str = "mono_setup";
 /// Header mutating `/api/*` requests must present with the CSRF token.
 pub const CSRF_HEADER: &str = "x-mono-csrf";
 /// Default lifetime for persisted owner web sessions (30 days in seconds).
@@ -308,11 +308,28 @@ impl AuthState {
         self.csrf_for_session(session_id).is_some()
     }
 
+    /// Cookies do not tell ports apart, so the name does: two of these apps on one computer would
+    /// sign each other out.
+    fn cookie_name(&self, name: &str) -> String {
+        match self.port() {
+            0 => name.to_owned(),
+            port => format!("{name}_{port}"),
+        }
+    }
+
+    /// The session id that a request carries, if any.
+    #[must_use]
+    pub fn session_in<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        let cookies = headers.get(header::COOKIE)?.to_str().ok();
+        cookie_value(cookies, &self.cookie_name(SESSION_COOKIE))
+    }
+
     /// `Set-Cookie` value issuing `session_id`.
     #[must_use]
-    pub fn cookie_value_for(session_id: &str) -> String {
+    pub fn cookie_value_for(&self, session_id: &str) -> String {
         format!(
-            "{SESSION_COOKIE}={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}"
+            "{}={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}",
+            self.cookie_name(SESSION_COOKIE)
         )
     }
 
@@ -320,7 +337,8 @@ impl AuthState {
     #[must_use]
     pub fn setup_cookie_value(&self) -> String {
         format!(
-            "{SETUP_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            "{}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            self.cookie_name(SETUP_COOKIE),
             self.boot_token
         )
     }
@@ -329,15 +347,18 @@ impl AuthState {
     /// the link set, or the boot token itself (for scripts that read the printed boot URL).
     #[must_use]
     pub fn proves_boot_link(&self, cookie_header: Option<&str>, body_token: Option<&str>) -> bool {
-        cookie_value(cookie_header, SETUP_COOKIE)
+        cookie_value(cookie_header, &self.cookie_name(SETUP_COOKIE))
             .or(body_token)
             .is_some_and(|t| ct_eq(t, &self.boot_token))
     }
 
     /// `Set-Cookie` value clearing the session cookie (logout).
     #[must_use]
-    pub fn clear_cookie_value() -> String {
-        format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+    pub fn clear_cookie_value(&self) -> String {
+        format!(
+            "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            self.cookie_name(SESSION_COOKIE)
+        )
     }
 
     /// Records the actually-bound port (0 = ephemeral still binding).
@@ -379,7 +400,7 @@ impl AuthState {
     /// `Set-Cookie` value issued by the boot exchange.
     #[must_use]
     pub fn session_cookie_value(&self) -> String {
-        Self::cookie_value_for(&self.session_id)
+        self.cookie_value_for(&self.session_id)
     }
 }
 
@@ -459,12 +480,6 @@ pub fn is_loopback_host(host: &str) -> bool {
         None => host.rsplit_once(':').map_or(host, |(h, _)| h),
     };
     matches!(name, "127.0.0.1" | "localhost" | "::1")
-}
-
-/// Extracts the `mono_session` cookie value, if present.
-#[must_use]
-pub fn session_cookie(cookie_header: Option<&str>) -> Option<&str> {
-    cookie_value(cookie_header, SESSION_COOKIE)
 }
 
 /// Extracts the value of cookie `name`, if present.
@@ -891,16 +906,21 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_64_hex_chars_and_session_cookie_parses() {
+    fn tokens_are_64_hex_chars_and_each_port_has_its_own_cookie() {
         let a = AuthState::generate(0);
         assert_eq!(a.boot_token().len(), 64);
         assert_ne!(a.boot_token(), a.session_id());
         assert_ne!(a.csrf_token(), a.boot_token());
-        assert_eq!(
-            session_cookie(Some("other=1; mono_session=abc; x=y")),
-            Some("abc")
-        );
-        assert_eq!(session_cookie(None), None);
+        let mut headers = HeaderMap::new();
+        assert_eq!(a.session_in(&headers), None);
+        let both = "mono_session=abc; mono_session_4431=def; x=y";
+        headers.insert(header::COOKIE, HeaderValue::from_static(both));
+        assert_eq!(a.session_in(&headers), Some("abc"));
+        a.set_port(4431);
+        assert_eq!(a.session_in(&headers), Some("def"));
+        assert!(a.cookie_value_for("s").starts_with("mono_session_4431=s;"));
+        a.set_port(4432);
+        assert_eq!(a.session_in(&headers), None);
         assert!(ct_eq("abc", "abc"));
         assert!(!ct_eq("abc", "abd"));
     }
@@ -1027,7 +1047,7 @@ mod tests {
         assert!(!state.has_session("nope"));
         state.try_revoke_session(&sid).expect("revoke session");
         assert!(!state.has_session(&sid));
-        assert!(AuthState::clear_cookie_value().contains("Max-Age=0"));
+        assert!(state.clear_cookie_value().contains("Max-Age=0"));
     }
 
     #[test]

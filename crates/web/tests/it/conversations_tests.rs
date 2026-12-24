@@ -619,7 +619,7 @@ async fn stage1_last_message_markdown_emoji_and_tool_only() {
         cookie: String::new(),
         csrf: String::new(),
     };
-    let cookie = format!("mono_session={}", env.state.auth.session_id());
+    let cookie = env.state.auth.cookie_value_for(env.state.auth.session_id());
     let csrf = env.state.auth.csrf_token().to_owned();
     let env = common::Env {
         cookie,
@@ -764,7 +764,7 @@ async fn stage1_search_finds_archived_shard_and_hides_other_person() {
     let auth = Arc::new(monoharness_web::AuthState::generate(4173));
     let state = monoharness_web::AppState::new(owner, auth, dir.path().to_path_buf(), None);
     let app = monoharness_web::build_app(state.clone());
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let csrf = state.auth.csrf_token().to_owned();
     let env = common::Env {
         rt,

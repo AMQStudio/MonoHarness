@@ -244,7 +244,7 @@ pub async fn finish_boot(
 ) -> Env {
     let (rt, state, app) = boot_on_dir(dir.path(), cfg, 4173, provider).await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     Env {
         rt,
         state,
@@ -328,7 +328,7 @@ pub async fn boot_with_approvals(
     )
     .await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     Env {
         rt,
         state,

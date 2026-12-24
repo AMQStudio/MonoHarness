@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::AppState;
-use crate::auth::{ct_eq, session_cookie};
+use crate::auth::ct_eq;
 
 /// Environment variable overriding WebUI static asset discovery.
 pub const WEB_DIR_ENV: &str = "MONOHARNESS_WEB_DIR";
@@ -177,7 +177,9 @@ fn index_bytes(state: &AppState, headers: &HeaderMap) -> (Bytes, String) {
         .get("index.html")
         .filter(|b| !is_placeholder_html(b))
         .unwrap_or_else(|| Bytes::from_static(FALLBACK_HTML.as_bytes()));
-    let authenticated = session_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+    let authenticated = state
+        .auth
+        .session_in(headers)
         .is_some_and(|v| ct_eq(v, state.auth.session_id()));
     if authenticated {
         let text = String::from_utf8_lossy(&raw);

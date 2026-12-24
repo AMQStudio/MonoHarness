@@ -665,7 +665,7 @@ async fn boot_after_kill(
     .await;
     Env {
         csrf: state.auth.csrf_token().to_owned(),
-        cookie: format!("mono_session={}", state.auth.session_id()),
+        cookie: state.auth.cookie_value_for(state.auth.session_id()),
         rt,
         state,
         app,
@@ -1230,7 +1230,7 @@ async fn approval_resolve_endpoint_signs_oob_and_succeeds() {
     )
     .await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,
@@ -1387,7 +1387,7 @@ async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
     )
     .await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,

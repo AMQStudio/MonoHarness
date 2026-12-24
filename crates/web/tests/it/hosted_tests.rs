@@ -131,7 +131,7 @@ async fn boot_hosted(policy: Option<Value>, keys: &[(&str, &str)]) -> Env {
     let cfg: GatewayConfig = parse_config_str(&text, Path::new("monoharness.toml"), Path::new("."))
         .expect("parse config");
     let (rt, state, app) = boot_on_dir(dir.path(), cfg, 4173, None).await;
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let csrf = state.auth.csrf_token().to_owned();
     Env {
         rt,

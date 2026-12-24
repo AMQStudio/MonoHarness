@@ -56,11 +56,7 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
         req.extensions_mut().insert(identity);
         return next.run(req).await;
     }
-    let cookie = req
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|v| session_cookie(v.to_str().ok()))
-        .map(ToOwned::to_owned);
+    let cookie = state.auth.session_in(req.headers()).map(ToOwned::to_owned);
     let session_csrf = cookie
         .as_deref()
         .and_then(|v| state.auth.csrf_for_session(v));
@@ -95,20 +91,23 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
 // (same trust domain as the boot token) working.
 
 fn caller_session(headers: &HeaderMap, state: &AppState) -> Option<(String, String)> {
-    let id = headers
-        .get(header::COOKIE)
-        .and_then(|v| session_cookie(v.to_str().ok()))?;
+    let id = state.auth.session_in(headers)?;
     let csrf = state.auth.csrf_for_session(id)?;
     Some((id.to_owned(), csrf))
 }
 
-fn auth_session_response(username: &str, session_id: &str, csrf_token: &str) -> Response {
+fn auth_session_response(
+    state: &AppState,
+    username: &str,
+    session_id: &str,
+    csrf_token: &str,
+) -> Response {
     let mut resp = ok_json(json!({
         "authenticated": true,
         "username": username,
         "csrf_token": csrf_token,
     }));
-    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::cookie_value_for(session_id)) {
+    if let Ok(v) = HeaderValue::from_str(&state.auth.cookie_value_for(session_id)) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
@@ -225,7 +224,7 @@ pub async fn auth_register_handler(
             if spends_boot_link {
                 s.auth.claim_boot_sign_in();
             }
-            auth_session_response(&username, &session_id, &csrf_token)
+            auth_session_response(&s, &username, &session_id, &csrf_token)
         }
         Ok(Err(err)) => auth_error_response(err),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -255,7 +254,7 @@ pub async fn auth_login_handler(State(s): State<AppState>, Json(body): Json<Valu
     .await;
     match outcome {
         Ok(Ok((username, session_id, csrf_token))) => {
-            auth_session_response(&username, &session_id, &csrf_token)
+            auth_session_response(&s, &username, &session_id, &csrf_token)
         }
         Ok(Err(err)) => auth_error_response(err),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -277,7 +276,7 @@ pub async fn auth_logout_handler(State(s): State<AppState>, headers: HeaderMap) 
         }
     }
     let mut resp = ok_json(json!({ "ok": true }));
-    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::clear_cookie_value()) {
+    if let Ok(v) = HeaderValue::from_str(&s.auth.clear_cookie_value()) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
