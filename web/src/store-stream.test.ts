@@ -408,6 +408,22 @@ describe("a message that changes while an answer is written", () => {
   });
 });
 
+describe("history that arrives while an answer is written", () => {
+  it("keeps the person's message beside the answer of the same turn", async () => {
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const place = "web:test-place";
+    const said = { id: "m1", role: "user", text: "Write a page", turn_id: "t1" } as UiMessage;
+    const stored = { id: "e2", role: "assistant", text: "old copy", turn_id: "t1", pending: true } as UiMessage;
+    const live = { id: "turn-t1", role: "assistant", text: "live", turn_id: "t1", pending: true } as UiMessage;
+    Object.assign(getMonoApiClient(), { listMessages: async () => [said, stored], getActiveTurns: async () => [], markSeen: async () => undefined });
+    useStore.setState({ activePlace: null, messages: [], messagesByPlace: { [place]: [live] }, streamingByPlace: { [place]: true } });
+    await useStore.getState().selectSession(place);
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["Write a page", "live"]);
+    useStore.setState({ streamingByPlace: {}, messages: [], messagesByPlace: {} });
+  });
+});
+
 describe("the working mark of a chat", () => {
   it("stays through news and goes when the turn ends", async () => {
     let tell: (ev: Record<string, unknown>) => void = () => undefined;

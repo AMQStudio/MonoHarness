@@ -1178,7 +1178,7 @@ export const useStore = create<State>((set, get) => ({
       const livePrecedingUser = livePendingIdx >= 0
         ? livePlaceMsgs[livePlaceMsgs.length - 2 - livePendingIdx]
         : undefined;
-      const liveMatch = livePending?.turn_id ? hydrated.find((m) => m.turn_id === livePending.turn_id) : undefined;
+      const liveMatch = livePending?.turn_id ? hydrated.find((m) => m.role === "assistant" && m.turn_id === livePending.turn_id) : undefined;
       let finalMessages = liveMatch && livePending && selectIsPlaceStreaming(get(), place)
         ? hydrated.map((m) => m === liveMatch ? livePending : m)
         : hydrated;
