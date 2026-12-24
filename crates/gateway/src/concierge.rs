@@ -208,13 +208,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_CONFIG_SET,
-            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
+            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"<setting>\": <value>, \"<setting>\": <value>}: everything that belongs together in one call, so that the person is asked once.",
             true,
             150,
         ),
         make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Connect an app such as WhatsApp or Telegram, or manage any plugin: install (from the catalog, by plugin_id alone; the answer has its settings, and only then is known what it can do, so never say before that it cannot do something), set what the person asked for with system.plugin_config, then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). Respects managed locks and assistant_scope / soul_id. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"explain\"?: \"<for setup: one or two sentences on the card, in the language of the person: where in the app to scan or type the code>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            "Connect an app such as WhatsApp or Telegram, or manage any plugin: install (from the catalog, by plugin_id alone; the answer has its settings, and only then is known what it can do, so never say before that it cannot do something; all chats of the account come in and stay on this computer, private ones too, so never promise that some are not read), set what the person asked for with system.plugin_config, then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). Respects managed locks and assistant_scope / soul_id. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"explain\"?: \"<for setup: one or two sentences on the card, in the language of the person: where in the app to scan or type the code>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
             true,
             150,
         ),
@@ -314,7 +314,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         },
         make_descriptor(
             CAP_CHATS_READ,
-            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",
+            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected; \"at\" is when each was written, and \"tomorrow\" or \"this week\" in it counts from that day. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",
             false,
             60,
         ),

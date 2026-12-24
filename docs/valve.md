@@ -60,11 +60,31 @@ The tier comes only from the flags a capability declares, never from its name. A
   - `APPROVAL_TTL_CHAT_S = 86400` (a day) for chat/standard places. When a request runs out, the turn gets the refusal `approval_expired` and goes on.
   - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for physical actions: the capability declares a `sensed_effect`, or its place is an embodied one.
   - Approval consumption requires matching `action_id`, matching `h_act`, matching `state_epoch`, and `now <= expires_at_ms`; any mutation, epoch drift, replay, or expiry returns `ValveReasonTag::StaleOrMismatchedApproval` (`valve_v2::loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused`).
-  - Oversight caps: `MAX_PROMPTS_PER_HOUR = 6`, `MAX_PENDING_QUEUE = 10`, `DEDUP_COOLDOWN_S = 600` (`ValveReasonTag::OversightBudgetExhausted`, `valve_v2::filler_burst_hits_max_pending_queue_and_max_prompts_per_hour`).
+  - Oversight caps: at most `MAX_PENDING_QUEUE = 10` requests wait at once, and at most `MAX_PROMPTS_PER_HOUR = 6` that nobody answered are shown in an hour. Of these, turns that somebody else began, such as a customer who writes, get `MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2`, so nobody can flood the owner with cards. A request that was answered does not count, and the counts start anew when the owner writes.
+
+### Refused before anybody is asked
+Some calls cannot work or are plainly wrong. The gateway refuses them before a card appears, and the assistant reads why:
+- a setting that does not exist;
+- words for a chat whose app is not connected, since nothing would be sent;
+- a phone number that is one digit off a number somebody wrote. Models lose repeated digits when they copy.
 
 ---
 
-## 4. Three-Door Taint Quarantine (`R-43`), Budgets, & Quiet Hours (`R-46`)
+## 4. Who Is Answered
+
+By default an assistant answers the owner and the people the owner added; messages of others are kept and get no answer. Three settings in `[valve]` change that:
+
+| Setting | Meaning |
+|---|---|
+| `answer_everyone` | Everybody who writes is answered, for a shop or an organisation. |
+| `never_answer` | People and groups that are never answered, whatever else is set. |
+| `always_answer` | People and groups that are answered although `answer_everyone` is off. |
+
+An entry is a phone number, the name somebody writes under, or the full name of a group. A number matches however it is written: `0812…`, `62812…` and `+62 812…` are the same one. A longer number with the same end is somebody else. A number is safer than a name, which anybody can take.
+
+---
+
+## 5. Three-Door Taint Quarantine (`R-43`), Budgets, & Quiet Hours (`R-46`)
 
 - **3-Door Taint Quarantine (`taint` in `monoharness-valve`)**:
   - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`.
@@ -82,7 +102,7 @@ The tier comes only from the flags a capability declares, never from its name. A
 
 ---
 
-## 5. Canonical Reason Tags, `[SELF_GUIDE]`, and Configuration Toggles
+## 6. Canonical Reason Tags, `[SELF_GUIDE]`, and Configuration Toggles
 
 ### Exhaustive `ValveReasonTag` Table (`reason_tags` in `monoharness-valve`)
 All canonical `ValveReasonTag` variants map compile-time exhaustively to non-leaky `ValveGuideEntry` cues (no Cedar rules or numeric thresholds exposed in prompts) and feed `build_valve_self_snapshot -> ValveSelfSnapshot` (`valve_v1::valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide`):
@@ -106,7 +126,7 @@ Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `Valve
 
 ---
 
-## 6. Observed Test & Benchmark Evidence
+## 7. Observed Test & Benchmark Evidence
 
 - **Integration Tests (`cargo test -p monoharness-valve`)**: `12 passed; 0 failed` (`tests/valve_v1.rs`) + `6 passed; 0 failed` (`tests/valve_v2.rs`) = **18/18 passed**.
 - **Criterion Microbenchmark (`cargo bench -p monoharness-valve --bench door_verdict -- --warm-up-time 1 --measurement-time 1`)**:

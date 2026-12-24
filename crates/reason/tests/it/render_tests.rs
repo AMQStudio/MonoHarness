@@ -1722,7 +1722,7 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
     let now_utc = t(1_796_442_137_000);
     assert_eq!(
         format_when(now_utc, Some("Asia/Jakarta")),
-        "2026-12-05T10:42:17+07:00"
+        "2026-12-05T10:42:17+07:00 Sat"
     );
 
     let mut plan = sample_plan(true, None);
@@ -1798,7 +1798,7 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
     assert!(
         rendered
             .dynamic_context
-            .contains("<now>2026-12-05T10:42:17+07:00</now>\ntoday: Saturday 5 December 2026; tomorrow: Sunday 6 December 2026"),
+            .contains("<now>2026-12-05T10:42:17+07:00 Sat</now>\ntoday: Saturday 5 December 2026; tomorrow: Sunday 6 December 2026"),
         "[TEMPORAL] must render Asia/Jakarta local wall-clock:\n{}",
         rendered.dynamic_context
     );

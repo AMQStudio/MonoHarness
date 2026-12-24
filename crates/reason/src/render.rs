@@ -65,7 +65,7 @@ pub fn format_absolute_utc(time: Time) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
-/// A moment as a person who lives in `tz_name` would write it, `2026-12-25T05:23:19+07:00`; in UTC when
+/// A moment as a person who lives in `tz_name` would write it, `2026-12-25T05:23:19+07:00 Fri`; in UTC when
 /// the time zone is not known. Everything a model reads uses it: a model that sees two clocks takes the
 /// day from the wrong one.
 #[must_use]
@@ -75,7 +75,7 @@ pub fn format_when(time: Time, tz_name: Option<&str>) -> String {
         let zoned = jiff::Timestamp::from_millisecond(ms)
             .ok()?
             .to_zoned(jiff::tz::TimeZone::get(tz.trim()).ok()?);
-        Some(zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
+        Some(zoned.strftime("%Y-%m-%dT%H:%M:%S%:z %a").to_string())
     };
     tz_name
         .and_then(local)
@@ -96,7 +96,7 @@ fn days_ahead(time: Time, tz_name: &str) -> Option<String> {
     let named = |date: jiff::civil::Date| date.strftime("%A %-d %B %Y").to_string();
     let day = |date: jiff::civil::Date| date.strftime("%-d %B %Y").to_string();
     Some(format!(
-        "today: {}; tomorrow: {}; next Mondays: {}, {}\ntime zone: {}, also of every time you give or read",
+        "today: {}; tomorrow: {}; next Mondays: {}, {}\ntime zone: {}, also of every time you give or read; \"tomorrow\" or \"this week\" in a message counts from the day it was written",
         named(today),
         named(today.tomorrow().ok()?),
         day(monday),
@@ -2384,7 +2384,7 @@ mod tests {
         assert!(days.starts_with("today: Friday 25 December 2026; tomorrow: Saturday 26 December 2026; next Mondays: 28 December 2026, 4 January 2027"), "{days}");
         assert_eq!(
             format_when(now, Some("Asia/Jakarta")),
-            "2026-12-25T04:42:00+07:00"
+            "2026-12-25T04:42:00+07:00 Fri"
         );
         assert_eq!(
             format_when(now, Some("Mars/Olympus")),
