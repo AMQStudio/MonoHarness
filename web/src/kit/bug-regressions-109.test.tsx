@@ -195,6 +195,21 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
       expect(await screen.findByText(/Answered: PDF/i)).toBeInTheDocument();
     });
+
+    it("a key is typed unseen and does not come back", async () => {
+      const replySpy = mockApi({ replyQuestion: undefined }).replyQuestion;
+      const item = { id: "q-key", header: "Search key", question: "Paste the key.", options: [], custom: true, secret: true };
+      const asks = asstMsg("a1", [ev.question(item)], { status: "requires_action", reason: "question" });
+      useStore.setState({ isStreaming: false, messages: [{ id: "u1", role: "user", text: "Another search" }, asks] });
+      renderWithStore(<Chat />);
+      const field = screen.getByLabelText("Paste the key here");
+      expect(field).toHaveAttribute("type", "password");
+      fireEvent.change(field, { target: { value: "sk-1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(replySpy).toHaveBeenCalledWith("q-key", ["sk-1"]));
+      act(() => useStore.setState({ messages: [asstMsg("a1", [ev.question({ ...item, answers: ["The secret is saved."] }, "answered")])] }));
+      expect(await screen.findByText("Saved as a secret")).toBeInTheDocument();
+    });
   });
 
   describe("Appendix C #5: UniversalFilePreview media error state", () => {

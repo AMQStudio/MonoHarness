@@ -232,6 +232,14 @@ pub(super) fn handle_interaction_request(
                     json!({ "code": "MISSING_SECRET_KEY", "message": "secret_input requires 'key'" }),
                 );
             };
+            let key = key.strip_prefix("env.").unwrap_or(key);
+            if section != "provider" && !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return refuse(
+                    "INVALID_SECRET_KEY",
+                    json!({ "code": "INVALID_SECRET_KEY", "message": "'key' is the name of a secret, such as SERVICE_API_KEY: letters, digits and _ only" }),
+                );
+            }
             crate::interactions::InteractionKind::SecretInput {
                 section,
                 key: key.to_owned(),

@@ -71,6 +71,9 @@ pub struct TurnQuestionItem {
     pub multiple: bool,
     #[serde(default = "default_true")]
     pub custom: bool,
+    /// The answer is a key or password: it goes to the secrets and is never shown or kept here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
     #[serde(default)]
     pub answered: bool,
     #[serde(default)]
@@ -414,6 +417,7 @@ mod tests {
                 }],
                 multiple: false,
                 custom: true,
+                secret: false,
                 answered: false,
                 dismissed: false,
                 answers: None,

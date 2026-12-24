@@ -1852,6 +1852,7 @@ mod tests {
                     options: Vec::new(),
                     multiple: false,
                     custom: true,
+                    secret: false,
                     answered: false,
                     dismissed: false,
                     answers: None,

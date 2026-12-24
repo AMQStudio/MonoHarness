@@ -1361,6 +1361,10 @@ pub(super) fn settle<S: Store>(
                 ("options".into(), crate::mini_json::Value::Arr(options)),
                 ("multiple".into(), b(false)),
                 ("custom".into(), b(true)),
+                (
+                    "secret".into(),
+                    b(interaction["kind"]["kind"].as_str() == Some("secret_input")),
+                ),
             ]),
             now,
         )?;

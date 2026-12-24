@@ -1592,7 +1592,9 @@ export const useStore = create<State>((set, get) => ({
       const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
       if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
+      const t = DICTS[get().resolvedLocale];
+      const message = e instanceof Error ? e.message : t.errorGeneric;
+      get().toast("err", message.includes("secret_request_ended") ? t.questionSecretEnded : message);
     }
   },
   dismissQuestion: async (messageId, questionId) => {

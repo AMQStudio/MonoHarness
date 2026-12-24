@@ -33,7 +33,7 @@ export function TurnQuestionCard({
           </span>
           <span className="text-mutedfg">
             {item.answered
-              ? `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
+              ? item.secret ? t.questionSecretSaved : `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
               : t.questionSkipped}
           </span>
         </div>
@@ -54,6 +54,8 @@ export function TurnQuestionCard({
   const finalAnswers = trimmedCustom
     ? (item.multiple ? [...selected, trimmedCustom] : [trimmedCustom])
     : selected;
+
+  const placeholder = item.secret ? t.questionSecretPlaceholder : t.questionCustomPlaceholder;
 
   async function submit() {
     if (finalAnswers.length === 0 || submitting) return;
@@ -123,12 +125,13 @@ export function TurnQuestionCard({
       ) : null}
       {item.custom !== false ? (
         <input
-          type="text"
+          type={item.secret ? "password" : "text"}
+          autoComplete={item.secret ? "new-password" : "off"}
           value={customText}
           disabled={submitting}
           onChange={(e) => setCustomText(e.target.value)}
-          placeholder={t.questionCustomPlaceholder}
-          aria-label={t.questionCustomPlaceholder}
+          placeholder={placeholder}
+          aria-label={placeholder}
           className={cn(
             focusRing,
             "h-8 w-full rounded-lg border border-border bg-surface px-2.5 text-xs text-fg placeholder:text-mutedfg",
@@ -142,7 +145,7 @@ export function TurnQuestionCard({
           disabled={submitting || finalAnswers.length === 0}
           onClick={() => void submit()}
         >
-          {t.questionSubmit}
+          {item.secret ? t.questionSecretSave : t.questionSubmit}
         </Button>
         <Button
           type="button"

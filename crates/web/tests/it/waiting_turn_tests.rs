@@ -299,3 +299,83 @@ async fn a_turn_that_waits_for_approval_waits_on_after_a_restart() {
     comes_last(&env, &turn, &beside).await;
     env.rt.shutdown().await;
 }
+
+/// Asks the person for a key with a card of its own.
+fn asks_for_a_key() -> String {
+    let card = json!({"kind": "secret_input", "key": "env.SEARCH_API_KEY", "title": "Search key",
+        "prompt": "Paste the key here."});
+    json!({"acts": [act("system.interaction_request", "system:gateway", &card.to_string())]})
+        .to_string()
+}
+
+async fn answer(env: &Env, id: &str, text: &str) -> (StatusCode, String) {
+    let path = format!("/api/questions/{id}/reply");
+    let request = json_req("POST", &path, &json!({ "answers": [text] }), env, true);
+    let (status, _, body) = call_with_headers(&env.app, request).await;
+    (status, body)
+}
+
+/// Everything the log keeps, and what the chat shows.
+async fn kept(env: &Env) -> String {
+    let log = env.rt.handle().read_events().await.expect("events");
+    let mut text: String = log
+        .iter()
+        .map(|e| {
+            format!(
+                "{:?}{}",
+                e.detail,
+                String::from_utf8_lossy(e.payload.as_bytes())
+            )
+        })
+        .collect();
+    text += &get(env, &format!("/api/sessions/{PLACE}/messages"))
+        .await
+        .to_string();
+    text
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_the_person_types_goes_to_the_secrets_and_nowhere_else() {
+    const KEY: &str = "sk-only-for-the-secrets-file";
+    let replies = Conversation::new([asks_for_a_key(), speak(AFTER)], 1);
+    let env =
+        common::boot_with_approvals(common::test_dir("web-secret-"), Vec::new(), replies).await;
+    let turn = say(&env, "I want to use another search").await;
+    turn.wait_for("the card", waits).await;
+    let questions = get(&env, "/api/questions").await;
+    let card = &questions["questions"][0];
+    assert_eq!(card["secret"], true, "{questions}");
+    let id = card["id"].as_str().expect("an id");
+
+    let (status, body) = answer(&env, id, KEY).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains(KEY), "{body}");
+    let shown = turn.wait_for("the answer", ended).await;
+    assert!(shown.contains(AFTER), "{shown}");
+    assert!(!shown.contains(KEY), "{shown}");
+    let secrets = std::fs::read_to_string(env.dir.path().join("secrets.toml")).expect("secrets");
+    assert!(secrets.contains(&format!("SEARCH_API_KEY = \"{KEY}\"")));
+    let kept = kept(&env).await;
+    assert!(kept.contains("The secret is saved."), "the turn goes on");
+    assert!(!kept.contains(KEY), "the key is in the log or the chat");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_for_a_card_from_before_a_restart_is_not_taken_as_an_answer() {
+    const KEY: &str = "sk-too-late";
+    let replies = Conversation::new([asks_for_a_key()], 1);
+    let env = common::boot_with_approvals(common::test_dir("web-late-"), Vec::new(), replies).await;
+    let turn = say(&env, "I want to use another search").await;
+    turn.wait_for("the card", waits).await;
+    let questions = get(&env, "/api/questions").await;
+    let id = questions["questions"][0]["id"].as_str().expect("an id");
+    let log = env.rt.handle().read_events().await.expect("events");
+    env.rt.shutdown().await;
+
+    let env = common::boot_with_approvals(env.dir, log, Conversation::new([speak(AFTER)], 1)).await;
+    let (status, body) = answer(&env, id, KEY).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(!kept(&env).await.contains(KEY));
+    env.rt.shutdown().await;
+}

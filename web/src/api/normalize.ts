@@ -196,6 +196,7 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
     options,
     ...(q.multiple === true || r.multiple === true ? { multiple: true } : {}),
     ...(q.custom === false || r.custom === false ? { custom: false } : {}),
+    ...(q.secret === true ? { secret: true } : {}),
     ...(q.answered === true || r.answered === true ? { answered: true } : {}),
     ...(q.dismissed === true || r.dismissed === true ? { dismissed: true } : {}),
     ...(Array.isArray(q.answers) ? { answers: q.answers.map((answer: unknown) => str(answer)).filter(Boolean) } : {}),

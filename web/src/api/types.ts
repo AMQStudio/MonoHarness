@@ -229,6 +229,8 @@ export interface TurnQuestionItem {
   options: TurnQuestionOption[];
   multiple?: boolean;
   custom?: boolean;
+  /** The answer is a key or password: it is stored as a secret and never comes back. */
+  secret?: boolean;
   answered?: boolean;
   dismissed?: boolean;
   answers?: string[];

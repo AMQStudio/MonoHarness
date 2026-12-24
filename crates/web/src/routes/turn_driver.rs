@@ -920,6 +920,7 @@ impl TurnDriver {
                                 .unwrap_or_default(),
                             multiple: data["multiple"].as_bool().unwrap_or(false),
                             custom: data["custom"].as_bool().unwrap_or(true),
+                            secret: data["secret"].as_bool().unwrap_or(false),
                             answered: false,
                             dismissed: false,
                             answers: None,

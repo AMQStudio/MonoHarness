@@ -12,6 +12,9 @@ use monoharness_protocol::{EventId, ExpectKind, PlaceId, Time};
 const QUESTION_DUE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const QUESTION_EXPIRY_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 
+/// What the chat, its log and the assistant get instead of a secret that was typed.
+const SECRET_SAVED: &str = "The secret is saved. Its value is hidden from you.";
+
 fn soul_opt(soul_id: &str) -> Option<&str> {
     (soul_id != DEFAULT_SOUL_ID && !soul_id.trim().is_empty()).then_some(soul_id)
 }
@@ -298,6 +301,7 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
         options,
         multiple: false,
         custom,
+        secret: matches!(sess.kind, InteractionKind::SecretInput { .. }),
         answered,
         dismissed,
         answers: None,
@@ -447,7 +451,21 @@ pub async fn question_reply_handler(
         return err_json(StatusCode::BAD_REQUEST, "invalid_answer");
     }
     if let Some((exp_id, rec)) = find_question_in_book(&s.owner, &id).await {
-        return finish_book_question(&s, exp_id, rec, answers, false).await;
+        if rec.item.answered || rec.item.dismissed {
+            return err_json(StatusCode::CONFLICT, "question_already_resolved");
+        }
+        if !rec.item.secret {
+            return finish_book_question(&s, exp_id, rec, answers, false).await;
+        }
+        // The card knows where the secret belongs. Without it the secret has no place to go.
+        if s.owner.interactions().get(&id).is_none() {
+            return err_json(StatusCode::CONFLICT, "secret_request_ended");
+        }
+        let saved = json!({ "id": id, "value": answers.join(", ") });
+        if let Err(e) = s.owner.interactions_submit(&saved).await {
+            return admin_err(&e);
+        }
+        return finish_book_question(&s, exp_id, rec, vec![SECRET_SAVED.to_owned()], false).await;
     }
 
     let Some(sess) = s.owner.interactions().get(&id) else {
@@ -526,7 +544,11 @@ pub async fn question_reply_handler(
                     TurnEvent::QuestionResolved {
                         id: id.clone(),
                         dismissed: false,
-                        answers: Some(answers.clone()),
+                        answers: Some(if is_secret {
+                            vec![SECRET_SAVED.to_owned()]
+                        } else {
+                            answers.clone()
+                        }),
                     },
                     now_ms(&s.owner),
                 );
