@@ -11,7 +11,7 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
-  ParkReason, FoundMessage, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
+  MessagePage, ParkReason, FoundMessage, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -344,10 +344,23 @@ export const api = {
     return { place: str(rec(r.session ?? r).place) };
   },
 
-  async listMessages(place: string): Promise<UiMessage[]> {
-    if (isMockApi()) return [...(mockMessages[place] ?? [])];
-    const r = await request<Raw | Raw[]>(`/api/sessions/${encodeURIComponent(place)}/messages`);
-    return arr<Raw>(Array.isArray(r) ? r : r.messages).map(normMessage);
+  /** The last page of a chat, or the page before the one that gave `before` as its `older`. */
+  async listMessages(place: string, before?: string): Promise<MessagePage> {
+    if (isMockApi()) return { messages: [...(mockMessages[place] ?? [])] };
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    const r = rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/messages${query}`));
+    return { messages: arr<Raw>(r.messages).map(normMessage), older: str(r.older) || undefined };
+  },
+
+  /** Every message of a chat. It can be long: only for what a person asks for once. */
+  async wholeChat(place: string): Promise<UiMessage[]> {
+    let page = await this.listMessages(place);
+    let messages = page.messages;
+    while (page.older) {
+      page = await this.listMessages(place, page.older);
+      messages = [...page.messages, ...messages];
+    }
+    return messages;
   },
 
   async *streamChat(

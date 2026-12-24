@@ -371,141 +371,26 @@ pub(super) fn hard_forget_all_stores(
     })
 }
 
-pub(super) fn read_events_for_soul_inner(
+/// Reads from the log of `soul_id`, whether it runs or lies closed on disk. An assistant without a
+/// log yet gives the empty answer.
+pub(super) fn with_soul_store<T: Default>(
     souls: &std::collections::BTreeMap<String, Soul>,
     ctx: &OwnerTaskContext,
     soul_id: &str,
-) -> Result<Vec<EventRecord>, GatewayError> {
+    read: impl FnOnce(&dyn Store) -> Result<T, monoharness_core::StoreError>,
+) -> Result<T, GatewayError> {
     if let Some(soul) = souls.get(soul_id) {
-        return soul
-            .core
-            .store()
-            .read_in_order(None, usize::MAX)
-            .map_err(GatewayError::from);
+        return read(soul.core.store()).map_err(GatewayError::from);
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
-        return Ok(Vec::new());
+        return Ok(T::default());
     }
     let dir = ctx.soul_data_root.join("souls").join(soul_id);
     if !dir.join("hot.db").is_file() {
-        return Ok(Vec::new());
+        return Ok(T::default());
     }
     let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
-    store
-        .read_in_order(None, usize::MAX)
-        .map_err(GatewayError::from)
-}
-
-pub(super) fn read_events_after_seq_inner(
-    souls: &std::collections::BTreeMap<String, Soul>,
-    ctx: &OwnerTaskContext,
-    soul_id: &str,
-    after: Option<monoharness_core::LogSeq>,
-    limit: usize,
-) -> Result<(u64, Vec<EventRecord>), GatewayError> {
-    if let Some(soul) = souls.get(soul_id) {
-        let last = soul
-            .core
-            .store()
-            .last_seq()
-            .map_err(GatewayError::from)?
-            .as_u64();
-        let events = soul
-            .core
-            .store()
-            .read_after_seq(after, limit)
-            .map_err(GatewayError::from)?;
-        return Ok((last, events));
-    }
-    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
-        return Ok((0, Vec::new()));
-    }
-    let dir = ctx.soul_data_root.join("souls").join(soul_id);
-    if !dir.join("hot.db").is_file() {
-        return Ok((0, Vec::new()));
-    }
-    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
-    let last = store.last_seq().map_err(GatewayError::from)?.as_u64();
-    let events = store
-        .read_after_seq(after, limit)
-        .map_err(GatewayError::from)?;
-    Ok((last, events))
-}
-
-pub(super) fn last_event_at_place_for_soul_inner(
-    souls: &std::collections::BTreeMap<String, Soul>,
-    ctx: &OwnerTaskContext,
-    soul_id: &str,
-    place: &PlaceId,
-) -> Result<Option<EventRecord>, GatewayError> {
-    const PLACE_KINDS: [EventKind; 5] = [
-        EventKind::Percept,
-        EventKind::Action,
-        EventKind::Receipt,
-        EventKind::Verdict,
-        EventKind::ExpectationOpened,
-    ];
-    let last = |store: &dyn Store| {
-        store
-            .read_place_tail(place, &PLACE_KINDS, None, 1)
-            .map(|mut rows| rows.pop())
-            .map_err(GatewayError::from)
-    };
-    if let Some(soul) = souls.get(soul_id) {
-        return last(soul.core.store());
-    }
-    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
-        return Ok(None);
-    }
-    let dir = ctx.soul_data_root.join("souls").join(soul_id);
-    if !dir.join("hot.db").is_file() {
-        return Ok(None);
-    }
-    last(&SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?)
-}
-
-pub(super) fn last_seq_for_soul_inner(
-    souls: &std::collections::BTreeMap<String, Soul>,
-    ctx: &OwnerTaskContext,
-    soul_id: &str,
-) -> Result<u64, GatewayError> {
-    if let Some(soul) = souls.get(soul_id) {
-        return Ok(soul
-            .core
-            .store()
-            .last_seq()
-            .map_err(GatewayError::from)?
-            .as_u64());
-    }
-    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
-        return Ok(0);
-    }
-    let dir = ctx.soul_data_root.join("souls").join(soul_id);
-    if !dir.join("hot.db").is_file() {
-        return Ok(0);
-    }
-    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
-    Ok(store.last_seq().map_err(GatewayError::from)?.as_u64())
-}
-
-pub(super) fn get_event_for_soul_inner(
-    souls: &std::collections::BTreeMap<String, Soul>,
-    ctx: &OwnerTaskContext,
-    soul_id: &str,
-    id: EventId,
-) -> Result<Option<EventRecord>, GatewayError> {
-    if let Some(soul) = souls.get(soul_id) {
-        return soul.core.store().get(id).map_err(GatewayError::from);
-    }
-    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
-        return Ok(None);
-    }
-    let dir = ctx.soul_data_root.join("souls").join(soul_id);
-    if !dir.join("hot.db").is_file() {
-        return Ok(None);
-    }
-    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
-    store.get(id).map_err(GatewayError::from)
+    read(&store).map_err(GatewayError::from)
 }
 
 pub(super) fn seed_session_messages_on_core<S: Store>(

@@ -595,11 +595,8 @@ fn spawn_channel_pause_check(
         if !still_current {
             return;
         }
-        let recent = all_events_for_soul(&owner, &main_soul)
-            .await
-            .unwrap_or_default();
-        let owner_actor = owner.owner_actor().as_str().to_owned();
-        let msgs = messages_from_events_for_soul(&recent, &place, &owner_actor, &main_soul);
+        let recent = chat_log::recent_chat(&owner, &main_soul, &place).await;
+        let msgs = chat_log::messages(&owner, &recent, &main_soul, &place);
         let last_msg_id = msgs
             .iter()
             .rev()
@@ -749,22 +746,6 @@ fn format_text_with_attachments(
     (text, attachment_handle_ids)
 }
 
-async fn latest_owner_percept_seq(owner: &GatewayOwner, soul_id: &str, place: &str) -> u64 {
-    let owner_actor = owner.owner_actor().as_str().to_owned();
-    all_events_for_soul(owner, soul_id)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .find(|ev| {
-            event_place(ev) == place
-                && event_kind(ev).eq_ignore_ascii_case("percept")
-                && event_actor(ev) == owner_actor
-        })
-        .map(|ev| ev.get("seq").and_then(Value::as_u64).unwrap_or(0))
-        .unwrap_or(0)
-}
-
 fn route_pending_sse_response(place: &str, message_id: u64) -> Response {
     let payload = json!({
         "type": "route_pending",
@@ -833,7 +814,7 @@ pub async fn chat_handler(
             _ => None,
         };
         let said = if raw_reply_to.is_some() {
-            super::messages::channel_messages(&s.owner, ch).await.0
+            super::messages::channel_messages(&s.owner, ch).await
         } else {
             Vec::new()
         };
@@ -878,11 +859,8 @@ pub async fn chat_handler(
                 && monoharness_gateway::names_need_reading(&raw_text, &routing_members)
         });
         if (det_route.is_none() || named.is_some()) && !director_off {
-            let recent = all_events_for_soul(&s.owner, &ch.main)
-                .await
-                .unwrap_or_default();
-            let owner_actor = s.owner.owner_actor().as_str().to_owned();
-            let msgs = messages_from_events_for_soul(&recent, &place, &owner_actor, &ch.main);
+            let recent = chat_log::recent_chat(&s.owner, &ch.main, &place).await;
+            let msgs = chat_log::messages(&s.owner, &recent, &ch.main, &place);
             let history = recent_history_pairs(&msgs);
             let (mut text, attachment_handle_ids) =
                 format_text_with_attachments(&s, raw_text.clone(), &body);
@@ -919,7 +897,7 @@ pub async fn chat_handler(
                     )
                     .await;
             }
-            let main_ev_seq = latest_owner_percept_seq(&s.owner, &ch.main, &place).await;
+            let main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
             if let Some(ref rref) = resolved_reply_ref
                 && main_ev_seq > 0
             {
@@ -996,7 +974,7 @@ pub async fn chat_handler(
                 owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
                 // The person wrote on. Whoever answers the newer message reads this one too.
                 if route.why == monoharness_gateway::RouteWhy::Unsure
-                    && latest_owner_percept_seq(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
+                    && chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
                 {
                     return;
                 }
@@ -1077,11 +1055,8 @@ pub async fn chat_handler(
     };
     if ch_opt.is_none() {
         if let Some(rid) = raw_reply_to.as_deref() {
-            let recent = all_events_for_soul(&s.owner, &soul_id)
-                .await
-                .unwrap_or_default();
-            let owner_actor = s.owner.owner_actor().as_str().to_owned();
-            let msgs = messages_from_events_for_soul(&recent, &place, &owner_actor, &soul_id);
+            let events = chat_log::whole_chat(&s.owner, &soul_id, &place).await;
+            let msgs = chat_log::messages(&s.owner, &events, &soul_id, &place);
             resolved_reply_ref = resolve_reply_ref(&msgs, rid);
         }
         if let Some(tid) = body
@@ -1178,7 +1153,7 @@ pub async fn chat_handler(
     let primary_seq = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     if let Some(ref route) = resolved_route {
         let main_ev_seq = if let Some(ref ch) = ch_opt {
-            latest_owner_percept_seq(&s.owner, &ch.main, &place).await
+            chat_log::last_asked(&s.owner, &ch.main, &place).await
         } else {
             0
         };
@@ -1222,7 +1197,7 @@ pub async fn chat_handler(
             );
         }
     } else if ch_opt.is_none() {
-        let contact_seq = latest_owner_percept_seq(&s.owner, &soul_id, &place)
+        let contact_seq = chat_log::last_asked(&s.owner, &soul_id, &place)
             .await
             .max(primary_seq);
         let turn_id = s.turns.last_turn_id_for_place(&place);
@@ -1291,12 +1266,8 @@ pub async fn chat_handler(
                 let text_bg = raw_text.clone();
                 let tid_bg = turn_id.clone();
                 tokio::spawn(async move {
-                    let recent = all_events_for_soul(&owner_bg, &soul_bg)
-                        .await
-                        .unwrap_or_default();
-                    let owner_actor = owner_bg.owner_actor().as_str().to_owned();
-                    let msgs =
-                        messages_from_events_for_soul(&recent, &place_bg, &owner_actor, &soul_bg);
+                    let recent = chat_log::recent_chat(&owner_bg, &soul_bg, &place_bg).await;
+                    let msgs = chat_log::messages(&owner_bg, &recent, &soul_bg, &place_bg);
                     let history = recent_history_pairs(&msgs);
                     let members = build_routing_members(&owner_bg, std::slice::from_ref(&soul_bg));
                     let tasks_dir = running_tasks.clone();
@@ -1460,22 +1431,13 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     if cancelled_reg || cancelled_owner {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let events = match all_events_for_soul(&s.owner, &soul).await {
-        Ok(e) => e,
-        Err(e) => return admin_err(&e),
-    };
-    let max_eid = events
-        .iter()
-        .filter(|ev| event_place(ev) == place)
-        .map(event_id_value)
-        .max()
-        .unwrap_or(0);
+    let events = chat_log::whole_chat(&s.owner, &soul, &place).await;
+    let max_eid = events.iter().map(event_id_value).max().unwrap_or(0);
     if max_eid > 0 {
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.mark_read_event(&place, max_eid);
     }
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let messages = messages_from_events(&events, &place, &owner_actor);
+    let messages = chat_log::messages(&s.owner, &events, "", &place);
     let last_user = messages
         .iter()
         .rev()

@@ -1,6 +1,6 @@
-import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useAuiState, useExternalStoreRuntime } from "@assistant-ui/react";
 import { AlarmClock, AppWindow, ArrowDown, ListChecks, Workflow } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, focusRing, isArtifactPresentation, mediaFilePath } from "../lib/utils";
 import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
@@ -78,6 +78,41 @@ function JumpToBottom({ shown: wanted, onClick }: { shown: boolean; onClick: () 
       <button type="button" aria-label={t.jumpToBottom} onClick={onClick} className="pointer-events-auto flex items-center gap-1 rounded-full bg-surface2 px-3.5 py-2 text-xs font-medium text-fg shadow-overlay hover:bg-hover">
         <ArrowDown className="size-3.5" /> {t.jumpToBottom}
       </button>
+    </div>
+  ) : null;
+}
+
+/** Above the oldest message that is here: reads the page before it when a person comes near. */
+function OlderMessages({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
+  const t = useT();
+  const place = useStore((s) => s.activePlace);
+  const older = useStore((s) => (place ? s.olderByPlace[place] : undefined));
+  const first = useAuiState((s) => s.thread.messages[0]?.id);
+  const loadOlder = useStore((s) => s.loadOlder);
+  const mark = useRef<HTMLDivElement | null>(null);
+  const shown = useRef(first);
+
+  // What was read stays where it is while older messages come in above it: measured before they are there, and after.
+  const topOf = (id?: string) => id && viewport.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.getBoundingClientRect().top;
+  const top = shown.current === first ? undefined : topOf(shown.current);
+  useLayoutEffect(() => {
+    const now = top === undefined ? undefined : topOf(shown.current);
+    if (viewport.current && typeof now === "number" && typeof top === "number") viewport.current.scrollTop += now - top;
+    shown.current = first;
+  });
+
+  useEffect(() => {
+    const el = mark.current;
+    if (!el || !place || !older || typeof IntersectionObserver === "undefined") return;
+    const near = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) void loadOlder(place); }, { root: viewport.current, rootMargin: "800px 0px 0px" });
+    near.observe(el);
+    return () => near.disconnect();
+  }, [older, place, loadOlder, viewport]);
+
+  return older ? (
+    <div ref={mark} data-testid="older-messages" role="status" aria-label={t.loadingChats} className="space-y-2 px-4 py-3">
+      <Skeleton className="h-4 w-3/4 rounded-md" />
+      <Skeleton className="h-4 w-1/2 rounded-md" />
     </div>
   ) : null;
 }
@@ -356,6 +391,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                   </div>
                 ) : (
                   <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mono-place mx-auto w-full max-w-[772px] px-2.5 py-[21px]">
+                    <OlderMessages viewport={viewportRef} />
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}

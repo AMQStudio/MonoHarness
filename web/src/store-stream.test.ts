@@ -202,7 +202,7 @@ describe("cross-session isolation", () => {
       "web:soul:b": [{ id: "b-prev", role: "user", text: "Hello B" }],
     };
     const fake = {
-      listMessages: async (place: string) => [...(listMessagesMap[place] ?? [])],
+      listMessages: async (place: string) => ({ messages: [...(listMessagesMap[place] ?? [])] }),
       listQuestions: async () => [],
       streamChat: (_place: string) => ({
         async *[Symbol.asyncIterator]() {
@@ -393,7 +393,7 @@ describe("a message that changes while an answer is written", () => {
     streamImpl = async function* () { yield running; yield said; await gate; yield done; };
     installFakeClient();
     const { getMonoApiClient } = await import("./kit/client");
-    const listMessages = vi.fn(async () => [{ id: "m", role: "assistant", soul_id: "soul", text: "with the card" }] as UiMessage[]);
+    const listMessages = vi.fn(async () => ({ messages: [{ id: "m", role: "assistant", soul_id: "soul", text: "with the card" }] as UiMessage[] }));
     Object.assign(getMonoApiClient(), { listMessages, getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
     await useStore.getState().init().catch(() => undefined);
     useStore.setState({ activePlace: "web:test-place" });
@@ -416,7 +416,7 @@ describe("history that arrives while an answer is written", () => {
     const said = { id: "m1", role: "user", text: "Write a page", turn_id: "t1" } as UiMessage;
     const stored = { id: "e2", role: "assistant", text: "old copy", turn_id: "t1", pending: true } as UiMessage;
     const live = { id: "turn-t1", role: "assistant", text: "live", turn_id: "t1", pending: true } as UiMessage;
-    Object.assign(getMonoApiClient(), { listMessages: async () => [said, stored], getActiveTurns: async () => [], markSeen: async () => undefined });
+    Object.assign(getMonoApiClient(), { listMessages: async () => ({ messages: [said, stored] }), getActiveTurns: async () => [], markSeen: async () => undefined });
     useStore.setState({ activePlace: null, messages: [], messagesByPlace: { [place]: [live] }, streamingByPlace: { [place]: true } });
     await useStore.getState().selectSession(place);
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["Write a page", "live"]);
@@ -429,7 +429,7 @@ describe("the working mark of a chat", () => {
     let tell: (ev: Record<string, unknown>) => void = () => undefined;
     installFakeClient();
     const { getMonoApiClient } = await import("./kit/client");
-    Object.assign(getMonoApiClient(), { listMessages: async () => [], getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
+    Object.assign(getMonoApiClient(), { listMessages: async () => ({ messages: [] }), getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
     await useStore.getState().init().catch(() => undefined);
     useStore.setState({ activePlace: "web:other", processingPlaces: {}, unreadPlaces: {} });
     const place = "web:elsewhere";
@@ -459,5 +459,32 @@ describe("an answer that comes late", () => {
   it("stays when nothing was written since, or only a message that joins it", () => {
     const messages = [say("q1", "user"), say("a1", "assistant"), say("q2", "user", { joining: true })];
     expect(lateAnswerLast(messages, isAnswer)).toBe(messages);
+  });
+
+  it("older messages come in front, and the last page read again keeps them", async () => {
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const said = (id: string) => ({ id, role: "user", text: `m${id}` }) as UiMessage;
+    const pages: Record<string, { messages: UiMessage[]; older?: string }> = {
+      last: { messages: [said("5"), said("6")], older: "p2" },
+      p2: { messages: [said("3"), said("4")], older: "p1" },
+      p1: { messages: [said("1"), said("2")] },
+    };
+    const listMessages = vi.fn(async (_place: string, before?: string) => pages[before ?? "last"]);
+    Object.assign(getMonoApiClient(), { listMessages, getActiveTurns: async () => [], markSeen: async () => undefined });
+    useStore.setState({ activePlace: null, messages: [], messagesByPlace: {}, olderByPlace: {}, streamingByPlace: {}, isStreaming: false });
+    const ids = () => useStore.getState().messages.map((m) => m.id).join("");
+    await useStore.getState().selectSession("web:soul");
+    expect(ids()).toBe("56");
+    // Asked twice at once, a page comes once.
+    await Promise.all([useStore.getState().loadOlder("web:soul"), useStore.getState().loadOlder("web:soul")]);
+    expect(ids()).toBe("3456");
+    pages.last = { messages: [said("5"), said("6"), said("7")], older: "p2" };
+    useStore.setState({ activePlace: "web:other" });
+    await useStore.getState().selectSession("web:soul");
+    expect(ids()).toBe("34567");
+    expect(await useStore.getState().loadOlder("web:soul")).toBe(true);
+    expect(ids()).toBe("1234567");
+    expect(await useStore.getState().loadOlder("web:soul")).toBe(false);
   });
 });

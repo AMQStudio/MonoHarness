@@ -47,12 +47,14 @@ export function ShareChatModal({
   const [fetchedMessages, setFetchedMessages] = useState<UiMessage[] | null>(null);
 
   useEffect(() => {
-    if (!open || !targetPlace || targetPlace === activePlace) {
+    const place = targetPlace ?? activePlace;
+    // The open chat is all here unless it has older pages.
+    if (!open || !place || (place === activePlace && !useStore.getState().olderByPlace[place])) {
       setFetchedMessages(null);
       return;
     }
     let cancelled = false;
-    void api.listMessages(targetPlace)
+    void api.wholeChat(place)
       .then((loaded) => {
         if (!cancelled) setFetchedMessages(loaded);
       })
@@ -64,7 +66,7 @@ export function ShareChatModal({
     };
   }, [open, targetPlace, activePlace]);
 
-  const messages = targetPlace && targetPlace !== activePlace ? (fetchedMessages ?? []) : activeMessages;
+  const messages = fetchedMessages ?? (targetPlace && targetPlace !== activePlace ? [] : activeMessages);
 
   const effectiveMessage = useMemo(() => {
     if (targetMessageId) {

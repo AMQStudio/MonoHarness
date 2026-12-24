@@ -57,7 +57,7 @@ it("a message to one assistant says which work it was taken for, and can become 
 });
 
 it("a question to another assistant is one line; it opens to what was said and leads there", async () => {
-  mockApi({ listMessages: [{ id: "1", role: "assistant", soul_id: "soul", text: "Earlier" }, { id: "2", role: "assistant", soul_id: "sushi", text: "320 g" }] });
+  mockApi({ wholeChat: [{ id: "1", role: "assistant", soul_id: "soul", text: "Earlier" }, { id: "2", role: "assistant", soul_id: "sushi", text: "320 g" }] });
   const open = vi.fn(async () => undefined);
   const asked = { pair_place: pair.place, to: "sushi", message_ids: ["2"], reused: false, cost_usd: 0.002, state: "done" as const };
   show([{ id: "a1", role: "assistant", soul_id: "soul", text: "320 g.", asked: [asked] }], { selectSession: open });

@@ -126,7 +126,7 @@ describe("Wave 3-5 WebUI features", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    const msgs = await defaultApiClient.listMessages("web:s1");
+    const { messages: msgs } = await defaultApiClient.listMessages("web:s1");
     expect(msgs[1].parts?.flatMap((p) => (p.kind === "reasoning" ? [p.text] : [])).join("\n\n")).toBe("Persisted trace");
     expect(msgs[1].duration_ms).toBe(12000);
     expect(msgs[1].error_code).toBe("provider_timeout");

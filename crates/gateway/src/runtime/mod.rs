@@ -60,11 +60,9 @@ use self::memory_admin::CommitmentListItem;
 pub use self::memory_admin::{PromiseListItem, SoulMemoryStats, promise_list_items};
 use self::memory_admin::{append_channel_link_inner, search_messages_inner};
 use self::memory_admin::{
-    collect_all_souls_memory_stats, get_event_for_soul_inner, handle_commitment_op,
-    hard_forget_all_stores, inventory_all_stores, last_event_at_place_for_soul_inner,
-    last_seq_for_soul_inner, list_all_store_actors, list_learned_skills_for_soul_inner,
-    list_promises_for_soul_inner, read_events_after_seq_inner, read_events_for_soul_inner,
-    seed_session_messages_inner,
+    collect_all_souls_memory_stats, handle_commitment_op, hard_forget_all_stores,
+    inventory_all_stores, list_all_store_actors, list_learned_skills_for_soul_inner,
+    list_promises_for_soul_inner, seed_session_messages_inner, with_soul_store,
 };
 pub use self::soul::apply_soul_config_overlay;
 use self::soul::{
@@ -1078,7 +1076,9 @@ async fn handle_control_command(
         }
         ControlCommand::ReadEvents { reply } => {
             trace_await("control-read-events", "");
-            let res = read_events_for_soul_inner(souls, ctx, default_id);
+            let res = with_soul_store(souls, ctx, default_id, |store| {
+                store.read_in_order(None, usize::MAX)
+            });
             let _ = reply.send(res);
             false
         }
@@ -1116,7 +1116,9 @@ async fn handle_control_command(
             false
         }
         ControlCommand::ReadEventsForSoul { soul_id, reply } => {
-            let res = read_events_for_soul_inner(souls, ctx, &soul_id);
+            let res = with_soul_store(souls, ctx, &soul_id, |store| {
+                store.read_in_order(None, usize::MAX)
+            });
             let _ = reply.send(res);
             false
         }
@@ -1126,26 +1128,36 @@ async fn handle_control_command(
             limit,
             reply,
         } => {
-            let res = read_events_after_seq_inner(souls, ctx, &soul_id, after, limit);
+            let res = with_soul_store(souls, ctx, &soul_id, |store| {
+                Ok((
+                    store.last_seq()?.as_u64(),
+                    store.read_after_seq(after, limit)?,
+                ))
+            });
             let _ = reply.send(res);
             false
         }
         ControlCommand::LastSeqForSoul { soul_id, reply } => {
-            let res = last_seq_for_soul_inner(souls, ctx, &soul_id);
+            let res = with_soul_store(souls, ctx, &soul_id, |store| Ok(store.last_seq()?.as_u64()));
             let _ = reply.send(res);
             false
         }
-        ControlCommand::LastEventAtPlaceForSoul {
+        ControlCommand::PlaceTailForSoul {
             soul_id,
             place,
+            kinds,
+            before,
+            limit,
             reply,
         } => {
-            let res = last_event_at_place_for_soul_inner(souls, ctx, &soul_id, &place);
+            let res = with_soul_store(souls, ctx, &soul_id, |store| {
+                store.read_place_tail(&place, &kinds, before, limit)
+            });
             let _ = reply.send(res);
             false
         }
         ControlCommand::GetEventForSoul { soul_id, id, reply } => {
-            let res = get_event_for_soul_inner(souls, ctx, &soul_id, id);
+            let res = with_soul_store(souls, ctx, &soul_id, |store| store.get(id));
             let _ = reply.send(res);
             false
         }

@@ -29,7 +29,7 @@ function installFakeClient(extra: Record<string, unknown> = {}) {
     uploadAttachment: async () => baseAttachment,
     listSouls: () => listSoulsImpl(),
     listSessions: async () => [],
-    listMessages: async () => [],
+    listMessages: async () => ({ messages: [] }),
     getConfig: async () => ({}),
     ...extra,
   };

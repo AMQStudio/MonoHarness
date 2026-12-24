@@ -56,11 +56,13 @@ export function Reaction({ react }: { react: NonNullable<UiMessage["react"]> }) 
   return <span role="img" aria-label={label} title={label} data-testid="reaction" className="mono-swap relative z-1 -mt-2 inline-grid h-6 min-w-7 place-items-center rounded-full border-2 border-canvas bg-surface2 px-1.5 text-sm leading-none">{react.emoji}</span>;
 }
 
+const isQuoted = (m: UiMessage, id: string) => m.id === id || (m.role === "assistant" && m.turn_id === id);
+
 /** Above a message: the one it answers. It leads there. */
 export function QuoteLine({ quoted }: { quoted: Quoted }) {
-  const target = useStore((s) => s.messages.find((m) => m.id === quoted.id || (m.role === "assistant" && m.turn_id === quoted.id))?.id);
+  const there = useStore((s) => s.messages.some((m) => isQuoted(m, quoted.id)) || Boolean(s.activePlace && s.olderByPlace[s.activePlace]));
   return (
-    <button type="button" data-testid="quote-line" disabled={!target} onClick={() => target && showInThread(target)} className={cn(focusRing, "mb-1 block max-w-full truncate rounded-xl border-l-2 border-borderstrong bg-surface2 px-3 py-1.5 text-left text-xs text-fg2 enabled:hover:text-fg")}>
+    <button type="button" data-testid="quote-line" disabled={!there} onClick={() => void showInThread((m) => isQuoted(m, quoted.id))} className={cn(focusRing, "mb-1 block max-w-full truncate rounded-xl border-l-2 border-borderstrong bg-surface2 px-3 py-1.5 text-left text-xs text-fg2 enabled:hover:text-fg")}>
       <QuotedWords quoted={quoted} />
     </button>
   );
@@ -152,7 +154,7 @@ export function AskedNote({ asked }: { asked: Asked }) {
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    void api.listMessages(asked.pair_place).then((list) => { if (alive) setSaid(list.filter((m) => [m.id, m.turn_id].some((id) => id && ids.split(",").includes(id)))); }).catch(() => { if (alive) setSaid([]); });
+    void api.wholeChat(asked.pair_place).then((list) => { if (alive) setSaid(list.filter((m) => [m.id, m.turn_id].some((id) => id && ids.split(",").includes(id)))); }).catch(() => { if (alive) setSaid([]); });
     return () => { alive = false; };
   }, [open, api, asked.pair_place, ids]);
   const other = souls.find((x) => x.id === asked.to);

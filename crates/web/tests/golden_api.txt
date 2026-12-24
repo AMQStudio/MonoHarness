@@ -275,7 +275,8 @@ id: 5
         "duration_ms": "<duration_ms:number>"
       }
     }
-  ]
+  ],
+  "older": null
 }
 
 ===== GET /api/souls/soul/sessions -> 200 OK (application/json)

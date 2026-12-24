@@ -258,6 +258,7 @@ impl GatewayRuntime {
             souls_changed,
             channels,
             soul_health,
+            forgets: Arc::default(),
         };
 
         Ok(Self {

@@ -55,7 +55,7 @@ afterEach(() => {
 
 describe("Wave 1 UX & Consumer Mode polish", () => {
   it("Item #1: selectSession on already-active chat avoids clearing messages or calling listMessages, while clearing unread/promise alerts", async () => {
-    const spy = mockApi({ listMessages: [] }).listMessages;
+    const spy = mockApi({ listMessages: { messages: [] } }).listMessages;
     useStore.setState({
       unreadPlaces: { "web:recent": 2 },
       promiseAlertsByPlace: { "web:recent": true },

@@ -241,6 +241,7 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
     let params = json!({ "soul_id": id, "expected_epoch": soul_epoch(&s.owner, &id).unwrap_or(0) });
     match s.owner.souls_delete(&with_idempotency(params)) {
         Ok(v) => {
+            s.chats.lock().await.drop_soul(&id);
             crate::routes::sessions::emit_plugin_event(
                 &s,
                 "soul.deleted",

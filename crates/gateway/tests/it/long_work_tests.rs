@@ -272,10 +272,16 @@ async fn long_work_60_steps_joined_message_429_summary_and_restart_keeps_both_me
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let task_probe = rt2
         .handle()
-        .last_event_at_place_for_soul(None, PlaceId::new("task:nonexistent"))
+        .place_tail_for_soul(
+            None,
+            PlaceId::new("task:nonexistent"),
+            &[monoharness_core::EventKind::Percept],
+            None,
+            1,
+        )
         .await
         .expect("indexed task lookup");
-    assert!(task_probe.is_none());
+    assert!(task_probe.is_empty());
     rt2.shutdown().await;
 
     assert!(

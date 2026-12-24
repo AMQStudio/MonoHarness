@@ -47,7 +47,7 @@ afterEach(() => {
 
 describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   it("A1: shows loading skeleton instead of flashing welcome screen while switching chats", async () => {
-    let resolveMessages!: (msgs: []) => void;
+    let resolveMessages!: (page: { messages: [] }) => void;
     const spy = vi.spyOn(defaultApiClient, "listMessages").mockImplementation(
       () => new Promise((r) => { resolveMessages = r; }),
     );
@@ -55,7 +55,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     const switchPromise = useStore.getState().selectSession("web:old");
     expect(await screen.findByTestId("chat-loading-skeleton")).toBeInTheDocument();
     expect(screen.queryByText("Help me plan my day")).not.toBeInTheDocument();
-    resolveMessages([]);
+    resolveMessages({ messages: [] });
     await switchPromise;
     expect(spy).toHaveBeenCalledWith("web:old");
   });

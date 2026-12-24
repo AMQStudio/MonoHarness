@@ -83,80 +83,12 @@ pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Single-pass per-place summary state computed while iterating `events`.
-#[derive(Default)]
-struct PlaceSummaryStats {
-    last_activity_ms: u64,
-    in_scheduled_turn: bool,
-    has_promise_alert: bool,
-    unread_count: usize,
-    last_message: Option<Value>,
+/// The beginning of a message as one line without marks.
+pub(crate) fn plain_line(text: &str) -> String {
+    truncate_chars(&strip_markdown_plain(text), 120)
 }
 
-fn compute_place_summaries(
-    events: &[Value],
-    soul_id: &str,
-    owner_actor: &str,
-    meta: &crate::artifacts::SessionsMeta,
-) -> BTreeMap<String, PlaceSummaryStats> {
-    let mut map: BTreeMap<String, PlaceSummaryStats> = BTreeMap::new();
-    for ev in events {
-        let place = event_place(ev);
-        if place.is_empty() || is_internal_place(&place) {
-            continue;
-        }
-        let ts = event_timestamp_ms(ev);
-        let st = map.entry(place.clone()).or_default();
-        if ts > st.last_activity_ms {
-            st.last_activity_ms = ts;
-        }
-        let kind = event_kind(ev).to_ascii_lowercase();
-        let read_eid = meta.read_event_id(&place);
-        if kind == "percept" {
-            let txt = ev.get("payload").map_or_else(String::new, value_text);
-            st.in_scheduled_turn = monoharness_gateway::fired_schedule(&txt).is_some();
-            let (clean, _) = user_message(ev, &place);
-            let plain = truncate_chars(&strip_markdown_plain(&clean), 120);
-            if !plain.is_empty() {
-                let asker = crate::sse::asker(ev, &place, owner_actor);
-                let actor = asker.map_or_else(|| event_actor(ev), ToOwned::to_owned);
-                let from = if actor.is_empty() || actor == owner_actor {
-                    "person".to_owned()
-                } else {
-                    actor
-                };
-                st.last_message = Some(json!({
-                    "text": plain,
-                    "from": from,
-                    "timestamp_ms": ts,
-                }));
-            }
-        } else if kind == "action"
-            && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.speak")
-        {
-            let eid = event_id_value(ev);
-            if eid > read_eid {
-                if st.in_scheduled_turn {
-                    st.has_promise_alert = true;
-                } else {
-                    st.unread_count += 1;
-                }
-            }
-            let spoken = crate::sse::action_text(ev);
-            let plain = truncate_chars(&strip_markdown_plain(&spoken), 120);
-            if !plain.is_empty() {
-                st.last_message = Some(json!({
-                    "text": plain,
-                    "from": soul_id,
-                    "timestamp_ms": ts,
-                }));
-            }
-        }
-    }
-    map
-}
-
-fn active_schedule_count_for(schedules: &[Value], place: &str, soul_id: &str) -> usize {
+pub(super) fn active_schedule_count_for(schedules: &[Value], place: &str, soul_id: &str) -> usize {
     let default_place = format!("web:{soul_id}");
     schedules
         .iter()
@@ -279,7 +211,6 @@ fn running_souls_at(turns: &ActiveTurnRegistry, members: &[String], place: &str)
 }
 
 pub async fn conversations_handler(State(s): State<AppState>) -> Response {
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
     let default_sid = default_soul_id(&s.owner);
     let mut soul_ids: Vec<String> = s
         .owner
@@ -307,19 +238,14 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
         soul_ids.insert(0, default_sid.clone());
     }
 
-    let mut summaries_by_soul: BTreeMap<String, BTreeMap<String, PlaceSummaryStats>> =
-        BTreeMap::new();
+    let mut summaries_by_soul: BTreeMap<String, BTreeMap<String, ChatState>> = BTreeMap::new();
     let mut schedules_by_soul: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for sid in &soul_ids {
         if !s.owner.soul_routable_known(sid) {
             continue;
         }
-        let events = all_events_for_soul(&s.owner, sid).await.unwrap_or_default();
-        let summary = {
-            let meta = session_meta(&s);
-            compute_place_summaries(&events, sid, &owner_actor, &meta)
-        };
-        summaries_by_soul.insert(sid.clone(), summary);
+        let chats = s.chats.lock().await.chats(&s.owner, sid).await;
+        summaries_by_soul.insert(sid.clone(), chats);
         let schedules = monoharness_gateway::list_schedules(&s.owner, Some(sid)).await;
         schedules_by_soul.insert(sid.clone(), schedules);
     }
@@ -350,7 +276,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             vec![sid.clone()],
             sid,
             st.and_then(|x| x.last_message.clone()),
-            st.map_or(0, |x| x.unread_count),
+            st.map_or(0, |x| x.unread(&meta, &contact_place)),
             meta.is_pinned(&contact_place),
             sched_cnt,
             running_souls_at(&s.turns, std::slice::from_ref(sid), &contact_place),
@@ -379,7 +305,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     vec![sid.clone()],
                     sid,
                     st.last_message.clone(),
-                    st.unread_count,
+                    st.unread(&meta, place),
                     meta.is_pinned(place),
                     sched_cnt,
                     running_souls_at(&s.turns, std::slice::from_ref(sid), place),
@@ -455,7 +381,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
         let obj = channel_to_conversation_obj(
             ch,
             last_msg,
-            st.map_or(0, |x| x.unread_count),
+            st.map_or(0, |x| x.unread(&meta, &ch.place)),
             meta.is_pinned(&ch.place),
             sched_cnt,
             running_souls_at(&s.turns, &ch.members, &ch.place),
@@ -606,11 +532,8 @@ pub async fn channels_from_message_handler(
     let Some(source_soul) = resolve_soul_for_place(&s.owner, source_place) else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
-    let events = all_events_for_soul(&s.owner, &source_soul)
-        .await
-        .unwrap_or_default();
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let msgs = messages_from_events_for_soul(&events, source_place, &owner_actor, &source_soul);
+    let events = chat_log::whole_chat(&s.owner, &source_soul, source_place).await;
+    let msgs = chat_log::messages(&s.owner, &events, &source_soul, source_place);
     let Some(found) = msgs.iter().find(|m| {
         msg_id_matches(m.get("id"), target_msg_id)
             || msg_id_matches(m.get("turn_id"), target_msg_id)
@@ -708,55 +631,6 @@ pub async fn channels_from_message_handler(
     }))
 }
 
-#[cfg(test)]
-pub(super) fn compute_session_bell_fields(
-    events: &[Value],
-    schedules: &[Value],
-    place: &str,
-    soul_id: &str,
-    read_event_id: u64,
-) -> (usize, bool, usize) {
-    let default_place = format!("web:{soul_id}");
-    let active_schedule_count = schedules
-        .iter()
-        .filter(|s| s.get("status").and_then(Value::as_str) == Some("active"))
-        .filter(|s| {
-            let sp = s
-                .get("place")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            sp == place || (sp.is_empty() && place == default_place)
-        })
-        .count();
-
-    let mut in_scheduled_turn = false;
-    let mut has_promise_alert = false;
-    let mut unread_count = 0usize;
-    for ev in events {
-        if event_place(ev) != place {
-            continue;
-        }
-        let kind = event_kind(ev).to_ascii_lowercase();
-        if kind == "percept" {
-            let txt = ev.get("payload").map_or_else(String::new, value_text);
-            in_scheduled_turn = monoharness_gateway::fired_schedule(&txt).is_some();
-        } else if kind == "action"
-            && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.speak")
-        {
-            let eid = event_id_value(ev);
-            if eid > read_event_id {
-                if in_scheduled_turn {
-                    has_promise_alert = true;
-                } else {
-                    unread_count += 1;
-                }
-            }
-        }
-    }
-    (active_schedule_count, has_promise_alert, unread_count)
-}
-
 fn session_meta(s: &AppState) -> std::sync::MutexGuard<'_, crate::artifacts::SessionsMeta> {
     s.sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -815,9 +689,7 @@ pub async fn sessions_list_handler(
     if !s.owner.soul_routable_known(&soul_id) {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    let events = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .unwrap_or_default();
+    let chats = s.chats.lock().await.chats(&s.owner, &soul_id).await;
     let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     let mut places: Vec<String> = Vec::new();
@@ -827,19 +699,13 @@ pub async fn sessions_list_handler(
             places.push(p.to_owned());
         }
     };
-    for ev in &events {
-        let place = event_place(ev);
-        let ts = event_timestamp_ms(ev);
-        let owns_place = place == format!("web:{soul_id}")
+    for (place, chat) in &chats {
+        let owns_place = place == &format!("web:{soul_id}")
             || place.starts_with(&format!("web:{soul_id}:"))
-            || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &soul_id));
-        if owns_place && !is_internal_place(&place) && !monoharness_gateway::is_group_place(&place)
-        {
-            latest_by_place
-                .entry(place.clone())
-                .and_modify(|cur| *cur = (*cur).max(ts))
-                .or_insert(ts);
-            push(&mut places, &place);
+            || (!place.starts_with("web:") && chat.heard);
+        if owns_place && !monoharness_gateway::is_group_place(place) {
+            latest_by_place.insert(place.clone(), chat.last_activity_ms);
+            push(&mut places, place);
         }
     }
     let default_place = format!("web:{soul_id}");
@@ -864,12 +730,10 @@ pub async fn sessions_list_handler(
         push(&mut places, place);
     }
     push(&mut places, &default_place);
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let summaries = compute_place_summaries(&events, &soul_id, &owner_actor, &meta);
     let mut sessions: Vec<Value> = places
         .iter()
         .map(|p| {
-            let st = summaries.get(p);
+            let st = chats.get(p);
             let ts = latest_by_place.get(p).copied().unwrap_or(0);
             let sched_cnt = active_schedule_count_for(&schedules, p, &soul_id);
             session_obj(
@@ -878,8 +742,8 @@ pub async fn sessions_list_handler(
                 &soul_id,
                 ts,
                 sched_cnt,
-                st.is_some_and(|x| x.has_promise_alert),
-                st.map_or(0, |x| x.unread_count),
+                st.is_some_and(|x| x.has_promise_alert(&meta, p)),
+                st.map_or(0, |x| x.unread(&meta, p)),
                 st.and_then(|x| x.last_message.clone()),
             )
         })
@@ -934,26 +798,18 @@ pub async fn all_sessions_list_handler(
         if !s.owner.soul_routable_known(&sid) {
             continue;
         }
-        let events = all_events_for_soul(&s.owner, &sid)
-            .await
-            .unwrap_or_default();
+        let chats = s.chats.lock().await.chats(&s.owner, &sid).await;
         let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&sid)).await;
         let meta = session_meta(&s);
         let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
         let mut event_places: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for ev in &events {
-            let place = event_place(ev);
-            let ts = event_timestamp_ms(ev);
-            if !is_internal_place(&place)
-                && !monoharness_gateway::is_group_place(&place)
+        for (place, chat) in &chats {
+            if !monoharness_gateway::is_group_place(place)
                 && (place.starts_with(&format!("web:{sid}"))
-                    || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &sid)))
+                    || (!place.starts_with("web:") && chat.heard))
             {
                 event_places.insert(place.clone());
-                latest_by_place
-                    .entry(place)
-                    .and_modify(|cur| *cur = (*cur).max(ts))
-                    .or_insert(ts);
+                latest_by_place.insert(place.clone(), chat.last_activity_ms);
             }
         }
         let default_place = format!("web:{sid}");
@@ -971,11 +827,9 @@ pub async fn all_sessions_list_handler(
             }
             latest_by_place.entry(place.clone()).or_insert(0);
         }
-        let owner_actor = s.owner.owner_actor().as_str().to_owned();
-        let summaries = compute_place_summaries(&events, &sid, &owner_actor, &meta);
         for (place, ts) in latest_by_place {
             if !meta.is_hidden(&place) && seen_places.insert(place.clone()) {
-                let st = summaries.get(&place);
+                let st = chats.get(&place);
                 let sched_cnt = active_schedule_count_for(&schedules, &place, &sid);
                 combined.push(session_obj(
                     &meta,
@@ -983,8 +837,8 @@ pub async fn all_sessions_list_handler(
                     &sid,
                     ts,
                     sched_cnt,
-                    st.is_some_and(|x| x.has_promise_alert),
-                    st.map_or(0, |x| x.unread_count),
+                    st.is_some_and(|x| x.has_promise_alert(&meta, &place)),
+                    st.map_or(0, |x| x.unread(&meta, &place)),
                     st.and_then(|x| x.last_message.clone()),
                 ));
             }
@@ -1008,32 +862,22 @@ pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<St
     let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
-    let events = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .unwrap_or_default();
-    let last_activity_ms = events
-        .iter()
-        .filter(|ev| event_place(ev) == place)
-        .map(event_timestamp_ms)
-        .max()
-        .unwrap_or(0);
+    let chats = s.chats.lock().await.chats(&s.owner, &soul_id).await;
+    let st = chats.get(&place);
     let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     if meta.is_hidden(&place) {
         return err_json(StatusCode::NOT_FOUND, "session_not_found");
     }
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let summaries = compute_place_summaries(&events, &soul_id, &owner_actor, &meta);
-    let st = summaries.get(&place);
     let sched_cnt = active_schedule_count_for(&schedules, &place, &soul_id);
     ok_json(session_obj(
         &meta,
         &place,
         &soul_id,
-        last_activity_ms,
+        st.map_or(0, |x| x.last_activity_ms),
         sched_cnt,
-        st.is_some_and(|x| x.has_promise_alert),
-        st.map_or(0, |x| x.unread_count),
+        st.is_some_and(|x| x.has_promise_alert(&meta, &place)),
+        st.map_or(0, |x| x.unread(&meta, &place)),
         st.and_then(|x| x.last_message.clone()),
     ))
 }
@@ -1093,11 +937,8 @@ pub async fn session_fork_handler(
         .get("up_to_message_id")
         .filter(|v| !v.is_null())
         .cloned();
-    let events = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .unwrap_or_default();
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let mut messages = messages_from_events(&events, &source_place, &owner_actor);
+    let events = chat_log::whole_chat(&s.owner, &soul_id, &source_place).await;
+    let mut messages = chat_log::messages(&s.owner, &events, "", &source_place);
     if let Some(target_id) = up_to_message_id.as_ref() {
         let Some(pos) = messages
             .iter()

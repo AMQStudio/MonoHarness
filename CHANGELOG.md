@@ -571,6 +571,7 @@
 
 ### Breaking changes
 
+- `GET /api/sessions/{place}/messages` gives the last page of a chat, not the whole chat. `older` in the answer goes back as `before` to get the page before it.
 - The default assistant is called "Mono" (`soul.name`); a home that names it keeps its name.
 
 Plugin catalog from URL (`plugin-catalog-url`):
@@ -950,6 +951,7 @@ Web sign-in:
 - "Working…" stays until the task ends; news in between no longer clears it, and a message counts once as unread.
 - While the model writes a long step, such as a page, the chat says what it is ("Saving…") instead of "Thinking", and the time next to it counts from the start of that step. A page that is opened midway shows the text written so far.
 - A chat that is opened while an answer is being written no longer shows that answer twice and hides your message.
+- A chat stays fast and small however long it gets. A message no longer reads the whole history again: a chat of 14,000 events now opens in a tenth of a second instead of two, and the program needs a tenth of the memory.
 - A provider that keeps a connection open but sends no part of the answer for five minutes is asked again. Before, the chat could say "Thinking" for hours.
 - Long tasks: the summary of a conversation is only written again when there is enough new to add, and it has a length limit. Before, a long task could summarise its own summary at every step, which took more time than the work.
 - **Security:** a key that you type in a card of the assistant goes to the secrets file only. Before, it was taken as an ordinary answer: it stood in the chat and its log, was sent to the model, and was not saved as a secret. The field now also hides what you type. Change keys that you gave this way.

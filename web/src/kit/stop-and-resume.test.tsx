@@ -47,11 +47,11 @@ describe("a chat opened with a turn that waits beside one that works", () => {
     const approved = new Promise<void>((resolve) => { approve = resolve; });
     setMonoApiClient({
       listApprovals: async () => [],
-      listMessages: async () => [
+      listMessages: async () => ({ messages: [
         user("turn-1", "first"),
         normMessage({ id: "a-1", role: "assistant", turn_id: "turn-1", events: held }),
         user("turn-2", "second"),
-      ],
+      ] }),
       getActiveTurns: async () => [active("turn-1", "requires_action", 1), active("turn-2", "running", 2)],
       streamTurn: async function* (turn: string) {
         if (turn === "turn-2") {

@@ -370,6 +370,12 @@ export interface TaskChanges {
   skipped: string[];
 }
 
+/** Part of a chat. `older` asks for the page before it; without it the chat begins here. */
+export interface MessagePage {
+  messages: UiMessage[];
+  older?: string;
+}
+
 export interface UiMessage {
   /** Sent while a turn was open; the turn may take it in. */
   joining?: boolean;

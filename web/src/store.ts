@@ -11,7 +11,7 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, AttachmentInfo, ChatEvent, ParkReason, Conversation, Quoted, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS, productName } from "./i18n";
 import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
 import { effortOf, modelInUse } from "./lib/models";
@@ -82,6 +82,33 @@ function patchPlaceMessagesState(
   };
 }
 
+function withOlder(s: State, place: string, older: string | undefined): Record<string, string> {
+  const next = { ...s.olderByPlace };
+  if (older) next[place] = older;
+  else delete next[place];
+  return next;
+}
+
+/** Puts the last page of a chat in place, behind the older messages that are already here. */
+function patchLastPage(s: State, place: string, page: MessagePage, messages = page.messages): Partial<State> {
+  const here = messagesForPlace(s, place);
+  const joins = page.older ? here.findIndex((m) => m.id === page.messages[0]?.id) : -1;
+  if (joins > 0) return patchPlaceMessagesState(s, place, () => [...here.slice(0, joins), ...messages]);
+  return { ...patchPlaceMessagesState(s, place, () => messages), olderByPlace: withOlder(s, place, page.older) };
+}
+
+/** Reads the last page, and the ones before it as far back as the messages that are here. */
+async function readAsFarAs(first: string | undefined, place: string): Promise<MessagePage> {
+  let { messages, older } = await api.listMessages(place);
+  while (older && first && !messages.some((m) => m.id === first)) {
+    const page = await api.listMessages(place, older);
+    messages = [...page.messages, ...messages];
+    older = page.older;
+  }
+  return { messages, older };
+}
+const loadingOlder = new Map<string, Promise<boolean>>();
+
 type StreamingStateLike = {
   streamingByPlace?: Record<string, boolean>;
   isStreaming?: boolean;
@@ -130,9 +157,10 @@ function rereadMessages(place: string, set: (partial: Partial<State> | ((s: Stat
   if (get().activePlace !== place) return;
   if (selectIsPlaceStreaming(get(), place)) { changedMeanwhile.add(place); return; }
   changedMeanwhile.delete(place);
-  void api.listMessages(place).then((msgs) => {
+  // What changed can be an older message.
+  void readAsFarAs(messagesForPlace(get(), place)[0]?.id, place).then((page) => {
     if (selectIsPlaceStreaming(get(), place)) changedMeanwhile.add(place);
-    else set((s) => patchPlaceMessagesState(s, place, () => msgs));
+    else set((s) => ({ ...patchPlaceMessagesState(s, place, () => page.messages), olderByPlace: withOlder(s, place, page.older) }));
   }).then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
 }
 const notifiedEventKeys = new Set<string>();
@@ -755,6 +783,7 @@ export const useStore = create<State>((set, get) => ({
   activeSoulId: null,
   activePlace: storedActivePlace(),
   messagesByPlace: {},
+  olderByPlace: {},
   messages: [],
   isStreaming: false,
   streamingByPlace: {},
@@ -1042,9 +1071,9 @@ export const useStore = create<State>((set, get) => ({
           void get().loadConversations();
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && nowMs - lastFinished > 2000) {
-            void api.listMessages(evPlace).then((msgs) => {
+            void api.listMessages(evPlace).then((page) => {
               if (!selectIsPlaceStreaming(get(), evPlace)) {
-                set((s) => patchPlaceMessagesState(s, evPlace, () => msgs));
+                set((s) => patchLastPage(s, evPlace, page));
               }
             }).catch(() => undefined);
           }
@@ -1115,6 +1144,20 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  loadOlder: (place) => {
+    const running = loadingOlder.get(place);
+    if (running) return running;
+    const before = get().olderByPlace[place];
+    if (!before) return Promise.resolve(false);
+    const load = api.listMessages(place, before).then((page) => {
+      if (get().olderByPlace[place] !== before) return true;
+      set((s) => ({ ...patchPlaceMessagesState(s, place, (here) => [...page.messages, ...here]), olderByPlace: withOlder(s, place, page.older) }));
+      return true;
+    }).catch(() => false).finally(() => loadingOlder.delete(place));
+    loadingOlder.set(place, load);
+    return load;
+  },
+
   selectSession: async (place, keepPage) => {
     if (!keepPage) set({ scheduledPage: null });
     const state = get();
@@ -1168,8 +1211,8 @@ export const useStore = create<State>((set, get) => ({
     });
     void get().loadContexts();
     try {
-      const messages = await api.listMessages(place);
-      const hydrated = messages;
+      const page = await api.listMessages(place);
+      const hydrated = page.messages;
       // A stream still running for THIS place keeps its live bubble (#7):
       // server history wins, the live pending turn for `place` re-attaches once.
       const livePlaceMsgs = messagesForPlace(get(), place);
@@ -1198,10 +1241,9 @@ export const useStore = create<State>((set, get) => ({
         finalMessages = [...hydrated, ...prefix, livePending];
       }
       set((s) => ({
-        messagesByPlace: { ...s.messagesByPlace, [place]: finalMessages },
+        ...patchLastPage(s, place, page, finalMessages),
         ...(s.activePlace === place
           ? {
-              messages: finalMessages,
               loadingSessionPlace: null,
               loadedSessionPlace: place,
               isStreaming: selectIsPlaceStreaming(s, place),

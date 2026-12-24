@@ -15,6 +15,7 @@ use serde_json::Value;
 pub mod artifacts;
 pub mod assets;
 pub mod auth;
+mod chat_log;
 pub mod hosted;
 pub mod plugin_ui;
 pub mod routes;
@@ -44,6 +45,8 @@ pub struct AppState {
     /// Resolved runtime source for WebUI SPA static assets.
     pub web_assets: assets::WebAssetSource,
     pub sessions: Arc<Mutex<artifacts::SessionsMeta>>,
+    /// What the list of chats shows, kept up to date from the logs.
+    pub(crate) chats: Arc<tokio::sync::Mutex<chat_log::ChatIndex>>,
     /// Hidden plugin UI contribution keys (`"<plugin>:<surface>:<id>"`)
     /// persisted to `web_plugin_ui.json`; applied at the contributions
     /// handler choke point so hidden menus never reach any surface.
@@ -115,6 +118,7 @@ impl AppState {
             dev_proxy,
             web_assets: assets::discover_asset_source(),
             sessions: Arc::new(Mutex::new(artifacts::SessionsMeta::open(&data_dir))),
+            chats: Arc::default(),
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),

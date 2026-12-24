@@ -295,29 +295,17 @@ pub async fn approval_resolve_handler(
         .find(|p| p.starts_with("web:"))
         .cloned()
         .unwrap_or_else(|| entry.places.first().cloned().unwrap_or_default());
-    let pre_events = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .unwrap_or_default();
-    if !place.starts_with("web:")
-        && let Some(ev_place) = pre_events.iter().rev().find_map(|ev| {
-            let kind = event_kind(ev);
-            if !matches!(kind.as_str(), "receipt" | "action") {
-                return None;
-            }
-            let aid = detail_field(ev, "action_id").and_then(Value::as_str)?;
-            let evp = event_place(ev);
-            (aid == id && evp.starts_with("web:")).then(|| evp.to_owned())
-        })
-    {
-        place = ev_place;
-        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
-            soul_id = resolved_soul;
-        }
-    }
     let origin = s.turns.pending_origin(&soul_id, "approval", &id);
     if let Some((sid, p, _)) = &origin {
         soul_id.clone_from(sid);
         place.clone_from(p);
+    } else if !place.starts_with("web:")
+        && let Some(chat) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
+    {
+        place = chat;
+        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
+            soul_id = resolved_soul;
+        }
     }
     match s.owner.approvals_resolve(params).await {
         Ok(mut v) => {

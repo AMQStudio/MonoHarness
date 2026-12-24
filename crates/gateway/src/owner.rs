@@ -2124,15 +2124,20 @@ impl GatewayOwner {
         }))
     }
 
-    /// Returns the last event recorded at `place` for `soul_id` (`None` if absent).
-    pub async fn last_event_at_place_for_soul(
+    /// Up to `limit` events of `kinds` recorded at `place` before `before` (`None`: the last ones),
+    /// oldest first.
+    pub async fn place_events(
         &self,
-        soul_id: Option<&str>,
+        soul_id: &str,
         place: &str,
-    ) -> Result<Option<monoharness_core::EventRecord>, AdminError> {
-        self.require_soul_known(soul_id)?;
+        kinds: &[monoharness_core::EventKind],
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<monoharness_core::EventRecord>, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        let before = before.map(monoharness_core::LogSeq::new);
         self.handle
-            .last_event_at_place_for_soul(soul_id, PlaceId::new(place))
+            .place_tail_for_soul(Some(soul_id), PlaceId::new(place), kinds, before, limit)
             .await
             .map_err(|e| AdminError::server(e.to_string()))
     }

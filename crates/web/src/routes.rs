@@ -31,10 +31,10 @@ use serde_json::{Map, Value, json};
 use crate::AppState;
 use crate::artifacts::derive_session_title;
 use crate::auth::{AuthError, CSRF_HEADER, ct_eq, is_loopback_host, is_own_origin, session_cookie};
+use crate::chat_log::{self, ChatState};
 use crate::sse::{
-    decode_payload_value, detail_field, event_actor, event_audience, event_caused_by,
-    event_id_value, event_kind, event_place, messages_from_events, messages_from_events_for_soul,
-    sse_event, user_message, value_text,
+    decode_payload_value, detail_field, event_caused_by, event_id_value, event_kind, event_place,
+    sse_event, value_text,
 };
 use crate::turn_fold::{
     ActionText, Activity, ActivityKind, ApprovalRequest, ContextText, CostSource, InlineInfo,
@@ -55,7 +55,7 @@ mod plugin_contexts;
 mod plugins;
 mod promises;
 mod questions;
-mod sessions;
+pub(crate) mod sessions;
 mod skills;
 mod soul_photo;
 mod souls;
@@ -151,22 +151,7 @@ pub async fn resume_interrupted_turns(state: AppState) {
     }
 }
 
-async fn all_events_for_soul(
-    owner: &GatewayOwner,
-    soul_id: &str,
-) -> Result<Vec<Value>, AdminError> {
-    let v = if soul_id.is_empty() || soul_id == DEFAULT_SOUL_ID {
-        owner.events_since(0).await?
-    } else {
-        owner.events_since_soul(0, Some(soul_id)).await?
-    };
-    Ok(v.get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
-}
-
-fn event_timestamp_ms(ev: &Value) -> u64 {
+pub(crate) fn event_timestamp_ms(ev: &Value) -> u64 {
     ev.get("timestamp_ms")
         .or_else(|| ev.get("ts_ms"))
         .or_else(|| ev.get("at_ms"))
@@ -174,7 +159,7 @@ fn event_timestamp_ms(ev: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn is_internal_place(place: &str) -> bool {
+pub(crate) fn is_internal_place(place: &str) -> bool {
     place == CONCIERGE_PLACE
         || place.starts_with("saas:")
         || place.starts_with("gateway:")
@@ -232,7 +217,7 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
         }
     }
     for soul in souls {
-        if let Ok(Some(_)) = owner.last_event_at_place_for_soul(Some(&soul), place).await {
+        if chat_log::was_there(owner, &soul, place).await {
             return Some(soul);
         }
     }
@@ -811,35 +796,10 @@ mod tests {
         assert_eq!(sched["text"], json!("Morning brief"));
         assert_eq!(sched["due_ms"], json!(2000));
 
-        let events = vec![
-            json!({ "id": 1, "place": "web:soul", "kind": "percept", "payload": "hi" }),
-            json!({ "id": 2, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "normal reply" }),
-            json!({ "id": 3, "place": "web:soul", "kind": "percept", "payload": "[Scheduled: Morning brief] run" }),
-            json!({ "id": 4, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "scheduled alert reply" }),
-        ];
-        // Read cursor = 1 -> 1 normal unread reply + 1 scheduled promise alert.
-        let (cnt, alert, unread) = compute_session_bell_fields(
-            &events,
-            std::slice::from_ref(&sched),
-            "web:soul",
-            "soul",
-            1,
+        assert_eq!(
+            sessions::active_schedule_count_for(std::slice::from_ref(&sched), "web:soul", "soul"),
+            1
         );
-        assert_eq!(cnt, 1);
-        assert!(alert);
-        assert_eq!(unread, 1);
-
-        // Once opened/read up to id 4 -> unread & promise alert clear while active_schedule_count remains 1.
-        let (cnt2, alert2, unread2) = compute_session_bell_fields(
-            &events,
-            std::slice::from_ref(&sched),
-            "web:soul",
-            "soul",
-            4,
-        );
-        assert_eq!(cnt2, 1);
-        assert!(!alert2);
-        assert_eq!(unread2, 0);
     }
 
     #[test]

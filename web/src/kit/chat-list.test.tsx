@@ -118,7 +118,7 @@ describe("the list of conversations", () => {
 
   it("the plus makes an assistant or a channel; a channel opens at once", async () => {
     const create = vi.spyOn(defaultApiClient, "createChannel").mockResolvedValue({ place: "web:ch-1" });
-    mockApi({ listConversations: HOUSE, listMessages: [] });
+    mockApi({ listConversations: HOUSE, listMessages: { messages: [] } });
     show();
     fireEvent.click(screen.getByRole("button", { name: "New assistant or channel" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "New assistant" }));

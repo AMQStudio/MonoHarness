@@ -302,11 +302,14 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<u64, GatewayError>>,
     },
-    /// Last event recorded at `place` for `soul_id` (O(1) indexed lookup, never scans full log).
-    LastEventAtPlaceForSoul {
+    /// The last events recorded at `place` for `soul_id` (indexed, never scans the full log).
+    PlaceTailForSoul {
         soul_id: String,
         place: PlaceId,
-        reply: oneshot::Sender<Result<Option<EventRecord>, GatewayError>>,
+        kinds: Vec<monoharness_core::EventKind>,
+        before: Option<monoharness_core::LogSeq>,
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
     },
     /// Single event lookup by id for `soul_id` (O(1) indexed get).
     GetEventForSoul {
@@ -464,6 +467,7 @@ pub struct GatewayHandle {
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
     pub(super) channels: Arc<Mutex<crate::channels::ChannelStore>>,
     pub(super) soul_health: crate::provider::SoulHealthTracker,
+    pub(super) forgets: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl GatewayHandle {
@@ -713,21 +717,28 @@ impl GatewayHandle {
         rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
 
-    /// Returns the last event recorded at `place` for `soul_id` via the `(place, seq)` index.
-    pub async fn last_event_at_place_for_soul(
+    /// Returns up to `limit` events of `kinds` recorded at `place` before `before` (or the last
+    /// ones), oldest first, via the `(place, seq)` index.
+    pub async fn place_tail_for_soul(
         &self,
         soul_id: Option<&str>,
         place: PlaceId,
-    ) -> Result<Option<EventRecord>, GatewayError> {
+        kinds: &[monoharness_core::EventKind],
+        before: Option<monoharness_core::LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, GatewayError> {
         let sid = soul_id
             .filter(|s| !s.is_empty())
             .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
             .to_owned();
         let (tx, rx) = oneshot::channel();
         self.control_tx
-            .send(ControlCommand::LastEventAtPlaceForSoul {
+            .send(ControlCommand::PlaceTailForSoul {
                 soul_id: sid,
                 place,
+                kinds: kinds.to_vec(),
+                before,
+                limit,
                 reply: tx,
             })
             .await
@@ -1109,6 +1120,12 @@ impl GatewayHandle {
         rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
 
+    /// Counts erasures. What was derived from the log before one of them may hold erased words.
+    #[must_use]
+    pub fn forgets(&self) -> u64 {
+        self.forgets.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Physical `hard_forget` scrub + core projection purge via the owner task.
     pub async fn hard_forget(
         &self,
@@ -1124,7 +1141,10 @@ impl GatewayHandle {
             })
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
-        rx.await.map_err(|_| GatewayError::OwnerExited)?
+        let report = rx.await.map_err(|_| GatewayError::OwnerExited)?;
+        self.forgets
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        report
     }
     /// Registers a `BodyId` as an attested out-of-band owner control channel for `approval/resolve`.
     pub fn register_out_of_band_control_body(&self, body_id: BodyId) {

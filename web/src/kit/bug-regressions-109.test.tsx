@@ -250,7 +250,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("Appendix C #31: isolates active session selection per browser tab via sessionStorage rather than shared localStorage", async () => {
-      mockApi({ listMessages: [] });
+      mockApi({ listMessages: { messages: [] } });
       await useStore.getState().selectSession("web:old");
 
       expect(sessionStorage.getItem("mono_active_place")).toBe("web:old");
@@ -614,9 +614,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().workspaceMutationSeq).toBeGreaterThan(before);
       expect(useStore.getState().messages.at(-1)?.media?.[0]?.filename).toBe("deck.pptx");
 
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce([
+      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce({ messages: [
         { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
-      ]);
+      ] });
       useStore.setState({ activePlace: "web:other" });
       await useStore.getState().selectSession("web:hist");
     });
@@ -751,7 +751,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         forkSession: { place: "web:soul-fork-1" },
       }).forkSession;
       const plan = chat({ kind: "other", place: "web:soul-1", title: "Main Plan" });
-      mockApi({ listMessages: [], listConversations: [plan] });
+      mockApi({ listMessages: { messages: [] }, listConversations: [plan] });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
 
       useStore.setState({
@@ -851,7 +851,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           commands: [],
         },
         getActiveTurns: [],
-        listMessages: [],
+        listMessages: { messages: [] },
       });
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobalEvent = cb;

@@ -28,7 +28,7 @@ const ORDER = ["assistants", "chats", "messages", "commands", "settings", "plugi
 /** Opens the conversation of a message and shows the message. */
 async function showMessage(place: string, id: string) {
   await useStore.getState().selectSession(place);
-  requestAnimationFrame(() => showInThread(id));
+  await showInThread((m) => m.id === id);
 }
 
 /** Finds assistants, conversations, what was said in them, settings and commands. */

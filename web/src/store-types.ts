@@ -87,6 +87,8 @@ export interface State {
   activeSoulId: string | null;
   activePlace: string | null;
   messagesByPlace: Record<string, UiMessage[]>;
+  /** Chats that have messages older than those in `messagesByPlace`: what asks for the page before. */
+  olderByPlace: Record<string, string>;
   messages: UiMessage[];
   /** Legacy/global mirror of the active place's streaming flag (compat). */
   isStreaming: boolean;
@@ -142,6 +144,8 @@ export interface State {
   loadConversations: () => Promise<void>;
   /** `keepPage`: the page that takes the place of the chat stays open. */
   selectSession: (place: string, keepPage?: boolean) => Promise<void>;
+  /** Puts the page before the oldest message of a chat in front of it; false when there is none. */
+  loadOlder: (place: string) => Promise<boolean>;
   createSoul: (body: SoulBody & { name: string }) => Promise<Soul | null>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
