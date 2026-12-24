@@ -154,6 +154,28 @@ function Defaults() {
   );
 }
 
+/** Who finds out whom a message in a channel is for, unless the channel has its own choice. */
+function Director() {
+  const t = useT();
+  const models = useStore((s) => s.models);
+  const providers = useStore((s) => s.providers);
+  const { config, save } = useConfig();
+  const change = useChange<string>();
+  const value = change.wanted?.value ?? (config.channels as { director?: string } | undefined)?.director ?? "auto";
+  return (
+    <Section title={t.channels}>
+      <SettingRow label={t.director} hint={value === "off" ? t.directorOffHint : t.directorHint} error={change.error}>
+        <Select aria-label={t.director} value={value} disabled={change.busy} className="w-auto max-w-56" data-testid="default-director"
+          onChange={(e) => { const next = e.target.value; void change.run(next, () => save({ channels: { director: next } })); }}>
+          <option value="auto">{t.directorAuto}</option>
+          <option value="off">{t.directorOff}</option>
+          <ModelOptions models={models.filter((m) => !m.retired || m.alias === value)} providers={providers} />
+        </Select>
+      </SettingRow>
+    </Section>
+  );
+}
+
 export function Models() {
   const t = useT();
   const managed = useManaged();
@@ -175,6 +197,7 @@ export function Models() {
   return (
     <Page title={t.setModels}>
       <Defaults />
+      <Director />
       {managed ? null : (
         <Section title={t.setAccounts} testId="accounts" action={<Button size="sm" variant="outline" onClick={() => connect(true)}><Plus aria-hidden="true" />{t.setConnectAccount}</Button>}>
           <ModelFileProblem />

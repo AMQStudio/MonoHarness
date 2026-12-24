@@ -10,7 +10,7 @@ icon = "layers"
 [[contributes.ui.chat_panels]]
 id = "files"
 title = "Working folder"
-titles.id = "Folder kerja"
+titles.id = "Folder"
 entry = "files.html"
 icon = "folder"
 under = "files"

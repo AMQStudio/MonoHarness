@@ -19,17 +19,22 @@ fn task_changes_response(res: Result<Value, (u16, Value)>) -> Response {
     }
 }
 
-/// `GET /api/tasks/{id}/changes`
+/// `GET /api/tasks/{id}/changes`; most turns change no file, which is no error.
 pub async fn task_changes_handler(
     State(s): State<AppState>,
     Path(task_id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    task_changes_response(
-        s.owner
-            .task_changes_call("list", &task_id, &[], query_soul(&q))
-            .await,
-    )
+    let changes = s
+        .owner
+        .task_changes_call("list", &task_id, &[], query_soul(&q))
+        .await;
+    match changes {
+        Err((404, _)) => {
+            ok_json(json!({ "state": "applied", "running": false, "files": [], "skipped": [] }))
+        }
+        other => task_changes_response(other),
+    }
 }
 
 /// `POST /api/tasks/{id}/restore` `{force?: [path], soul_id?: string}`

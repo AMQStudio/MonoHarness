@@ -127,7 +127,8 @@ export interface Conversation {
 }
 
 /** What can be set on a channel. */
-export type ChannelBody = Partial<Pick<Conversation, "title" | "members" | "main" | "level" | "director" | "folder">>;
+/** Without its own director (`null`) a channel follows the settings. */
+export type ChannelBody = Partial<Pick<Conversation, "title" | "members" | "main" | "level" | "folder">> & { director?: string | null };
 
 export interface CustomSkill {
   slug: string;

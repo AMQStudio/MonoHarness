@@ -70,6 +70,15 @@ describe("sections", () => {
   });
 });
 
+it("the message director of all channels is chosen under Models", async () => {
+  const api = mockApi({ getConfig: { channels: { director: "off" } }, patchConfig: undefined });
+  open("models");
+  const director = await screen.findByTestId("default-director");
+  await waitFor(() => expect(director).toHaveValue("off"));
+  fireEvent.change(director, { target: { value: "auto" } });
+  expect(api.patchConfig).toHaveBeenCalledWith({ channels: { director: "auto" } }, undefined);
+});
+
 describe("a failed save", () => {
   it("puts a switch back and says why", async () => {
     mockApi({ getPeople: [] });

@@ -580,12 +580,8 @@ export const api = {
   async getTaskChanges(turnId: string, soulId?: string): Promise<TaskChanges | null> {
     if (isMockApi()) return mockChanges[turnId] ?? { state: "applied", running: false, files: [], skipped: [] };
     const query = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
-    try {
-      return asTaskChanges(await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/changes${query}`));
-    } catch (e) {
-      if (e instanceof ApiRequestError && e.status === 404) return null;
-      throw e;
-    }
+    const changes = asTaskChanges(await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/changes${query}`));
+    return changes.files.length || changes.skipped.length ? changes : null;
   },
   /** Puts the files back as they were before the turn, or applies the turn again. `force` names files that may be overwritten although they changed since. */
   async setTaskChanges(turnId: string, to: "restore" | "reapply", force: string[], soulId?: string): Promise<TaskChanges> {
