@@ -67,7 +67,11 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
   const [error, setError] = useState<string | null>(null);
   const paused = schedule.status === "paused";
   // A single run whose time is over has nothing to continue; it needs a new time first.
-  const over = !schedule.cron && schedule.next_due_ms <= Date.now();
+  const watched = useStore((s) => s.conversations.find((c) => c.place === schedule.watch)?.title);
+  const when = schedule.watch
+    ? schedule.watch.endsWith("*") ? t.onAnyMessage : t.onMessageIn.replace("{chat}", watched || schedule.watch)
+    : schedule.cron ? repeatText(repeatOf(schedule.cron), locale, t) : t.repeatOnce;
+  const over = !schedule.cron && !schedule.watch && schedule.next_due_ms <= Date.now();
   const toggle = async () => {
     setBusy(true);
     setError(null);
@@ -86,7 +90,7 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
       <div className="min-w-0 flex-1 space-y-0.5">
         <h2 className="font-medium break-words text-fg">{name}</h2>
         <p className="text-fg2">
-          {[schedule.cron ? repeatText(repeatOf(schedule.cron), locale, t) : t.repeatOnce, paused ? t.schedulePaused : t.scheduleNext.replace("{time}", moment(schedule.next_due_ms, locale))].join(" · ")}
+          {[when, paused ? t.schedulePaused : schedule.watch ? "" : t.scheduleNext.replace("{time}", moment(schedule.next_due_ms, locale))].filter(Boolean).join(" · ")}
         </p>
         {chat ? <Button variant="ghost" size="xs" className="-ml-2.5 max-w-full text-mutedfg" onClick={() => void selectSession(chat.place)}><span className="truncate">{t.scheduleIn.replace("{chat}", chatName(chat, souls, t))}</span></Button> : null}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
@@ -117,7 +121,7 @@ function ChangeSchedule({ schedule, onClose }: { schedule: Schedule; onClose: ()
       : kind === "weekly" || kind === "monthly" ? { kind, time, day: 1 }
       : { kind, time },
   );
-  const past = repeat.kind === "once" && Date.parse(repeat.at) <= Date.now();
+  const past = !schedule.watch && repeat.kind === "once" && Date.parse(repeat.at) <= Date.now();
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -125,7 +129,7 @@ function ChangeSchedule({ schedule, onClose }: { schedule: Schedule; onClose: ()
     try {
       await api.changeSchedule(schedule.id, {
         action: "update", label: label.trim(), prompt: prompt.trim(),
-        ...(repeat.kind === "once" ? { run_at_ms: Date.parse(repeat.at) } : { cron: cronOf(repeat) }),
+        ...(schedule.watch ? {} : repeat.kind === "once" ? { run_at_ms: Date.parse(repeat.at) } : { cron: cronOf(repeat) }),
       });
       await load();
       onClose();
@@ -140,6 +144,7 @@ function ChangeSchedule({ schedule, onClose }: { schedule: Schedule; onClose: ()
       <form className="space-y-4 px-5 pt-1 pb-5" onSubmit={(e) => void save(e)}>
         <Field label={t.scheduleName}><Input value={label} placeholder={prompt} onChange={(e) => setLabel(e.target.value)} /></Field>
         <Field label={t.schedulePrompt}><Textarea required value={prompt} onChange={(e) => setPrompt(e.target.value)} /></Field>
+        {schedule.watch ? null : <>
         <Field label={t.scheduleRepeat}>
           <Select value={repeat.kind} onChange={(e) => choose(e.target.value as Repeat["kind"])}>
             {kinds.map(([kind, text]) => <option key={kind} value={kind}>{text}</option>)}
@@ -159,6 +164,7 @@ function ChangeSchedule({ schedule, onClose }: { schedule: Schedule; onClose: ()
         </div>
         {repeat.kind === "once" ? <Field label={t.scheduleTime} error={past ? t.schedulePast : null}><Input type="datetime-local" required aria-invalid={past} value={repeat.at} onChange={(e) => setRepeat({ kind: "once", at: e.target.value })} /></Field> : null}
         {repeat.kind === "custom" ? <Field label={t.scheduleCron} hint={schedule.timezone}><Input required className="font-mono" value={repeat.cron} onChange={(e) => setRepeat({ kind: "custom", cron: e.target.value })} /></Field> : null}
+        </>}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>{t.cancel}</Button>

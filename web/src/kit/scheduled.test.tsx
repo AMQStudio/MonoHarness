@@ -99,4 +99,15 @@ describe("the Scheduled page", () => {
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("s1"));
   });
+
+  it("says of a watch in which chat it waits, and changes only its words", async () => {
+    useStore.setState({ schedules: [row({ cron: undefined, watch: "web:a", next_due_ms: 1e15 })] });
+    page();
+    expect(await screen.findByText("When somebody writes in “Mail”")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Change: Morning brief" }));
+    const form = within(await screen.findByRole("dialog"));
+    expect(form.queryByLabelText("Repeat")).toBeNull();
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith("s1", { action: "update", label: "Morning brief", prompt: "Summarise my mail" }));
+  });
 });

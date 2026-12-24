@@ -115,7 +115,7 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
     <details data-testid="turn-step" className="group/step" open={alone} {...partAttrs(step.part)}>
       <summary className={cn(focusRing, row, "cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden")}>{head}</summary>
       <div className="divide-y divide-border border-t border-border">
-        {input ? <Raw title={t.toolInput} text={input} /> : null}
+        {input ? <Raw title={step.part.kind === "tool" ? `${t.toolInput} · ${step.part.name}` : t.toolInput} text={input} /> : null}
         {shown ? <DisplayItems items={shown} pluginId={step.part.kind === "tool" ? step.part.plugin_id : undefined} /> : null}
         {output ? (
           <Raw

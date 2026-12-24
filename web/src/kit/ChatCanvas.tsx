@@ -3,6 +3,7 @@ import { AlarmClock, ArrowDown, ListChecks, MessageCircleQuestion, NotebookPen }
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, focusRing, isArtifactPresentation, mediaFilePath } from "../lib/utils";
+import { withoutSilentRuns } from "../lib/silentRuns";
 import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
@@ -127,7 +128,8 @@ export function Chat(props: { onShare?: (req: ShareRequest) => Promise<ShareResu
 
 function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
   const t = useT();
-  const messages = useStore((s) => s.messages);
+  const loaded = useStore((s) => s.messages);
+  const messages = useMemo(() => withoutSilentRuns(loaded), [loaded]);
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
   // One live region: what the turn does now, a request, then the answer. Never the seconds.

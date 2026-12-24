@@ -180,6 +180,8 @@ export interface Schedule {
   label?: string;
   /** Absent when it runs once. */
   cron?: string;
+  /** Runs when people write in this chat, in place of a time: a place, `wa:*`, or a part of its name. */
+  watch?: string;
   timezone: string;
   status: "active" | "paused" | "completed";
   next_due_ms: number;

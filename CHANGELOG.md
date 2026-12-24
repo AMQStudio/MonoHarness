@@ -112,6 +112,8 @@
   turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
   that others began.
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- The Scheduled page shows a schedule that waits for messages in a chat. Runs that ended without a word are left out of
+  the chat. An opened step names the exact tool.
 - `system.schedule_manage` has `update`: an assistant changes a schedule in one step, and only what it names.
 - `valve.never_answer` also takes the full name of a group. New `valve.always_answer`: nobody is answered except the
   people and groups named there; `never_answer` comes first.
