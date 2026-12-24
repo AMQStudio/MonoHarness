@@ -105,3 +105,59 @@ Valve SHALL NOT menaikkan taint giliran untuk receipt alat `system.*` yang hanya
 #### Scenario: Non-owner tidak pernah dapat memanggil aksi pengubah identitas melalui tabel
 - **WHEN** aktor non-owner dengan peran teratestasi mencoba memanggil `SelfModify` atau kemampuan dengan flag `identity_changing = true`
 - **THEN** evaluator tabel `valve::policy` langsung mengembalikan `Deny` oleh invarian Absolute Line 1 tanpa bergantung pada solver eksternal, sementara panggilan non-identity-changing tetap mengikuti RBAC dan tabel `allow` / `ask` / `deny`
+
+### Requirement: Speaking to another audience is judged by who can read the destination
+For every communicative action Guardrails SHALL compare the audience of the running turn's context with the
+known participants of the destination place. If the destination includes anyone outside the context audience,
+or its participants are unknown, the action SHALL be treated as cross-audience: the owner gets one approval
+card with the destination and text, anyone else is refused.
+
+#### Scenario: Untrusted text cannot send a private chat's content to a room
+- **WHEN** a private turn whose context contains untrusted text proposes `chat.speak` to a different, known room without owner approval
+- **THEN** the action is refused or held, nothing is sent to that room, and the reason is recorded
+
+#### Scenario: Owner asks for a message elsewhere
+- **WHEN** a turn started by the owner proposes `chat.speak` to another room whose readers are not all part of the conversation
+- **THEN** one approval card shows the destination and text, and the message is sent only after approval
+
+#### Scenario: Reply in the same place
+- **WHEN** a turn replies in the place that triggered it
+- **THEN** the cross-audience rule does not apply
+
+### Requirement: Tool risk comes from declared flags
+Guardrails SHALL derive an action's risk only from the capability's declared flags. It MUST NOT infer risk
+from words in the capability id. A capability without a declared `kind` SHALL be treated as state-changing.
+
+#### Scenario: Neutral name with a dangerous effect
+- **WHEN** a capability with a neutral id declares `irreversible`
+- **THEN** the owner must approve every use
+
+#### Scenario: Undeclared kind
+- **WHEN** a plugin capability declares no `kind`
+- **THEN** it is judged as state-changing, not as read-only
+
+### Requirement: Proactive messages are recognised by their cause and held messages are delivered
+The gateway SHALL mark a turn as proactive when its root cause is not a person's message, and SHALL give this and the
+number of self-caused wakes to Guardrails. A message held for quiet hours or the daily cap SHALL be stored in the
+commitment book with its delivery time and delivered in one digest per person and place. A reminder the person asked for
+MUST be sent at its time.
+
+#### Scenario: Monitor result during quiet hours
+- **WHEN** a monitor wants to notify the user during their quiet hours
+- **THEN** nothing is sent then, and the content arrives in the next digest
+
+#### Scenario: Requested reminder during quiet hours
+- **WHEN** the user asked to be reminded at a time inside quiet hours
+- **THEN** the reminder is sent at that time
+
+#### Scenario: Restart before the digest
+- **WHEN** the process restarts while messages are held
+- **THEN** they are still delivered in the next digest, once
+
+### Requirement: Bot-loop protection uses the core's count
+Guardrails SHALL take the number of consecutive automated turns in a place from the core's state for every inbound
+decision, without a second count of their own.
+
+#### Scenario: Two bots in one room
+- **WHEN** two automated actors keep answering each other up to the configured limit
+- **THEN** further automated turns are refused until a person speaks

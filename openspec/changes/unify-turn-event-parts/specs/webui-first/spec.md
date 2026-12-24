@@ -13,13 +13,6 @@
 - **WHEN** klien yang terakhir menerima `seq = 41` reconnect dengan `?after=41` dan log masih memuat seq 42–57
 - **THEN** server mengirim tepat event 42–57 berurutan lalu event live, dan view klien sama dengan klien yang tidak pernah putus
 
-### Requirement: Persistent web turn traces, duplicate assistant dedup, and retry cancel
-`TurnDriver` SHALL persist turn traces atomically to `<data_dir>/web_turn_traces.json` as turn metadata plus a compacted durable event log whose fold MUST equal the last live view. `messages_handler` SHALL merge traces onto matching assistant turns, synthesize error cards for failed turns without `chat.speak`, and deduplicate consecutive identical assistant echoes. `regenerate` SHALL cancel any active turn on that place before retrying.
-
-#### Scenario: Reload restores thinking/errors without duplicates and retry cancels stale turns
-- **WHEN** a turn completes with reasoning or fails without `chat.speak` and the browser reloads, or the user triggers `regenerate`
-- **THEN** persisted thinking/tool calls or synthesized error cards restore without consecutive duplicate assistant bubbles, and retrying cancels any lingering active turn first
-
 ## ADDED Requirements
 
 ### Requirement: Cursor resume dan resync
