@@ -16,10 +16,11 @@ export function ConnectPluginCard({ messageId, item, pluginId }: { messageId: st
   const closed = !!(item.answered || item.dismissed);
   const live = useInteraction(closed ? undefined : item.id);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (!plugin) void loadPlugins(); }, [plugin, loadPlugins]);
-
   const name = getPluginDisplayName({ id: pluginId, name: plugin?.name, display_name: plugin?.display_name });
   const connected = !!item.answered || live?.state.status === "completed";
+  // Once connected, the plugin tells its own name and logo.
+  const known = !!plugin;
+  useEffect(() => { if (!known || connected) void loadPlugins(); }, [known, connected, loadPlugins]);
   const over = closed || live === null || live?.state.status === "cancelled";
   const title = (connected ? t.pluginConnected : t.connectPlugin).replace("{name}", name);
 

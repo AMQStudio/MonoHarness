@@ -59,7 +59,9 @@ fn test_capability(id: &str, places: Vec<PlaceId>) -> CapabilityDescriptor {
         },
         typical_latency_ms: 5,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:cap-{id}")),
-        sensed_effect: None, parameters: None }
+        sensed_effect: None,
+        parameters: None,
+    }
 }
 
 fn make_test_body() -> TestBody {

@@ -289,7 +289,9 @@ fn ensure_speak_capabilities(items: &mut [crate::datasets::ExternalItem]) {
             },
             typical_latency_ms: 1,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),
-            sensed_effect: None, parameters: None });
+            sensed_effect: None,
+            parameters: None,
+        });
     }
 }
 

@@ -116,6 +116,17 @@ describe("the list of conversations", () => {
     await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
   });
 
+  it("an app that was just connected gets its logo without opening the page again", async () => {
+    const app = chat({ kind: "app", place: "tg:group:1", title: "Class", plugin: "telegram", last_message: said(1, "person", "Hi") });
+    const icon = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1" fill="#123456"/></svg>';
+    const plugin = { id: "telegram", name: "Telegram", enabled: true, status: "running" as const };
+    mockApi({ listConversations: [...HOUSE, app], listMarketplace: [], listPlugins: [{ ...plugin, icon_svg: icon }] });
+    show({ plugins: [plugin] });
+    await act(() => useStore.getState().loadConversations());
+    const badge = await screen.findByTestId("app-badge");
+    await waitFor(() => expect(within(badge).getByTestId("plugin-icon-img")).toBeInTheDocument());
+  });
+
   it("the plus makes an assistant or a channel; a channel opens at once", async () => {
     const create = vi.spyOn(defaultApiClient, "createChannel").mockResolvedValue({ place: "web:ch-1" });
     mockApi({ listConversations: HOUSE, listMessages: { messages: [] } });

@@ -107,6 +107,7 @@
 - An assistant stays silent for an hour in a chat where the owner writes.
 - A connected app that stops by itself, such as a phone that removed the device, is told to the owner in the
   assistant's own chat, with what to say to connect it again.
+- The name and logo of an app appear as soon as it is connected, without opening the page again.
 - `valve.never_answer` also takes the full name of a group.
 - Installing a plugin tells the assistant its settings (`config_schema` of `status --json`), so that a number can be
   set to read only before it is linked.

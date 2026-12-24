@@ -1411,6 +1411,7 @@ fn register_item_capabilities(core: &mut Core<MemStore>, item: &ExternalItem) {
                     irreversible: false,
                     ..monoharness_protocol::CapabilityFlags::default()
                 },
+                parameters: None,
                 typical_latency_ms: 1,
                 capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(format!(
                     "sha256:cap-{id}"
@@ -2134,7 +2135,9 @@ mod tests {
             },
             typical_latency_ms: 50,
             description: "Speak in chat".to_owned(),
-            sensed_effect: None, parameters: None };
+            sensed_effect: None,
+            parameters: None,
+        };
         ExternalItem {
             item_id: "eof_retry_item".to_owned(),
             cluster_id: "eof_retry_item".to_owned(),

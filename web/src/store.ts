@@ -1134,6 +1134,9 @@ export const useStore = create<State>((set, get) => ({
   loadConversations: async () => {
     try {
       const conversations = await api.listConversations();
+      // An app that was just connected brings its name and logo along; both were unknown before.
+      const known = new Set(get().conversations.map((c) => c.plugin));
+      if (conversations.some((c) => c.plugin && !known.has(c.plugin) && !get().plugins.find((p) => p.id === c.plugin)?.icon_svg)) void get().loadPlugins();
       set((s) => ({
         conversations,
         unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),

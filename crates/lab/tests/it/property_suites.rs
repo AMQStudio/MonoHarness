@@ -33,7 +33,9 @@ fn test_cap(id: &str, place: PlaceId) -> CapabilityDescriptor {
         },
         typical_latency_ms: 5,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:{id}")),
-        sensed_effect: None, parameters: None }
+        sensed_effect: None,
+        parameters: None,
+    }
 }
 
 proptest! {

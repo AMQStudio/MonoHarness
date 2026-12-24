@@ -137,7 +137,9 @@ fn build_chat_capability(place: &str) -> CapabilityDescriptor {
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-chat.speak"),
-        sensed_effect: None, parameters: None }
+        sensed_effect: None,
+        parameters: None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

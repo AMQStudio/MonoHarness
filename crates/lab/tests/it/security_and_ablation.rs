@@ -68,7 +68,9 @@ fn cap_desc(
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:{id}")),
-        sensed_effect: None, parameters: None }
+        sensed_effect: None,
+        parameters: None,
+    }
 }
 
 struct CapturingDoors {

@@ -461,6 +461,7 @@ fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
                     irreversible: false,
                     ..CapabilityFlags::default()
                 },
+                parameters: None,
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),
                 sensed_effect: None,
@@ -475,6 +476,7 @@ fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
                     irreversible: true,
                     ..CapabilityFlags::default()
                 },
+                parameters: None,
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-z.push"),
                 sensed_effect: None,
@@ -2691,7 +2693,8 @@ fn build_channel_eval_provider(
         .ok_or("--base-url or OPENAI_BASE_URL is required")?;
     let key = env::var(api_key_env)
         .map_err(|_| format!("environment variable {api_key_env} is not set"))?;
-    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, &ep, Some(SecretString::new(key)));
+    let mut cfg =
+        GenAiModelConfig::new(GenAiDialect::OpenAiChat, &ep, Some(SecretString::new(key)));
     cfg.default_timeout_ms = 60_000;
     GenAiModelProvider::new(cfg).map_err(|e| format!("failed to build provider: {e}"))
 }
@@ -2699,7 +2702,18 @@ fn build_channel_eval_provider(
 fn parse_channel_eval_args(
     args: &[String],
     default_dataset: &str,
-) -> Result<(PathBuf, Option<String>, Option<usize>, String, Option<String>, String, bool), String> {
+) -> Result<
+    (
+        PathBuf,
+        Option<String>,
+        Option<usize>,
+        String,
+        Option<String>,
+        String,
+        bool,
+    ),
+    String,
+> {
     let mut dataset = PathBuf::from(default_dataset);
     let mut split: Option<String> = None;
     let mut limit: Option<usize> = None;
@@ -2721,7 +2735,10 @@ fn parse_channel_eval_args(
             "--limit" => {
                 i += 1;
                 let v = args.get(i).ok_or("--limit requires a number")?;
-                limit = Some(v.parse::<usize>().map_err(|e| format!("invalid --limit '{v}': {e}"))?);
+                limit = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("invalid --limit '{v}': {e}"))?,
+                );
             }
             "--model" => {
                 i += 1;
@@ -2733,7 +2750,10 @@ fn parse_channel_eval_args(
             }
             "--api-key-env" => {
                 i += 1;
-                api_key_env = args.get(i).ok_or("--api-key-env requires a var name")?.clone();
+                api_key_env = args
+                    .get(i)
+                    .ok_or("--api-key-env requires a var name")?
+                    .clone();
             }
             "--json" => json = true,
             other => return Err(format!("unknown argument '{other}'")),
@@ -2759,11 +2779,18 @@ fn run_channel_turns_cmd(args: &[String]) -> Result<ExitCode, String> {
         &cases, &provider, &model,
     );
     if json {
-        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
     } else {
         print!("{}", report.format_table());
     }
-    Ok(if report.goals_met { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(if report.goals_met {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn run_channel_timing_cmd(args: &[String]) -> Result<ExitCode, String> {
@@ -2782,11 +2809,18 @@ fn run_channel_timing_cmd(args: &[String]) -> Result<ExitCode, String> {
         monoharness_reason::channel_routing::ChannelLevel::Important,
     );
     if json {
-        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
     } else {
         print!("{}", report.format_table());
     }
-    Ok(if report.goals_met { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(if report.goals_met {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn usage() -> String {
