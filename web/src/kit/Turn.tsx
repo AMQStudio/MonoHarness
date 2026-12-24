@@ -130,7 +130,11 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
 
 function StepGroup({ steps }: { steps: Step[] }) {
   const t = useT();
-  const summary = <span className="min-w-0 break-words"><SentenceText sentence={summaryOf(steps, t)} /></span>;
+  const { before, subject, after } = summaryOf(steps, t);
+  // A single step names what it worked on: one line, however long the command is, with its end in view.
+  const summary = subject
+    ? <span className="flex min-w-0"><span className="truncate"><SentenceText sentence={{ before, subject, after: "" }} /></span><span className="shrink-0 whitespace-pre">{after}</span></span>
+    : <span className="min-w-0 break-words">{before}{after}</span>;
   const alone = steps.length === 1;
   if (alone && !steps[0].reason && !rawText(steps[0].input) && !rawText(steps[0].output) && !steps[0].display?.length) {
     return <div data-testid="turn-steps" className="text-sm text-mutedfg"><div data-testid="turn-step" {...partAttrs(steps[0].part)}>{summary}</div></div>;
