@@ -1207,7 +1207,8 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
     )
     .unwrap();
 
-    let env = load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load env");
+    let mut env = load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load env");
+    env.config.registry.fallback.max_retries = 0;
     env.ensure_startup_ready().expect("ready");
     let mut unchosen = env.clone();
     unchosen.config.model.model.clear();

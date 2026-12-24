@@ -157,7 +157,8 @@ export function AskedNote({ asked }: { asked: Asked }) {
   }, [open, api, asked.pair_place, ids]);
   const other = souls.find((x) => x.id === asked.to);
   const name = other?.name ?? asked.to;
-  const line = (asked.state === "stopped" ? t.askedStopped : asked.state === "running" ? t.askedNow : asked.reused ? t.askedReused : t.askedDone).replace("{name}", name).replace("{cost}", money(asked.cost_usd, locale));
+  const words = asked.handed ? { running: t.handedNow, done: t.handedDone, failed: t.handedFailed } : { running: t.askedNow, done: t.askedDone, failed: t.askedFailed };
+  const line = (asked.state === "stopped" ? t.askedStopped : asked.reused ? t.askedReused : words[asked.state]).replace("{name}", name).replace(", {cost}", asked.cost_usd > 0 ? `, ${money(asked.cost_usd, locale)}` : "");
   return (
     <div data-testid="asked-line">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={TAP}>

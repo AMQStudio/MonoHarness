@@ -663,6 +663,13 @@ fn encode_handle_uri(handle: &str) -> String {
 }
 
 /// Text and attachments of the message `ev`, as the person sees them.
+/// The assistant that asks in `ev`: its question comes in the name of the owner's system.
+pub(crate) fn asker<'a>(ev: &'a Value, place: &str, owner_actor: &str) -> Option<&'a str> {
+    ev["origin_actor"]
+        .as_str()
+        .filter(|origin| monoharness_gateway::is_pair_place(place) && *origin != owner_actor)
+}
+
 pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
     extract_user_attachments_and_clean_text(&event_text(ev, place), ev.get("attachments"))
 }
@@ -1060,10 +1067,7 @@ pub fn messages_from_events_for_soul(
             if event_place(ev) != place {
                 continue;
             }
-            // A question from another assistant comes in the name of the owner's system.
-            let asker = ev["origin_actor"].as_str().filter(|origin| {
-                monoharness_gateway::is_pair_place(place) && *origin != owner_actor
-            });
+            let asker = asker(ev, place, owner_actor);
             let actor = asker.map_or_else(|| event_actor(ev), ToOwned::to_owned);
             if actor == "director" {
                 continue;

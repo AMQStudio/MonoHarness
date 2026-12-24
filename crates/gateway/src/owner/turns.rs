@@ -15,6 +15,30 @@ pub struct UnseenTurn {
     pub first_event: usize,
 }
 
+/// What one assistant sends another: in the name of the owner's system, with its origin kept.
+pub(super) fn delegated_percept(
+    owner: ActorId,
+    now: monoharness_protocol::Time,
+    text: &str,
+    sender_soul_id: &str,
+    receiver_soul_id: &str,
+    place: Option<&str>,
+) -> Percept {
+    let target = ActorId::new(receiver_soul_id);
+    let mut percept = Percept::minimal(
+        owner.clone(),
+        PlaceId::new(place.unwrap_or("cli:terminal")),
+        Audience::new([owner, target.clone()]),
+        now,
+        OpaquePayload::from_bytes(text.as_bytes()),
+    );
+    percept.origin_actor = Some(OriginActor::new(ActorId::new(sender_soul_id)));
+    percept.taint = Taint::Trusted;
+    percept.addressees = vec![target];
+    percept.length = Some(text.len() as u64);
+    percept
+}
+
 impl GatewayOwner {
     /// Continues what the previous process left unfinished, for every soul. Call it once the
     /// plugins are started: they are asked about the actions they were running.
@@ -178,20 +202,14 @@ impl GatewayOwner {
         receiver_soul_id: &str,
         place: Option<&str>,
     ) -> Result<Value, AdminError> {
-        let actor = self.owner_actor.clone();
-        let target = ActorId::new(receiver_soul_id);
-        let now = self.handle.clock().now();
-        let mut percept = Percept::minimal(
-            actor.clone(),
-            PlaceId::new(place.unwrap_or("cli:terminal")),
-            Audience::new([actor.clone(), target.clone()]),
-            now,
-            OpaquePayload::from_bytes(text.as_bytes()),
+        let percept = delegated_percept(
+            self.owner_actor.clone(),
+            self.handle.clock().now(),
+            text,
+            sender_soul_id,
+            receiver_soul_id,
+            place,
         );
-        percept.origin_actor = Some(OriginActor::new(ActorId::new(sender_soul_id)));
-        percept.taint = Taint::Trusted;
-        percept.addressees = vec![target];
-        percept.length = Some(text.len() as u64);
         self.submit_turn_percept(Some(receiver_soul_id), percept)
             .await
     }

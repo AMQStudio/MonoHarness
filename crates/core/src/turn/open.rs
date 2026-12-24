@@ -147,6 +147,11 @@ pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Co
         state.sync_config(&config);
     }
 
+    // An answer that was under way before the restart does not come any more.
+    if let Some(run) = state.pending_sleep_run.as_mut() {
+        run.asked = None;
+        run.quiet_until = Time::from_millis(0);
+    }
     if !state.expectation_book.expectations.is_empty() {
         state.startup_recovery_pending = true;
     }

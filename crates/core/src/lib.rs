@@ -405,9 +405,9 @@ impl<S: Store> Core<S> {
     pub fn next_due_with_sleep_floor(&self, sleep_not_before: Time) -> Option<Time> {
         let wait_due = self.state.open_waits.values().map(|w| w.due_ms).min();
         let exp_due = self.state.expectation_book.next_due();
-        let sleep_due = if self.state.pending_sleep_run.is_none()
-            && self.state.unconsolidated_count >= self.config.sleep_min_episodes
-        {
+        let sleep_due = if let Some(run) = &self.state.pending_sleep_run {
+            Some(run.quiet_until.max(sleep_not_before))
+        } else if self.state.unconsolidated_count >= self.config.sleep_min_episodes {
             self.state.last_global_activity_ms.map(|last_act| {
                 let raw = last_act.saturating_add_ms(self.config.sleep_idle_ms);
                 if raw < sleep_not_before {

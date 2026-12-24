@@ -45,10 +45,36 @@ pub(super) fn handle_model_result_input<S: Store>(
     for act in &acts {
         act.validate()?;
     }
-    let causing = core.store().get(request_id)?;
+    // The gist of an episode belongs to its messages, but not to the turn of any of them.
+    let episode = core
+        .state()
+        .pending_sleep_run
+        .as_ref()
+        .filter(|run| run.run_id == request_id)
+        .and_then(|run| run.asked);
+    let causing = core.store().get(episode.unwrap_or(request_id))?;
     let logical_turn = match &causing {
-        Some(cause) => super::logical::for_event(core, cause)?,
-        None => None,
+        Some(cause) if episode.is_none() => super::logical::for_event(core, cause)?,
+        _ => None,
+    };
+    let acts = if causing
+        .as_ref()
+        .is_some_and(|c| c.kind == EventKind::SleepRun)
+    {
+        // Too late: the run asked for something else since, or is over.
+        return Ok(Vec::new());
+    } else if episode.is_some() {
+        // Only a gist answers here; anything else counts as no answer and is asked again.
+        let gists: Vec<ThoughtAct> = acts
+            .into_iter()
+            .filter(|act| matches!(act, ThoughtAct::Consolidate { .. }))
+            .collect();
+        if gists.is_empty() {
+            return Ok(Vec::new());
+        }
+        gists
+    } else {
+        acts
     };
     let mut before = match &logical_turn {
         Some(turn) => turn.read(core)?,
@@ -179,6 +205,7 @@ pub(super) fn handle_model_result_input<S: Store>(
         .count();
     let mut ctx = ActBatchCtx {
         stored_thought,
+        episode,
         logical_turn,
         before,
         subject_id,
@@ -332,6 +359,11 @@ pub(super) fn handle_model_result_input<S: Store>(
         }),
     );
     append_and_apply(core, dec)?;
+    if episode.is_some() {
+        effects.extend(super::sleep_and_beliefs::ask_next_episode(
+            core, now, doors,
+        )?);
+    }
     if let Some(turn) = &logical_turn {
         let answer = if !effects.is_empty() {
             super::logical::Answer::Acts
@@ -347,6 +379,8 @@ pub(super) fn handle_model_result_input<S: Store>(
 
 struct ActBatchCtx {
     stored_thought: EventRecord,
+    /// The episode that a sleep run asked about, when this is the answer.
+    episode: Option<EventId>,
     logical_turn: Option<super::logical::LogicalTurn>,
     before: super::logical::Progress,
     subject_id: EventId,
@@ -761,10 +795,21 @@ fn handle_consolidate_act<S: Store>(
             people,
             ..
         } => {
-            let place = places
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| ctx.stored_thought.place.clone());
+            // What the harness asked about counts, not what the model says that it covered.
+            let asked = ctx
+                .episode
+                .and_then(|id| core.state().episode_book.episodes.get(&id))
+                .map(|ep| (ep.place.clone(), ep.event_ids.clone()));
+            let (place, about_ids) = match asked {
+                Some(episode) => episode,
+                None => (
+                    places
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| ctx.stored_thought.place.clone()),
+                    about_ids,
+                ),
+            };
 
             // Monotonic `min(trust)` across all linked source events (`13.2`).
             let mut source_taints: Vec<Taint> = vec![ctx.stored_thought.taint];
@@ -781,7 +826,7 @@ fn handle_consolidate_act<S: Store>(
             let min_taint = join_episode_taint(source_taints.iter());
 
             // Match pending sleep episode (preventing duplicate gists on resumed runs, `12.1`).
-            let matched_ep_id = {
+            let matched_ep_id = ctx.episode.or_else(|| {
                 let about_set: BTreeSet<EventId> = about_ids.iter().copied().collect();
                 core.state()
                     .episode_book
@@ -795,7 +840,7 @@ fn handle_consolidate_act<S: Store>(
                             .as_ref()
                             .and_then(|r| r.pending_episode_ids.first().copied())
                     })
-            };
+            });
 
             if let (Some(ep_id), Some(run)) =
                 (matched_ep_id, core.state().pending_sleep_run.as_ref())
@@ -940,6 +985,9 @@ fn handle_consolidate_act<S: Store>(
             let finished_run = if let Some(run) = core.state_mut().pending_sleep_run.as_mut() {
                 if let Some(ep_id) = matched_ep_id {
                     run.pending_episode_ids.retain(|id| *id != ep_id);
+                    run.asked = None;
+                    run.quiet_until = Time::from_millis(0);
+                    run.misses = 0;
                     if !run.completed_episode_ids.contains(&ep_id) {
                         run.completed_episode_ids.push(ep_id);
                     }

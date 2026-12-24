@@ -48,6 +48,30 @@ fn publish_retry_phase(
     }
 }
 
+/// How often a call to a busy account is made again when there is no other account; with the
+/// growing pauses that is about two and a half minutes.
+const BUSY_RETRIES: u32 = 8;
+
+/// Waits, and says whether the call is still wanted. Waiting counts as activity of the stream.
+fn wait_unless_claimed(
+    delay: std::time::Duration,
+    call: &InFlightCall,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
+) -> bool {
+    let end = std::time::Instant::now() + delay;
+    while !call.is_claimed() {
+        if let Some(activity) = stream_activity {
+            activity.notify_one();
+        }
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(250)));
+    }
+    false
+}
+
 /// Which deadline actually fired for a model call, so the failure reason is accurate.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TimeoutReason {
@@ -313,26 +337,50 @@ pub(super) fn execute_with_failover(
     // open circuit would only lock the user out.
     if let [(route, _)] = candidates {
         let provider = route.provider.0.0.as_ref();
-        let (first_failure_reason, result) = invoke_target_with_repair(
-            provider.expect("provider present before drop"),
-            req,
-            preview,
-            phase_hub,
-            stream_activity,
-            preview_place,
-            call_for_worker,
-            wall_start,
-            timeout_ms,
-            meter,
-            &route.used(),
-        );
-        circuit_breakers.record_call(&route.label, account_problem(&result));
-        return WorkerOutcome {
-            used: route.used(),
-            first_failure_reason,
-            result,
-            compaction: None,
-        };
+        let mut attempt = 0;
+        loop {
+            let (first_failure_reason, result) = invoke_target_with_repair(
+                provider.expect("provider present before drop"),
+                req,
+                preview,
+                phase_hub,
+                stream_activity,
+                preview_place,
+                call_for_worker,
+                wall_start,
+                timeout_ms,
+                meter,
+                &route.used(),
+            );
+            let problem = account_problem(&result);
+            circuit_breakers.record_call(&route.label, problem);
+            // A busy account answers a little later; giving up would lose the work of the turn.
+            let delay =
+                std::time::Duration::from_millis(CircuitBreakerRegistry::deterministic_backoff_ms(
+                    policy.backoff_base_ms,
+                    attempt + 2,
+                    req.request_id,
+                    0,
+                ));
+            let in_time =
+                wall_start.elapsed() + delay < std::time::Duration::from_millis(timeout_ms);
+            if problem != Some(ConnectReason::RateLimited)
+                || policy.max_retries == 0
+                || attempt == BUSY_RETRIES
+                || !in_time
+                || !wait_unless_claimed(delay, call_for_worker, stream_activity)
+            {
+                return WorkerOutcome {
+                    used: route.used(),
+                    first_failure_reason,
+                    result,
+                    compaction: None,
+                };
+            }
+            attempt += 1;
+            let detail = format!("{} / {}", route.label, route.model);
+            publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
+        }
     }
 
     let mut last_failure: Option<WorkerOutcome> = None;

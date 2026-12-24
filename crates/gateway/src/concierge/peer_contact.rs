@@ -16,6 +16,30 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(9 * 60);
 /// Starts the line that tells the asked assistant who asks; the web leaves the line out.
 pub const PEER_NOTE_PREFIX: &str = "[from the assistant ";
 
+/// What the one who handed a task over is told when it is over. The person does not see it: a
+/// line like this is left out of the conversation, and the assistant says it in its own words.
+pub(crate) fn finished_note(from_name: &str, title: &str, result: Result<&str, &str>) -> String {
+    let one_line = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        text.chars().take(FINISHED_NOTE_CHARS).collect::<String>()
+    };
+    let title = one_line(title);
+    match result {
+        Ok(result) => format!(
+            "{PEER_NOTE_PREFIX}{from_name}, not from the owner: \"{title}\", which you handed over, is done. \
+             What it says: {} Tell the person in one or two sentences what came out of it.]",
+            one_line(result)
+        ),
+        Err(error) => format!(
+            "{PEER_NOTE_PREFIX}{from_name}, not from the owner: \"{title}\", which you handed over, did not \
+             work out: {}. Tell the person so in a sentence, and do it yourself if you can.]",
+            one_line(error)
+        ),
+    }
+}
+
+const FINISHED_NOTE_CHARS: usize = 4_000;
+
 /// Who calls, whom, and in which conversation the two talk.
 struct Contact<'a> {
     owner: &'a GatewayOwner,
@@ -25,6 +49,8 @@ struct Contact<'a> {
     source: String,
     place: String,
     turn_id: Option<String>,
+    /// The answer comes later, on its own.
+    handed: bool,
 }
 
 type Outcome = (ReceiptOutcome, Option<String>, Value);
@@ -98,6 +124,7 @@ impl<'a> Contact<'a> {
             source,
             place,
             turn_id,
+            handed: false,
         })
     }
 
@@ -109,6 +136,7 @@ impl<'a> Contact<'a> {
             reused: false,
             cost_usd: 0.0,
             state: state.to_owned(),
+            handed: self.handed,
             turn_id: self.turn_id.clone(),
             at_ms: self.owner.handle().clock().now().as_millis(),
         }
@@ -155,7 +183,8 @@ impl<'a> Contact<'a> {
             .await
             .map_err(|e| refuse("delegation_failed", json!({ "error": e.message })))?;
         let task_id = task["task_id"].as_str().unwrap_or_default().to_owned();
-        let asked = self.asked("running");
+        let started = task["state"] != "failed";
+        let asked = self.asked(if started { "running" } else { "failed" });
         self.note(Some(&task_id), asked.clone());
         Ok((task_id, asked))
     }
@@ -172,6 +201,23 @@ impl<'a> Contact<'a> {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// The other one is still at it, or never started; either way there is nothing to wait for.
+    fn comes_later(&self, task_id: &str, asked: AskedItem) -> Outcome {
+        let next = if asked.state == "failed" {
+            "It did not start. Say so, and do it yourself if you can."
+        } else {
+            "It works on this alone now. You are told in this conversation as soon as it is over, so do not ask how it is going. End your turn with one short sentence."
+        };
+        done(json!({
+            "pair_place": self.place,
+            "to": self.to,
+            "state": asked.state,
+            "source_task_id": task_id,
+            "asked": asked,
+            "next": next,
+        }))
     }
 
     fn answer(&self, task: &DelegationTask, asked: AskedItem) -> Outcome {
@@ -236,13 +282,15 @@ pub(super) async fn handle_assistant_ask(
                 .get_asked_by_task(&task_id);
             contact.answer(&task, shown.unwrap_or(asked))
         }
-        Err(_) => done(json!({
-            "pair_place": contact.place,
-            "to": contact.to,
-            "state": "running",
-            "source_task_id": task_id,
-            "asked": asked,
-        })),
+        Err(_) => {
+            let _ = owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .hand_asked_over(&task_id);
+            contact.comes_later(&task_id, asked)
+        }
     }
 }
 
@@ -254,7 +302,7 @@ pub(super) async fn handle_assistant_hand_over(
     let Some(task) = text(payload, "task") else {
         return invalid_params("assistant.hand_over requires string field 'task'");
     };
-    let contact = match Contact::open(owner, payload, prov) {
+    let mut contact = match Contact::open(owner, payload, prov) {
         Ok(contact) => contact,
         Err(refusal) => return refusal,
     };
@@ -262,14 +310,9 @@ pub(super) async fn handle_assistant_hand_over(
         Some(material) => format!("{task}\n\n{material}"),
         None => task.to_owned(),
     };
+    contact.handed = true;
     match contact.send(&body).await {
-        Ok((task_id, asked)) => done(json!({
-            "pair_place": contact.place,
-            "to": contact.to,
-            "state": "running",
-            "source_task_id": task_id,
-            "asked": asked,
-        })),
+        Ok((task_id, asked)) => contact.comes_later(&task_id, asked),
         Err(refusal) => refusal,
     }
 }

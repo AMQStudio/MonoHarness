@@ -213,14 +213,11 @@ pub(in crate::turn) fn build_consolidate_plan<S: Store>(
     now: Time,
     items: Vec<EventId>,
 ) -> ContextPlan {
-    let selected_tools = select_caps_for_scope(core, &scope, now);
     let working_memory = visible_working_memory(core.state(), &place, &scope, now);
     let trigger_seg = Some(trigger_segment(core, trigger));
+    // No tools and no principles: a summary needs neither, and they would be most of the prompt.
     let sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
-        slot_0_principles: core.state().principles.clone(),
-        static_core_caps: selected_tools.static_core,
-        dynamic_caps: selected_tools.dynamic_caps,
         working_memory,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),

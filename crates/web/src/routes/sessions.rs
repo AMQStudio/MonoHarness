@@ -118,7 +118,8 @@ fn compute_place_summaries(
             let (clean, _) = user_message(ev, &place);
             let plain = truncate_chars(&strip_markdown_plain(&clean), 120);
             if !plain.is_empty() {
-                let actor = event_actor(ev);
+                let asker = crate::sse::asker(ev, &place, owner_actor);
+                let actor = asker.map_or_else(|| event_actor(ev), ToOwned::to_owned);
                 let from = if actor.is_empty() || actor == owner_actor {
                     "person".to_owned()
                 } else {

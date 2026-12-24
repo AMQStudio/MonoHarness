@@ -136,7 +136,7 @@ pub fn keyed_config() -> String {
 pub fn ollama_config(base: &str, extra_config: &str) -> String {
     let registry = write_registry(base);
     format!(
-        "version = 1\n[registry]\npath = \"{}\"\n[model]\nalias = \"alpha\"\n{extra_config}",
+        "version = 1\n[registry]\npath = \"{}\"\n[registry.fallback]\nmax_retries = 0\n[model]\nalias = \"alpha\"\n{extra_config}",
         registry.display()
     )
 }

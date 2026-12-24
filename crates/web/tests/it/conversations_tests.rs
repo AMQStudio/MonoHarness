@@ -2255,3 +2255,63 @@ async fn when_all_are_asked_the_main_assistant_closes() {
     );
     env.rt.shutdown().await;
 }
+
+/// A handed-over task: the one who gave it goes on, and says what came out when it is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_result_of_a_handed_over_task_comes_back_by_itself() {
+    let provider = Arc::new(RecordingProvider::new("Three kinds of rice."));
+    let dir = common::test_dir("conv-hand-over-");
+    let text = common::ollama_config("http://127.0.0.1:9", "");
+    let file = dir.path().join("monoharness.toml");
+    std::fs::write(&file, &text).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(&text, &file, dir.path()).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+    let body = json!({ "display_name": "Scout" });
+    let (_, made) = send_json(&env, "POST", "/api/souls", Some(body)).await;
+    let scout = made["soul_id"].as_str().unwrap();
+
+    let task = json!({ "to": "Scout", "task": "Compare rice\nShortly.", "place": "web:soul" });
+    let (_, _, given) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_HAND_OVER,
+        task.to_string().as_bytes(),
+    )
+    .await;
+    assert_eq!(given["state"], "running", "{given}");
+    assert!(given["next"].as_str().unwrap().contains("do not ask"));
+
+    let mut said = Vec::new();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, list) = send_json(&env, "GET", "/api/sessions/web:soul/messages", None).await;
+        said = list["messages"].as_array().unwrap().clone();
+        if said.iter().any(|m| m["role"] == "assistant") {
+            break;
+        }
+    }
+    let asked = said.iter().find_map(|m| m["asked"].get(0)).unwrap();
+    assert_eq!(
+        (&asked["state"], &asked["handed"]),
+        (&json!("done"), &json!(true))
+    );
+    // The person reads the answer, not the note that led to it.
+    assert!(said.iter().all(|m| m["role"] != "user"), "{said:?}");
+    let calls = provider.captured();
+    assert_eq!(
+        calls.len(),
+        2,
+        "one call for the task, one to tell the person"
+    );
+    assert!(
+        calls[1]
+            .1
+            .contains("\"Compare rice\", which you handed over, is done")
+    );
+
+    // In the list, the task is from the one who gave it and not from the person.
+    let (_, list) = send_json(&env, "GET", "/api/conversations", None).await;
+    let pair = &list["pairs"][0];
+    assert_eq!(pair["last_message"]["from"], json!(scout), "{pair}");
+    env.rt.shutdown().await;
+}

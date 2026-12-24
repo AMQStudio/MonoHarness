@@ -161,6 +161,9 @@ pub struct AskedItem {
     pub reused: bool,
     pub cost_usd: f64,
     pub state: String,
+    /// Nobody waits for it: the harness tells the one who asked when it is over.
+    #[serde(default)]
+    pub handed: bool,
     /// The turn it belongs to; its answer carries the note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
@@ -437,6 +440,20 @@ impl ChannelStore {
                 .insert(tid.to_owned(), (place.to_owned(), idx));
         }
         self.save()
+    }
+
+    /// The one who asked no longer waits for the answer; see [`AskedItem::handed`].
+    pub fn hand_asked_over(&mut self, task_id: &str) -> Result<(), ChannelError> {
+        if let Some((place, idx)) = self.asked_task_index.get(task_id).cloned()
+            && let Some(item) = self
+                .asked_by_place
+                .get_mut(&place)
+                .and_then(|list| list.get_mut(idx))
+        {
+            item.handed = true;
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Updates an `AskedItem` when its delegation settles; returns its `source_place`.

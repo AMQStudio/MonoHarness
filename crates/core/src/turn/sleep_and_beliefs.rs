@@ -241,38 +241,9 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    // Resume an interrupted sleep run without duplicating already-consolidated gists (`12.1`).
-    if let Some(run) = core.state().pending_sleep_run.clone() {
-        let completed: BTreeSet<EventId> = run.completed_episode_ids.iter().copied().collect();
-        let remaining = remaining_unconsolidated_episodes(&run.pending_episode_ids, &completed);
-        if remaining.is_empty() {
-            let done_rec = EventRecord::new_root(
-                EventKind::SleepRun,
-                now,
-                ActorId::new("core"),
-                PlaceId::new("core:sleep"),
-                Audience::new([core.state().soul_actor_id.clone()]),
-                OriginActor::new(core.state().soul_actor_id.clone()),
-                Taint::Trusted,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::SleepRun {
-                    snapshot_ms: run.snapshot_ms,
-                    snapshot_seq: run.snapshot_seq,
-                    covered_event_ids: run.covered_event_ids,
-                    produced_ids: run.produced_gist_ids,
-                    tokens_used: run.tokens_used,
-                    episodes_processed: run.completed_episode_ids.len() as u64,
-                    cost_usd: 0.0,
-                    completed: true,
-                }),
-            );
-            append_and_apply(core, done_rec)?;
-            ensure_night_sleep_monitor(core, now)?;
-            return Ok(Vec::new());
-        }
-        return emit_consolidate_effects_for_episodes(core, &remaining, run.snapshot_ms, doors);
+    // A run that is under way goes on without duplicating already-consolidated gists (`12.1`).
+    if core.state().pending_sleep_run.is_some() {
+        return ask_next_episode(core, now, doors);
     }
 
     let local_hour = core.state().local_cron_mapper.and_then(|mapper| {
@@ -472,9 +443,12 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
         produced_gist_ids: Vec::new(),
         episode_taints,
         tokens_used: 0,
+        asked: None,
+        quiet_until: Time::from_millis(0),
+        misses: 0,
     });
 
-    emit_consolidate_effects_for_episodes(core, &pending_eps, t_snapshot, doors)
+    ask_next_episode(core, now, doors)
 }
 
 fn has_persisted_indexed_gist<S: Store>(
@@ -498,94 +472,118 @@ fn has_persisted_indexed_gist<S: Store>(
     Ok(false)
 }
 
-fn emit_consolidate_effects_for_episodes<S: Store>(
+/// Asks the model for the gist of the next episode of the run, or ends a run without any left.
+/// One at a time, so that tidying never takes the place of a conversation at the provider, and
+/// an episode without an answer waits behind the others.
+pub(super) fn ask_next_episode<S: Store>(
     core: &mut Core<S>,
-    episode_ids: &[EventId],
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    const EST_EPISODE_COST_USD: f64 = 0.01;
-    let day_start_ms = (now.as_millis() / 86_400_000) * 86_400_000;
-    let mut daily_cost_usd = core
-        .store()
-        .read_in_order(None, usize::MAX)
-        .ok()
-        .map_or(0.0, |evs| {
-            evs.iter()
-                .filter(|e| e.timestamp_ms.as_millis() >= day_start_ms)
-                .filter_map(|e| match &e.detail {
-                    Some(EventDetail::SleepRun {
-                        completed: true,
-                        cost_usd,
-                        ..
-                    }) => Some(*cost_usd),
-                    _ => None,
-                })
-                .sum()
-        });
-    let mut effects = Vec::new();
-    for &ep_id in episode_ids {
-        // Stop cleanly at episode boundary when the next episode would exceed the daily sleep cost cap.
-        if daily_cost_usd + EST_EPISODE_COST_USD
-            > crate::consolidation::DEFAULT_SLEEP_DAILY_COST_CAP_USD
-        {
-            break;
-        }
-        let Some(ep) = core.state().episode_book.episodes.get(&ep_id).cloned() else {
+    let Some(run) = core.state_mut().pending_sleep_run.as_mut() else {
+        return Ok(Vec::new());
+    };
+    if now < run.quiet_until {
+        return Ok(Vec::new());
+    }
+    if let Some(unanswered) = run.asked.take() {
+        run.pending_episode_ids.retain(|id| *id != unanswered);
+        run.pending_episode_ids.push(unanswered);
+    }
+    run.quiet_until =
+        now.saturating_add_ms(crate::consolidation::EPISODE_WAIT_MS << run.misses.min(6));
+    run.misses = run.misses.saturating_add(1);
+    let run = run.clone();
+    let completed: BTreeSet<EventId> = run.completed_episode_ids.iter().copied().collect();
+    let remaining = remaining_unconsolidated_episodes(&run.pending_episode_ids, &completed);
+    if remaining.is_empty() {
+        let done_rec = EventRecord::new_root(
+            EventKind::SleepRun,
+            now,
+            ActorId::new("core"),
+            PlaceId::new("core:sleep"),
+            Audience::new([core.state().soul_actor_id.clone()]),
+            OriginActor::new(core.state().soul_actor_id.clone()),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::SleepRun {
+                snapshot_ms: run.snapshot_ms,
+                snapshot_seq: run.snapshot_seq,
+                covered_event_ids: run.covered_event_ids,
+                produced_ids: run.produced_gist_ids,
+                tokens_used: run.tokens_used,
+                episodes_processed: run.completed_episode_ids.len() as u64,
+                cost_usd: 0.0,
+                completed: true,
+            }),
+        );
+        append_and_apply(core, done_rec)?;
+        ensure_night_sleep_monitor(core, now)?;
+        return Ok(Vec::new());
+    }
+    for ep_id in remaining {
+        let Some(mut plan) = episode_plan(core, ep_id, run.snapshot_ms)? else {
             continue;
         };
-        let mut aud_members = BTreeSet::new();
-        aud_members.insert(core.state().soul_actor_id.clone());
-        for p in &ep.participants {
-            aud_members.insert(p.clone());
-        }
-        let scope =
-            core.state()
-                .visible_scope_for(Audience::new(aud_members), Some(ep.place.clone()), now);
-        let mut plan = if let Some(trigger_rec) =
-            core.store().get(ep.episode_id).ok().flatten().or_else(|| {
-                ep.event_ids
-                    .first()
-                    .and_then(|id| core.store().get(*id).ok().flatten())
-            }) {
-            let mut events = Vec::new();
-            for &eid in &ep.event_ids {
-                if let Ok(Some(seg)) = task_segment_for(core, eid, &scope, now) {
-                    events.push(seg);
-                }
+        // The run asks, not the first message of the episode: the turn of that message is over.
+        plan.trigger_event_id = Some(run.run_id);
+        if matches!(
+            doors.context(&mut plan),
+            DoorDecision::Allow | DoorDecision::Strip { .. }
+        ) {
+            if let Some(run) = core.state_mut().pending_sleep_run.as_mut() {
+                run.asked = Some(ep_id);
             }
-            let mut p = build_consolidate_plan(
-                core,
-                &trigger_rec,
-                ep.place.clone(),
-                scope,
-                now,
-                ep.event_ids.clone(),
-            );
-            p.sections.task = Some(ModelTask::ConsolidateEpisode { events });
-            p.trigger_event_id = Some(ep.episode_id);
-            p
-        } else {
-            ContextPlan {
-                trigger_event_id: Some(ep.episode_id),
-                place: Some(ep.place.clone()),
-                visible_scope: Some(scope),
-                items: ep.event_ids.clone(),
-                ..ContextPlan::default()
-            }
-        };
-        match doors.context(&mut plan) {
-            DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                daily_cost_usd += EST_EPISODE_COST_USD;
-                effects.push(Effect::Model {
-                    purpose: ModelPurpose::Consolidate,
-                    plan,
-                });
-            }
-            DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => {}
+            return Ok(vec![Effect::Model {
+                purpose: ModelPurpose::Consolidate,
+                plan,
+            }]);
         }
     }
-    Ok(effects)
+    Ok(Vec::new())
+}
+
+/// The messages of an episode as the material of a gist.
+fn episode_plan<S: Store>(
+    core: &Core<S>,
+    ep_id: EventId,
+    now: Time,
+) -> Result<Option<ContextPlan>, CoreError> {
+    let Some(ep) = core.state().episode_book.episodes.get(&ep_id) else {
+        return Ok(None);
+    };
+    let Some(&first) = ep.event_ids.first() else {
+        return Ok(None);
+    };
+    let trigger = match core.store().get(ep.episode_id)? {
+        Some(rec) => rec,
+        None => match core.store().get(first)? {
+            Some(rec) => rec,
+            None => return Ok(None),
+        },
+    };
+    let mut members = ep.participants.clone();
+    members.insert(core.state().soul_actor_id.clone());
+    let scope = core
+        .state()
+        .visible_scope_for(Audience::new(members), Some(ep.place.clone()), now);
+    let events = ep
+        .event_ids
+        .iter()
+        .filter_map(|&id| task_segment_for(core, id, &scope, now).ok().flatten())
+        .collect();
+    let mut plan = build_consolidate_plan(
+        core,
+        &trigger,
+        ep.place.clone(),
+        scope,
+        now,
+        ep.event_ids.clone(),
+    );
+    plan.sections.task = Some(ModelTask::ConsolidateEpisode { events });
+    Ok(Some(plan))
 }
 
 /// Arms or re-arms the 03:00 local night-fallback sleep wake as a core `ExpectKind::Monitor` entry.

@@ -16,7 +16,7 @@ export interface SetupStatus {
 /** Whom the harness took a message to be for, and why. `null` on a message while that is being found out. */
 export interface Route { to: string[]; in_turn: boolean; sure: boolean; why: string; note?: string }
 /** One assistant asked another while it answered. */
-export interface Asked { pair_place: string; to: string; message_ids: string[]; reused: boolean; cost_usd: number; state: "running" | "done" | "stopped" }
+export interface Asked { pair_place: string; to: string; message_ids: string[]; reused: boolean; cost_usd: number; state: "running" | "done" | "stopped" | "failed"; /** A task given away: the result comes later. */ handed?: boolean }
 /** A change an assistant suggests; only the person applies it. */
 export interface Proposal {
   proposal_id: string;

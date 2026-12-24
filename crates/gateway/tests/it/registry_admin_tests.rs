@@ -766,7 +766,11 @@ fn secret_string_never_prints() {
 async fn rate_limited_turn_records_failure_with_message_and_a_provider_log_entry() {
     const BODY: &str = r#"{"error":{"message":"slow down please"}}"#;
     let (base, _seen) = serve((429, BODY));
-    let env = boot(&base, &config_text("alpha", "")).await;
+    let env = boot(
+        &base,
+        &config_text("alpha", "[registry.fallback]\nmax_retries = 0\n"),
+    )
+    .await;
     let handle = env.owner.handle().clone();
     run_turn(&env, "hello").await;
     let mut detail = None;

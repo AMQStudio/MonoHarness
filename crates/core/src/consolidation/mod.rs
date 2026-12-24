@@ -49,14 +49,21 @@ pub struct PendingSleepRun {
     pub produced_gist_ids: Vec<EventId>,
     pub episode_taints: BTreeMap<EventId, Taint>,
     pub tokens_used: u64,
+    /// The episode whose gist the model was asked for last; one is asked at a time.
+    pub asked: Option<EventId>,
+    /// Nothing is asked before this: an answer is under way, or one did not come.
+    pub quiet_until: Time,
+    /// How many times in a row no gist came back.
+    pub misses: u32,
 }
+
+/// How long the answer for one episode may take. Each miss in a row doubles it.
+pub const EPISODE_WAIT_MS: u64 = 15 * 60_000;
 
 /// Minimum elapsed time since last sleep before the 03:00 local night fallback fires (24 h).
 pub const NIGHT_FALLBACK_INTERVAL_MS: u64 = 86_400_000;
 /// Local hour (0..=23) for the night fallback sleep consolidation window.
 pub const NIGHT_FALLBACK_HOUR: u32 = 3;
-/// Automatic daily cost cap (USD) for sleep consolidation runs.
-pub const DEFAULT_SLEEP_DAILY_COST_CAP_USD: f64 = 0.25;
 
 /// Returns `true` when a soul has pending episodes, has not slept in 24 h, and is in the 03:00 local hour.
 #[must_use]

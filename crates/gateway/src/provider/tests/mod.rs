@@ -547,6 +547,38 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
 }
 
 #[tokio::test]
+async fn a_busy_account_without_a_fallback_is_asked_again() {
+    let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+    let busy = || err_outcome("openai", "gpt-4o", ProviderFailureClass::RateLimit, "429");
+    let provider = Arc::new(CountingTestProvider::new(
+        "openai",
+        [busy(), busy(), busy(), ok_outcome("openai", "gpt-4o", 40)],
+    ));
+    let mut cfg = GatewayConfig::default();
+    cfg.registry.fallback.backoff_base_ms = 0;
+    let exec = GatewayModelExecutor::with_routes(
+        ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg),
+        &cfg,
+        DailyBudgetTracker::new(clock.now(), Some(100_000)),
+        DiagnosticSink::new(&ProviderSecrets::default()),
+        CueRecorder::new(),
+        clock.clone(),
+    );
+    let req = monoharness_reason::ModelRequest::text(
+        EventId::new(7),
+        ModelPurpose::Reason,
+        "gpt-4o",
+        "system",
+        "hello",
+    );
+    let result = exec.execute_prepared_cancellable(req).await;
+    assert!(
+        matches!(result, Some(Input::ModelResult { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn circuit_breaker_opens_on_transient_failures_fails_over_and_recovers_via_half_open() {
     let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
     let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());

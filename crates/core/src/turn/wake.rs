@@ -127,15 +127,14 @@ pub(super) fn handle_tick_input<S: Store>(
 ) -> Result<Vec<Effect>, CoreError> {
     // Spec: "A tick that changes state SHALL be recorded; a tick that changes nothing SHALL leave no event."
     let needs_recovery = core.state().startup_recovery_pending;
-    let has_pending_sleep = core.state().pending_sleep_run.is_some();
-    if !needs_recovery && !has_pending_sleep && core.next_due().is_none_or(|due| now < due) {
+    if !needs_recovery && core.next_due().is_none_or(|due| now < due) {
         return Ok(Vec::new());
     }
     let mut effects = Vec::new();
     if needs_recovery {
         let mut rec_effects = run_startup_recovery(core, now, doors)?;
         effects.append(&mut rec_effects);
-        if !has_pending_sleep && core.next_due().is_none_or(|due| now < due) {
+        if core.next_due().is_none_or(|due| now < due) {
             return Ok(effects);
         }
     }

@@ -120,6 +120,14 @@ impl GatewayOwner {
         let hook = Arc::clone(&self.channels_changed_hook);
         let receiver_clone = receiver.clone();
         let owner_cost_handle = handle.clone();
+        let owner_actor = self.owner_actor.clone();
+        let receiver_name = self.soul_display_name(&receiver);
+        let title = task
+            .message_text
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .unwrap_or_default()
+            .to_owned();
         tokio::spawn(async move {
             let cost_before = owner_cost_handle.total_cost_usd_for_soul(&receiver_clone);
             let (report, error) = match handle.turn_ended(&receiver, &turn_id).await {
@@ -144,6 +152,30 @@ impl GatewayOwner {
                 .update_asked_by_task(&task_id, final_state, vec![json!(turn_id)], turn_cost)
                 .ok()
                 .flatten();
+            let handed = channels
+                .lock_unpoisoned("channels store lock")
+                .get_asked_by_task(&task_id)
+                .is_some_and(|asked| asked.handed);
+            if let Some(src_place) = settled_place.as_deref().filter(|_| handed) {
+                let result = crate::runtime::extract_plain_message_text(report.result.as_bytes());
+                let outcome = match &error {
+                    Some((_, message)) => Err(message.as_str()),
+                    None if failed => Err(result.as_str()),
+                    None => Ok(result.as_str()),
+                };
+                let note = crate::concierge::finished_note(&receiver_name, &title, outcome);
+                let percept = super::turns::delegated_percept(
+                    owner_actor,
+                    clock.now(),
+                    &note,
+                    &receiver,
+                    &sender,
+                    Some(src_place),
+                );
+                let _ = handle
+                    .submit_and_wait_to_soul(&sender, Input::Percept(Box::new(percept)))
+                    .await;
+            }
             if let Some(src_place) = settled_place
                 && let Some(h) = hook.lock_unpoisoned("channels changed hook lock").clone()
             {

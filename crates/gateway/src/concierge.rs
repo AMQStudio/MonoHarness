@@ -43,6 +43,7 @@ mod people_manage;
 pub(crate) use people_manage::persons_patch_json;
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
+pub(crate) use self::peer_contact::finished_note;
 mod plugin_catalog;
 mod plugin_config;
 mod plugin_manage;
@@ -262,7 +263,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_ASSISTANT_HAND_OVER,
-            "Give a task to another assistant, which works on it alone. It knows only what you write here. JSON payload: {\"to\": \"<name or soul_id>\", \"task\": \"title in the first line, then what to do\", \"material\"?: \"everything it needs\"}.",
+            "Give a task to another assistant, which works on it alone while you go on; you are told when it is over. It knows only what you write here. JSON payload: {\"to\": \"<name or soul_id>\", \"task\": \"title in the first line, then what to do\", \"material\"?: \"everything it needs\"}.",
             false,
             120,
         ),

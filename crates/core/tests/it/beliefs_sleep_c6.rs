@@ -699,7 +699,7 @@ fn sleep_n_min_boundary_live_event_delta_theta_zero_and_provisional_reopen_no_sp
             _ => None,
         })
         .expect("sleep emitted Consolidate effect for provisional episode");
-    let ep_id = consolidate_req.trigger_event_id.unwrap();
+    let ep_id = consolidate_req.items[0];
     assert_eq!(
         core.state().episode_book.episodes[&ep_id].state,
         EpisodeState::Provisional
@@ -890,27 +890,40 @@ fn interrupted_sleep_resumes_without_duplicating_gists() {
             _ => None,
         })
         .collect();
-    assert_eq!(plans.len(), 2);
+    assert_eq!(plans.len(), 1, "one episode is asked about at a time");
+    let again = core
+        .step(Input::Tick, due.saturating_add_ms(100), &mut doors)
+        .unwrap();
+    assert!(again.is_empty(), "an episode under way is not asked again");
 
     // Consolidate ONLY the first episode, then simulate restart via snapshot + Core::open.
     let first = plans.remove(0);
-    core.step(
-        Input::ModelResult {
-            request_id: first.trigger_event_id.unwrap(),
-            acts: vec![ThoughtAct::Consolidate {
-                output: ConsolidateOutput::Gist {
-                    summary: "room_a gist".to_owned(),
-                    about_ids: first.items.clone(),
-                    places: vec![PlaceId::new("room_a")],
-                    people: vec![ActorId::new("alice")],
-                    domain: None,
-                },
-            }],
-        },
-        due.saturating_add_ms(500),
-        &mut doors,
-    )
-    .unwrap();
+    let next = core
+        .step(
+            Input::ModelResult {
+                request_id: first.trigger_event_id.unwrap(),
+                acts: vec![ThoughtAct::Consolidate {
+                    output: ConsolidateOutput::Gist {
+                        summary: "room_a gist".to_owned(),
+                        about_ids: first.items.clone(),
+                        places: vec![PlaceId::new("room_a")],
+                        people: vec![ActorId::new("alice")],
+                        domain: None,
+                    },
+                }],
+            },
+            due.saturating_add_ms(500),
+            &mut doors,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            &next[..],
+            [.., Effect::Model { purpose: ModelPurpose::Consolidate, plan }]
+                if plan.place == Some(PlaceId::new("room_b"))
+        ),
+        "the gist of one episode asks for the next"
+    );
     let ckpt = core.take_snapshot("mid_sleep").unwrap();
     let store = core.store().clone();
     drop(core);
@@ -1391,4 +1404,95 @@ fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
         !logs.iter().any(|r| r.kind == EventKind::VectorReleased),
         "no VectorReleased event may fire for unconsolidated events"
     );
+}
+
+#[test]
+fn a_gist_is_kept_when_the_turn_of_its_first_message_is_over() {
+    let cfg = CoreConfig::default();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
+    let mut doors = NoopDoors;
+    for i in 0..4u64 {
+        let at = Time::from_millis(1_000 + i * 1_000);
+        let p = make_percept(
+            "alice",
+            "room_a",
+            Taint::Trusted,
+            at.as_millis(),
+            "a",
+            vec![],
+        );
+        for effect in core
+            .step(Input::Percept(Box::new(p)), at, &mut doors)
+            .unwrap()
+        {
+            if let Effect::Model { plan, .. } = effect {
+                core.step(
+                    Input::ModelResult {
+                        request_id: plan.trigger_event_id.unwrap(),
+                        acts: vec![],
+                    },
+                    at,
+                    &mut doors,
+                )
+                .unwrap();
+            }
+        }
+    }
+    let ask = |effects: Vec<Effect>| {
+        effects.into_iter().find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Consolidate,
+                plan,
+            } => Some(plan),
+            _ => None,
+        })
+    };
+    let due = core.next_due().unwrap();
+    let plan = ask(core.step(Input::Tick, due, &mut doors).unwrap()).expect("asks for a gist");
+    assert!(plan.sections.static_core_caps.is_empty() && plan.sections.dynamic_caps.is_empty());
+
+    // No answer: the same episode is asked again only after a wait, and then a longer one.
+    let request_id = plan.trigger_event_id.unwrap();
+    core.step(
+        Input::ModelFailure {
+            request_id,
+            reason: "busy".to_owned(),
+        },
+        due,
+        &mut doors,
+    )
+    .unwrap();
+    let retry = core.next_due().unwrap();
+    assert!(retry > due.saturating_add_ms(60_000));
+    assert!(ask(core.step(Input::Tick, retry, &mut doors).unwrap()).is_some());
+    let later = core.next_due().unwrap();
+    assert!(later.saturating_sub_ms(retry) > retry.saturating_sub_ms(due));
+
+    // The model may name the wrong messages and place; the harness knows what it asked about.
+    core.step(
+        Input::ModelResult {
+            request_id,
+            acts: vec![ThoughtAct::Consolidate {
+                output: ConsolidateOutput::Gist {
+                    summary: "Alice said a".to_owned(),
+                    about_ids: vec![EventId::new(999_999)],
+                    places: vec![PlaceId::new("elsewhere")],
+                    people: vec![ActorId::new("alice")],
+                    domain: None,
+                },
+            }],
+        },
+        retry,
+        &mut doors,
+    )
+    .unwrap();
+    let gist = core
+        .state()
+        .memory_entries
+        .values()
+        .find(|m| m.is_gist)
+        .expect("the gist is kept");
+    assert_eq!(gist.place, PlaceId::new("room_a"));
+    assert_eq!(gist.source_ids, plan.items);
+    assert!(core.state().pending_sleep_run.is_none());
 }
