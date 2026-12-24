@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { SetupPage } from "./SetupPage";
 import { Button } from "./ui/button";
 import { Input } from "./ui/field";
+import { Reveal } from "./ui/stay";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -147,7 +148,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
           {isRegister ? t.createOwnerAccount : t.signIn}
         </Button>
         {/* Below the button, so that it stays under the pointer when a message comes or goes. */}
-        {error ? <p role="alert" className="text-xs leading-[18px] text-err">{error}</p> : null}
+        <Reveal>{error ? <p role="alert" className="text-xs leading-[18px] text-err">{error}</p> : null}</Reveal>
       </form>
     </SetupPage>
   );

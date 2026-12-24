@@ -204,7 +204,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     fireEvent.click(imgs[0]);
     const lightbox = await screen.findByTestId("attachment-lightbox");
     expect(within(lightbox).getByRole("link", { name: /Download/i })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("attachment-lightbox")).not.toBeInTheDocument());
 
     fireEvent.error(imgs[1]);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCopyToClipboard } from "../../lib/useCopyToClipboard";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
+import { Reveal } from "../ui/stay";
 import { useT } from "../useT";
 import { SettingRow, errorText } from "./parts";
 
@@ -63,7 +64,7 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
           <Button size="sm" variant="outline" disabled={waiting} onClick={() => void pair()}>{waiting ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}{state.step === "failed" ? t.setPairAgain : t.setPair}</Button>
         )}
       </SettingRow>
-      {waiting ? (
+      <Reveal>{waiting ? (
         <div className="space-y-3 pb-4" role="status">
           {state.qr ? <QrCode value={state.qr} label={t.setPairQr} /> : null}
           {state.code ? (
@@ -74,7 +75,7 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
           ) : null}
           <p className="text-xs text-mutedfg">{state.message ?? (state.qr ? t.scanQr : t.pairingWaiting)}</p>
         </div>
-      ) : null}
+      ) : null}</Reveal>
     </div>
   );
 }

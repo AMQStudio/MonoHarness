@@ -12,6 +12,7 @@ import { ProviderLogo } from "./ProviderBrand";
 import { SetupPage } from "./SetupPage";
 import { Button } from "./ui/button";
 import { Input, Select } from "./ui/field";
+import { Inside, Reveal, useStay } from "./ui/stay";
 
 /** Providers shown before "More". The order is the server's. */
 const FIRST_CHOICES = 5;
@@ -226,16 +227,16 @@ export function ConnectModel({
               </div>
             </fieldset>
 
-            {choice ? (
+            <Reveal>{choice ? (
               <div className="space-y-4">
-                {choice.kind === "custom" ? (
+                <Reveal>{choice.kind === "custom" ? (
                   <label className="grid gap-1.5">
                     <span className="font-medium">{t.connectAddress}</span>
                     <Input ref={urlRef} type="url" inputMode="url" autoComplete="off" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8080/v1" />
                     <span className="block text-xs leading-[18px] text-mutedfg">{t.connectAddressHint}</span>
                   </label>
-                ) : null}
-                {needsKey || choice.kind === "custom" ? (
+                ) : null}</Reveal>
+                <Reveal>{needsKey || choice.kind === "custom" ? (
                   <label className="grid gap-1.5">
                     <span className="font-medium">
                       {choice.kind === "custom" ? t.connectKeyOptional : isFound(choice.preset) ? label(choice.preset) : t.connectKeyOf.replace("{name}", choice.preset.display_name)}
@@ -253,14 +254,14 @@ export function ConnectModel({
                       data-testid="connect-key"
                     />
                   </label>
-                ) : null}
-                {choice.kind === "preset" && choice.preset.keyless && !failure ? (
+                ) : null}</Reveal>
+                <Reveal>{choice.kind === "preset" && choice.preset.keyless && !failure ? (
                   <p className="text-xs leading-[18px] text-mutedfg">{t.connectStartLocal.replaceAll("{name}", choice.preset.display_name)}</p>
-                ) : null}
+                ) : null}</Reveal>
               </div>
-            ) : null}
+            ) : null}</Reveal>
 
-            {failure ? (
+            <Reveal>{failure ? (
               <div className="space-y-2 text-xs leading-[18px]">
                 <p id={errorId} role="alert" className="text-err">{connectFailureText(failure.code, failure.name, t)}</p>
                 {failure.detail && failure.code !== "key_missing" ? (
@@ -270,8 +271,8 @@ export function ConnectModel({
                   </details>
                 ) : null}
               </div>
-            ) : null}
-            {failure && failure.code === "no_models" && failure.models.length > 0 ? (
+            ) : null}</Reveal>
+            <Reveal>{failure && failure.code === "no_models" && failure.models.length > 0 ? (
               <label className="grid gap-1.5">
                 <span className="font-medium">{t.model}</span>
                 <Select value={modelId} onChange={(e) => setModelId(e.target.value)}>
@@ -279,16 +280,16 @@ export function ConnectModel({
                   {failure.models.map((m) => <option key={m} value={m}>{m}</option>)}
                 </Select>
               </label>
-            ) : null}
-            {choice?.kind === "preset" && choice.preset.key_url ? (
+            ) : null}</Reveal>
+            <Reveal>{choice?.kind === "preset" && choice.preset.key_url ? (
               <a href={choice.preset.key_url} target="_blank" rel="noreferrer" className="inline-block text-xs leading-6 underline underline-offset-2">
                 {t.connectGetKey.replace("{name}", choice.preset.display_name)}
               </a>
-            ) : null}
+            ) : null}</Reveal>
 
             <div className="flex items-center gap-2">
               {choice ? (
-                <Button type="submit" className="px-4" disabled={busy !== null || blocked}>
+                <Button type="submit" className="mono-swap px-4" disabled={busy !== null || blocked}>
                   {busy === "form" ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
                   {busy === "form" ? t.connecting : t.connect}
                 </Button>
@@ -307,12 +308,15 @@ export function ConnectModel({
 export function ConnectDialog({ provider, onClose }: { provider?: string; onClose: () => void }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const finishSetup = useStore((s) => s.finishSetup);
+  const page = useRef<HTMLDivElement | null>(null);
+  const { shown, leaving, open } = useStay(true, page);
+  if (!shown) return null;
   return (
-    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <Dialog.Portal>
-        <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-50 bg-canvas outline-none">
+    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal forceMount>
+        <Dialog.Content ref={page} forceMount inert={leaving} data-leaving={leaving} aria-describedby={undefined} className="mono-sheet fixed inset-0 z-50 bg-canvas outline-none">
           <Dialog.Title className="sr-only">{t.connectTitle}</Dialog.Title>
-          <ConnectModel provider={provider} onClose={onClose} onConnected={() => { onClose(); void finishSetup(); }} />
+          <Inside><ConnectModel provider={provider} onClose={onClose} onConnected={() => { onClose(); void finishSetup(); }} /></Inside>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

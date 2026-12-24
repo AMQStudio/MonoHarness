@@ -14,6 +14,7 @@ export type NotificationKind = "answer" | "done" | "scheduled";
 export type DeploymentMode = "local" | "managed";
 
 export interface PendingAttachment {
+  id: string;
   file: File;
   previewUrl?: string;
   handle?: string;
@@ -179,8 +180,8 @@ export interface State {
   cancelStream: () => Promise<void>;
   regenerate: () => Promise<void>;
   addPendingFiles: (files: File[]) => void;
-  retryPending: (index: number) => void;
-  removePending: (index: number) => void;
+  retryPending: (id: string) => void;
+  removePending: (id: string) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied", reason?: string) => Promise<void>;
   replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;

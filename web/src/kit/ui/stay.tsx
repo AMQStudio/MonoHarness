@@ -61,7 +61,41 @@ export function Reveal({ children, className }: { children: ReactNode; className
   if (!shown) return null;
   return (
     <div ref={ref} inert={leaving} data-leaving={leaving} data-still={still} className={cn("mono-reveal", className)}>
-      <div className="min-h-0 overflow-hidden">{last.current}</div>
+      <div className="min-h-0 min-w-0 overflow-clip [overflow-clip-margin:4px]">{last.current}</div>
+    </div>
+  );
+}
+
+/**
+ * A list whose items come and leave with movement: downwards, or `across` in a row that wraps. One
+ * that leaves keeps its place until it has.
+ */
+export function Each<T>({ of, id, across, children }: { of: T[]; id: (item: T) => string; across?: boolean; children: (item: T) => ReactNode }) {
+  const [kept, setKept] = useState(of);
+  const [first] = useState(() => new Set(of.map(id)));
+  const now = new Map(of.map((item) => [id(item), item]));
+  // The order is that of the list; what is leaving stays behind the one it stood behind.
+  const all = [...of];
+  kept.forEach((item, i) => {
+    if (now.has(id(item))) return;
+    const before = i === 0 ? -1 : all.findIndex((x) => id(x) === id(kept[i - 1]));
+    all.splice(before + 1, 0, item);
+  });
+  if (all.length !== kept.length || all.some((item, i) => item !== kept[i])) setKept(all);
+  return all.map((item) => (
+    <Stay key={id(item)} onGone={() => setKept((was) => was.filter((x) => id(x) !== id(item)))}>
+      {now.has(id(item)) ? <Item still={first.has(id(item))} across={across}>{children(item)}</Item> : null}
+    </Stay>
+  ));
+}
+
+function Item({ still, across, children }: { still: boolean; across?: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const { shown, leaving } = useStay(true, ref);
+  if (!shown) return null;
+  return (
+    <div ref={ref} inert={leaving} data-leaving={leaving} data-still={still || undefined} className={across ? "mono-reveal-x" : "mono-reveal"}>
+      <div className="min-h-0 min-w-0 overflow-clip">{children}</div>
     </div>
   );
 }

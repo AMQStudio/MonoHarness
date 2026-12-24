@@ -5,6 +5,7 @@ import {
 } from "./kit";
 import { syncUrlState } from "./lib/urlState";
 import { DICTS, setBrand } from "./i18n";
+import { Stay } from "./kit/ui/stay";
 import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
@@ -124,11 +125,9 @@ export default function App({
         <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <QuickSearch />
       </Suspense>
-      {connectModelOpen ? (
-        <Suspense fallback={null}>
-          <ConnectDialog provider={typeof connectModelOpen === "string" ? connectModelOpen : undefined} onClose={() => setConnectModelOpen(false)} />
-        </Suspense>
-      ) : null}
+      <Suspense fallback={null}>
+        <Stay>{connectModelOpen ? <ConnectDialog provider={typeof connectModelOpen === "string" ? connectModelOpen : undefined} onClose={() => setConnectModelOpen(false)} /> : null}</Stay>
+      </Suspense>
       <Toasts />
     </MonoClientProvider>
   );

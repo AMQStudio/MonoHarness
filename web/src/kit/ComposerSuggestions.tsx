@@ -7,6 +7,7 @@ import { PROFILE_TAB, chatAt, useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { panelKey } from "./SidePanel";
+import { useStay } from "./ui/stay";
 import { useT } from "./useT";
 
 interface Suggestion {
@@ -131,10 +132,15 @@ export function useSuggestions({ text, setText, input, chooseFiles }: {
 export function ComposerSuggestions({ items, at, choose, hover, listId, optionId, label, testId }: Pick<ReturnType<typeof useSuggestions>, "items" | "at" | "choose" | "hover" | "listId" | "optionId" | "label" | "testId">) {
   const current = useRef<HTMLDivElement | null>(null);
   useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest" }); }, [at]);
-  if (items.length === 0) return null;
+  const box = useRef<HTMLDivElement | null>(null);
+  const { shown, leaving, open } = useStay(items.length > 0, box);
+  // The list that closes still shows what it had.
+  const last = useRef({ items, label });
+  if (open) last.current = { items, label };
+  if (!shown) return null;
   return (
-    <div id={listId} role="listbox" aria-label={label} data-testid={testId} className="mono-float thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-2xl bg-surface p-1.5 shadow-overlay">
-      {items.map((item, i) => (
+    <div ref={box} inert={leaving} data-leaving={leaving} id={listId} role="listbox" aria-label={last.current.label} data-testid={testId} className="mono-float thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-2xl bg-surface p-1.5 shadow-overlay">
+      {last.current.items.map((item, i) => (
         <div
           key={item.id}
           id={optionId(i)}

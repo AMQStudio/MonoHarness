@@ -244,7 +244,7 @@ it("a message sent into a turn keeps its files and whom it is for", async () => 
   const attachment = { handle: "att:1", filename: "a.txt", mime_type: "text/plain", size_bytes: 1, kind: "file" as const };
   void useStore.getState().submit("one");
   await waitFor(() => expect(sent).toHaveLength(1));
-  useStore.setState({ aim: ["sushi"], pendingAttachments: [{ file: new File(["x"], "a.txt"), handle: "att:1", attachment }] });
+  useStore.setState({ aim: ["sushi"], pendingAttachments: [{ id: "1", file: new File(["x"], "a.txt"), handle: "att:1", attachment }] });
   void useStore.getState().submit("two");
   expect(useStore.getState().pendingAttachments).toEqual([]);
   await waitFor(() => expect(sent[1]).toMatchObject({ attachments: ["att:1"], to: ["sushi"] }));

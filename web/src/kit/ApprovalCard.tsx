@@ -5,6 +5,7 @@ import { actionSentence, sentenceText } from "../lib/steps";
 import { cn, focusRing } from "../lib/utils";
 import { useStore } from "../store";
 import { Button } from "./ui/button";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 const CODE = "thin-scroll max-h-44 overflow-auto rounded-md bg-surface2 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-fg";
@@ -52,7 +53,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
               {long ? <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className={cn(focusRing, "min-h-6 rounded-sm text-xs text-fg2 underline underline-offset-2 hover:text-fg")}>
                 {all ? t.askLess : t.askEverything}
               </button> : null}
-              {all || !long ? everything : null}
+              <Reveal>{all || !long ? everything : null}</Reveal>
             </>
           ) : null}
         </>

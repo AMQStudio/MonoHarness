@@ -86,10 +86,10 @@ describe("tasks", () => {
     expect(screen.queryByText("Ask on Friday")).toBeNull();
   });
 
-  it("says what will be here while there is nothing", () => {
+  it("says what will be here while there is nothing", async () => {
     mockApi({ listJobs: [] });
     renderWithStore(<Tasks chat={chat()} />, base);
-    expect(screen.getByText(/What Mono works on appears here/)).toBeInTheDocument();
+    expect(await screen.findByText(/What Mono works on appears here/)).toBeInTheDocument();
   });
 });
 

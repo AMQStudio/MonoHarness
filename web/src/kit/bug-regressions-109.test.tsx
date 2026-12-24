@@ -310,8 +310,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const pdfFile = new File(["%PDF"], "spec.pdf", { type: "application/pdf" });
       useStore.setState({
         pendingAttachments: [
-          { file: imgFile, handle: "att:web:img1", uploading: false, previewUrl: "blob:preview-1" },
-          { file: pdfFile, uploading: false, error: "Upload failed" },
+          { id: "1", file: imgFile, handle: "att:web:img1", uploading: false, previewUrl: "blob:preview-1" },
+          { id: "2", file: pdfFile, uploading: false, error: "Upload failed" },
         ],
       });
 
@@ -713,6 +713,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       useStore.setState({
         pendingAttachments: [
           {
+            id: "1",
             file: new File(["x"], "brief.txt", { type: "text/plain" }),
             handle: "att:web:brief",
             attachment: { handle: "att:web:brief", filename: "brief.txt", mime_type: "text/plain", size_bytes: 1, kind: "file" },

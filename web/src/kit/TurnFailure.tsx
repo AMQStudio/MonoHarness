@@ -7,6 +7,7 @@ import { extractUsageResetLabel } from "../lib/utils";
 import { useStore } from "../store";
 import { formatProviderName } from "./ProviderBrand";
 import { Button } from "./ui/button";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 /** The provider that failed. */
@@ -73,12 +74,12 @@ export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; on
           {second && actions[second].label !== actions[main].label ? <Button size="sm" variant="outline" onClick={actions[second].run}>{actions[second].label}</Button> : null}
           {raw && !managed ? <Button size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? t.hideDetails : t.showDetails}</Button> : null}
         </div>
-        {details ? (
-          <div className="mt-3 rounded-md bg-surface2 p-3">
+        <Reveal>{details ? (
+          <div className="pt-3"><div className="rounded-md bg-surface2 p-3">
             <pre className="thin-scroll max-h-48 overflow-auto font-mono text-xs leading-5 whitespace-pre-wrap break-words text-fg2">{raw}</pre>
             <Button size="xs" variant="outline" className="mt-2" onClick={() => copyToClipboard(raw)}>{isCopied ? t.copied : t.copy}</Button>
-          </div>
-        ) : null}
+          </div></div>
+        ) : null}</Reveal>
       </div>
     </div>
   );

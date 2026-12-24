@@ -7,6 +7,7 @@ import { Dialog } from "./dialog";
 import { Field, Input } from "./field";
 import { Popover } from "./popover";
 import { MenuItem, Row } from "./row";
+import { Each } from "./stay";
 import { Switch } from "./switch";
 import { Segmented, Tabs } from "./tabs";
 
@@ -105,5 +106,27 @@ describe("Popover, Row, Dialog", () => {
     await waitFor(() => expect(screen.getByLabelText("Title")).toHaveFocus());
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Each", () => {
+  it("keeps one that leaves in its place until its movement has ended", async () => {
+    const moves: (() => void)[] = [];
+    class Move { id = "settle"; finished = new Promise<void>((done) => moves.push(done)); }
+    const list = (names: string[]) => <Each of={names} id={(x) => x}>{(x) => <p>{x}</p>}</Each>;
+    const { container, rerender } = render(list(["a", "b", "c"]));
+    vi.stubGlobal("CSSTransition", Move);
+    Element.prototype.getAnimations = () => [new Move() as unknown as Animation];
+    try {
+      rerender(list(["a", "c", "d"]));
+      expect(container.textContent).toBe("abcd");
+      expect(screen.getByText("b").closest("[inert]")).not.toBeNull();
+      expect(screen.getByText("c").closest("[inert]")).toBeNull();
+      await act(async () => { moves.forEach((done) => done()); });
+      await waitFor(() => expect(container.textContent).toBe("acd"));
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "getAnimations");
+      vi.unstubAllGlobals();
+    }
   });
 });

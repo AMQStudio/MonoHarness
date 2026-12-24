@@ -7,6 +7,7 @@ import { TimezonePicker } from "./TimezonePicker";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Field, Input, Textarea } from "./ui/field";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 /** Create, edit or delete an assistant; open while the store names one in `assistantForm`. */
@@ -73,7 +74,7 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
         <span className="block text-sm font-medium text-fg">{t.timezone}</span>
         <TimezonePicker value={form.timezone} onChange={(timezone) => setForm((f) => ({ ...f, timezone }))} ariaLabel={t.timezone} />
       </div>
-      {confirmDelete && editing ? (
+      <Reveal>{confirmDelete && editing ? (
         <div role="alertdialog" aria-label={t.deleteBot} className="space-y-3 rounded-xl border border-err/40 p-4">
           <p className="text-sm text-fg">{t.deleteAssistantConfirm.replace("{name}", editing.name)}</p>
           <div className="flex gap-2">
@@ -81,13 +82,14 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
             <Button size="sm" variant="destructive" onClick={() => { void deleteSoul(editing.id); onClose(); }}>{t.deleteBot}</Button>
           </div>
         </div>
-      ) : (
+      ) : null}</Reveal>
+      <Reveal>{confirmDelete ? null : (
         <div className="flex flex-wrap items-center justify-end gap-2">
           {editing && !editing.is_default ? <Button variant="destructive" className="mr-auto" onClick={() => setConfirmDelete(true)}>{t.deleteBot}</Button> : null}
           <Button variant="outline" onClick={onClose}>{t.cancel}</Button>
           <Button type="submit" disabled={busy || !form.name.trim()}>{editing ? t.save : t.create}</Button>
         </div>
-      )}
+      )}</Reveal>
     </form>
   );
 }

@@ -687,6 +687,8 @@ function attachFollowUpToTurn(
 }
 let toastCounter = 0;
 
+let pendingCount = 0;
+
 export const useStore = create<State>((set, get) => ({
   theme: storedTheme(),
   localeSetting: storedLocale(),
@@ -1315,79 +1317,35 @@ export const useStore = create<State>((set, get) => ({
 
   addPendingFiles: (files) => {
     const t = DICTS[get().resolvedLocale];
-    const items: PendingAttachment[] = files.map((file) => {
+    const items = files.map((file): PendingAttachment => {
       const tooLarge = file.size > MAX_ATTACHMENT_BYTES;
       return {
+        id: `file-${++pendingCount}`,
         file,
         previewUrl: !tooLarge && file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-        uploading: !tooLarge,
         ...(tooLarge ? { error: t.fileTooLarge } : {}),
       };
     });
     set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...items] }));
-    for (const item of items) {
-      if (item.error) {
-        get().toast("err", item.error);
-        continue;
-      }
-      void api.uploadAttachment(item.file).then(
-        (info) => {
-          set((s) => ({
-            pendingAttachments: s.pendingAttachments.map((x) =>
-              x === item ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
-            ),
-          }));
-        },
-        () => {
-          const message = DICTS[get().resolvedLocale].uploadFailed;
-          set((s) => ({
-            pendingAttachments: s.pendingAttachments.map((x) =>
-              x === item ? { ...x, error: message, uploading: false } : x,
-            ),
-          }));
-          get().toast("err", message);
-        },
-      );
-    }
+    for (const item of items) get().retryPending(item.id);
   },
-  retryPending: (index) => {
-    const item = get().pendingAttachments[index];
+  retryPending: (id) => {
+    const change = (now: Partial<PendingAttachment>) => set((s) => ({ pendingAttachments: s.pendingAttachments.map((x) => (x.id === id ? { ...x, ...now } : x)) }));
+    const failed = (error: string) => { change({ error, uploading: false }); get().toast("err", error); };
+    const item = get().pendingAttachments.find((x) => x.id === id);
     if (!item || item.uploading) return;
-    if (item.file.size > MAX_ATTACHMENT_BYTES) {
-      const msg = DICTS[get().resolvedLocale].fileTooLarge;
-      set((s) => ({
-        pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: msg, uploading: false } : x)),
-      }));
-      get().toast("err", msg);
-      return;
-    }
-    set((s) => ({
-      pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: undefined, uploading: true } : x)),
-    }));
+    if (item.file.size > MAX_ATTACHMENT_BYTES) { failed(DICTS[get().resolvedLocale].fileTooLarge); return; }
+    change({ error: undefined, uploading: true });
     void api.uploadAttachment(item.file).then(
-      (info) => {
-        set((s) => ({
-          pendingAttachments: s.pendingAttachments.map((x) =>
-            x.file === item.file ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
-          ),
-        }));
-      },
-      () => {
-        const message = DICTS[get().resolvedLocale].uploadFailed;
-        set((s) => ({
-          pendingAttachments: s.pendingAttachments.map((x) =>
-            x.file === item.file ? { ...x, error: message, uploading: false } : x,
-          ),
-        }));
-        get().toast("err", message);
-      },
+      (info) => change({ handle: info.handle, attachment: info, uploading: false }),
+      () => failed(DICTS[get().resolvedLocale].uploadFailed),
     );
   },
-  removePending: (index) =>
+  removePending: (id) =>
     set((s) => {
-      const removed = s.pendingAttachments[index];
+      const removed = s.pendingAttachments.find((x) => x.id === id);
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
-      return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
+      return { pendingAttachments: s.pendingAttachments.filter((x) => x !== removed) };
     }),
 
   setDraft: (text) => set((s) => {
