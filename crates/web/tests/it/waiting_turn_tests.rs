@@ -362,13 +362,57 @@ async fn a_key_the_person_types_goes_to_the_secrets_and_nowhere_else() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_message_beside_a_card_stays_a_message_and_skips_a_field_for_a_key() {
-    let ask = json!({"kind": "form", "title": "Format", "prompt": "Which format?",
+async fn an_answered_card_is_still_there_after_a_restart() {
+    let replies = Conversation::new([asks_for_a_format(), held()], 1);
+    let env = common::boot_with_approvals(common::test_dir("web-card-"), Vec::new(), replies).await;
+    let turn = say(&env, "Export the report").await;
+    turn.wait_for("the card", waits).await;
+    let questions = get(&env, "/api/questions").await;
+    let id = questions["questions"][0]["id"].as_str().expect("an id");
+    let (status, body) = answer(&env, id, "PDF").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    turn.wait_for("a held action", |b| waits(b) && b.contains("approval:"))
+        .await;
+    let log = env.rt.handle().read_events().await.expect("events");
+    env.rt.shutdown().await;
+
+    let env = common::boot_with_approvals(env.dir, log, Conversation::new([speak(AFTER)], 1)).await;
+    monoharness_web::routes::resume_interrupted_turns(env.state.clone()).await;
+    let mut card = Value::Null;
+    for _ in 0..200 {
+        let history = get(&env, &format!("/api/sessions/{PLACE}/messages")).await;
+        let events = history["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .and_then(|m| m["events"].as_array().cloned())
+            .unwrap_or_default();
+        let parts = parts_and_status(&events).0;
+        card = parts
+            .into_iter()
+            .find(|p| p["kind"] == "question")
+            .unwrap_or_default();
+        if card["question"]["answered"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(card["question"]["answers"], json!(["PDF"]), "{card}");
+    env.rt.shutdown().await;
+}
+
+fn asks_for_a_format() -> String {
+    let card = json!({"kind": "form", "title": "Format", "prompt": "Which format?",
         "options": ["PDF", "CSV"]});
-    let ask =
-        json!({"acts": [act("system.interaction_request", "system:gateway", &ask.to_string())]})
-            .to_string();
-    for (card, closed) in [(asks_for_a_key(), "dismissed"), (ask, "answered")] {
+    json!({"acts": [act("system.interaction_request", "system:gateway", &card.to_string())]})
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_beside_a_card_stays_a_message_and_skips_a_field_for_a_key() {
+    for (card, closed) in [
+        (asks_for_a_key(), "dismissed"),
+        (asks_for_a_format(), "answered"),
+    ] {
         let dir = common::test_dir("web-beside-card-");
         let env = common::boot_with_approvals(
             dir,

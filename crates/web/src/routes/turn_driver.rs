@@ -350,13 +350,17 @@ impl TurnDriver {
     }
 
     fn publish_question(&self, question: TurnQuestionItem) {
+        let (status, state) = if question.answered {
+            (PartStatus::Done, QuestionState::Answered)
+        } else if question.dismissed {
+            (PartStatus::Done, QuestionState::Dismissed)
+        } else {
+            (PartStatus::Running, QuestionState::Pending)
+        };
         self.part(
             format!("question:{}", question.id),
-            PartStatus::Running,
-            PartBody::Question {
-                question,
-                state: QuestionState::Pending,
-            },
+            status,
+            PartBody::Question { question, state },
         );
     }
 
@@ -911,7 +915,9 @@ impl TurnDriver {
                 {
                     // A receipt-driven interaction card may already be persisted in the
                     // book with richer options; never overwrite it with the marker's summary.
-                    if find_question_in_book(&self.owner, id).await.is_none() {
+                    if let Some((_, known)) = find_question_in_book(&self.owner, id).await {
+                        self.publish_question(known.item);
+                    } else {
                         let question = TurnQuestionItem {
                             id: id.into(),
                             header: data["header"].as_str().unwrap_or("").into(),
