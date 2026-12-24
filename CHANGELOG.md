@@ -112,6 +112,8 @@
   turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
   that others began.
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- Several tabs no longer block each other: a tab nobody looks at lets its connections go and catches up when it is seen
+  again; one of them keeps listening for notifications.
 - The Scheduled page shows a schedule that waits for messages in a chat. Runs that ended without a word are left out of
   the chat. An opened step names the exact tool.
 - `system.schedule_manage` has `update`: an assistant changes a schedule in one step, and only what it names.

@@ -18,6 +18,7 @@ import {
   arr, isMockApi, json, post, prefixApiUrl, readCsrf, readSseStream, rec, setCsrfToken, str,
   ApiRequestError, type Raw,
 } from "./http";
+import { onPageSleep, turnToListen } from "../lib/pageSleep";
 import {
   normAliasModel, normApproval, normAttachment, normMessage,
   normJob, normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normConversation, normSoul,
@@ -1064,13 +1065,19 @@ export const api = {
     void (async () => {
       let attempt = 0;
       while (!controller.signal.aborted) {
+        const { leads, free } = await turnToListen(controller.signal);
+        if (controller.signal.aborted) { free(); break; }
+        const connection = new AbortController();
+        const end = () => connection.abort();
+        controller.signal.addEventListener("abort", end);
+        const awake = onPageSleep((asleep) => { if (asleep && !leads) end(); });
         let sawEvent = false;
         let opened = false;
         try {
           const headers = new Headers();
           const csrf = readCsrf();
           if (csrf) headers.set("X-Mono-CSRF", csrf);
-          const res = await fetch(prefixApiUrl("/api/events/stream"), { headers, credentials: "same-origin", signal: controller.signal });
+          const res = await fetch(prefixApiUrl("/api/events/stream"), { headers, credentials: "same-origin", signal: connection.signal });
           if (res.ok && res.body) {
             opened = true;
             onConnection?.(false);
@@ -1081,7 +1088,11 @@ export const api = {
             });
           }
         } catch { /* reconnect below unless aborted */ }
+        awake();
+        controller.signal.removeEventListener("abort", end);
+        free();
         if (controller.signal.aborted) break;
+        if (connection.signal.aborted) continue;
         if (!opened) onConnection?.(true);
         const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
         if (!sawEvent) attempt += 1;

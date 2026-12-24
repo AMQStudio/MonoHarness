@@ -17,6 +17,7 @@ import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
 import { effortOf, modelInUse } from "./lib/models";
 import { requestsOf } from "./lib/requests";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
+import { onPageSleep, pageAsleep } from "./lib/pageSleep";
 import {
   applyTheme, isSetupSkipped, persistActivePlace, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
   storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme,
@@ -226,6 +227,23 @@ const turnViews = new Map<string, TurnView>();
 const openTurnStreams = new Set<string>();
 const RECONNECT_DELAY_MS = 400;
 
+/** An open stream of a turn. `rest` lets it go; it is taken up again when somebody looks. */
+interface OpenStream { place: string; waits: () => boolean; rest: () => void }
+/** The oldest first. */
+const openStreams = new Set<OpenStream>();
+/** Chats with a turn that goes on without a stream of this page. */
+const restingPlaces = new Set<string>();
+/** With the stream of events this leaves room for requests, also with a second window open. */
+const MAX_TURN_STREAMS = 2;
+
+/** Lets streams go that nobody looks at: all while the page sleeps, else the ones over the limit. */
+function restStreams(get: () => State, newest?: OpenStream): void {
+  const open = [...openStreams].filter((s) => s !== newest || pageAsleep());
+  const away = (s: OpenStream) => s.place !== get().activePlace;
+  const order = pageAsleep() ? open : [...open.filter(away), ...open.filter((s) => !away(s) && s.waits())];
+  for (const stream of order) if (pageAsleep() || openStreams.size > MAX_TURN_STREAMS) stream.rest();
+}
+
 type StreamFactory = (signal: AbortSignal, after?: number) => AsyncGenerator<ChatEvent>;
 
 function turnErrorFields(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
@@ -380,6 +398,23 @@ async function consumeChatStream(
     }
   };
 
+  let resting = false;
+  const stream: OpenStream = {
+    place,
+    waits: () => waitsForUser(view),
+    rest: () => {
+      // Without its turn it could not be taken up again.
+      if (!turnId) return;
+      resting = true;
+      openStreams.delete(stream);
+      restingPlaces.add(place);
+      controller.abort();
+    },
+  };
+  openStreams.add(stream);
+  restingPlaces.delete(place);
+  restStreams(get, stream);
+
   try {
     for await (const env of streamFactory(controller.signal, view.last_seq || undefined)) {
       madeProgress = true;
@@ -405,6 +440,7 @@ async function consumeChatStream(
         if (!turnId) {
           turnId = env.turn_id;
           openTurnStreams.add(turnId);
+          if (pageAsleep()) restStreams(get);
         }
       }
       if (env.ev.type === "turn.activity") {
@@ -466,6 +502,7 @@ async function consumeChatStream(
       notifyTurnError(get, place, friendly);
     }
   } finally {
+    openStreams.delete(stream);
     cancelScheduledRender();
     const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
     const parked = view.status === "requires_action";
@@ -514,7 +551,7 @@ async function consumeChatStream(
       activeAbortController = null;
       userCancelledStream = false;
     }
-    if (reconnecting && turnId) {
+    if (reconnecting && turnId && !resting) {
       const resumeId = turnId;
       const cursor = view.last_seq;
       // Fresh budget while the stream made progress; otherwise give up after the attempts run out.
@@ -558,14 +595,17 @@ async function consumeChatStream(
   return { sawContent, turnId, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
 
-/** When people wrote something else while its turn waited, an answer is news: it goes last and quotes the question. */
+/** When people wrote something else while its turn waited, an answer is news: it goes last of what was said and quotes the question. */
 export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean): UiMessage[] {
   const at = messages.findIndex(isAnswer);
   if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && !m.joining)) return messages;
   const question = messages.slice(0, at).findLast((m) => m.role === "user");
   const answer = messages[at].reply_to || !question ? messages[at]
     : { ...messages[at], reply_to: { id: question.id, from: "person", text: question.text.slice(0, 200) } };
-  return [...messages.slice(0, at), ...messages.slice(at + 1), answer];
+  const rest = [...messages.slice(0, at), ...messages.slice(at + 1)];
+  // An answer that has said nothing yet is newer than this one.
+  const place = rest.findLastIndex((m) => m.role !== "assistant" || Boolean(m.text)) + 1;
+  return [...rest.slice(0, place), answer, ...rest.slice(place)];
 }
 
 /**
@@ -1020,6 +1060,16 @@ export const useStore = create<State>((set, get) => ({
         reattachActiveTurns(running, get().activePlace, set, get);
       }
     }
+    onPageSleep((asleep) => {
+      if (asleep) { restStreams(get); return; }
+      // What happened meanwhile was not heard here.
+      const { activePlace } = get();
+      if (activePlace) rereadMessages(activePlace, set, get);
+      void get().loadConversations();
+      void get().loadAssistants();
+      void get().loadApprovals();
+      void get().loadSchedules();
+    });
     // One subscription for the lifetime of the page.
     api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
@@ -1043,6 +1093,9 @@ export const useStore = create<State>((set, get) => ({
       if (evPlace) {
         // Open requests come from the approvals list; their events can arrive after the answer.
         const asks = evType === "question.created";
+        // A page that sleeps has no stream that would say it.
+        if (pageAsleep() && (asks || evType === "approval.created")) notifyWaiting(evPlace, String(ev.action_id ?? ev.id ?? ev.timestamp_ms ?? ""), get);
+        if (evType === "approval.resolved" && restingPlaces.has(evPlace) && !pageAsleep()) rereadMessages(evPlace, set, get);
         if (asks || evType === "approval.resolved" || evType.startsWith("turn.")) set((s) => waitingPatch(s, evPlace, asks));
         if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
           set((s) => patchChat(s, evPlace, { title: String(ev.title) }));
@@ -1267,7 +1320,7 @@ export const useStore = create<State>((set, get) => ({
           : {}),
       }));
       if (get().activePlace === place) {
-        if (get().processingPlaces[place] && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
+        if ((get().processingPlaces[place] || restingPlaces.has(place)) && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => isActiveTurn(t) && t.place === place);
             if (!running) {

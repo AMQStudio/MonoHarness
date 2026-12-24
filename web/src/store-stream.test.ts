@@ -456,6 +456,10 @@ describe("an answer that comes late", () => {
     expect(lateAnswerLast(messages, isAnswer).at(-1)?.reply_to).toEqual({ id: "q1", from: "person", text: "q1" });
   });
 
+  it("stays above an answer that has said nothing yet", () => {
+    expect(order([say("q1", "user"), say("a1", "assistant"), say("q2", "user"), say("a2", "assistant", { text: "" })])).toEqual(["q1", "q2", "a1", "a2"]);
+  });
+
   it("stays when nothing was written since, or only a message that joins it", () => {
     const messages = [say("q1", "user"), say("a1", "assistant"), say("q2", "user", { joining: true })];
     expect(lateAnswerLast(messages, isAnswer)).toBe(messages);

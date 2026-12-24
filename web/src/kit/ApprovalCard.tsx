@@ -1,5 +1,5 @@
 import { CircleAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Approval } from "../api/types";
 import type { Dictionary } from "../i18n";
 import { fieldWords, settingWords } from "../lib/settingWords";
@@ -60,6 +60,10 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const schedule = useStore((s) => (scheduled ? s.schedules.find((x) => x.id === (args as { schedule_id?: unknown }).schedule_id) : undefined));
   // A plugin names its own settings.
   const plugin = useStore((s) => (approval.action === "system.plugin_config" ? s.plugins.find((x) => x.id === (args as { plugin_id?: unknown }).plugin_id) : undefined));
+  // One that was installed a moment ago is not known here yet.
+  const unknown = approval.action === "system.plugin_config" && !plugin?.config_schema?.length;
+  const loadPlugins = useStore((s) => s.loadPlugins);
+  useEffect(() => { if (unknown) void loadPlugins(); }, [unknown, loadPlugins]);
   const names = Object.fromEntries((plugin?.config_schema ?? []).map((f) => [f.key, fieldText(f.label, locale)]));
   const about = { ...(scheduled ? { label: schedule?.label || schedule?.prompt } : {}), ...args, ...(EXACT.has(approval.action ?? "") ? { action: null, op: null } : {}) };
   const facts = factsOf(Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined && value !== request?.subject)), locale, t, names);
