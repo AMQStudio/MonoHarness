@@ -1,5 +1,6 @@
 import { ArrowLeft, MoreHorizontal, PanelLeft, PanelRight } from "lucide-react";
 import { chatName } from "../lib/chats";
+import { chatsOf } from "../lib/requests";
 import { PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
 import { RenameChat, useChatMenu } from "./ChatMenu";
 import { ChatFace } from "./ChatRow";
@@ -14,6 +15,7 @@ export function ChatHeader({ canShare }: { canShare: boolean }) {
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const souls = useStore((s) => s.souls);
   const working = useStore((s) => Boolean(place && s.processingPlaces[place]));
+  const waiting = useStore((s) => Boolean(place && (s.waitingPlaces[place] || s.approvals.some((a) => chatsOf(a).includes(place)))));
   const listHidden = useStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
@@ -23,7 +25,7 @@ export function ChatHeader({ canShare }: { canShare: boolean }) {
   const chatMenu = useChatMenu(canShare);
   const name = chatName(chat, souls, t);
   const people = chat?.members.map((id) => souls.find((x) => x.id === id)?.name ?? id) ?? [];
-  const about = working ? `${t.chatWorking}…` : chat?.kind === "channel" ? people.join(", ") : chat?.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio : undefined;
+  const about = waiting ? t.waitingForYou : working ? `${t.chatWorking}…` : chat?.kind === "channel" ? people.join(", ") : chat?.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio : undefined;
 
   return (
     <header className="flex h-[66px] shrink-0 items-center gap-1 pr-3 pl-4 max-md:h-15 max-md:px-2">
