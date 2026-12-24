@@ -131,7 +131,7 @@ describe("account screen", () => {
   it("tells a browser without the terminal link to open it instead of showing a form", () => {
     useStore.setState({ auth: { registered: false, authenticated: false, can_register: false } });
     render(<AuthGate />);
-    expect(screen.getByRole("heading", { name: "Open MonoHarness from your terminal" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Open it through its first link" })).toBeInTheDocument();
     expect(screen.queryByTestId("auth-password")).not.toBeInTheDocument();
   });
 
