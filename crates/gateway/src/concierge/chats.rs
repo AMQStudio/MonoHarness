@@ -14,6 +14,8 @@ pub struct AppMessage {
     /// The group's name, or the name of the person in a private chat.
     pub chat: Option<String>,
     pub from: Option<String>,
+    /// The phone number of who wrote it, as the app gives it: "+62812…".
+    pub phone: Option<String>,
     /// The owner wrote it in that app.
     pub from_me: bool,
     /// Its words. Something without words has a sign and what is known about it; a reaction, an
@@ -38,6 +40,7 @@ impl AppMessage {
         Some(Self {
             chat: name("chat_title").or_else(|| from.clone().filter(|_| private)),
             from,
+            phone: name("sender_phone").filter(|_| !from_me),
             from_me,
             text: text.trim().to_owned(),
         })
@@ -59,6 +62,8 @@ pub(super) struct Heard {
     /// The group's name, or the name of the person in a private chat.
     pub chat: Option<String>,
     pub from: String,
+    /// The phone number of a person.
+    pub phone: Option<String>,
     pub text: String,
     pub at_ms: u64,
 }
@@ -87,6 +92,7 @@ impl Heard {
             chat: None,
             place: place.to_owned(),
             from: "you, sent".to_owned(),
+            phone: None,
             text: crate::runtime::extract_plain_message_text(event.payload.as_bytes()),
             at_ms: event.timestamp_ms.as_millis(),
         })
@@ -110,6 +116,7 @@ impl Heard {
             chat: said.chat,
             place: place.to_owned(),
             from,
+            phone: said.phone,
             text: said.text,
             at_ms,
         })
@@ -243,27 +250,35 @@ pub(super) async fn handle_chats_read(
             }));
         }
         return done(json!({
-            "messages": shown.iter().map(|m| json!({ "id": m.place, "chat": m.chat, "from": m.from, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
+            "messages": shown.iter().map(|m| json!({ "id": m.place, "chat": m.chat, "from": m.from, "phone": m.phone, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
             "older_left_out": found.len() - shown.len(),
         }));
     }
-    let mut chats: std::collections::BTreeMap<String, (Option<String>, u64, u64)> =
-        std::collections::BTreeMap::new();
-    for (last, messages) in old_chats {
-        if let Some(m) = Heard::old(&last).filter(|m| m.at_ms >= since) {
-            chats.insert(m.place, (m.chat, messages, m.at_ms));
-        }
+    #[derive(Default)]
+    struct Chat {
+        name: Option<String>,
+        phone: Option<String>,
+        messages: u64,
+        last: u64,
     }
-    for m in heard {
+    let mut chats: std::collections::BTreeMap<String, Chat> = std::collections::BTreeMap::new();
+    let old = (old_chats.iter()).filter_map(|(last, count)| Some((Heard::old(last)?, *count)));
+    let old = old.filter(|(m, _)| m.at_ms >= since).collect::<Vec<_>>();
+    for (m, count) in old.into_iter().chain(heard.map(|m| (m, 1))) {
         let chat = chats.entry(m.place).or_default();
-        *chat = (m.chat.or(chat.0.take()), chat.1 + 1, m.at_ms);
+        // A private chat has the name of its person.
+        let private = m.chat.as_ref() == Some(&m.from);
+        chat.phone = m.phone.filter(|_| private).or(chat.phone.take());
+        chat.name = m.chat.or(chat.name.take());
+        chat.messages += count;
+        chat.last = m.at_ms;
     }
     let mut chats: Vec<_> = chats.into_iter().collect();
-    chats.sort_by_key(|(_, (_, _, last))| std::cmp::Reverse(*last));
+    chats.sort_by_key(|(_, chat)| std::cmp::Reverse(chat.last));
     let more = chats.len().saturating_sub(MOST);
     chats.truncate(MOST);
     done(json!({
-        "chats": chats.iter().map(|(id, (name, count, last))| json!({ "id": id, "name": name, "messages": count, "last": at(*last) })).collect::<Vec<_>>(),
+        "chats": chats.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "phone": c.phone, "messages": c.messages, "last": at(c.last) })).collect::<Vec<_>>(),
         "more_chats": more,
     }))
 }
@@ -356,11 +371,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_message_has_the_number_of_its_person_but_never_of_the_owner() {
+        let read = |from_me: bool| {
+            let said = json!({ "text": "Halo", "sender_name": "Bu Ratna", "sender_phone": "+6285700010001", "from_me": from_me });
+            AppMessage::read("wa:dm:1", said.to_string().as_bytes())
+                .expect("message")
+                .phone
+        };
+        assert_eq!(read(false).as_deref(), Some("+6285700010001"));
+        assert_eq!(read(true), None);
+    }
+
+    #[test]
     fn a_chat_is_known_by_its_id_a_beginning_or_a_part_of_its_name() {
         let heard = Heard {
             place: "wa:group:1@g.us".into(),
             chat: Some("Kelas Statistik B".into()),
             from: "Bu Dosen".into(),
+            phone: None,
             text: "Tugas".into(),
             at_ms: 1,
         };

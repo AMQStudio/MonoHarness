@@ -135,6 +135,8 @@ pub fn needs_setup(owner: &GatewayOwner) -> bool {
 /// Continues the turns that the previous process left unfinished and shows them in their chats.
 /// Waits for the virtual web body first: without it a resumed turn could not reply.
 pub async fn resume_interrupted_turns(state: AppState) {
+    let owner = Arc::clone(&state.owner);
+    tokio::spawn(async move { owner.tell_about_lost_apps().await });
     let web_body = monoharness_protocol::BodyId::new(crate::web_body::WEB_BODY_ID);
     for _ in 0..50 {
         if state.owner.handle().router().is_body_connected(&web_body) {

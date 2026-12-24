@@ -200,6 +200,8 @@ pub struct ActionTurn {
     pub id: String,
     pub cause: TurnCause,
     pub place: monoharness_protocol::PlaceId,
+    /// Who reads the chat the turn answers in.
+    pub audience: monoharness_protocol::Audience,
 }
 
 /// The turn whose model asked for `action_id`, while the action is held or running.
@@ -213,6 +215,7 @@ pub(crate) fn turn_of_action<S: Store>(
     Some(ActionTurn {
         cause: entry.cause,
         place: entry.place.clone(),
+        audience: entry.audience.clone(),
         id,
     })
 }

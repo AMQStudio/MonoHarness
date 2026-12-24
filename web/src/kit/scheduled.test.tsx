@@ -2,7 +2,8 @@ import { chat } from "../test-utils/render";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, ScheduleChange } from "../api/types";
-import { cronOf, repeatOf } from "../lib/schedules";
+import { DICTS } from "../i18n";
+import { cronOf, repeatOf, repeatText } from "../lib/schedules";
 import { useStore } from "../store";
 import type { MonoApiClient } from "./client";
 import { MonoClientProvider } from "./MonoClientProvider";
@@ -40,6 +41,16 @@ describe("cron patterns", () => {
     const read = repeatOf(cron);
     expect(read).toEqual(repeat);
     expect(read.kind !== "once" && cronOf(read)).toBe(cron);
+  });
+});
+
+describe("a schedule in words", () => {
+  it.each([
+    ["30 4 * * 1,4", "id", "Setiap Senin dan Kamis pukul 04.30"],
+    ["0 7 * * 5-7", "en", "Every Friday, Saturday, and Sunday at 07:00 AM"],
+    ["*/10 * * * *", "id", "*/10 * * * *"],
+  ] as const)("%s", (cron, locale, words) => {
+    expect(repeatText(repeatOf(cron), locale, DICTS[locale]).replace(/\s/g, " ")).toContain(words);
   });
 });
 

@@ -1819,3 +1819,86 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     rt.shutdown().await;
     let _ = body_task.await;
 }
+
+/// Runs one turn at [`PLACE`], read by `readers`, that wants to pay, and returns what the app of
+/// the chat was asked to do.
+async fn app_of_a_turn_that_pays(readers: &[&str]) -> Vec<String> {
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
+    snap.owner_actor_id = Some(ActorId::new("per_owner"));
+    snap.known_actors = readers.iter().map(|a| ActorId::new(*a)).collect();
+    let cfg = ValveConfig {
+        answer_everyone: true,
+        ..ValveConfig::default()
+    };
+    let valve = tokio::task::spawn_blocking(move || {
+        ValveDoorController::new(Valve::with_default_policies(cfg, snap).expect("valve"))
+    })
+    .await
+    .expect("valve task");
+    let pays = serde_json::json!({ "acts": [{
+        "act": "act", "capability_id": "wallet.pay", "places": [PLACE], "people": ["per_owner"],
+        "payload": [112, 97, 121], "motivation": 4, "confidence_0_20": 18, "used_ids": [],
+        "expected": null, "domain": null
+    }]});
+    let model = ScriptedModelProvider::from_replies([monoharness_reason::ScriptedReply::text(
+        pays.to_string(),
+    )]);
+    let secrets = ProviderSecrets::default();
+    let mut config = mock_config("mock");
+    config.persons = monoharness_gateway::parse_config_str(
+        "version = 1\n[model]\n[[person]]\nactor_id = \"per_owner\"\nowner = true\nbody_id = \"body-whatsapp\"\naccount_id = \"6281200000001\"\n",
+        Path::new("monoharness.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect("config")
+    .persons;
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let rt = start_runtime(
+        config,
+        &secrets,
+        valve,
+        runtime_options(&secrets, clock, Some(Arc::new(model))),
+    )
+    .await;
+    let handle = rt.handle();
+    let mut pay = make_cap("wallet.pay", "pay", &[PLACE], false, false, false);
+    pay.flags.handles_credentials_or_money = true;
+    let ask = make_cap("approval.prompt", "ask", &[PLACE], false, false, false);
+    let (body, ctrl, _) =
+        spawn_mock_body_with_caps(&handle, "body-whatsapp", &[PLACE], vec![pay, ask]);
+    let tx = ctrl.wait_connected().await;
+    let mut asked = percept("pay 10");
+    asked.actor = ActorId::new("6281200000001");
+    asked.audience = Audience::new(readers.iter().map(|a| {
+        ActorId::new(if *a == "per_owner" {
+            "6281200000001"
+        } else {
+            *a
+        })
+    }));
+    asked.taint = monoharness_protocol::Taint::Trusted;
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, asked);
+    wait_for(&handle, |events| {
+        events.iter().any(|e| {
+            matches!(&e.detail, Some(EventDetail::Receipt { outcome, .. })
+                if *outcome == monoharness_protocol::ReceiptOutcome::Held)
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rt.shutdown().await;
+    let executed = body.await.expect("body task");
+    (executed.iter())
+        .map(|e| e.capability_id.as_str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_approval_is_asked_only_where_the_owner_alone_reads() {
+    assert_eq!(
+        app_of_a_turn_that_pays(&["per_owner", "soul"]).await,
+        ["approval.prompt"]
+    );
+    let with_guest = app_of_a_turn_that_pays(&["per_owner", "soul", SENDER]).await;
+    assert!(with_guest.is_empty(), "{with_guest:?}");
+}

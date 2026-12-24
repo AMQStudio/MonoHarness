@@ -53,6 +53,25 @@ pub fn render_welcome(language: &str, soul_name: &str) -> String {
     }
 }
 
+/// What the owner reads when a connected app stopped working by itself.
+#[must_use]
+pub fn render_lost_app(language: &str, app: &str, must_be_set_up: bool) -> String {
+    match (normalize_soul_language(language), must_be_set_up) {
+        (Some("id"), true) => format!(
+            "**{app} terputus.** Pesan baru di sana belum masuk ke sini, jadi belum ada yang aku balas.\n\nBilang saja “sambungkan lagi”, nanti aku bukakan kartunya."
+        ),
+        (Some("id"), false) => format!(
+            "**{app} berhenti bekerja** dan tidak mau menyala lagi. Pesan baru di sana belum masuk ke sini, jadi belum ada yang aku balas.\n\nBilang saja “nyalakan lagi”, nanti aku coba dan aku kabari hasilnya."
+        ),
+        (_, true) => format!(
+            "**{app} got disconnected.** New messages there do not reach me, so nobody is answered.\n\nJust say “connect it again” and I’ll open the card for it."
+        ),
+        (_, false) => format!(
+            "**{app} stopped working** and does not start again. New messages there do not reach me, so nobody is answered.\n\nJust say “start it again”; I’ll try and tell you how it went."
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]

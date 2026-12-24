@@ -160,6 +160,16 @@ impl fmt::Display for SupervisorError {
 
 impl std::error::Error for SupervisorError {}
 
+/// A connected app that worked and stopped without anybody asking for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostPlugin {
+    pub plugin_id: String,
+    /// The assistant whose own connection it is; `None` for one that all share.
+    pub soul_id: Option<String>,
+    /// It must be linked or given its key again; otherwise it only failed too often.
+    pub must_be_set_up: bool,
+}
+
 /// What the first start attempt of a run ended in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstOutcome {
@@ -187,6 +197,8 @@ struct Slot {
     tail: VecDeque<String>,
     needs: Vec<String>,
     run: Option<RunCtl>,
+    /// It has worked since it was last started or stopped on purpose.
+    worked: bool,
     starting: Option<watch::Receiver<Option<FirstOutcome>>>,
 }
 
@@ -202,6 +214,7 @@ impl Slot {
             tail: VecDeque::new(),
             needs: Vec::new(),
             run: None,
+            worked: false,
             starting: None,
         }
     }
@@ -901,6 +914,31 @@ impl SupInner {
             let Some(slot) = t.slots.get_mut(id) else {
                 return;
             };
+            // An app that people write in and that stops for good is something the owner must know.
+            let ended = match state {
+                PluginState::Running => {
+                    slot.worked = true;
+                    false
+                }
+                PluginState::NeedsSetup => true,
+                PluginState::Failed => retry_at_ms.is_none(),
+                _ => {
+                    if state == PluginState::Stopped {
+                        slot.worked = false;
+                    }
+                    false
+                }
+            };
+            if ended
+                && std::mem::take(&mut slot.worked)
+                && slot.config.kind == crate::config::PluginKind::Adapter
+            {
+                self.router.report_lost_plugin(LostPlugin {
+                    plugin_id: id.to_owned(),
+                    soul_id: self.soul_id.clone(),
+                    must_be_set_up: state == PluginState::NeedsSetup,
+                });
+            }
             slot.state = state;
             slot.reason = reason.clone();
             slot.pid = pid;

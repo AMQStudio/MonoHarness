@@ -1361,6 +1361,7 @@ async fn unready_adapter_is_not_spawned_and_starts_by_itself_once_ready() {
             &["--needs", "pairing", "--needs-file", flag.to_str().unwrap()],
         )],
     );
+    let mut lost = booted.handle.router().lost_plugins();
     assert_eq!(sup.start("fake").await.unwrap(), FirstOutcome::NeedsSetup);
     let info = sup.info("fake").unwrap();
     assert_eq!(info.state, PluginState::NeedsSetup);
@@ -1377,7 +1378,23 @@ async fn unready_adapter_is_not_spawned_and_starts_by_itself_once_ready() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(sup.info("fake").unwrap().state, PluginState::Running);
+    assert!(lost.try_recv().is_err(), "it was never linked before");
+
+    // The phone removes the device: the plugin ends and says that it must be linked again.
+    std::fs::remove_file(&flag).unwrap();
+    let pid = sup.info("fake").unwrap().pid.expect("pid");
+    let killed = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
+    assert!(killed.unwrap().success());
+    let told = tokio::time::timeout(Duration::from_secs(20), lost.recv()).await;
+    let told = told.expect("the owner is told").unwrap();
+    assert_eq!(
+        (told.plugin_id.as_str(), told.must_be_set_up),
+        ("fake", true)
+    );
     sup.stop("fake").await.unwrap();
+    assert!(lost.try_recv().is_err(), "a stop on purpose is no news");
     booted.rt.shutdown().await;
 }
 

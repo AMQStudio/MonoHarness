@@ -17,9 +17,12 @@ const WORDS = "thin-scroll max-h-56 overflow-auto rounded-xl bg-surface px-4 py-
 const MAX_FACTS = 160;
 const TITLES = { read: "askRead", write: "askChange", exec: "askRun", network: "askNetwork" } as const;
 
-/** Every value of the arguments with its name as people know it, on one line: "Never answered: Lina, Dodik". */
+/** Arguments that only say where inside the app something goes; "Details" shows them. */
+const INNER = new Set(["soul_id", "human_prompt", "timezone", "place"]);
+
+/** The arguments that mean something to people, with their names as people know them, on one line: "Never answered: Lina, Dodik". */
 function factsOf(args: object, locale: string, t: Dictionary): string {
-  return Object.entries(args).map(([key, value]) => {
+  return Object.entries(args).filter(([key, value]) => !INNER.has(key) && value !== null && !(key === "action" && value === "create")).map(([key, value]) => {
     if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t);
     const name = key.split(".").pop() ?? key;
     const words = (v: unknown) => settingWords(name, asLines(v), locale, t);
@@ -77,7 +80,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
       <div className="flex items-center gap-2 pt-1.5">
         <Button className="max-md:flex-1" disabled={!request || busy} onClick={() => answer("approved")}>{t.allowOnce}</Button>
         <Button className="max-md:flex-1" variant="outline" disabled={busy} onClick={() => answer("denied")}>{t.dontAllow}</Button>
-        {facts ? <Button className="ml-auto" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t.askLess : t.askEverything}</Button> : null}
+        {Object.keys(args).length > 0 ? <Button className="ml-auto" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t.askLess : t.askEverything}</Button> : null}
       </div>
     </section>
   );

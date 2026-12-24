@@ -26,12 +26,17 @@ pub(super) fn persist_door_approval_events(
                                         .map(ToOwned::to_owned)
                                 })
                         });
-                        let prompt_place = ctx
-                            .model_exec
-                            .last_wake_context_stats()
-                            .and_then(|s| s.place)
-                            .or_else(|| pending.places.first().cloned())
-                            .unwrap_or_else(|| ev.place.clone());
+                        // Asked in the chat of the turn that wants it, when the owner alone reads
+                        // there. Everywhere else the request waits in the app.
+                        let owner = crate::governance::owner_actor_from_cfg(Some(
+                            ctx.base_config.policy_sections(),
+                        ));
+                        let turn = core.turn_of_action(&pending.action_id)?;
+                        if (turn.audience.members.iter())
+                            .any(|a| *a != owner && *a != core.state().soul_actor_id)
+                        {
+                            return None;
+                        }
                         let summary = pending
                             .reason
                             .as_deref()
@@ -62,7 +67,7 @@ pub(super) fn persist_door_approval_events(
                             warning: None,
                             expires_at_ms: pending.expires_at_ms,
                         };
-                        Some((prompt_place, ev.audience.clone(), req, target_path))
+                        Some((turn.place, turn.audience, req, target_path))
                     }
                     _ => None,
                 });

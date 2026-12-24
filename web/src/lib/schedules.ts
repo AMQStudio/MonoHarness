@@ -53,8 +53,24 @@ export function localInput(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
+/** One time on several days of the week, such as "30 4 * * 1,4" or "0 7 * * 1-6". */
+function severalDays(cron: string): { time: string; days: number[] } | undefined {
+  const match = /^(\d{1,2}) (\d{1,2}) \* \* ([0-7](?:[,-][0-7])*)$/.exec(cron.trim().replace(/\s+/g, " "));
+  if (!match) return undefined;
+  const days = match[3].split(",").flatMap((part) => {
+    const [from, to = from] = part.split("-").map(Number);
+    return Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => (from + i) % 7);
+  });
+  return days.length > 0 ? { time: `${two(Number(match[2]))}:${two(Number(match[1]))}`, days } : undefined;
+}
+
 export function repeatText(repeat: Repeat, locale: string, t: Dictionary): string {
-  if (repeat.kind === "custom") return `${t.repeatCustom} (${repeat.cron})`;
+  if (repeat.kind === "custom") {
+    const several = severalDays(repeat.cron);
+    if (!several) return `${t.repeatCustom} (${repeat.cron})`;
+    const names = new Intl.ListFormat(locale, { type: "conjunction" }).format(several.days.map((day) => weekday(day, locale)));
+    return t.everyWeekAt.replace("{day}", names).replace("{time}", clock(several.time, locale));
+  }
   if (repeat.kind === "once") return t.repeatOnce;
   const text = { daily: t.everyDayAt, weekdays: t.everyWeekdayAt, weekly: t.everyWeekAt, monthly: t.everyMonthAt }[repeat.kind];
   const day = repeat.kind === "weekly" ? weekday(repeat.day, locale) : repeat.kind === "monthly" ? String(repeat.day) : "";

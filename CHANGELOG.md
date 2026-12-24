@@ -105,6 +105,12 @@
 - Tools get in `_meta.person` whose things a call is about. The file tools no longer take it from the call's own
   values (`_who`, `actor`).
 - An assistant stays silent for an hour in a chat where the owner writes.
+- A connected app that stops by itself, such as a phone that removed the device, is told to the owner in the
+  assistant's own chat, with what to say to connect it again.
+- `chats.read` gives the phone number of who wrote (`phone`, from the plugin's `sender_phone`), so that no
+  assistant has to read it out of an id.
+- A request for approval goes into a connected app only when the owner alone reads that chat (it could reach the
+  chat of a customer). A turn that the owner stops leaves no error message there.
 - An assistant can write in another chat (`chat.speak` with `places`); the owner sees the words first.
 - Messages from before the app was connected (`history: true`) go to `app_archive.db`; `chats.read` finds
   them with `words`.

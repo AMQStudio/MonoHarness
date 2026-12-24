@@ -37,6 +37,7 @@ mod chat;
 mod connect;
 mod delegations;
 mod interactions;
+mod lost_apps;
 mod marketplace;
 mod plugins;
 mod skills;

@@ -508,6 +508,7 @@ pub struct BodyRouter {
     clock: Arc<dyn Clock>,
     control_tx: Arc<Mutex<Option<mpsc::Sender<ControlCommand>>>>,
     run_nonce: u64,
+    lost_plugins: tokio::sync::broadcast::Sender<crate::supervisor::LostPlugin>,
     next_direct_reply_seq: Arc<AtomicU64>,
     next_typing_cue_seq: Arc<AtomicU64>,
     next_capability_invoke_seq: Arc<AtomicU64>,
@@ -714,6 +715,7 @@ impl BodyRouter {
             clock,
             control_tx: Arc::new(Mutex::new(None)),
             run_nonce: generate_run_nonce(),
+            lost_plugins: tokio::sync::broadcast::channel(16).0,
             next_direct_reply_seq: Arc::new(AtomicU64::new(1)),
             next_typing_cue_seq: Arc::new(AtomicU64::new(1)),
             next_capability_invoke_seq: Arc::new(AtomicU64::new(1)),
@@ -757,6 +759,16 @@ impl BodyRouter {
     pub(crate) fn open_contexts(&self, path: std::path::PathBuf) {
         self.inner.lock_unpoisoned("router lock").contexts =
             crate::plugin_context::PluginContexts::open(path);
+    }
+
+    /// Connected apps that stop working from now on.
+    #[must_use]
+    pub fn lost_plugins(&self) -> tokio::sync::broadcast::Receiver<crate::supervisor::LostPlugin> {
+        self.lost_plugins.subscribe()
+    }
+
+    pub(crate) fn report_lost_plugin(&self, lost: crate::supervisor::LostPlugin) {
+        let _ = self.lost_plugins.send(lost);
     }
 
     pub(crate) fn set_archive(&self, archive: Arc<crate::app_archive::AppArchive>) {

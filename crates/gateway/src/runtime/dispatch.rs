@@ -90,6 +90,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                 if !dispatched_speak
                     && !asks_again
                     && !is_digest_turn
+                    && detail != crate::provider::CANCELLED_BY_OWNER
                     && notified_places.insert(ev.place.clone()) =>
             {
                 let kind = if detail.to_ascii_lowercase().contains("budget") {
