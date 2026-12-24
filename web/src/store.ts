@@ -119,6 +119,8 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
   };
 }
 
+/** The last message of each chat, for the notification when its turn ends. */
+const lastReplyText = new Map<string, string>();
 const recentlyFinishedStreamAt = new Map<string, number>();
 /** Conversations whose messages changed on the server while an answer was being written. */
 const changedMeanwhile = new Set<string>();
@@ -1004,7 +1006,10 @@ export const useStore = create<State>((set, get) => ({
           set((s) => patchChat(s, evPlace, { title: String(ev.title) }));
         }
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
-        const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
+        const isTurnDone = evType === "turn.completed" || evType === "chat.completed";
+        // A message; the turn may still go on after it.
+        const isReply = evType === "reply";
+        if (isTurnStart || isReply) lastReplyText.set(evPlace, isReply && typeof ev.text === "string" ? ev.text.trim() : "");
         const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
         if (isTurnStart) {
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
@@ -1020,16 +1025,16 @@ export const useStore = create<State>((set, get) => ({
               }).catch(() => undefined);
             }
           }
-        } else if (isTurnDone || isPromise) {
+        } else if (isTurnDone || isReply || isPromise) {
           const nowMs = Date.now();
           set((s) => {
             const nextProc = { ...s.processingPlaces };
-            delete nextProc[evPlace];
+            if (isTurnDone) delete nextProc[evPlace];
             return {
               processingPlaces: nextProc,
               ...(isPromise && s.activePlace !== evPlace
                 ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } }
-                : s.activePlace !== evPlace
+                : s.activePlace !== evPlace && (isReply || ev.ok === false)
                   ? { unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 } }
                   : {}),
             };
@@ -1064,7 +1069,7 @@ export const useStore = create<State>((set, get) => ({
             void maybeNotifyBrowser({
               kind: "done",
               title: chat?.title || productName(),
-              body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].notifyDone,
+              body: lastReplyText.get(evPlace) || DICTS[get().resolvedLocale].notifyDone,
               place: evPlace,
               soulId: chat?.main,
               tag: `mono-done-${evPlace}`,

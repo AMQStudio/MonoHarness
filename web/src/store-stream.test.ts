@@ -408,6 +408,27 @@ describe("a message that changes while an answer is written", () => {
   });
 });
 
+describe("the working mark of a chat", () => {
+  it("stays through news and goes when the turn ends", async () => {
+    let tell: (ev: Record<string, unknown>) => void = () => undefined;
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    Object.assign(getMonoApiClient(), { listMessages: async () => [], getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
+    await useStore.getState().init().catch(() => undefined);
+    useStore.setState({ activePlace: "web:other", processingPlaces: {}, unreadPlaces: {} });
+    const place = "web:elsewhere";
+    const now = () => [Boolean(useStore.getState().processingPlaces[place]), useStore.getState().unreadPlaces[place] ?? 0];
+    tell({ type: "turn.started", place });
+    tell({ type: "reply", place, text: "I read the file first." });
+    expect(now()).toEqual([true, 1]);
+    tell({ type: "reply", place, text: "Done." });
+    tell({ type: "turn.completed", place, ok: true });
+    expect(now()).toEqual([false, 2]);
+    tell({ type: "turn.completed", place, ok: false });
+    expect(now()).toEqual([false, 3]);
+  });
+});
+
 describe("an answer that comes late", () => {
   const say = (id: string, role: "user" | "assistant", more: Partial<UiMessage> = {}): UiMessage => ({ id, role, text: id, ...more });
   const isAnswer = (m: UiMessage) => m.id === "a1";

@@ -93,6 +93,8 @@ export function fileChanges(parts: readonly TurnPart[]): FileChange[] {
     const path = (part.args as { path?: unknown } | undefined)?.path;
     if (typeof path === "string" && path.trim()) add(path.trim());
   }
+  // What a new file lost again on the way was never there before.
+  for (const file of files.values()) if (file.change === "created") Object.assign(file, { added: Math.max(0, file.added - file.removed), removed: 0 });
   // A folder that was only made to hold a changed file says nothing more.
   const paths = [...files.keys()];
   return [...files.values()].filter((file) => file.change || !paths.some((path) => path !== file.path && path.startsWith(`${file.path.replace(/\/+$/, "")}/`)));

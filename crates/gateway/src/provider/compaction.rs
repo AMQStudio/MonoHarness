@@ -193,7 +193,7 @@ fn summary_words(context_window: Option<u64>) -> u64 {
     context_window
         .filter(|&w| w > 0)
         .map_or(MAX_SUMMARY_WORDS, |w| {
-            (w / 16).clamp(200, MAX_SUMMARY_WORDS)
+            (w / 40).clamp(200, MAX_SUMMARY_WORDS)
         })
 }
 

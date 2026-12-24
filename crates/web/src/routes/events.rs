@@ -254,7 +254,7 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                                 "text": text,
                                             }),
                                         ));
-                                        if !batch_has_promise && !place.starts_with("web:") {
+                                        if !place.starts_with("web:") {
                                             derived_events.push(sse_event(
                                                 "turn.completed",
                                                 &json!({

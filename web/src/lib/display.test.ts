@@ -33,7 +33,7 @@ describe("terminalLines", () => {
 describe("fileChanges", () => {
   it("adds up several edits of a file and counts lines", () => {
     const [file] = fileChanges([tool([diff("a", "created", "@@ -0,0 +1 @@\n+one\n")]), tool([diff("a", "modified", "@@ -1 +1,2 @@\n-one\n+two\n+three\n")])]);
-    expect(file).toMatchObject({ path: "a", change: "created", added: 3, removed: 1 });
+    expect(file).toMatchObject({ path: "a", change: "created", added: 2, removed: 0 });
     expect(file.edits).toHaveLength(2);
   });
   it("leaves out a file that came and went, and steps that did not work", () => {
