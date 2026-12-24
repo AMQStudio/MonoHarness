@@ -16,7 +16,8 @@ use monoharness_protocol::{
 };
 use monoharness_reason::ProviderSecrets;
 use monoharness_valve::{
-    ApprovalLogRecord, Valve, derive_approval_mac_key, sign_approval_resolution,
+    APPROVAL_TTL_CHAT_S, ApprovalLogRecord, Valve, derive_approval_mac_key,
+    sign_approval_resolution,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -94,6 +95,7 @@ struct Rooms {
     runtime: GatewayRuntime,
     handle: GatewayHandle,
     provider: Arc<RecordingProvider>,
+    clock: Arc<VirtualClock>,
     private: JoinHandle<Vec<ActionExecuteParams>>,
     family: JoinHandle<Vec<ActionExecuteParams>>,
     /// The mock bodies spin when their command channel closes, so it stays open until the end.
@@ -104,16 +106,13 @@ impl Rooms {
     async fn start() -> Self {
         let cfg = config();
         let provider = Arc::new(RecordingProvider::new());
+        let clock = Arc::new(VirtualClock::new(NOW));
         let secrets = ProviderSecrets::default();
         let runtime = start_runtime(
             cfg.clone(),
             &secrets,
             guardrails(&cfg).await,
-            runtime_options(
-                &secrets,
-                Arc::new(VirtualClock::new(NOW)),
-                Some(provider.clone()),
-            ),
+            runtime_options(&secrets, clock.clone(), Some(provider.clone())),
         )
         .await;
         let handle = runtime.handle();
@@ -136,6 +135,7 @@ impl Rooms {
             runtime,
             handle,
             provider,
+            clock,
             private,
             family,
             _commands: commands,
@@ -330,6 +330,50 @@ async fn cross_audience_owner_approval_is_one_card_and_sends_after_it() {
     assert!(outcomes(&events).contains(&ReceiptOutcome::Done));
     let (_, family) = rooms.stop().await;
     assert_eq!(family, ["dinner is at 7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_nobody_answers_ends_after_a_day_and_the_turn_goes_on() {
+    let rooms = Rooms::start().await;
+    rooms.family_has_talked().await;
+    rooms
+        .provider
+        .push(act_reply("chat.speak", FAMILY, "dinner is at 7"));
+    rooms
+        .say(message(
+            "per_owner",
+            PRIVATE,
+            &[],
+            Taint::Trusted,
+            "tell the family group dinner is at 7",
+        ))
+        .await;
+    rooms.provider.take_prompts();
+    let day = APPROVAL_TTL_CHAT_S * 1_000;
+
+    rooms.clock.advance_by(day);
+    let events = settled_events(&rooms.handle).await;
+    assert!(!outcomes(&events).contains(&ReceiptOutcome::Refused));
+
+    rooms
+        .provider
+        .push(act_reply("chat.speak", PRIVATE, "I did not send it."));
+    rooms.clock.advance_by(10);
+    let mut events = Vec::new();
+    for _ in 0..200 {
+        events = settled_events(&rooms.handle).await;
+        if outcomes(&events).contains(&ReceiptOutcome::Refused) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let expired = events.iter().any(|e| {
+        matches!(&e.detail, Some(EventDetail::Receipt { reason_code: Some(code), .. }) if code == "approval_expired")
+    });
+    assert!(expired, "the wait ends");
+    let (private, family) = rooms.stop().await;
+    assert_eq!(private, ["I did not send it."]);
+    assert!(family.is_empty(), "sent without an answer: {family:?}");
 }
 
 /// Asks from a second account of the same person and returns what the model was shown.

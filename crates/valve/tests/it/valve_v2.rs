@@ -411,9 +411,12 @@ fn loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused() {
 fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
     let now = t_ms(5_000_000);
     let mut snap = v2_snapshot(now);
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v");
+    let config = ValveConfig {
+        max_pending_queue: 3,
+        ..ValveConfig::default()
+    };
+    let mut valve = Valve::with_default_policies(config, snap.clone()).expect("v");
 
-    // Queue cap = 3
     for i in 0..3 {
         let mut a = make_action(
             &format!("fill-{i}"),

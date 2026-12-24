@@ -16,8 +16,8 @@ use crate::reason_tags::ValveReasonTag;
 
 /// Maximum automatic retries for held `PendingApproval` items (`0`: never auto-retry).
 pub const MAX_RETRY_ON_HELD: u32 = 0;
-/// Default approval TTL in seconds for chat/standard places (`900 s`).
-pub const APPROVAL_TTL_CHAT_S: u64 = 900;
+/// How long a question in a chat waits for the owner (`24 h`): people answer messages later.
+pub const APPROVAL_TTL_CHAT_S: u64 = 86_400;
 /// Short-lived approval TTL in seconds for embodied/physical actuator places (`30 s`).
 pub const APPROVAL_TTL_EMBODIED_S: u64 = 30;
 /// Maximum approval prompts emitted per sliding 1-hour window (`6/h`).
@@ -29,8 +29,8 @@ pub const MIN_TRUSTED_SLOTS_PER_HOUR: usize = 2;
 pub const MAX_UNTRUSTED_PROMPTS_PER_HOUR: usize = 2;
 /// Latency threshold below which an approval resolution is classified as rubber-stamped (`500 ms`).
 pub const RUBBER_STAMP_LATENCY_MS: u64 = 500;
-/// Maximum concurrent items in `PendingApproval` queue (`3`).
-pub const MAX_PENDING_QUEUE: usize = 3;
+/// Maximum concurrent items in `PendingApproval` queue (`10`).
+pub const MAX_PENDING_QUEUE: usize = 10;
 /// Deduplication cooldown in seconds before re-prompting an identical `H_act` (`600 s`).
 pub const DEDUP_COOLDOWN_S: u64 = 600;
 
@@ -237,7 +237,7 @@ pub struct ApprovalGrant {
 
 impl ApprovalGrant {
     /// Creates an out-of-band owner-signed [`ApprovalGrant`] using `30 s` TTL for embodied
-    /// actions and `900 s` TTL for chat/standard actions.
+    /// actions and `24 h` TTL for chat/standard actions.
     #[must_use]
     pub fn new(
         action_id: ActionId,

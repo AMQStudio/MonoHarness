@@ -124,6 +124,16 @@ pub trait DoorController: Doors + Send {
         None
     }
 
+    /// Actions that wait for the owner, each with the time its question runs out.
+    fn approval_deadlines(&self) -> Vec<(ActionId, Time)> {
+        Vec::new()
+    }
+
+    /// Withdraws the question about `action_id` and returns the refusal that ends the wait.
+    fn give_up_waiting(&mut self, _action_id: &ActionId, _now: Time) -> Option<Receipt> {
+        None
+    }
+
     /// Drops the held request for an action that was cancelled, so it can no longer be approved.
     fn withdraw_approval(&mut self, _action_id: &ActionId) {}
 
@@ -409,9 +419,55 @@ impl Doors for ValveDoorController {
     }
 }
 
+fn refusal(
+    action_id: &ActionId,
+    capability_id: &monoharness_protocol::CapabilityId,
+    reason: &str,
+    detail: String,
+    h_act: Option<monoharness_protocol::HAct>,
+    now: Time,
+) -> Receipt {
+    Receipt {
+        action_id: action_id.clone(),
+        capability_id: capability_id.clone(),
+        outcome: ReceiptOutcome::Refused,
+        reason_code: Some(reason.to_owned()),
+        detail: Some(detail),
+        termination_reason: Some(TerminationReason::Normal),
+        progress: Some(0.0),
+        delivered_units: Some(0),
+        h_act,
+        timestamp_ms: now,
+    }
+}
+
 impl DoorController for ValveDoorController {
     fn withdraw_approval(&mut self, action_id: &ActionId) {
         self.valve.withdraw_approval(action_id);
+        self.held_actions.remove(action_id);
+    }
+    fn approval_deadlines(&self) -> Vec<(ActionId, Time)> {
+        let pending = &self.valve.snapshot().pending_approvals;
+        self.held_actions
+            .keys()
+            // The guardrails already forgot a question that ran out.
+            .map(|id| {
+                let until = pending.get(id).map_or(Time::from_millis(0), |p| p.expires_at_ms);
+                (id.clone(), until)
+            })
+            .collect()
+    }
+    fn give_up_waiting(&mut self, action_id: &ActionId, now: Time) -> Option<Receipt> {
+        let action = self.held_actions.remove(action_id)?;
+        self.valve.withdraw_approval(action_id);
+        Some(refusal(
+            action_id,
+            &action.capability_id,
+            "approval_expired",
+            "the owner did not answer the question in time; say what is still open".to_owned(),
+            None,
+            now,
+        ))
     }
     fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
         self.router = Some(router);
@@ -600,31 +656,25 @@ impl DoorController for ValveDoorController {
                     if !self.approved_action_ids.contains(&params.action_id) {
                         self.approved_action_ids.push(params.action_id.clone());
                     }
-                    if let Some(act) = outcome
-                        .action
-                        .or_else(|| self.held_actions.remove(&params.action_id))
-                    {
+                    let held = self.held_actions.remove(&params.action_id);
+                    if let Some(act) = outcome.action.or(held) {
                         self.approved_actions.insert(params.action_id.clone(), act);
                     }
                 } else {
                     self.held_actions.remove(&params.action_id);
                     self.denial_receipts.insert(
                         params.action_id.clone(),
-                        Receipt {
-                            action_id: params.action_id.clone(),
-                            capability_id: outcome.pending.capability_id.clone(),
-                            outcome: ReceiptOutcome::Refused,
-                            reason_code: Some("approval_denied".to_owned()),
-                            detail: Some(params.reason.as_deref().map_or_else(
+                        refusal(
+                            &params.action_id,
+                            &outcome.pending.capability_id,
+                            "approval_denied",
+                            params.reason.as_deref().map_or_else(
                                 || "denied by owner via out-of-band approval/resolve".to_owned(),
                                 |reason| format!("denied by the owner, who said: {reason}"),
-                            )),
-                            termination_reason: Some(TerminationReason::Normal),
-                            progress: Some(0.0),
-                            delivered_units: Some(0),
-                            h_act: Some(params.h_act.clone()),
-                            timestamp_ms: params.resolved_at_ms,
-                        },
+                            ),
+                            Some(params.h_act.clone()),
+                            params.resolved_at_ms,
+                        ),
                     );
                 }
 

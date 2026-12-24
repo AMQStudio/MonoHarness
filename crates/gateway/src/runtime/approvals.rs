@@ -156,6 +156,46 @@ pub(super) fn persist_door_approval_events(
     }
 }
 
+/// Gives the turn the refusal it waited for, so that it goes on without the action.
+fn end_wait(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
+    coord: &mut WakeCoordinator,
+    refusal: monoharness_protocol::Receipt,
+    now: Time,
+) {
+    ctx.stats.enter_step();
+    let step_res = soul
+        .core
+        .step(Input::Receipt(refusal), now, &mut *soul.doors);
+    ctx.stats.exit_step();
+    persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
+    if let Ok(effects) = step_res {
+        dispatch_step_effects(soul, ctx, coord, effects, None, now);
+    }
+}
+
+/// Ends the wait for every question of `soul` that ran out, and returns when the next one does.
+pub(super) fn settle_expired(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
+    coord: &mut WakeCoordinator,
+    now: Time,
+) -> Option<Time> {
+    let mut next = None;
+    for (action_id, until) in soul.doors.approval_deadlines() {
+        if !soul.core.state().pending_approvals.contains_key(&action_id) {
+            continue;
+        }
+        if until >= now {
+            next = Some(next.map_or(until, |earlier: Time| earlier.min(until)));
+        } else if let Some(refusal) = soul.doors.give_up_waiting(&action_id, now) {
+            end_wait(soul, ctx, coord, refusal, now);
+        }
+    }
+    next
+}
+
 /// Single approval resolution path for every assistant and every caller (web, chat body, CLI,
 /// out of band).
 pub(super) fn handle_resolve_approval(
@@ -238,22 +278,8 @@ pub(super) fn handle_resolve_approval(
                 } else {
                     if let Some(receipt) = soul.doors.take_pending_denial_receipt(&params.action_id)
                     {
-                        ctx.stats.enter_step();
-                        let step_res =
-                            soul.core
-                                .step(Input::Receipt(receipt), now, &mut *soul.doors);
-                        ctx.stats.exit_step();
-                        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
-                        if let Ok(effects) = step_res {
-                            dispatch_step_effects(
-                                soul,
-                                ctx,
-                                wake_by_soul.entry(soul_id.to_owned()).or_default(),
-                                effects,
-                                None,
-                                now,
-                            );
-                        }
+                        let coord = wake_by_soul.entry(soul_id.to_owned()).or_default();
+                        end_wait(soul, ctx, coord, receipt, now);
                     }
                     Ok(ok_res)
                 }

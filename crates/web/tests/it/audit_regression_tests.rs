@@ -1255,8 +1255,11 @@ async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
 
     let clock = Arc::new(SystemClock::new());
     let now = clock.now();
-    // 1,000,000 ms (~16.6 min) ago exceeds the 900s chat approval TTL.
-    let expired_ts = Time::from_millis(now.as_millis().saturating_sub(1_000_000));
+    // Longer ago than a question in a chat waits.
+    let expired_ts = Time::from_millis(
+        now.as_millis()
+            .saturating_sub((monoharness_valve::APPROVAL_TTL_CHAT_S + 60) * 1_000),
+    );
     let owner_actor = ActorId::new("per_owner");
     let approval_secrets =
         load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");

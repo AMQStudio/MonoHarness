@@ -942,6 +942,7 @@ Web sign-in:
 
 ### Fixed
 
+- A request for approval waits a day for your answer instead of 15 minutes. When it runs out, the assistant goes on and says what is still open. Before, the chat kept showing that it waited for you, with nothing to answer.
 - Reading the settings of a plugin does not ask for approval, and the assistant keeps its own notes without asking after it read a web page.
 - The limit on questions counts only those since your last message, and a turn that reaches it says that questions wait for an answer. It named the daily limit before.
 - After reading a web page, the assistant opens addresses that a person or a web result named without asking. Addresses it wrote itself still need approval, since they could carry private data out.

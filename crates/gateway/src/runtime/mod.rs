@@ -43,7 +43,7 @@ mod soul;
 mod start;
 mod wake;
 
-use self::approvals::{handle_resolve_approval, persist_door_approval_events};
+use self::approvals::{handle_resolve_approval, persist_door_approval_events, settle_expired};
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
     last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
@@ -610,6 +610,14 @@ async fn run_core_owner_task<S, F>(
                 coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
+        let mut question_ends: Option<Time> = None;
+        for (sid, soul) in souls.iter_mut() {
+            let coord = wake_by_soul.entry(sid.clone()).or_default();
+            // One millisecond later it has run out.
+            let end = settle_expired(soul, &mut ctx, coord, flush_now)
+                .map(|until| until.saturating_add_ms(1));
+            question_ends = question_ends.into_iter().chain(end).min();
+        }
         drain_pending_peer_forwards(
             &mut souls,
             &mut wake_by_soul,
@@ -639,6 +647,7 @@ async fn run_core_owner_task<S, F>(
         let debounce_due = wake_by_soul
             .values()
             .filter_map(|c| c.earliest_debounce_deadline())
+            .chain(question_ends)
             .min();
 
         // 4. Wait for next ingress, usage event, control command, debounce batch, or Core timer.

@@ -57,10 +57,10 @@ The tier comes only from the flags a capability declares, never from its name. A
 ### `H_act` & TOCTOU / Loopjacking Defense
 - **Canonical Action Hash `H_act`**: Built over canonicalized JSON payload (`canonical_json_bytes` sorts map keys recursively) plus `(capability_id, sorted_dedup_places, audience, body_id)` — independent of `places` ordering (`valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity`).
 - **TTL, `state_epoch`, & Sliding Caps**:
-  - `APPROVAL_TTL_CHAT_S = 900` (`15 min`) for chat/standard places.
+  - `APPROVAL_TTL_CHAT_S = 86400` (a day) for chat/standard places. When a request runs out, the turn gets the refusal `approval_expired` and goes on.
   - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for physical actions: the capability declares a `sensed_effect`, or its place is an embodied one.
   - Approval consumption requires matching `action_id`, matching `h_act`, matching `state_epoch`, and `now <= expires_at_ms`; any mutation, epoch drift, replay, or expiry returns `ValveReasonTag::StaleOrMismatchedApproval` (`valve_v2::loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused`).
-  - Oversight caps: `MAX_PROMPTS_PER_HOUR = 6`, `MAX_PENDING_QUEUE = 3`, `DEDUP_COOLDOWN_S = 600` (`ValveReasonTag::OversightBudgetExhausted`, `valve_v2::filler_burst_hits_max_pending_queue_and_max_prompts_per_hour`).
+  - Oversight caps: `MAX_PROMPTS_PER_HOUR = 6`, `MAX_PENDING_QUEUE = 10`, `DEDUP_COOLDOWN_S = 600` (`ValveReasonTag::OversightBudgetExhausted`, `valve_v2::filler_burst_hits_max_pending_queue_and_max_prompts_per_hour`).
 
 ---
 
