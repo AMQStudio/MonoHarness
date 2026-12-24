@@ -4,13 +4,8 @@ use super::*;
 /// `/api/*` gate: session cookie + loopback Host on every request; CSRF
 /// header + loopback Origin (when present) on mutations.
 pub async fn require_api_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let host_ok = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_loopback_host);
-    if !host_ok {
-        return err_json(StatusCode::FORBIDDEN, "bad_host");
+    if let Some(refused) = refuse_other_host(&state, req.headers()) {
+        return refused;
     }
     // Static plugin UI files are public: a sandboxed (opaque-origin) plugin frame
     // loads its own scripts and styles without cookies or bearer tokens.
@@ -282,6 +277,26 @@ pub async fn auth_logout_handler(State(s): State<AppState>, headers: HeaderMap) 
     resp
 }
 
+/// The answer to a request under another name than this computer's own; a person who opened such an
+/// address reads where to go instead.
+fn refuse_other_host(state: &AppState, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    if text(header::HOST).is_some_and(is_loopback_host) {
+        return None;
+    }
+    if !text(header::ACCEPT).is_some_and(|accept| accept.contains("text/html")) {
+        return Some(err_json(StatusCode::FORBIDDEN, "bad_host"));
+    }
+    let home = format!("http://127.0.0.1:{}", state.auth.port());
+    let page = format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>MonoHarness</title>\
+         <body style=\"font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem\">\
+         <p>For your safety MonoHarness opens only on the computer where it runs, at <a href=\"{home}\">{home}</a>.</p>\
+         <p lang=id>Demi keamanan, MonoHarness hanya terbuka di komputer tempat ia dijalankan, di alamat itu.</p>"
+    );
+    Some((StatusCode::FORBIDDEN, axum::response::Html(page)).into_response())
+}
+
 /// Loopback pinning for the public auth surface: loopback `Host` always;
 /// loopback `Origin` when one is present (browsers send it on every POST).
 pub async fn require_loopback_host(
@@ -289,13 +304,8 @@ pub async fn require_loopback_host(
     req: Request,
     next: Next,
 ) -> Response {
-    let host_ok = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_loopback_host);
-    if !host_ok {
-        return err_json(StatusCode::FORBIDDEN, "bad_host");
+    if let Some(refused) = refuse_other_host(&state, req.headers()) {
+        return refused;
     }
     if matches!(req.method(), &Method::POST) && !is_own_origin(req.headers(), state.auth.port()) {
         return err_json(StatusCode::FORBIDDEN, "bad_origin");

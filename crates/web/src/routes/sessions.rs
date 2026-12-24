@@ -30,6 +30,8 @@ pub(super) fn strip_markdown_plain(input: &str) -> String {
         {
             s = rest;
         }
+        let title = trimmed.starts_with('#')
+            || (s.len() > 4 && s.starts_with("**") && s[2..].find("**") == Some(s.len() - 4));
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '[' {
@@ -63,6 +65,9 @@ pub(super) fn strip_markdown_plain(input: &str) -> String {
                 continue;
             }
             out.push(c);
+        }
+        if title && out.ends_with(char::is_alphanumeric) {
+            out.push(':');
         }
         out.push(' ');
     }
@@ -1370,7 +1375,11 @@ mod preview_tests {
     fn a_preview_leaves_out_diagrams_unless_there_is_nothing_else() {
         let answer =
             "**Diagram**\n```mermaid\nflowchart LR\nA[Air] --> B\n```\nSee [docs](https://x.test).";
-        assert_eq!(strip_markdown_plain(answer), "Diagram See docs.");
+        assert_eq!(strip_markdown_plain(answer), "Diagram: See docs.");
+        assert_eq!(
+            strip_markdown_plain("**Bu Rina**\n\nMinta **gas** hari ini"),
+            "Bu Rina: Minta gas hari ini"
+        );
         assert_eq!(strip_markdown_plain("```sh\nls -la\n```"), "ls -la");
     }
 }

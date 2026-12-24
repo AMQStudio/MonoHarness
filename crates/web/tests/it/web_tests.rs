@@ -133,6 +133,18 @@ async fn api_requires_session_loopback_host_and_csrf() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("bad_host"), "{body}");
+    // A person who opened that address reads where to go.
+    let mut r = json_req("GET", "/api/status", &json!({}), &env, false);
+    r.headers_mut()
+        .insert("host", "evil.example".parse().expect("host"));
+    r.headers_mut()
+        .insert("accept", "text/html,*/*".parse().expect("accept"));
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        body.contains("http://127.0.0.1:") && !body.contains("bad_host"),
+        "{body}"
+    );
 
     // Mutation without CSRF -> 403.
     let r = json_req(

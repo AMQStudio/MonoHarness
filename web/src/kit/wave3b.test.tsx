@@ -94,7 +94,7 @@ describe("AuthGate register → login flow", () => {
       fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "password123" } });
       fireEvent.click(screen.getByTestId("auth-submit"));
       const enAlert = await screen.findByRole("alert");
-      expect(enAlert).toHaveTextContent(/link printed in the terminal/i);
+      expect(enAlert).toHaveTextContent(/link shown in the window/i);
       expect(enAlert).not.toHaveTextContent(/Invalid username or password/i);
 
       useStore.setState({
