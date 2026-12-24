@@ -224,11 +224,18 @@ describe("a request", () => {
 
   it("calls a schedule by its name, never by its code", () => {
     const schedules = [{ id: "sched-1", soul_id: "soul", place: "web:soul", prompt: "Look", label: "Morning look", timezone: "UTC", status: "active", next_due_ms: 1 }] as never;
-    show(waiting, { schedules, approvals: [request({ subject: undefined, arguments: { action: "delete", schedule_id: "sched-1" } })] });
+    show(waiting, { schedules, approvals: [request({ capability_id: "system.schedule_manage", subject: undefined, arguments: { action: "delete", schedule_id: "sched-1" } })] });
     expect(screen.getByTestId("approval-facts")).toHaveTextContent("Schedule: Morning look");
     expect(screen.getByTestId("approval-facts")).not.toHaveTextContent("sched-1");
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("approval-arguments")).toHaveTextContent("sched-1");
+  });
+
+  it("names the settings of a plugin as its page does", () => {
+    const plugins = [{ id: "wa", name: "WhatsApp", enabled: true, status: "running", config_schema: [{ key: "read_only", type: "boolean", label: { en: "Only read" } }] }] as never;
+    show(waiting, { plugins, approvals: [request({ capability_id: "system.plugin_config", subject: "WhatsApp", arguments: { action: "set", plugin_id: "wa", patch: { read_only: true } } })] });
+    expect(screen.getByTestId("approval-facts")).toHaveTextContent("Only read: On");
+    expect(screen.getByTestId("approval-facts")).not.toHaveTextContent(/plugin id|action/);
   });
 
   it("is answered by the buttons", async () => {

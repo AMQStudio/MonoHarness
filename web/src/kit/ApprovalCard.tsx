@@ -9,6 +9,7 @@ import { asLines } from "../lib/words";
 import { useStore } from "../store";
 import { Button } from "./ui/button";
 import { Reveal } from "./ui/stay";
+import { fieldText } from "./settings/PluginFields";
 import { useT } from "./useT";
 
 const CODE = "thin-scroll max-h-44 overflow-auto rounded-md bg-surface2 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-fg";
@@ -18,15 +19,17 @@ const MAX_FACTS = 160;
 const TITLES = { read: "askRead", write: "askChange", exec: "askRun", network: "askNetwork" } as const;
 
 /** Arguments that only say where inside the app something goes; "Details" shows them. */
-const INNER = new Set(["soul_id", "human_prompt", "timezone", "place", "schedule_id"]);
+const INNER = new Set(["soul_id", "human_prompt", "timezone", "place", "schedule_id", "plugin_id"]);
+/** Their sentence already says which action it is. */
+const EXACT = new Set(["system.schedule_manage", "system.plugin_config"]);
 
 /** The arguments that mean something to people, with their names as people know them, on one line: "Never answered: Lina, Dodik". */
-function factsOf(args: object, locale: string, t: Dictionary): string {
+function factsOf(args: object, locale: string, t: Dictionary, names: Record<string, string> = {}): string {
   return Object.entries(args).filter(([key, value]) => !INNER.has(key) && value !== null && !(key === "action" && value === "create")).map(([key, value]) => {
-    if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t);
+    if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t, names);
     const name = key.split(".").pop() ?? key;
     const words = (v: unknown) => settingWords(name, asLines(v), locale, t);
-    return `${fieldWords(name, t)}: ${Array.isArray(value) ? value.map(words).join(", ") : words(value)}`;
+    return `${names[key] || fieldWords(name, t)}: ${Array.isArray(value) ? value.map(words).join(", ") : words(value)}`;
   }).filter(Boolean).join(" · ");
 }
 
@@ -55,8 +58,11 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   // A schedule is known by its name; that the card is about changing or deleting it is in the sentence.
   const scheduled = "schedule_id" in args;
   const schedule = useStore((s) => (scheduled ? s.schedules.find((x) => x.id === (args as { schedule_id?: unknown }).schedule_id) : undefined));
-  const about = scheduled ? { label: schedule?.label || schedule?.prompt, ...args, action: null } : args;
-  const facts = factsOf(Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined && value !== request?.subject)), locale, t);
+  // A plugin names its own settings.
+  const plugin = useStore((s) => (approval.action === "system.plugin_config" ? s.plugins.find((x) => x.id === (args as { plugin_id?: unknown }).plugin_id) : undefined));
+  const names = Object.fromEntries((plugin?.config_schema ?? []).map((f) => [f.key, fieldText(f.label, locale)]));
+  const about = { ...(scheduled ? { label: schedule?.label || schedule?.prompt } : {}), ...args, ...(EXACT.has(approval.action ?? "") ? { action: null, op: null } : {}) };
+  const facts = factsOf(Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined && value !== request?.subject)), locale, t, names);
   // The app's own sentence about a plugin says everything; the ids behind it are under "Everything".
   const plain = approval.action === "system.plugin_manage" && Boolean(request?.subject);
   const more = facts.length > MAX_FACTS || facts.includes("\n");

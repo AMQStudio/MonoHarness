@@ -36,7 +36,7 @@ pub fn compile_attested_roles(
     config: &ValveConfig,
 ) -> AttestedRoles {
     let is_owner = snapshot.is_owner(actor);
-    let known_actor = is_owner || snapshot.known_actors.contains(actor) || config.answer_everyone;
+    let known_actor = is_owner || snapshot.known_actors.contains(actor) || config.answers_others();
 
     let guest = known_actor && !is_owner && !snapshot.known_actors.contains(actor);
 

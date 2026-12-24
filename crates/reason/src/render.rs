@@ -346,6 +346,8 @@ pub struct RuntimeRenderSnapshot {
     pub valve_mode: Option<String>,
     #[serde(default)]
     pub answer_everyone: Option<bool>,
+    /// Whether anybody is answered whom the owner did not add: everyone, or a few named ones.
+    pub answers_others: bool,
     #[serde(default)]
     pub valve_toggles: Option<BTreeMap<String, bool>>,
     #[serde(default)]
@@ -2090,7 +2092,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     .to_owned(),
             );
 
-            if rt.answer_everyone == Some(true) {
+            if rt.answers_others {
                 lines.push(WHAT_OTHERS_KNOW.to_owned());
             }
 

@@ -113,7 +113,10 @@
   that others began.
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
 - `system.schedule_manage` has `update`: an assistant changes a schedule in one step, and only what it names.
-- `valve.never_answer` also takes the full name of a group.
+- `valve.never_answer` also takes the full name of a group. New `valve.always_answer`: nobody is answered except the
+  people and groups named there; `never_answer` comes first.
+- A setting that does not exist is refused before the owner is asked. A plugin is shown by its name on cards and in steps,
+  also before it is installed, and its settings by the names on its own page.
 - Installing a plugin tells the assistant its settings (`config_schema` of `status --json`), so that a number can be
   set to read only before it is linked.
 - `chats.read` gives the phone number of who wrote (`phone`, from the plugin's `sender_phone`), so that no

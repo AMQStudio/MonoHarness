@@ -55,6 +55,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "valve.max_chain_wakes",
     "valve.answer_everyone",
     "valve.never_answer",
+    "valve.always_answer",
     "valve.cedar_abac",
     "valve.line2_scope",
     "valve.taint_blocking",

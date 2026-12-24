@@ -29,6 +29,7 @@ pub(crate) struct RenderRuntimeConfig {
     pub plugins: Vec<crate::config::PluginConfig>,
     pub valve_mode: String,
     pub valve_answer_everyone: bool,
+    pub valve_answers_others: bool,
     pub valve_toggles: BTreeMap<String, bool>,
     pub data_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
@@ -76,6 +77,8 @@ impl RenderRuntimeConfig {
             plugins: config.plugins.clone(),
             valve_mode: config.valve.mode.clone(),
             valve_answer_everyone: config.valve.answer_everyone,
+            valve_answers_others: config.valve.answer_everyone
+                || !config.valve.always_answer.is_empty(),
             valve_toggles,
             data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,
@@ -907,6 +910,7 @@ impl GatewayModelExecutor {
             }
             rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
             rt_snap.answer_everyone = Some(rcfg.valve_answer_everyone);
+            rt_snap.answers_others = rcfg.valve_answers_others;
             rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
             rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
             let synthetic_guest = ActorId::new("__guest_probe__");

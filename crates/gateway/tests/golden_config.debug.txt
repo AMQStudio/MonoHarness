@@ -110,6 +110,7 @@ GatewayConfig {
         max_chain_wakes: 6,
         answer_everyone: true,
         never_answer: [],
+        always_answer: [],
         cedar_abac: true,
         line2_scope: true,
         taint_blocking: false,

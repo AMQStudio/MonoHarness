@@ -125,6 +125,39 @@ fn some_people_are_never_answered() {
 }
 
 #[test]
+fn nobody_is_answered_except_the_named_ones() {
+    let answered = |chat: &str, name: &str, never: &[&str]| {
+        let config = ValveConfig {
+            always_answer: vec!["085111242960".to_owned(), "Kelas C".to_owned()],
+            never_answer: never.iter().map(|n| (*n).to_owned()).collect(),
+            ..ValveConfig::default()
+        };
+        let mut v = Valve::with_default_policies(config, snapshot()).expect("verified");
+        let mut p = percept(if name == "Lina" {
+            WA
+        } else {
+            "628990001@s.whatsapp.net"
+        });
+        p.place = PlaceId::new(if chat.is_empty() {
+            "wa:dm:628990001@s.whatsapp.net"
+        } else {
+            "wa:group:1@g.us"
+        });
+        let message = format!(r#"{{"chat_title":"{chat}","sender_name":"{name}","text":"halo"}}"#);
+        p.payload = OpaquePayload::from_bytes(message.as_bytes());
+        refusal(&v.inbound(&mut p)).is_none()
+    };
+    assert!(answered("", "Lina", &[]), "a person by number");
+    assert!(
+        answered("Kelas C", "Budi", &[]),
+        "everybody in the named group"
+    );
+    assert!(!answered("", "Budi", &[]), "the same person elsewhere");
+    assert!(!answered("Keluarga", "Budi", &[]), "another group");
+    assert!(!answered("Kelas C", "Budi", &["Budi"]), "never comes first");
+}
+
+#[test]
 fn registered_people_and_the_owner_still_converse() {
     let mut v = valve(true, Some(rbac(&[])));
     let mut owner = percept("per_owner");

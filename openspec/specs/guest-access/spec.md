@@ -24,6 +24,13 @@ With `[valve] answer_everyone = false` (the default) only the owner and register
 - **WHEN** `never_answer = ["Hasan"]` and `Hasan Freon` writes
 - **THEN** nothing is sent and the owner still sees the message as unread.
 
+### Requirement: Only Named People and Groups Are Answered
+While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people and groups that are answered nevertheless, matched as in `never_answer`. They SHALL have the rights of everybody else who is answered, not those of a registered person. A group in the list SHALL count for what is written in that group only. `never_answer` SHALL come first.
+
+#### Scenario: Nobody except one class group
+- **WHEN** `always_answer = ["Kelas C"]` and Budi writes in `Kelas C`, then in a private chat
+- **THEN** he is answered in the group, and his private message is recorded without an answer.
+
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.
 

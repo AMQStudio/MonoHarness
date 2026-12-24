@@ -350,6 +350,12 @@ impl Doors for ValveDoorController {
                 _ => {}
             }
         }
+        if let Some(reason) = crate::concierge::unknown_setting(action) {
+            return DoorDecision::Refuse {
+                rule: "config.unknown_key".to_owned(),
+                reason,
+            };
+        }
         let grants_before = self.valve.approval_manager().grants().len();
         let decision = self.valve.action(action);
         let grants_after = self.valve.approval_manager().grants().len();
@@ -540,6 +546,7 @@ impl DoorController for ValveDoorController {
         next.rbac = config.rbac.clone();
         next.answer_everyone = config.valve.answer_everyone;
         next.never_answer.clone_from(&config.valve.never_answer);
+        next.always_answer.clone_from(&config.valve.always_answer);
         self.valve.set_config(next);
         // `[[person]]` edits take effect on the next message: registered people and the owner
         // come from the configuration, so guests are everyone else.

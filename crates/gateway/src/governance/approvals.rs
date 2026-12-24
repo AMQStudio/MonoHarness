@@ -181,6 +181,7 @@ pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
         rbac: cfg.rbac.clone(),
         answer_everyone: cfg.valve.answer_everyone,
         never_answer: cfg.valve.never_answer.clone(),
+        always_answer: cfg.valve.always_answer.clone(),
         ..ValveConfig::default()
     };
     if let Some(h) = cfg.valve.quiet_start_hour() {

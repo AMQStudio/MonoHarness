@@ -591,8 +591,14 @@ impl GatewayOwner {
         let mut text = if valve.answer_everyone {
             "Everyone who writes there is answered.".to_owned()
         } else {
-            "Only the owner and people the owner added are answered there. Messages of everybody else are kept (chats.read shows them) but get no answer, so do not say that you answer them. If the owner wants customers or others answered, ask who should never be answered (family, suppliers), then call system.config_set once with {\"valve.answer_everyone\": true, \"valve.never_answer\": [\"<phone number, the name they write under, or the full name of a group>\"]}, and answer what people wrote before that (chats.read). Those people get only what the instructions of the assistant say (harness.change soul.character: prices, area, hours, what it must not promise), nothing from this chat; so ask for that, and never put anything private there. A single person, such as family or staff, is added with harness.change people.allow.".to_owned()
+            "Only the owner and people the owner added are answered there. Messages of everybody else are kept (chats.read shows them) but get no answer, so do not say that you answer them. If the owner wants only a few people or groups answered, name them in {\"valve.always_answer\": [\"<phone number, the name they write under, or the full name of a group>\"]} with system.config_set, and leave the rest as it is; a number is safer than a name, which anybody can take. If the owner wants customers or others answered, ask who should never be answered (family, suppliers), then call system.config_set once with {\"valve.answer_everyone\": true, \"valve.never_answer\": [\"<phone number, the name they write under, or the full name of a group>\"]}, and answer what people wrote before that (chats.read). Those people get only what the instructions of the assistant say (harness.change soul.character: prices, area, hours, what it must not promise), nothing from this chat; so ask for that, and never put anything private there. A single person, such as family or staff, is added with harness.change people.allow.".to_owned()
         };
+        if !valve.always_answer.is_empty() {
+            text.push_str(&format!(
+                " Answered nevertheless: {}.",
+                valve.always_answer.join(", ")
+            ));
+        }
         if !valve.never_answer.is_empty() {
             text.push_str(&format!(
                 " Never answered: {}.",

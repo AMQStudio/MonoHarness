@@ -90,6 +90,11 @@ pub(super) fn approval_request(
 ) -> Option<ApprovalRequest> {
     let text = owner.handle().router().capability_text(capability_id);
     let (subject, arguments, chosen) = shown_payload(payload_utf8, text.subject.as_deref())?;
+    // A plugin is shown by its name, not by its id.
+    let subject = subject.map(|id| match text.subject.as_deref() {
+        Some("plugin_id") => owner.plugin_name(&id),
+        _ => id,
+    });
     let text = text.for_call(capability_id, Some(&arguments));
     let context = chosen.map(ContextText::Chosen).or_else(|| {
         (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))

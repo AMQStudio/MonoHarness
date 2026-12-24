@@ -476,9 +476,11 @@ pub fn flatten_config_patch_keys(
 ) -> Result<BTreeMap<String, serde_json::Value>, &'static str> {
     let val: serde_json::Value =
         serde_json::from_slice(payload).map_err(|_| "invalid JSON payload")?;
-    let serde_json::Value::Object(obj) = val else {
+    let serde_json::Value::Object(mut obj) = val else {
         return Err("payload must be a JSON object");
     };
+    // The sentence for the person is no setting, and must not hide the wrapper beside it.
+    obj.retain(|key, _| !key.trim().eq_ignore_ascii_case("human_prompt"));
 
     let mut out = BTreeMap::new();
     if obj.len() == 1

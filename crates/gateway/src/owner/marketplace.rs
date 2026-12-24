@@ -14,12 +14,30 @@ impl GatewayOwner {
     ) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
         let url = self.plugin_catalog_url();
         let data_dir = self.data_dir.clone();
-        tokio::task::spawn_blocking(move || {
+        let loaded = tokio::task::spawn_blocking(move || {
             crate::marketplace::load_catalog_from_url(&url, &data_dir)
         })
         .await
         .map_err(|e| AdminError::server(format!("catalog task failed: {e}")))?
-        .map_err(|e| AdminError::server(e.to_string()))
+        .map_err(|e| AdminError::server(e.to_string()))?;
+        // Known by the name and logo of the catalog until they run and tell their own.
+        let router = self.handle.router();
+        let language = self.config_snapshot().soul.language.clone();
+        for entry in &loaded.catalog.entries {
+            if router.plugin_look(&entry.id).is_none() {
+                let names = &entry.display_name;
+                let look = crate::plugin_looks::PluginLook {
+                    name: names.get(&language).or_else(|| names.get("en")).cloned(),
+                    visual: crate::plugins::PluginVisualMetadata {
+                        icon_svg: entry.icon_svg.clone(),
+                        summary: entry.summary.clone(),
+                        ..Default::default()
+                    },
+                };
+                router.remember_plugin_look(&entry.id, look);
+            }
+        }
+        Ok(loaded)
     }
 
     pub(crate) async fn is_in_catalog(&self, plugin_id: &str) -> bool {
@@ -170,18 +188,6 @@ impl GatewayOwner {
                 })?;
             let spec = crate::marketplace::parse_github_repo_spec(&entry.repo)
                 .map_err(AdminError::server)?;
-            // Known by the name and logo of the catalog until it runs and tells its own.
-            let names = &entry.display_name;
-            let language = self.config_snapshot().soul.language.clone();
-            let look = crate::plugin_looks::PluginLook {
-                name: names.get(&language).or_else(|| names.get("en")).cloned(),
-                visual: crate::plugins::PluginVisualMetadata {
-                    icon_svg: entry.icon_svg.clone(),
-                    summary: entry.summary.clone(),
-                    ..Default::default()
-                },
-            };
-            self.handle.router().remember_plugin_look(&entry.id, look);
             (entry.id.clone(), spec, entry.kind.as_str().to_owned())
         };
         if self.supervisor.is_builtin(&plugin_id) {

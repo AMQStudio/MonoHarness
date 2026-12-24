@@ -1145,18 +1145,18 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     );
     h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "set unknown key")
         .await;
-    let _ = h.approve_latest_pending().await;
-    let events = h.wait_for_receipt_count(before_receipts + 2).await;
+    // Known before the owner is asked, so nobody presses a button for nothing.
+    let events = h.wait_for_receipt_count(before_receipts + 1).await;
     let last_receipt = events
         .iter()
         .rfind(|e| e.kind == EventKind::Receipt)
-        .expect("receipt after approval");
+        .expect("receipt");
     let Some(EventDetail::Receipt { outcome, .. }) = &last_receipt.detail else {
         panic!("expected receipt detail");
     };
-    let (code, _) = parse_receipt_payload(last_receipt.payload.as_bytes());
     assert_eq!(*outcome, ReceiptOutcome::Refused);
-    assert_eq!(code.as_deref(), Some("UNKNOWN_CONFIG_KEY"));
+    let pending = h.owner.approvals_pending().await.expect("pending");
+    assert!(pending.is_empty(), "{pending:?}");
     assert_eq!(
         std::fs::read_to_string(&h.config_path).expect("read toml"),
         before_invalid_toml

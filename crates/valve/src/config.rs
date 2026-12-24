@@ -132,6 +132,10 @@ pub struct ValveConfig {
     /// under. Their messages are kept.
     #[serde(default)]
     pub never_answer: Vec<String>,
+    /// People and chats that are answered though not everybody is, named the same way.
+    /// `never_answer` comes first.
+    #[serde(default)]
+    pub always_answer: Vec<String>,
 }
 
 impl Default for ValveConfig {
@@ -169,11 +173,18 @@ impl Default for ValveConfig {
             rbac: None,
             answer_everyone: false,
             never_answer: Vec::new(),
+            always_answer: Vec::new(),
         }
     }
 }
 
 impl ValveConfig {
+    /// Whether anybody is answered whom the owner did not add as a person.
+    #[must_use]
+    pub fn answers_others(&self) -> bool {
+        self.answer_everyone || !self.always_answer.is_empty()
+    }
+
     /// Returns a configuration with `ValveMode::Off` and all rule toggles disabled.
     #[must_use]
     pub fn off() -> Self {

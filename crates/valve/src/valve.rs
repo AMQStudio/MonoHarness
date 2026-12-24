@@ -77,7 +77,7 @@ impl AppMarks {
     }
 }
 
-/// Whether `entry` of `never_answer` means this sender: the number in the id of the chat, however
+/// Whether `entry` of `never_answer` or `always_answer` means this sender: the number in the id of the chat, however
 /// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon", and the
 /// full name of a group means everybody in it.
 fn is_meant(entry: &str, percept: &Percept) -> bool {
@@ -129,6 +129,10 @@ fn carries_its_own_taint(action: &Action) -> bool {
                 ) && text("place").is_none_or(|place| place.starts_with("web:"))
             },
         )
+}
+
+fn is_named(list: &[String], percept: &Percept) -> bool {
+    list.iter().any(|entry| is_meant(entry, percept))
 }
 
 /// Inbound refusal reason recorded when a sender lacks `agent.converse`.
@@ -506,7 +510,7 @@ impl Valve {
             &percept.actor,
             Some(&percept.place),
             attested,
-            self.config.answer_everyone,
+            self.config.answer_everyone || is_named(&self.config.always_answer, percept),
         )
     }
 
@@ -798,11 +802,7 @@ impl Valve {
 
         if self.config.mode != ValveMode::Off
             && !self.snapshot.is_owner(&percept.actor)
-            && self
-                .config
-                .never_answer
-                .iter()
-                .any(|e| is_meant(e, percept))
+            && is_named(&self.config.never_answer, percept)
         {
             return (
                 DoorDecision::Refuse {

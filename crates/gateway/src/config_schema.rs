@@ -1389,7 +1389,7 @@ mod tests {
             .map(|s| s.key.as_str())
             .collect();
         assert!(
-            (15..=21).contains(&flat_primary.len()),
+            (15..=22).contains(&flat_primary.len()),
             "expected ~15-20 everyday Primary controls, got {}: {flat_primary:?}",
             flat_primary.len()
         );

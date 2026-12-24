@@ -502,6 +502,9 @@ impl TurnDriver {
             .for_call(capability_id, parsed.as_ref());
         let subject = text.subject.as_deref().and_then(|name| {
             let value = parsed.as_ref()?.get(name)?.as_str()?.trim();
+            if name == "plugin_id" {
+                return Some(self.owner.plugin_name(value));
+            }
             let masked = self.owner.runlog().mask(value);
             (!masked.is_empty()).then(|| masked.chars().take(300).collect())
         });

@@ -390,9 +390,13 @@ pub struct ValveSectionConfig {
     #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
     pub answer_everyone: bool,
     /// # Never Answer
-    /// People and chats that you answer yourself: phone numbers, or the names they write under.
+    /// People and groups that you answer yourself: phone numbers, the names they write under, or the full name of a group.
     #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
     pub never_answer: Vec<String>,
+    /// # Always Answer
+    /// While not everyone is answered: people and groups that are answered nevertheless. Phone numbers, the names they write under, or the full name of a group.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
+    pub always_answer: Vec<String>,
     /// # Cedar Access Rules
     /// Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
@@ -504,6 +508,7 @@ impl Default for ValveSectionConfig {
             max_chain_wakes: 8,
             answer_everyone: false,
             never_answer: Vec::new(),
+            always_answer: Vec::new(),
             cedar_abac: toggles.cedar_abac,
             line2_scope: toggles.line2_scope,
             taint_blocking: toggles.taint_blocking,

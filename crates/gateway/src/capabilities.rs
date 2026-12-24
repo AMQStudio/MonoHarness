@@ -81,7 +81,7 @@ impl CapabilityText {
             ),
             subject: manifest.subject.or_else(|| match id {
                 "task.start" => Some("title".to_owned()),
-                "system.plugin_manage" => Some("plugin_id".to_owned()),
+                "system.plugin_manage" | "system.plugin_config" => Some("plugin_id".to_owned()),
                 _ => None,
             }),
             activity: if manifest.activity.is_empty() {
@@ -95,10 +95,25 @@ impl CapabilityText {
     /// The same words, made exact by what this call asks for.
     #[must_use]
     pub fn for_call(mut self, id: &str, arguments: Option<&serde_json::Value>) -> Self {
-        let action = arguments.and_then(|a| a.get("action")?.as_str());
+        let action = arguments.and_then(|a| a.get("action").or_else(|| a.get("op"))?.as_str());
         let exact = match id {
             "system.plugin_manage" => action.and_then(plugin_activity),
             "system.schedule_manage" => action.and_then(schedule_activity),
+            "system.plugin_config" => Some(activity(if action == Some("set") {
+                [
+                    "Changing how {subject} is set up",
+                    "Changed how {subject} is set up",
+                    "Mengubah setelan {subject}",
+                    "Setelan {subject} diubah",
+                ]
+            } else {
+                [
+                    "Looking at the settings of {subject}",
+                    "Looked at the settings of {subject}",
+                    "Melihat setelan {subject}",
+                    "Setelan {subject} dilihat",
+                ]
+            })),
             _ => None,
         };
         if let Some(exact) = exact {

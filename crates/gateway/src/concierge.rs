@@ -51,6 +51,7 @@ mod rbac_manage;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
+pub(crate) use self::config_set::unknown_setting;
 pub(crate) use self::schedule_manage::fill_place;
 pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
