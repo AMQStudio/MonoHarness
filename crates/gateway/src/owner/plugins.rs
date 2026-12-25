@@ -471,6 +471,30 @@ impl GatewayOwner {
         Ok(())
     }
 
+    /// Switches on a plugin that is about to be linked for the assistant `soul_id`. The main one,
+    /// which has every installed plugin, lets go of it unless it has a link of its own.
+    pub(crate) async fn plugin_only_for(
+        &self,
+        plugin: &crate::config::PluginConfig,
+        soul_id: &str,
+    ) -> Result<(), AdminError> {
+        let id = plugin.id.as_str();
+        if self.plugin_assistant_scope(id, &[]) != crate::plugins::AssistantScope::PerAssistant {
+            return Ok(());
+        }
+        if !self.plugin_on(soul_id, id) {
+            self.plugin_set_enabled_soul(id, true, Some(soul_id))
+                .await?;
+        }
+        if self.plugin_on(crate::souls::DEFAULT_SOUL_ID, id) {
+            let main = self.plugin_env_context_for(None)?;
+            if !(crate::readiness::probe_plugin_setup(plugin, &main).await).ready {
+                self.plugin_set_enabled_soul(id, false, None).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Hands the connection of plugin `id`, such as a linked phone number, to the assistant `to`:
     /// the account itself, its own settings and keys, and its chats. Gives back who had it.
     pub async fn plugin_move(&self, id: &str, to: &str) -> Result<String, AdminError> {
@@ -691,6 +715,11 @@ impl GatewayOwner {
         self.require_soul_known(soul_id)?;
         let plugins = self.effective_plugins();
         let plugin = plugins.iter().find(|p| p.id == id);
+        if let (Some(plugin), Some(soul)) = (plugin, soul_id)
+            && !Self::is_default_soul(soul_id)
+        {
+            self.plugin_only_for(plugin, soul).await?;
+        }
         let env_ctx = self.plugin_env_context_for(soul_id)?;
         let step = match plugin {
             Some(plugin) => crate::readiness::probe_plugin_setup(plugin, &env_ctx)

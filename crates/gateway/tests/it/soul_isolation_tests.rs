@@ -1128,6 +1128,45 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         .expect("the group is found by its name");
 }
 
+/// Linking an app for one assistant switches it on for that one, and off for the main one, which
+/// has no link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_app_is_linked_for_one_assistant_only() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let mut plugin = scoped_plugin("scoped", "per_assistant");
+    let BodyTransportConfig::Stdio { command, args } = &mut plugin.transport else {
+        unreachable!("a program")
+    };
+    args.extend(["--needs".to_owned(), "pairing".to_owned()]);
+    let file = format!(
+        "version = 1\n[plugins.scoped]\nkind = \"adapter\"\nenabled = true\ncommand = {command:?}\nargs = {args:?}\n"
+    );
+    std::fs::write(dir.path().join("monoharness.toml"), file).expect("config file");
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![plugin], None).await;
+    // Its manifest says whose the account is, before the plugin ever ran.
+    let folder = owner.data_dir().join("plugins/scoped");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let about = json!({ "assistant_scope": "per_assistant" });
+    std::fs::write(folder.join("plugin-metadata.json"), about.to_string()).expect("manifest");
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    let on = |soul: &str| owner.plugin_on(soul, "scoped");
+    assert!(on("soul") && !on("mia"));
+
+    let ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" }).to_string();
+    let (_, _, answer) = monoharness_gateway::execute_concierge_action(
+        &owner,
+        "system.plugin_manage",
+        ask.as_bytes(),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(on("mia") && !on("soul"));
+    assert_eq!(owner.plugin_holder("scoped").as_deref(), Some("mia"));
+}
+
 /// A linked account goes along when another assistant takes over its app, and comes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_connection_is_handed_to_another_assistant_with_its_account() {

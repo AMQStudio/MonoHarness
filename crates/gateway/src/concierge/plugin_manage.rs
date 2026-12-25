@@ -255,6 +255,11 @@ pub(super) async fn handle_plugin_manage(
                 return not_installed_refusal(owner, pid, action).await;
             };
             let soul = owner.plugin_meant(pid, named);
+            if let Some(soul) = &soul
+                && let Err(err) = owner.plugin_only_for(p, soul).await
+            {
+                return failed("PLUGIN_SETUP_FAILED", err.message);
+            }
             let env_ctx = match owner.plugin_env_context_for(soul.as_deref()) {
                 Ok(env) => env,
                 Err(err) => return failed("PLUGIN_SETUP_FAILED", err.message),
