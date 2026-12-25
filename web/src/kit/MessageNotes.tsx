@@ -161,7 +161,7 @@ export function AskedNote({ asked }: { asked: Asked }) {
   const other = souls.find((x) => x.id === asked.to);
   const name = other?.name ?? asked.to;
   const words = asked.handed ? { running: t.handedNow, done: t.handedDone, failed: t.handedFailed } : { running: t.askedNow, done: t.askedDone, failed: t.askedFailed };
-  const line = (asked.state === "stopped" ? t.askedStopped : asked.reused ? t.askedReused : words[asked.state]).replace("{name}", name).replace(", {cost}", asked.cost_usd > 0 ? `, ${money(asked.cost_usd, locale)}` : "");
+  const line = (asked.state === "stopped" ? t.askedStopped : asked.reused ? t.askedReused : words[asked.state]).replace("{name}", name).replace(", {cost}", asked.cost_usd >= 0.01 ? `, ${money(asked.cost_usd, locale)}` : "");
   return (
     <div data-testid="asked-line">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={TAP}>
@@ -267,9 +267,9 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
     <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
       <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
       <Reveal>{shown.length > 0 && (open || state === "applied") ? (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 pt-2.5">
+        <dl className="grid gap-y-1.5 pt-2.5">
           {shown.map((r, i) => (
-            <div key={i} className="contents">
+            <div key={i} className="flex flex-wrap gap-x-4">
               {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
               <dd className="min-w-0 break-words">{isLong(r.to) ? <LongText text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
             </div>
