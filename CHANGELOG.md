@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0-rc.2 (unreleased)
+## v0.1.0-rc.2 (2026-12-25)
 
 ### Promises and watched chats
 
