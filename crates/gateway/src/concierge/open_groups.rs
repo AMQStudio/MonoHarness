@@ -146,12 +146,18 @@ fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
 
 /// Whether the owner said what this group may ask.
 fn is_allowed_something(owner: &GatewayOwner, percept: &Percept) -> bool {
+    !allowed_there(owner, &percept.place).is_empty()
+}
+
+/// What the owner allows the group `place` to ask.
+fn allowed_there(owner: &GatewayOwner, place: &PlaceId) -> Vec<String> {
+    let is_it = |account: &crate::config::PersonAccountConfig| {
+        account.body_id.as_str() == crate::config::GROUP && account.account_id == place.as_str()
+    };
     (owner.config_snapshot().persons.iter())
-        .flat_map(|person| &person.accounts)
-        .any(|account| {
-            account.body_id.as_str() == crate::config::GROUP
-                && account.account_id == percept.place.as_str()
-        })
+        .filter(|person| person.accounts.iter().any(is_it))
+        .map(|person| (person.limits.as_ref()).map_or_else(String::new, |l| l.may.clone()))
+        .collect()
 }
 
 /// Which of `said` the assistant should answer, or `None` when that could not be found out.
@@ -177,8 +183,12 @@ async fn meant_for_it(
     let instructions = if soul == crate::souls::DEFAULT_SOUL_ID {
         owner.soul_settings().instructions
     } else {
-        (owner.soul_effective_config(soul).ok()).and_then(|config| config.soul.instructions)
+        owner.soul_record(soul).and_then(|soul| soul.instructions())
     };
+    let mut instructions = instructions.unwrap_or_default();
+    for may in (allowed_there(owner, place).iter()).filter(|may| !may.is_empty()) {
+        instructions.push_str(&format!("\nThe owner allows this group: {may}"));
+    }
     let kinds = [EventKind::Percept, EventKind::Action];
     let recent = owner
         .handle()
@@ -196,7 +206,7 @@ async fn meant_for_it(
         &GroupQuestion {
             assistant: name,
             group: title.as_deref().unwrap_or_default(),
-            instructions: instructions.as_deref().unwrap_or_default(),
+            instructions: &instructions,
             recent: &recent,
             new: &new,
         },

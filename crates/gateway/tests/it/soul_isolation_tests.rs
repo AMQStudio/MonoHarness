@@ -1053,10 +1053,10 @@ fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
 async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
     let dir = test_dir();
     std::fs::write(dir.path().join("monoharness.toml"), "version = 1\n").expect("config file");
-    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
-    let (rt, owner) = boot_inner_full(dir.path(), model, Vec::new(), None).await;
+    let model = Arc::new(RecordingProvider::default());
+    let (rt, owner) = boot_inner_full(dir.path(), model.clone(), Vec::new(), None).await;
     owner
-        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": { "soul": { "instructions": "You know the timetable." } } }))
         .expect("create assistant");
     let handle = rt.handle();
     let (group, private) = ("app:group:1", "app:dm:628111");
@@ -1071,7 +1071,7 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         (1, group, "group", vec![]),
         (2, private, "dm", vec!["soul"]),
     ];
-    for (id, place, kind, called) in said {
+    let send = |(id, place, kind, called): (i64, &str, &str, Vec<&str>)| {
         let payload = json!({ "chat_kind": kind, "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
         let joko = ActorId::new("app:user:628111");
         let mut percept = Percept::minimal(
@@ -1085,7 +1085,8 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         );
         percept.addressees = called.into_iter().map(ActorId::new).collect();
         crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
-    }
+    };
+    said.into_iter().for_each(send);
 
     let mut heard = Vec::new();
     for _ in 0..100 {
@@ -1126,6 +1127,22 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
     monoharness_gateway::action_registry::apply_action(&owner, "people.allow", &allow, None)
         .await
         .expect("the group is found by its name");
+
+    // Whether it answers there is weighed by its own instructions and by what the group may ask.
+    send((3, group, "group", vec![]));
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let asked = model.0.lock().expect("requests").clone();
+        let weighed = asked
+            .iter()
+            .find(|request| request.contains("Which of the new messages"));
+        if let Some(weighed) = weighed {
+            assert!(weighed.contains("You know the timetable."), "{weighed}");
+            assert!(weighed.contains("ask for the time"), "{weighed}");
+            return;
+        }
+    }
+    panic!("the message was not weighed");
 }
 
 /// Looks in earlier chats when it is asked about the KASBON.
