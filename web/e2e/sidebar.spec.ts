@@ -34,7 +34,7 @@ async function setupSidebarRoutes(page: Page) {
   const calls: string[] = [];
 
   await page.route("**/api/conversations", (r) => r.fulfill({ status: 200, json: conversations(baseTape(), sessions) }));
-  await page.route("**/api/sessions/*/messages", (r) => r.fulfill({ status: 200, json: baseTape().messagesBefore }));
+  await page.route("**/api/sessions/*/messages", (r) => r.fulfill({ status: 200, json: { messages: baseTape().messagesBefore } }));
   await page.route("**/api/sessions/*", async (r) => {
     const method = r.request().method();
     const url = new URL(r.request().url());

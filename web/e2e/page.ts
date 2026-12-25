@@ -63,7 +63,7 @@ export async function clickMenuAction(scope: Page | Locator, pattern: RegExp): P
 export async function openHeaderChatMenuAndFork(page: Page): Promise<void> {
   const moreBtn = page.getByRole("button", { name: /more actions/i }).first();
   await moreBtn.click();
-  await clickMenuAction(page, /fork/i);
+  await clickMenuAction(page, /duplicate chat/i);
 }
 
 /** Expands a turn's step group and its first step detail across both Turn and TurnActivity DOMs. */

@@ -166,9 +166,9 @@ export class TapeBackend {
       case "/api/conversations":
         return json(conversations(tape));
       case `/api/sessions/${encodeURIComponent(`web:${tape.soul.id}`)}/messages`:
-        return json([]);
+        return json({ messages: [] });
       case `/api/sessions/${encodeURIComponent(tape.place)}/messages`:
-        return json(this.messages());
+        return json({ messages: this.messages() });
       case "/api/turns/active":
         return json({ turns: this.activeTurns() });
       // Real shapes of the registry endpoints (aliases only, key state only); empty registry by default.

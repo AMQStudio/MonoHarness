@@ -162,7 +162,8 @@ test.describe("chat turn tapes", () => {
 
   test("HTML artifact delivery renders a card, live == reload", async ({ page }, testInfo) => {
     const tape = loadTape("html-artifact");
-    const backend = await openChat(page, tape);
+    const made = { state: "applied", running: false, skipped: [], files: [{ path: "audit6r3/skills/kalkulator.html", kind: "created" }] };
+    const backend = await openChat(page, tape, async () => { await page.route("**/api/tasks/*/changes*", (r) => r.fulfill({ status: 200, json: made })); });
     await sendPrompt(page, tape.userText);
     await waitTurnSettled(page);
 

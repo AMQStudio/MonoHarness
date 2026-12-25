@@ -58,7 +58,7 @@ export function standings(messages: readonly UiMessage[]): Record<string, Standi
   const out: Record<string, Standing> = {};
   let last: { day: number; message: UiMessage } | undefined;
   for (const message of messages) {
-    const at = Date.parse(message.created_at ?? message.started_at ?? "");
+    const at = message.sent_at ?? Date.parse(message.created_at ?? message.started_at ?? "");
     const day = Number.isNaN(at) ? last?.day : new Date(at).setHours(0, 0, 0, 0);
     if (day === undefined) continue;
     const sameDay = last?.day === day;
