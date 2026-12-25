@@ -2203,6 +2203,23 @@ impl WorkspaceBody {
         let bytes = fs::read(&target)
             .map_err(|e| SandboxError::Io(format!("failed to read '{raw_path}': {e}")))?;
         let rel_path = display_relative(actor_root, &target);
+        // An artifact is kept as a record. What people get is the page in it.
+        let record = Path::new(&rel_path)
+            .starts_with(artifacts::ARTIFACTS_DIR_NAME)
+            .then(|| serde_json::from_slice::<artifacts::Artifact>(&bytes).ok())
+            .flatten();
+        if let Some((filename, mime, content)) = record.as_ref().and_then(|r| r.as_file()) {
+            let blob_ref = resolver
+                .put_blob(content, &filename, &mime)
+                .map_err(|detail| OpError::failed("ERR_BLOB_EXPORT", detail))?;
+            return Ok(json!({
+                "blob_ref": blob_ref,
+                "path": rel_path,
+                "filename": filename,
+                "mime": mime,
+                "size_bytes": content.len(),
+            }));
+        }
         let mime = payload
             .get("mime")
             .and_then(Value::as_str)
@@ -4053,5 +4070,14 @@ mod wave3_tests {
             exported["blob_ref"],
             "blob:14:deliverable.pdf:application/pdf"
         );
+
+        // A page that the assistant made is sent as the page, not as its record.
+        fs::create_dir_all(actor_root.join(".artifacts")).unwrap();
+        let record = json!({ "id": "faq", "title": "Tanya / Jawab", "kind": "html", "content": "<p>Halo</p>", "created_at_ms": 1, "updated_at_ms": 1 });
+        fs::write(actor_root.join(".artifacts/faq.json"), record.to_string()).unwrap();
+        let exported = body
+            .cap_export_blob(&actor_root, &json!({ "path": ".artifacts/faq.json" }))
+            .expect("export_blob");
+        assert_eq!(exported["blob_ref"], "blob:11:Tanya   Jawab.html:text/html");
     }
 }

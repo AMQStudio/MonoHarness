@@ -58,6 +58,8 @@
   Python. Its files (220 MB, with ONNX Runtime) are fetched once in the background and kept in
   `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 350 MB of
   memory. `embed.backend = "hash"` turns it off. Vectors of the hash embedder are not used by it.
+- A page that an assistant made is sent to other apps as the page (`Title.html`), not as the JSON record
+  it is kept in.
 - Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so
   its steps are described in your language.
 - After the app was away, for instance after a power cut, an open page loads its chat again. A message

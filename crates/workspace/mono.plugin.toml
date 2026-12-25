@@ -192,8 +192,8 @@ kind = "read"
 spill = false
 label = "Export Attachment Blob"
 subject = "path"
-activity.en = { running = "Attaching {subject}", done = "Attached {subject}" }
-activity.id = { running = "Melampirkan {subject}", done = "Melampirkan {subject}" }
+activity.en = { running = "Preparing the attachment", done = "Prepared the attachment" }
+activity.id = { running = "Menyiapkan lampiran", done = "Menyiapkan lampiran" }
 
 [contributes.capabilities."pdf.index"]
 kind = "read"

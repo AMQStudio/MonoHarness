@@ -203,6 +203,44 @@ pub struct Artifact {
 }
 
 impl Artifact {
+    /// The page or text itself as a file for people: its name, type and content. A project of
+    /// several files has none.
+    #[must_use]
+    pub fn as_file(&self) -> Option<(String, String, &[u8])> {
+        if !is_single_bundle(&self.bundle_kind) || self.content.is_empty() {
+            return None;
+        }
+        let (ending, mime) = match self.kind.as_str() {
+            "html" => ("html", "text/html"),
+            "svg" => ("svg", "image/svg+xml"),
+            "markdown" => ("md", "text/markdown"),
+            "csv" => ("csv", "text/csv"),
+            "json" => ("json", "application/json"),
+            _ => ("txt", "text/plain"),
+        };
+        let name: String = (self.title.chars())
+            .map(|c| {
+                if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .take(80)
+            .collect();
+        let name = name.trim().trim_end_matches(&format!(".{ending}"));
+        let name = if name.is_empty() {
+            self.id.as_str()
+        } else {
+            name
+        };
+        Some((
+            format!("{name}.{ending}"),
+            mime.to_owned(),
+            self.content.as_bytes(),
+        ))
+    }
+
     /// Highest 1-based revision number present (`0` for a versionless legacy record).
     #[must_use]
     pub fn current_version(&self) -> u64 {
