@@ -988,7 +988,8 @@ impl GatewayOwner {
             None => self.secrets_path.clone(),
         };
         if let Some(dir) = secrets_path.parent() {
-            std::fs::create_dir_all(dir)
+            tokio::fs::create_dir_all(dir)
+                .await
                 .map_err(|e| AdminError::server(format!("secrets directory: {e}")))?;
         }
         let mut non_secret_patch = serde_json::Map::new();

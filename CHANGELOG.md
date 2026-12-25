@@ -36,6 +36,9 @@
 - Fixed: the chats of an app linked to another assistant than the main one opened empty.
 - Showing progress needs no permission, and the card for installing an app says that no account is connected by it.
 - Fixed: a question in a group was passed over in silence when it took the model long to say whether it was meant for the assistant.
+- Fixed: a question in an open group was often passed over when the same had been answered before, or when
+  the assistant should say whom to ask instead.
+- Fixed: a chat of an app that moved to another assistant could stop showing what is new.
 - An assistant that works for another one on the owner's behalf uses the owner's files.
 - Fixed: a message with a question for permission around it reached a chat as JSON.
 - A tool call that a provider passes on as text runs like any other and is not shown in the chat.

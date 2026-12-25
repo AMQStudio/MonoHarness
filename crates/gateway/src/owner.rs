@@ -2412,7 +2412,8 @@ impl GatewayOwner {
                 )));
             }
         }
-        let before = std::fs::read_to_string(&self.config_path)
+        let before = tokio::fs::read_to_string(&self.config_path)
+            .await
             .map_err(|e| AdminError::server(e.to_string()))?;
         update_config_with_backup(&self.config_path, &self.secrets_path, |doc| {
             merge_table(doc.as_table_mut(), &obj, "")
@@ -2425,7 +2426,8 @@ impl GatewayOwner {
             .await;
         if applied.is_err() {
             // What was refused must not wait in the file for the next start.
-            std::fs::write(&self.config_path, before)
+            tokio::fs::write(&self.config_path, before)
+                .await
                 .map_err(|e| AdminError::server(e.to_string()))?;
         }
         applied

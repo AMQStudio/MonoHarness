@@ -193,6 +193,9 @@
     }
   });
 
+  /** What `el` may set as text. Links and scripts are not among them: names of files come from outside. */
+  const PLAIN_ATTRIBUTES = new Set(["aria-expanded", "aria-label", "disabled", "id", "placeholder", "role", "title", "type", "value"]);
+
   function postToHost(msg) {
     if (pinnedOrigin === null) return false;
     window.parent.postMessage(msg, pinnedOrigin);
@@ -320,7 +323,7 @@
           else if (k === "text") node.appendChild(document.createTextNode(v));
           else if (k.startsWith("on") && typeof v === "function") {
             node.addEventListener(k.slice(2).toLowerCase(), v);
-          } else if (v !== null && v !== undefined && v !== false) {
+          } else if (PLAIN_ATTRIBUTES.has(k) && v !== null && v !== undefined && v !== false) {
             node.setAttribute(k, String(v));
           }
         });

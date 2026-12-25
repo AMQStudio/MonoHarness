@@ -163,6 +163,13 @@ fn find_existing_avatar(
     None
 }
 
+/// Takes away the photo of an assistant, whatever its format. There may be none.
+async fn remove_avatars(dir: &std::path::Path, safe_id: &str) {
+    for fmt in [AvatarFormat::Png, AvatarFormat::Jpeg, AvatarFormat::Webp] {
+        let _ = tokio::fs::remove_file(dir.join(format!("{safe_id}.{}", fmt.ext()))).await;
+    }
+}
+
 async fn update_soul_look_photo(
     s: &AppState,
     id: &str,
@@ -207,20 +214,16 @@ pub async fn soul_photo_upload_handler(
         Err(code) => return err_json(StatusCode::BAD_REQUEST, code),
     };
     let dir = avatars_dir(&s.owner);
-    if std::fs::create_dir_all(&dir).is_err() {
+    if tokio::fs::create_dir_all(&dir).await.is_err() {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "io_error");
     }
     let safe_id = safe_soul_key(&id);
-    for old_fmt in [AvatarFormat::Png, AvatarFormat::Jpeg, AvatarFormat::Webp] {
-        let old = dir.join(format!("{safe_id}.{}", old_fmt.ext()));
-        if old.is_file() {
-            let _ = std::fs::remove_file(old);
-        }
-    }
+    remove_avatars(&dir, &safe_id).await;
     let dest = dir.join(format!("{safe_id}.{}", fmt.ext()));
     let tmp = dir.join(format!("{safe_id}.{}.tmp", fmt.ext()));
-    if std::fs::write(&tmp, &body).is_err() || std::fs::rename(&tmp, &dest).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if tokio::fs::write(&tmp, &body).await.is_err() || tokio::fs::rename(&tmp, &dest).await.is_err()
+    {
+        let _ = tokio::fs::remove_file(&tmp).await;
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "io_error");
     }
     let hash = &sha256_hex(&body)[..12];
@@ -244,7 +247,7 @@ pub async fn soul_photo_get_handler(State(s): State<AppState>, Path(id): Path<St
     let Some((path, fmt)) = find_existing_avatar(&dir, &safe_id) else {
         return err_json(StatusCode::NOT_FOUND, "photo_not_found");
     };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = tokio::fs::read(&path).await else {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "io_error");
     };
     let etag = format!("\"{}\"", &sha256_hex(&bytes)[..16]);
@@ -278,12 +281,7 @@ pub async fn soul_photo_delete_handler(
     }
     let dir = avatars_dir(&s.owner);
     let safe_id = safe_soul_key(&id);
-    for fmt in [AvatarFormat::Png, AvatarFormat::Jpeg, AvatarFormat::Webp] {
-        let p = dir.join(format!("{safe_id}.{}", fmt.ext()));
-        if p.is_file() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+    remove_avatars(&dir, &safe_id).await;
     if let Err(e) = update_soul_look_photo(&s, &id, None).await {
         return admin_err(&e);
     }

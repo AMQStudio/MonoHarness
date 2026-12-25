@@ -1241,7 +1241,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     let resp_window_ms = body_declared_ms.max(1);
                     let accept_done_receipt = cap_desc
                         .as_ref()
-                        .map_or_else(|| people.is_empty(), |d| !d.flags.communicative);
+                        .map_or(people.is_empty(), |d| !d.flags.communicative);
                     let resp_exp_id =
                         EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
                     let resp_open = EventRecord::derived_from(

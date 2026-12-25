@@ -1311,6 +1311,11 @@ async fn stage4_5_6_proposals_secrets_kept_quiet_and_delegation_fields() {
 type ProviderHandler =
     dyn Fn(&ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> + Send + Sync;
 
+/// A slow model. Providers are called on a thread of their own, which may block.
+fn model_thinks_for(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
 /// Flexible scripted provider for round-2 effect-verification tests.
 #[derive(Clone)]
 struct FlexibleProvider {
@@ -1471,7 +1476,7 @@ async fn round2_item1_non_blocking_director_keeps_other_places_responsive() {
     let helper_for_fn = Arc::clone(&helper_holder);
     let provider = Arc::new(FlexibleProvider::new(move |req| {
         if req.purpose == monoharness_core::ModelPurpose::Classify {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
+            model_thinks_for(1200);
             let hid = helper_for_fn.lock().unwrap().clone();
             return make_classify_ok(
                 req,
@@ -1593,7 +1598,7 @@ async fn two_quick_messages_for_nobody_in_particular_get_one_answer() {
     let counted = Arc::clone(&answers);
     let provider = Arc::new(FlexibleProvider::new(move |req| {
         if req.purpose == monoharness_core::ModelPurpose::Classify {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            model_thinks_for(300);
             let unsure = r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"unclear"}"#;
             return make_classify_ok(req, unsure);
         }
@@ -2243,7 +2248,7 @@ async fn round2_item5_contact_classifies_running_task_with_why_director() {
             .collect::<Vec<_>>()
             .join("\n");
         if joined.contains("Long migration job") {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            model_thinks_for(1500);
         }
         make_speak_ok(req, json!({ "text": "Noted in contact." }))
     }));

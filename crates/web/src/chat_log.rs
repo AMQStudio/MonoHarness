@@ -271,13 +271,15 @@ pub(crate) async fn chat_of_action(
     })
 }
 
-/// When something last happened in the chat, as far as the log of `soul_id` knows.
+/// When something was last said in the chat, as far as the log of `soul_id` knows. What an assistant
+/// thinks about an old chat later does not count.
 pub(crate) async fn last_at(
     owner: &GatewayOwner,
     soul_id: &str,
     place: &str,
 ) -> Option<monoharness_protocol::Time> {
-    let last = owner.place_events(soul_id, place, &CHAT_KINDS, None, 1);
+    let said = [EventKind::Percept, EventKind::Action];
+    let last = owner.place_events(soul_id, place, &said, None, 1);
     last.await.ok()?.last().map(|event| event.timestamp_ms)
 }
 

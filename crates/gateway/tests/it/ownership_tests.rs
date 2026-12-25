@@ -1393,10 +1393,10 @@ async fn unready_adapter_is_not_spawned_and_starts_by_itself_once_ready() {
     // The phone removes the device: the plugin ends and says that it must be linked again.
     std::fs::remove_file(&flag).unwrap();
     let pid = sup.info("fake").unwrap().pid.expect("pid");
-    let killed = std::process::Command::new("kill")
+    let killed = tokio::process::Command::new("kill")
         .arg(pid.to_string())
         .status();
-    assert!(killed.unwrap().success());
+    assert!(killed.await.unwrap().success());
     let told = tokio::time::timeout(Duration::from_secs(20), lost.recv()).await;
     let told = told.expect("the owner is told").unwrap();
     assert_eq!(

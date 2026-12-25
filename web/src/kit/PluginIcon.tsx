@@ -108,8 +108,8 @@ export function PluginIcon({
   const trimmedUrl = iconUrl?.trim();
   const fallbackUrl = trimmedUrl && !failedUrls.includes(trimmedUrl) ? trimmedUrl : null;
 
-  const Symbol = symbol ? SYMBOLS[symbol] : undefined;
-  if (Symbol) return <Symbol aria-hidden="true" style={{ width: size, height: size }} className={cn("shrink-0", className)} />;
+  const Glyph = symbol ? SYMBOLS[symbol] : undefined;
+  if (Glyph) return <Glyph aria-hidden="true" style={{ width: size, height: size }} className={cn("shrink-0", className)} />;
 
   // A logo with colours of its own is shown as it is.
   if (svgDataUri && !iconSvg?.includes("currentColor")) {
@@ -166,8 +166,7 @@ export function PluginIcon({
       style={{ width: size, height: size }}
       data-testid="plugin-icon-fallback"
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[5px] border border-borderstrong bg-surface2 font-semibold leading-none text-fg2",
-        size <= 16 ? "text-2xs" : "text-2xs",
+        "inline-flex shrink-0 items-center justify-center rounded-[5px] border border-borderstrong bg-surface2 text-2xs font-semibold leading-none text-fg2",
         className,
       )}
       aria-hidden="true"
