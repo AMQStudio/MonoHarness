@@ -1098,6 +1098,12 @@ fn says_nothing(act: &ThoughtAct) -> bool {
     lines.next().is_some_and(bare) || lines.next_back().is_some_and(bare)
 }
 
+/// A message without words beside other steps.
+fn is_blank(act: &ThoughtAct) -> bool {
+    matches!(act, ThoughtAct::Act { capability_id, payload, .. }
+        if capability_id.as_str() == "chat.speak" && payload.as_bytes().trim_ascii().is_empty())
+}
+
 fn parse_act_array(
     items: &[Value],
     protocol_version: ProtocolVersion,
@@ -1108,7 +1114,7 @@ fn parse_act_array(
     let mut rubrics = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let (act, rubric) = parse_single_act(idx, item, opts)?;
-        if says_nothing(&act) {
+        if says_nothing(&act) || (items.len() > 1 && is_blank(&act)) {
             continue;
         }
         acts.push(act);

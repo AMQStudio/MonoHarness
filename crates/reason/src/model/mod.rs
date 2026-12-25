@@ -1026,8 +1026,8 @@ fn native_act_json(
     def: Option<&NativeToolDef>,
     communicative_fallback: bool,
 ) -> Value {
-    let written_out = spoken_arguments(capability_id, args);
-    let args = &message_arguments(capability_id, written_out.as_ref().unwrap_or(args));
+    let named = message_arguments(capability_id, args);
+    let args = &spoken_arguments(capability_id, &named).unwrap_or(named);
     let (args, own) = split_native_args(args, def, capability_id);
     let places = native_act_places(&args, def, communicative_fallback);
     let people: Vec<String> = args
@@ -1937,6 +1937,10 @@ mod tests {
         let act = said(r#"{"places":["wa:dm:628"],"payload":"Jam 10 bisa, Bu"}"#);
         assert_eq!(act["places"], json!(["wa:dm:628"]));
         assert_eq!(act["payload"], "Jam 10 bisa, Bu");
+        // The same inside the call itself, under the name of another tool's argument.
+        let inside = json!({ "text": r#"{"text":"","human_prompt":"Boleh aku cek?"}"# });
+        let act = native_act_json("chat.speak", &inside, Some(&speak), true);
+        assert_eq!(act["payload"], "");
         let example = r#"{"payload":"x","color":"red"}"#;
         assert_eq!(said(example)["payload"], example);
         assert_eq!(said(example)["places"], json!(["web:soul"]));
