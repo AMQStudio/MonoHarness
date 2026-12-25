@@ -1178,18 +1178,6 @@ async fn handle_control_command(
             let _ = reply.send(res);
             false
         }
-        ControlCommand::ReadEventsAfter { after, reply } => {
-            trace_await("control-read-events-after", "");
-            let res = souls
-                .get(default_id)
-                .expect("default soul always present")
-                .core
-                .store()
-                .read_in_order(Some(after), usize::MAX)
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
         ControlCommand::NextDue { reply } => {
             let core = &souls
                 .get(default_id)

@@ -19,37 +19,39 @@ const PAUSE: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(20);
 const RECENT: usize = 20;
 
-type Waiting = Arc<Mutex<BTreeMap<PlaceId, Vec<Percept>>>>;
+/// A group, and the assistant that its app is linked to.
+type Group = (Option<String>, PlaceId);
+type Waiting = Arc<Mutex<BTreeMap<Group, Vec<Percept>>>>;
 
 /// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
 /// where it should answer.
 pub(super) async fn run_open_groups(
     owner: GatewayOwner,
-    mut heard: mpsc::UnboundedReceiver<Percept>,
+    mut heard: mpsc::UnboundedReceiver<crate::waist2::Unaddressed>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let waiting = Waiting::default();
     loop {
-        let percept = tokio::select! {
+        let (linked, percept) = tokio::select! {
             biased;
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
-            percept = heard.recv() => match percept { Some(percept) => percept, None => break },
+            heard = heard.recv() => match heard { Some(heard) => heard, None => break },
         };
         if !is_open(&owner, &percept) {
-            hand_on(&owner, percept).await;
+            hand_on(&owner, linked, percept).await;
             continue;
         }
-        let place = percept.place.clone();
+        let group = (linked, percept.place.clone());
         let is_first = {
             let mut waiting = waiting.lock_unpoisoned("open groups lock");
-            let is_first = !waiting.contains_key(&place);
-            waiting.entry(place.clone()).or_default().push(percept);
+            let is_first = !waiting.contains_key(&group);
+            waiting.entry(group.clone()).or_default().push(percept);
             is_first
         };
         if is_first {
             let group = weigh_group(
                 owner.clone_without_guard(),
-                place,
+                group,
                 Arc::clone(&waiting),
                 shutdown.clone(),
             );
@@ -61,7 +63,7 @@ pub(super) async fn run_open_groups(
 /// Weighs what is said in one group, in the order it was said, until it is quiet there.
 async fn weigh_group(
     owner: GatewayOwner,
-    place: PlaceId,
+    group: Group,
     waiting: Waiting,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -73,33 +75,36 @@ async fn weigh_group(
         let said = {
             let mut waiting = waiting.lock_unpoisoned("open groups lock");
             let said = waiting
-                .get_mut(&place)
+                .get_mut(&group)
                 .map(std::mem::take)
                 .unwrap_or_default();
             if said.is_empty() {
-                waiting.remove(&place);
+                waiting.remove(&group);
                 return;
             }
             said
         };
-        let (soul, _) = owner.assistant_at(&place);
+        let (linked, place) = &group;
+        let (soul, name) = owner.assistant_at(linked.as_deref(), place);
         let meant = tokio::select! {
-            meant = tokio::time::timeout(PATIENCE, meant_for_it(&owner, &place, &said)) => meant.unwrap_or_default(),
+            meant = tokio::time::timeout(PATIENCE, meant_for_it(&owner, (&soul, &name), place, &said)) => meant.unwrap_or_default(),
             _ = shutdown.changed() => Vec::new(),
         };
         for (i, mut percept) in said.into_iter().enumerate() {
             if meant.contains(&i) {
                 percept.addressees = vec![ActorId::new(&soul)];
             }
-            hand_on(&owner, percept).await;
+            hand_on(&owner, linked.clone(), percept).await;
         }
     }
 }
 
-async fn hand_on(owner: &GatewayOwner, percept: Percept) {
+async fn hand_on(owner: &GatewayOwner, linked: Option<String>, percept: Percept) {
     let input = Input::Percept(Box::new(percept));
     let ingress = owner.handle().ingress();
-    if let Err(e) = (ingress.submit_with_retry(input, 20, Duration::from_millis(250))).await {
+    if let Err(e) =
+        (ingress.submit_with_retry_for_soul(linked, input, 20, Duration::from_millis(250))).await
+    {
         (owner.runlog()).warn("groups", &format!("a message of a group was lost: {e}"));
     }
 }
@@ -133,7 +138,12 @@ fn is_allowed_something(owner: &GatewayOwner, percept: &Percept) -> bool {
 }
 
 /// Which of `said` the assistant should answer.
-async fn meant_for_it(owner: &GatewayOwner, place: &PlaceId, said: &[Percept]) -> Vec<usize> {
+async fn meant_for_it(
+    owner: &GatewayOwner,
+    (soul, name): (&str, &str),
+    place: &PlaceId,
+    said: &[Percept],
+) -> Vec<usize> {
     let words = |percept: &Percept| {
         let read = super::chats::AppMessage::read(place.as_str(), percept.payload.as_bytes());
         let read = read.filter(|message| !message.text.is_empty())?;
@@ -147,16 +157,15 @@ async fn meant_for_it(owner: &GatewayOwner, place: &PlaceId, said: &[Percept]) -
     if new.is_empty() {
         return Vec::new();
     }
-    let (soul, name) = owner.assistant_at(place);
     let instructions = if soul == crate::souls::DEFAULT_SOUL_ID {
         owner.soul_settings().instructions
     } else {
-        (owner.soul_effective_config(&soul).ok()).and_then(|config| config.soul.instructions)
+        (owner.soul_effective_config(soul).ok()).and_then(|config| config.soul.instructions)
     };
     let kinds = [EventKind::Percept, EventKind::Action];
     let recent = owner
         .handle()
-        .place_tail_for_soul(Some(&soul), place.clone(), &kinds, None, RECENT)
+        .place_tail_for_soul(Some(soul), place.clone(), &kinds, None, RECENT)
         .await
         .unwrap_or_default();
     let recent: Vec<(String, String)> = both_sides(&recent)
@@ -164,14 +173,13 @@ async fn meant_for_it(owner: &GatewayOwner, place: &PlaceId, said: &[Percept]) -
         .map(|m| (m.from, m.text))
         .collect();
     let title = said.iter().find_map(|percept| words(percept)?.2);
-    let Some((provider, model)) = owner.handle().metered_classify_route_for_soul(Some(&soul))
-    else {
+    let Some((provider, model)) = owner.handle().metered_classify_route_for_soul(Some(soul)) else {
         return Vec::new();
     };
     let mut request = build_group_request(
         &model,
         &GroupQuestion {
-            assistant: &name,
+            assistant: name,
             group: title.as_deref().unwrap_or_default(),
             instructions: instructions.as_deref().unwrap_or_default(),
             recent: &recent,
@@ -179,7 +187,7 @@ async fn meant_for_it(owner: &GatewayOwner, place: &PlaceId, said: &[Percept]) -
         },
     );
     request.reasoning_effort = (owner.handle().live_model())
-        .lowest_side_call_effort_for_soul(&soul, ModelPurpose::Classify);
+        .lowest_side_call_effort_for_soul(soul, ModelPurpose::Classify);
     let answer = tokio::task::spawn_blocking(move || provider.invoke(&request)).await;
     match answer {
         Ok(Ok(success)) => parse_group_output(&success.raw_text),

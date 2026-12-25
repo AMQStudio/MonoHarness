@@ -282,6 +282,26 @@ impl BodyRouter {
             return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, "reserved percept channel");
         }
 
+        // An app that is linked to one assistant speaks to that one. It knows no name for the
+        // assistant but `soul`, which is what the main one is called.
+        let holder = body_id
+            .and_then(|bid| self.body_soul(bid))
+            .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
+        if let Some(holder) = &holder {
+            let (called, own) = (
+                monoharness_protocol::ActorId::new(crate::souls::DEFAULT_SOUL_ID),
+                monoharness_protocol::ActorId::new(holder),
+            );
+            if percept.audience.members.remove(&called) {
+                percept.audience.members.insert(own.clone());
+            }
+            for actor in percept.addressees.iter_mut().chain(&mut percept.named) {
+                if *actor == called {
+                    *actor = own.clone();
+                }
+            }
+        }
+
         // Seam 4.3: canonical κ(b, a) identity resolution if wired.
         // Keep the sender's raw account ID for direct gateway slash commands (`/whoami`),
         // while pseudonymizing unmapped WhatsApp guest phone numbers (`wa:user:...`) to
@@ -425,12 +445,13 @@ impl BodyRouter {
                 .lock_unpoisoned("router lock")
                 .unaddressed
                 .clone();
-            if weigh.is_some_and(|weigh| weigh.send(percept.clone()).is_ok()) {
+            if weigh.is_some_and(|weigh| weigh.send((holder.clone(), percept.clone())).is_ok()) {
                 return ok_response(rpc_id, PerceptEmitResult { accepted: true });
             }
         }
 
-        if let Err(err) = self.ingress.try_submit(Input::Percept(Box::new(percept))) {
+        let input = Input::Percept(Box::new(percept));
+        if let Err(err) = self.ingress.try_submit_for_soul(holder, input, None) {
             return serialize_err_response(
                 rpc_id,
                 RPC_BACKPRESSURE,

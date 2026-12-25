@@ -317,6 +317,11 @@ pub(super) async fn handle_harness_change(
             }
         };
         let (of, to) = split_target(owner, &clean_input_val);
+        // A card that changes nothing makes people wonder what they missed.
+        let is_so = to.as_ref().is_some_and(|to| only_changed(&from, to) == *to);
+        if is_so && entry.secret_field.is_none() {
+            continue;
+        }
 
         if entry.risk > max_risk {
             max_risk = entry.risk;
@@ -347,6 +352,14 @@ pub(super) async fn handle_harness_change(
             from,
             to: to.unwrap_or(Value::Null),
         });
+    }
+
+    if pending.is_empty() {
+        return done(json!({
+            "ok": true,
+            "already_so": true,
+            "next": "It is like that already, so nothing changes and there is no card. Do not mention one.",
+        }));
     }
 
     let now_ms = owner.handle().clock().now().as_millis();
@@ -424,7 +437,7 @@ pub(super) async fn handle_harness_change(
     );
     done(json!({
         "ok": stored.state != "failed",
-        "next": "The person sees this as a card with your answer; do not say where it stands. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
+        "next": "The person sees this as a card below your answer, never above it. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
         "older_card": older,
         "who_answers": who_answers,
         "proposal": {

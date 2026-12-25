@@ -700,7 +700,7 @@ async fn spawn_failure_is_reported_as_failed() {
 async fn externally_held_plugin_lock_means_running_elsewhere_and_no_child() {
     let dir = test_dir();
     let marker = dir.path().join("spawned.marker");
-    let _external = acquire_plugin_lock(dir.path(), "whatsapp").expect("external holder");
+    let external = acquire_plugin_lock(dir.path(), "whatsapp").expect("external holder");
 
     let booted = boot_with(NoopDoors, None).await;
     let log = runlog_for(&booted.handle);
@@ -725,6 +725,16 @@ async fn externally_held_plugin_lock_means_running_elsewhere_and_no_child() {
     assert!(info.pid.is_none());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!marker.exists(), "no child may be spawned");
+
+    // It takes over once the other one is gone.
+    drop(external);
+    for _ in 0..60 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(marker.exists(), "started after the other one let go");
     booted.rt.shutdown().await;
 }
 

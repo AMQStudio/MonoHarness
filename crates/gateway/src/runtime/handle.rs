@@ -285,11 +285,6 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
     },
-    /// Events strictly after `after` (cursor read; O(new events)).
-    ReadEventsAfter {
-        after: monoharness_protocol::EventId,
-        reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
-    },
     /// Events strictly after `after` sequence number for `soul_id` (cursor read; O(new events)).
     ReadEventsAfterSeq {
         soul_id: String,
@@ -648,32 +643,6 @@ impl GatewayHandle {
             .await
     }
 
-    /// Connects a configured stdio child process body.
-    pub async fn connect_stdio_body(
-        &self,
-        command: &str,
-        args: &[String],
-    ) -> Result<BodyId, BodyRpcError> {
-        self.router.connect_stdio_process(command, args).await
-    }
-
-    /// Connects a configured stdio child process body with extra injected environment variables.
-    pub async fn connect_stdio_body_with_env(
-        &self,
-        command: &str,
-        args: &[String],
-        extra_envs: &[(String, String)],
-    ) -> Result<BodyId, BodyRpcError> {
-        self.router
-            .connect_stdio_process_with_env(command, args, extra_envs)
-            .await
-    }
-
-    /// Connects a configured Unix socket body.
-    pub async fn connect_unix_body(&self, path: &std::path::Path) -> Result<BodyId, BodyRpcError> {
-        self.router.connect_unix_socket(path).await
-    }
-
     /// Returns the shared [`CommandRegistry`] on the router.
     #[must_use]
     pub fn command_registry(&self) -> Arc<Mutex<CommandRegistry>> {
@@ -685,19 +654,6 @@ impl GatewayHandle {
         let (tx, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::ReadEvents { reply: tx })
-            .await
-            .map_err(|_| GatewayError::OwnerExited)?;
-        rx.await.map_err(|_| GatewayError::OwnerExited)?
-    }
-
-    /// Reads the events recorded strictly after `after` via the owner task (cursor read).
-    pub async fn read_events_after(
-        &self,
-        after: monoharness_protocol::EventId,
-    ) -> Result<Vec<EventRecord>, GatewayError> {
-        let (tx, rx) = oneshot::channel();
-        self.control_tx
-            .send(ControlCommand::ReadEventsAfter { after, reply: tx })
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?

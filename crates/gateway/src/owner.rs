@@ -371,19 +371,6 @@ impl GatewayOwner {
         }
     }
 
-    /// Returns the environment-provided API key for `provider`, if one is set
-    /// (used to persist env-detected keys at onboarding so the chat runtime,
-    /// which reads the secret store, can use them).
-    #[must_use]
-    pub fn env_api_key_for(&self, provider: &str) -> Option<String> {
-        let registry = self.registry_view()?;
-        let env_name = registry.provider(provider)?.api_key_env.clone()?;
-        std::env::var(env_name)
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    }
-
     /// Seeds historical messages (fork or untrusted import) into a session `place`.
     pub async fn session_seed_messages(
         &self,
@@ -887,12 +874,6 @@ impl GatewayOwner {
     #[must_use]
     pub fn model_settings(&self) -> crate::config::ModelConfig {
         self.with_config(|cfg| cfg.model.clone())
-    }
-
-    /// `[runtime]` settings: model, hook and turn timeouts and limits.
-    #[must_use]
-    pub fn runtime_settings(&self) -> crate::config::RuntimeConfig {
-        self.with_config(|cfg| cfg.runtime.clone())
     }
 
     /// `[valve]` settings: the policy switches the Valve reads.
@@ -2730,25 +2711,6 @@ fn write_secrets_doc_private(
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
-}
-
-/// Applies a JSON merge `patch` to `monoharness.toml` on disk exactly like `config.apply` does
-/// (`.bak` written first, comments preserved, `null` removes a key, validated before the write)
-/// but without reloading a running gateway. Used by a TUI that has no gateway yet.
-pub fn apply_config_patch_to_file(
-    config_path: &std::path::Path,
-    secrets_path: &std::path::Path,
-    patch: &Value,
-) -> Result<(), ConfigError> {
-    let Some(obj) = patch.as_object() else {
-        return Err(ConfigError::InvalidType {
-            key: "patch".to_owned(),
-            expected: "JSON object",
-        });
-    };
-    update_config_with_backup(config_path, secrets_path, |doc| {
-        merge_table(doc.as_table_mut(), obj, "")
-    })
 }
 
 /// Ids of plugins a `config.apply` patch turns on (`{"plugins":{"<id>":{"enabled":true}}}`).

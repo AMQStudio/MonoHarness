@@ -23,7 +23,9 @@ use crate::disclosure::{disclose_tools, short_description};
 use crate::embed::estimate_tokens;
 use crate::model::{MessageRole, ModelMessage, ModelRequest, ResponseSchemaMode};
 use crate::parse::ParseOptions;
-use crate::tools::{MAX_STATIC_CORE_CAPS, SelectedTools};
+
+/// How many abilities stand in the part of the prompt that never changes.
+const MAX_STATIC_CORE_CAPS: usize = 4;
 
 /// Hard token budget for the rendered `[SELF_GUIDE]` prefix (`openspec/.../reasoning/spec.md`, `7.6`).
 pub const SELF_GUIDE_MAX_TOKENS: usize = 250;
@@ -573,40 +575,6 @@ fn unwrap_chat_text_envelope(raw: &str) -> Option<String> {
         return Some(format!("[replying to: \"{quoted}\"]\n{text}"));
     }
     Some(text.to_owned())
-}
-
-/// Populates [`ContextSections`] tool fields from [`SelectedTools`] (`7.5` consumer side).
-pub fn apply_selected_tools(sections: &mut ContextSections, selected: &SelectedTools) {
-    let mut static_caps = selected.static_core.clone();
-    sort_capabilities(&mut static_caps);
-    static_caps.truncate(MAX_STATIC_CORE_CAPS);
-    sections.static_core_caps = static_caps;
-
-    let mut dyn_caps = selected.dynamic_caps.clone();
-    for cap in &mut dyn_caps {
-        cap.places.sort();
-        cap.places.dedup();
-    }
-    sections.dynamic_caps = dyn_caps;
-
-    sections.procedures = selected
-        .procedures
-        .iter()
-        .map(|p| monoharness_core::ProcedureEntry {
-            procedure_id: p.procedure_id,
-            name: p.name.clone(),
-            steps: p.steps.clone(),
-            required_cap_ids: p.required_cap_ids.clone(),
-            capability_schema_hash: p.capability_schema_hash.clone(),
-            audience: p.audience.clone(),
-            domain: None,
-            active: p.active,
-            retired: p.retired,
-            owner_signed: false,
-            embedding: p.embedding.clone(),
-        })
-        .collect();
-    sections.excluded_stale_procedures = selected.excluded_stale_procedures;
 }
 
 /// One rendered append-only transcript message with its natural provider role.

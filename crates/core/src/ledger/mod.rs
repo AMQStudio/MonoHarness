@@ -286,23 +286,6 @@ impl SelfCalibrationStats {
     }
 }
 
-/// Audit verdict or principle consistency record (`R-35` Pillar 4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrincipleRecordSummary {
-    pub event_id: EventId,
-    pub consistent: bool,
-    pub timestamp_ms: Time,
-}
-
-/// Reasons a deterministic external-door recalibration check is triggered (`15.3`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecalibrationTrigger {
-    pub capability_status_changed: Vec<CapabilityId>,
-    pub budget_critical: bool,
-    pub calibration_shifted: bool,
-    pub contradiction_delta: u64,
-}
-
 /// Complete Perception Ledger & Four-Pillar Self-Card projection rebuilt from events (`15.1`..`15.3`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PerceptionLedger {
@@ -717,17 +700,6 @@ impl PerceptionLedger {
     pub fn remove_actor(&mut self, actor: &ActorId) {
         self.actors.remove(actor);
     }
-}
-
-/// Collects the deterministic set of non-soul participants required in `source_cards` (`15.1`):
-/// triggering/scope participants PLUS active expectation `people` and `promise_meta.promisee_ids`.
-#[must_use]
-pub fn collect_source_card_actors(
-    participants: &[ActorId],
-    expectations: &ExpectationBook,
-    soul_id: &ActorId,
-) -> BTreeSet<ActorId> {
-    collect_source_card_actors_in_scope(participants, expectations, soul_id, None, &[])
 }
 
 /// Collects non-soul participants for `source_cards`, gating active expectations through `VisibleScope`.

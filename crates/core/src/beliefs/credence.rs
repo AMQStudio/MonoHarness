@@ -69,12 +69,6 @@ impl BetaCredence {
         }
     }
 
-    /// Effective sample size above prior: `(alpha - alpha_0) + (beta - beta_0)`.
-    #[must_use]
-    pub fn effective_evidence(&self) -> f64 {
-        ((self.alpha - self.alpha_0).max(0.0)) + ((self.beta - self.beta_0).max(0.0))
-    }
-
     /// Relaxes `(alpha, beta)` toward `(alpha_0, beta_0)` by `lambda_domain ^ (dt / period)`.
     pub fn decay_toward_prior(&mut self, now_ms: Time, lambda_domain: f64, period_ms: u64) {
         if now_ms <= self.last_updated_ms {

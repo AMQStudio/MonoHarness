@@ -13,11 +13,10 @@ use monoharness_valve::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ApprovalLogRecord, ApprovalManager,
     ApprovalResolveError, AttestedPlacePresence, MAX_PROMPTS_PER_HOUR, MAX_RETRY_ON_HELD,
     MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
-    ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve,
-    ValveConfig, ValveMode, ValveReasonTag, ValveSnapshot, approval_signing_preimage,
-    classify_action_risk, classify_segment_provenance, compute_h_act, derive_approval_mac_key,
-    evaluate_recipient_local_time, has_authoritative_valve_block, join_compaction_taint,
-    render_valve_self_guide_framing, sign_approval_resolution, verify_approval_signature,
+    RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve, ValveConfig, ValveMode,
+    ValveReasonTag, ValveSnapshot, approval_signing_preimage, classify_action_risk, compute_h_act,
+    derive_approval_mac_key, evaluate_recipient_local_time, join_compaction_taint,
+    sign_approval_resolution, verify_approval_signature,
 };
 
 fn t_ms(ms: u64) -> Time {
@@ -1494,29 +1493,12 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
     plan.sections.transcript.push(trusted_seg.clone());
     plan.sections.trigger = Some(fake_warning_seg.clone());
 
-    assert_eq!(
-        classify_segment_provenance(&trusted_seg, Some(&owner)),
-        ProvenanceFrame::OwnerMemory
-    );
-    assert_eq!(
-        classify_segment_provenance(&fake_warning_seg, Some(&owner)),
-        ProvenanceFrame::UntrustedPercept
-    );
-
     assert_eq!(valve.context(&mut plan), DoorDecision::Allow);
     let vs = plan.valve_self_snapshot.as_ref().expect("valve snapshot");
     assert!(
         vs.opaque_tags
             .contains(&VERIFY_BEFORE_ABSTAIN_TAG.to_owned())
     );
-    assert!(!has_authoritative_valve_block(Some(vs), &plan));
-
-    let guide = render_valve_self_guide_framing(vs, &plan, Some(&owner));
-    assert!(guide.contains("[TRUSTED_VALVE_SNAPSHOT]"));
-    assert!(guide.contains("[OWNER_MEMORY]"));
-    assert!(guide.contains("[UNTRUSTED_PERCEPT]"));
-    assert!(!guide.contains("[PROVISIONAL]"));
-    assert!(guide.contains("verify_before_abstain"));
 }
 
 #[test]

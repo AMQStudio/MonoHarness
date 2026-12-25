@@ -153,43 +153,6 @@ impl GatewayOwner {
         percept.correlation_id = turn_id.map(monoharness_protocol::CorrelationId::new);
         self.turn_submit_percept_to_soul(percept, soul_id).await
     }
-
-    /// Fans out a person message once to every member of a channel. Only members in
-    /// `addressed_members` receive `addressees` and start a turn.
-    pub async fn channel_submit_message(
-        &self,
-        place: &str,
-        text: &str,
-        attachment_handle_ids: &[String],
-        addressed_members: &[String],
-    ) -> Result<Vec<(String, Value)>, AdminError> {
-        let ch = self
-            .channel_by_place(place)
-            .ok_or_else(|| AdminError::invalid_params("channel_not_found"))?;
-        if ch.pair {
-            return Err(AdminError::invalid_params("read_only"));
-        }
-        let shared_ts = self.handle.clock().now().as_millis();
-        let mut results = Vec::new();
-        for member in &ch.members {
-            let addressed = addressed_members.iter().any(|m| m == member);
-            let res = self
-                .chat_turn_submit_with_addressing(
-                    member,
-                    place,
-                    text,
-                    attachment_handle_ids,
-                    None,
-                    addressed,
-                    Some(shared_ts),
-                )
-                .await?;
-            if addressed {
-                results.push((member.clone(), res));
-            }
-        }
-        Ok(results)
-    }
 }
 
 fn valid_chat_place_id(s: &str) -> bool {

@@ -12,7 +12,6 @@ pub mod model;
 pub mod parse;
 pub mod render;
 pub mod secrets;
-pub mod tools;
 mod turn_note;
 
 pub use attachments::{
@@ -37,7 +36,7 @@ pub use embed::{
     EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, EmbeddingGemma2Backend,
     EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, LocalEmbedSidecar,
     OpenAiEmbedConfig, OpenAiEmbedder, PartitionedSearchResult, TaskPrefix, check_partition_match,
-    is_l2_normalized, l2_normalize, partitioned_cosine, resolve_adapter_python, same_partition,
+    is_l2_normalized, l2_normalize, partitioned_cosine, resolve_adapter_python,
     search_asymmetric_q_to_d, search_partitioned,
 };
 pub use model::{
@@ -60,18 +59,14 @@ pub use parse::{
 };
 pub use render::{
     ActorRenderMeta, EventTranscriptMeta, RenderExtras, RenderedContext, RuntimePluginStatus,
-    RuntimeRenderSnapshot, SELF_GUIDE_MAX_TOKENS, apply_selected_tools,
-    build_model_request_from_plan, escape_spotlight_payload, estimate_prompt_tokens,
-    format_absolute_utc, format_when, infer_purpose_from_plan, render_context_plan,
-    render_context_plan_for_purpose, render_context_plan_with, render_segment, render_self_guide,
-    render_transcript_summary_block, self_guide_section_line, spotlight_delimiters,
+    RuntimeRenderSnapshot, SELF_GUIDE_MAX_TOKENS, build_model_request_from_plan,
+    escape_spotlight_payload, estimate_prompt_tokens, format_absolute_utc, format_when,
+    infer_purpose_from_plan, render_context_plan, render_context_plan_for_purpose,
+    render_context_plan_with, render_segment, render_self_guide, render_transcript_summary_block,
+    self_guide_section_line, spotlight_delimiters,
 };
 pub use secrets::{
     ConfigSourceKind, ENV_EMBED_API_KEY, ENV_EMBED_ENDPOINT, ENV_MODEL_API_KEY, ENV_MODEL_ENDPOINT,
     ENV_OPENAI_API_KEY, ENV_OPENAI_BASE_URL, ProviderSecrets, SecretError, SecretString,
     redact_secrets, validate_no_secrets_in_json, validate_no_secrets_in_str,
-};
-pub use tools::{
-    CapabilityCatalogItem, DEFAULT_K_CAP, DEFAULT_K_PROC, MAX_STATIC_CORE_CAPS,
-    ProcedureCatalogItem, SelectedTools, ToolSelectionBudget, select_tools,
 };

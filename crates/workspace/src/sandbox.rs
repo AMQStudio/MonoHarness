@@ -378,11 +378,6 @@ pub fn validate_utf8_text(bytes: &[u8]) -> Result<&str, SandboxError> {
 /// quota checks so on-demand package installs inside a workspace do not falsely block toolchains.
 pub const TRANSIENT_CACHE_DIRS: &[&str] = &["node_modules", ".venv", ".cache", "__pycache__"];
 
-/// Computes total recursive disk usage in bytes under `dir`, skipping symlinks.
-pub fn recursive_dir_bytes(dir: &Path) -> Result<u64, SandboxError> {
-    recursive_dir_bytes_excluding(dir, &[])
-}
-
 /// Computes total recursive disk usage in bytes under `dir`, skipping symlinks and any
 /// directory whose file name matches `excluded_dirs`.
 pub fn recursive_dir_bytes_excluding(

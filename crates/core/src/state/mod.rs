@@ -1260,14 +1260,6 @@ pub(crate) fn encode_actor_facts_from_msg(facts: &monoharness_protocol::ActorFac
     snapshot::encode_actor_facts_from_msg(facts)
 }
 
-/// Decodes a canonical `EventKind::ActorFacts` payload into [`ActorFactsEntry`],
-/// defaulting `automated_peer` to `false` for payloads written without it.
-pub fn decode_actor_facts_entry(
-    bytes: &[u8],
-) -> Result<ActorFactsEntry, crate::event::EventFormatError> {
-    snapshot::decode_actor_facts(bytes)
-}
-
 pub(crate) fn encode_identity_payload(signed: &OwnerSigned<OpaquePayload>) -> Vec<u8> {
     snapshot::encode_identity_payload(signed)
 }

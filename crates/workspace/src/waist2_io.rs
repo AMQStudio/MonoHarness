@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use monoharness_protocol::*;
@@ -773,10 +773,4 @@ pub fn run_guarded<T>(work: impl FnOnce() -> Result<T, Waist2Error>) -> Result<T
             "the body failed while working on the request",
         ))
     })
-}
-
-/// Convenience wrapper matching `Path::exists` checks in tests and callers.
-#[must_use]
-pub fn state_file_path(state_dir: &Path) -> PathBuf {
-    state_dir.join(STATE_FILENAME)
 }

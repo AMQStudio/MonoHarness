@@ -72,15 +72,6 @@ pub struct PrincipleDescriptor {
     pub owner_sig_hash: [u8; 32],
 }
 
-/// Deliberative audit verdict recorded alongside candidate actions (`R-48`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrincipleAuditVerdict {
-    Aligned,
-    TensionResolved,
-    HardConflict,
-}
-
 /// Spotlighting trust delimiter class carried on each context segment (`R-43`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use monoharness_reason::SecretString;
 
 use crate::config::PluginConfig;
-use crate::runtime::BodyConnectOutcome;
 
 /// Environment variable pointing a spawned plugin to its own self-managed TOML config file.
 pub const ENV_PLUGIN_CONFIG: &str = "MONOHARNESS_PLUGIN_CONFIG";
@@ -41,14 +40,6 @@ pub struct PluginEnvContext {
     pub data_dir: Option<PathBuf>,
     pub rbac_enabled: bool,
     pub plugin_env: BTreeMap<String, SecretString>,
-}
-
-/// Summary of connecting all configured plugins in topological dependency order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PluginStartupReport {
-    pub connected: Vec<BodyConnectOutcome>,
-    pub failed: Vec<BodyConnectOutcome>,
-    pub skipped: Vec<SkippedPlugin>,
 }
 
 /// Extension shipped inside the host binary and started over Waist-2 like any plugin.

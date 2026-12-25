@@ -15,8 +15,6 @@ use crate::expectations::max_matching_cosine;
 
 const LESSON_MIN_EPISODES: usize = 2;
 const LESSON_MAX_CONTRASTS: usize = 3;
-const CREDENCE_LAMBDA_DOMAIN: f64 = 0.98;
-const CREDENCE_PERIOD_MS: u64 = 86_400_000;
 const PROC_GAMMA_BETA: f64 = 0.95;
 const PROC_CUSUM_N_MIN_LOCK: u64 = 5;
 const PROC_CUSUM_K_DRIFT: f64 = 0.1;
@@ -535,34 +533,6 @@ impl SkillBook {
         };
         self.lessons.insert(id, entry.clone());
         Some(entry)
-    }
-
-    /// Updates a lesson's Beta credence from later outcome evidence.
-    pub fn update_lesson_credence(
-        &mut self,
-        lesson_id: EventId,
-        supported: bool,
-        weight: f64,
-        now_ms: Time,
-    ) -> Option<f64> {
-        let lesson = self.lessons.get_mut(&lesson_id)?;
-        if !weight.is_finite() || weight <= 0.0 {
-            return Some(lesson.credence.expected());
-        }
-        let (pos, neg) = if supported {
-            (weight, 0.0)
-        } else {
-            (0.0, weight)
-        };
-        lesson.credence.apply_evidence(
-            pos,
-            neg,
-            now_ms,
-            CREDENCE_LAMBDA_DOMAIN,
-            CREDENCE_PERIOD_MS,
-        );
-        lesson.updated_at_ms = now_ms;
-        Some(lesson.credence.expected())
     }
 
     /// Extracts a new procedure from a reached cross-place goal chain (`Active`) or a single-room

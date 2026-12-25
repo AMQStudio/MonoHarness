@@ -8,13 +8,6 @@ pub struct SeededRng {
     state: u64,
 }
 
-/// Result of a deterministic gate Bernoulli draw for `(seed, event_id)`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GateDraw {
-    pub draw: f64,
-    pub passed: bool,
-}
-
 impl SeededRng {
     /// Creates a deterministic PRNG for a given `(seed, event_id)` pair.
     #[must_use]

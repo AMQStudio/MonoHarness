@@ -617,14 +617,21 @@ pub(super) async fn start_soul_plugins(
         .lock_unpoisoned("soul supervisors lock")
         .get(target)
         .cloned();
+    let env_ctx = soul_plugin_env_ctx(args, reg, rec, eff_cfg.rbac.is_some());
     if let Some(running) = running {
-        running.reload(configs).await;
-        return;
+        if running.env_context() == env_ctx {
+            running.reload(configs).await;
+            return;
+        }
+        // Another key or folder: all of them start anew, after the old ones are gone.
+        running.shutdown().await;
+        args.supervisors
+            .lock_unpoisoned("soul supervisors lock")
+            .remove(target);
     }
     if configs.is_empty() {
         return;
     }
-    let env_ctx = soul_plugin_env_ctx(args, reg, rec, eff_cfg.rbac.is_some());
     let runlog =
         crate::runlog::RunLog::new(Arc::clone(&args.clock), args.diagnostics.clone(), None);
     let sup = Arc::new(
@@ -705,7 +712,6 @@ pub(super) async fn ensure_soul_bundle(
         &eff_cfg.soul.timezone,
         Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
     );
-    stop_soul_supervisor(&args.supervisors, target);
     start_soul_plugins(args, &reg, &rec, &eff_cfg).await;
     // Policy-bundle verification block_on()s a solver runtime internally, so
     // construction must run on a blocking thread (same pattern as cli/common.rs).
@@ -982,8 +988,8 @@ pub(super) fn revalidate_soul_bundle(
     if let Some(epoch) = soul_epoch
         && epoch != rec.epoch
     {
+        // Its plugins go on: a linked chat app must not drop out because a word was changed.
         souls.remove(target);
-        stop_soul_supervisor(supervisors, target);
         return Err(format!(
             "soul epoch stale: bundle {epoch}, registry {}",
             rec.epoch

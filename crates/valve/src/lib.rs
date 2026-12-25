@@ -56,13 +56,10 @@ pub use roles::{
     AttestedRoles, PHYSICAL_PRESENCE_TTL_S, PHYSICAL_ROOM_RADIUS_M, ROOM_PRESENCE_TTL_S,
     compile_attested_roles,
 };
-pub use self_guide::{
-    ProvenanceFrame, VERIFY_BEFORE_ABSTAIN_RULE, VERIFY_BEFORE_ABSTAIN_TAG,
-    classify_segment_provenance, has_authoritative_valve_block, render_valve_self_guide_framing,
-};
+pub use self_guide::VERIFY_BEFORE_ABSTAIN_TAG;
 pub use snapshot::{
-    AttestedPhysicalPresence, AttestedPlacePresence, EVERYBODY, MemoryWriteRequest, Share,
-    SpeaksElsewhere, ValveSnapshot, WakeDispatchHint,
+    AttestedPlacePresence, EVERYBODY, MemoryWriteRequest, Share, SpeaksElsewhere, ValveSnapshot,
+    WakeDispatchHint,
 };
 pub use taint::{
     TaintActionCheck, check_action_under_taint, combine_taint, evaluate_context_turn_taint,

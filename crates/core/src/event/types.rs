@@ -749,22 +749,6 @@ pub enum EventDetail {
     },
 }
 
-/// Legacy Phase-0 (`v1`) event record layout supported for backward-compatible upcasting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EventRecordV1 {
-    pub id: EventId,
-    pub kind: EventKind,
-    pub format_version: u16,
-    pub timestamp_ms: Time,
-    pub actor: ActorId,
-    pub place: PlaceId,
-    pub audience: Audience,
-    pub origin_actor: OriginActor,
-    pub taint: Taint,
-    pub caused_by: Option<EventId>,
-    pub payload: OpaquePayload,
-}
-
 /// Canonical recorded log entry stored and retrieved through [`crate::ports::Store`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventRecord {

@@ -160,9 +160,7 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
             found.insert(place.to_owned());
         }
     };
-    let mut souls = owner.soul_ids();
-    souls.push(crate::souls::DEFAULT_SOUL_ID.to_owned());
-    for soul in souls {
+    for soul in whose_chats(owner, crate::souls::DEFAULT_SOUL_ID) {
         let last = owner.handle().last_seq_for_soul(Some(&soul)).await;
         let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
         let (_, events) = (events_after(owner, &soul, from).await).map_err(|e| e.to_string())?;
@@ -184,6 +182,16 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
             "no group {named} is known yet: chats.read shows the groups, by their exact names"
         )),
     }
+}
+
+/// The assistants whose chats `asker` may read: its own, and for the main assistant, which looks
+/// after the others, those of all.
+fn whose_chats(owner: &GatewayOwner, asker: &str) -> Vec<String> {
+    let mut souls = vec![asker.to_owned()];
+    if asker == crate::souls::DEFAULT_SOUL_ID {
+        souls.extend(owner.soul_ids().into_iter().filter(|soul| soul != asker));
+    }
+    souls
 }
 
 /// Messages of people after `seq`, oldest first, and the last place in the log that was read.
@@ -242,16 +250,28 @@ pub(super) async fn handle_chats_read(
     let hours = args.get("hours").and_then(Value::as_u64);
     let now = owner.handle().clock().now().as_millis();
     let since = hours.map_or(0, |h| now.saturating_sub(h.saturating_mul(3_600_000)));
-    let last = owner.handle().last_seq_for_soul(Some(asker)).await;
-    let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
-    let mut heard = match events_after(owner, asker, from).await {
-        Ok((_, events)) => both_sides(&events),
-        Err(e) => return failed("STORE_ERROR", e.to_string()),
-    };
+    let askers = whose_chats(owner, asker);
+    let mut heard = Vec::new();
+    for soul in &askers {
+        let last = owner.handle().last_seq_for_soul(Some(soul)).await;
+        let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
+        match events_after(owner, soul, from).await {
+            Ok((_, events)) => heard.extend(both_sides(&events)),
+            Err(e) => return failed("STORE_ERROR", e.to_string()),
+        }
+    }
+    heard.sort_by_key(|m| m.at_ms);
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50);
     let limit = usize::try_from(limit).unwrap_or(MOST).clamp(1, MOST);
     let archive = owner.handle().router().archive();
-    let old_chats = archive.as_ref().map_or_else(Vec::new, |a| a.chats(asker));
+    let chats_of = |a: &std::sync::Arc<crate::app_archive::AppArchive>| {
+        let mut chats: Vec<_> = askers.iter().flat_map(|soul| a.chats(soul)).collect();
+        // What belongs to nobody is found for everybody.
+        chats.sort_by_key(|(last, _)| last.id);
+        chats.dedup_by_key(|(last, _)| last.id);
+        chats
+    };
+    let old_chats = archive.as_ref().map_or_else(Vec::new, chats_of);
     let words = words_to_find(&args);
     let words = words.as_deref();
     let chat = req_non_empty_str(&args, "chat");
@@ -265,13 +285,26 @@ pub(super) async fn handle_chats_read(
     if let Some(archive) = &archive {
         let mut old = Vec::new();
         if let Some(words) = words {
-            old = archive.search(asker, words, MOST);
+            old.extend(
+                askers
+                    .iter()
+                    .flat_map(|soul| archive.search(soul, words, MOST)),
+            );
         } else if let Some(chat) = chat {
             let named = old_chats.iter().filter_map(|(last, _)| Heard::old(last));
             for place in named.filter(|last| last.is_in(chat)).map(|last| last.place) {
-                old.extend(archive.before(asker, &place, crate::app_archive::Before::END, limit));
+                for soul in &askers {
+                    old.extend(archive.before(
+                        soul,
+                        &place,
+                        crate::app_archive::Before::END,
+                        limit,
+                    ));
+                }
             }
         }
+        old.sort_by_key(|m| m.id);
+        old.dedup_by_key(|m| m.id);
         heard.extend(old.iter().filter_map(Heard::old));
         heard.sort_by_key(|m| m.at_ms);
     }
@@ -292,7 +325,10 @@ pub(super) async fn handle_chats_read(
             }));
         }
         // What is read here can change before the asker speaks of it.
-        let writing = owner.turns_open_of(asker).await.unwrap_or_default();
+        let mut writing = Vec::new();
+        for soul in &askers {
+            writing.extend(owner.turns_open_of(soul).await.unwrap_or_default());
+        }
         let writing = (shown
             .iter()
             .map(|m| (&m.place, m.chat.as_ref().unwrap_or(&m.from))))
@@ -330,12 +366,21 @@ pub(super) async fn handle_chats_read(
         chat.messages += count;
         chat.last = m.at_ms;
     }
+    // A group where nobody wrote since the app was connected is there all the same.
+    for (last, _) in old_chats.iter().filter(|_| since == 0) {
+        if let Some(said) = last.message().filter(|said| said.text.is_empty())
+            && let Some(name) = said.chat
+        {
+            let chat = chats.entry(last.place.clone()).or_default();
+            chat.name.get_or_insert(name);
+        }
+    }
     let mut chats: Vec<_> = chats.into_iter().collect();
     chats.sort_by_key(|(_, chat)| std::cmp::Reverse(chat.last));
     let more = chats.len().saturating_sub(MOST);
     chats.truncate(MOST);
     done(json!({
-        "chats": chats.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "phone": c.phone, "messages": c.messages, "last": at(c.last) })).collect::<Vec<_>>(),
+        "chats": chats.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "phone": c.phone, "messages": c.messages, "last": (c.last > 0).then(|| at(c.last)) })).collect::<Vec<_>>(),
         "more_chats": more,
     }))
 }

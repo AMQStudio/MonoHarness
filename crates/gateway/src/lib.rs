@@ -128,7 +128,7 @@ pub use interactions::{
 };
 pub use lock::{
     DataDirLock, FileLock, GATEWAY_LOCK_FILENAME, LockError, LockHeld, acquire_data_dir_lock,
-    acquire_file_lock, acquire_plugin_lock, read_data_dir_lock_pid,
+    acquire_file_lock, acquire_plugin_lock,
 };
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
 pub use marketplace::{
@@ -145,8 +145,7 @@ pub use notices::{
 };
 pub use owner::{
     AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
-    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, UnseenTurn, apply_config_patch_to_file,
-    write_provider_key,
+    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, UnseenTurn, write_provider_key,
 };
 pub use plugins::{
     ActivityText, AssistantScope, BuiltinExtension, CapabilityKind, ENV_BODY_STATE_DIR,
@@ -154,14 +153,14 @@ pub use plugins::{
     MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS, PluginBootPlan, PluginCapabilityMeta,
     PluginChangesContributes, PluginChannelContributes, PluginConfigField, PluginContributes,
     PluginEnvContext, PluginEventsContributes, PluginHookSpec, PluginIconResolution,
-    PluginManifest, PluginStartupReport, PluginUiContribution, PluginUiContributions,
-    PluginVisualMetadata, SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs,
-    find_changes_provider, load_plugin_contributes, load_plugin_manifest,
-    load_plugin_manifest_from_dirs, load_plugin_ui_contributions, merge_builtin_plugins,
-    parse_plugin_contributes, parse_plugin_manifest, parse_plugin_metadata_json,
-    parse_plugin_ui_contributions, resolve_plugin_boot_order, resolve_plugin_display_name,
-    resolve_plugin_icon_from_dirs, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
-    validate_icon_svg, validate_plugin_icon_path,
+    PluginManifest, PluginUiContribution, PluginUiContributions, PluginVisualMetadata,
+    SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs, find_changes_provider,
+    load_plugin_contributes, load_plugin_manifest, load_plugin_manifest_from_dirs,
+    load_plugin_ui_contributions, merge_builtin_plugins, parse_plugin_contributes,
+    parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
+    resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,
+    resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_icon_svg,
+    validate_plugin_icon_path,
 };
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,
@@ -196,7 +195,7 @@ pub use secrets::{
     load_approval_secrets, load_attachment_secrets, load_gateway_secrets, load_plugin_env_secrets,
     load_provider_secrets, load_secrets_toml_file, parse_plugin_env_secrets_str,
     parse_secrets_toml_str, resolve_approval_mac_key, secret_presence_map,
-    secret_presence_map_with_env, validate_no_inline_secrets_in_toml, validate_non_secret_file,
+    secret_presence_map_with_env, validate_no_inline_secrets_in_toml,
 };
 pub use souls::{DelegationTask, SoulRecord, SoulRegistry};
 pub use supervisor::{

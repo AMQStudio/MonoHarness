@@ -447,12 +447,6 @@ impl Valve {
         std::mem::take(&mut self.pending_digest_holds)
     }
 
-    /// Returns a shared reference to the [`ProactiveCapTracker`].
-    #[must_use]
-    pub fn proactive_cap_tracker(&self) -> &ProactiveCapTracker {
-        &self.proactive_tracker
-    }
-
     /// Sets the [`ValveMode`] and logs the configuration change.
     pub fn set_mode(&mut self, mode: ValveMode) {
         let prev = self.config.mode;

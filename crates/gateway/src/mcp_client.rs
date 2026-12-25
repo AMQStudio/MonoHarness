@@ -54,17 +54,6 @@ pub struct McpToolDescriptor {
     pub app_ui: Option<McpAppMeta>,
 }
 
-/// Resource descriptor discovered from `resources/list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpResourceDescriptor {
-    pub server_id: String,
-    pub uri: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-}
-
 /// Live connection status reported by `GET /api/mcp-servers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerStatus {

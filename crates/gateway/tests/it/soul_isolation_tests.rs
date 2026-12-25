@@ -1048,6 +1048,86 @@ fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
     }
 }
 
+/// An app that is linked to one assistant brings its messages to that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
+    let dir = test_dir();
+    std::fs::write(dir.path().join("monoharness.toml"), "version = 1\n").expect("config file");
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let (rt, owner) = boot_inner_full(dir.path(), model, Vec::new(), None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    let handle = rt.handle();
+    let (group, private) = ("app:group:1", "app:dm:628111");
+    let (_body, control, _) = crate::guest_tests::spawn_mock_body_with_caps(
+        &handle,
+        "app@mia",
+        &[group, private],
+        vec![crate::tool_disclosure_tests::speak()],
+    );
+    let tx = control.wait_connected().await;
+    let said = [
+        (1, group, "group", vec![]),
+        (2, private, "dm", vec!["soul"]),
+    ];
+    for (id, place, kind, called) in said {
+        let payload = json!({ "chat_kind": kind, "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
+        let joko = ActorId::new("app:user:628111");
+        let mut percept = Percept::minimal(
+            joko.clone(),
+            PlaceId::new(place),
+            Audience::new([joko, ActorId::new("soul")]),
+            monoharness_protocol::Time::from_millis(
+                1_700_000_000_000 + u64::try_from(id).expect("id"),
+            ),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        percept.addressees = called.into_iter().map(ActorId::new).collect();
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    }
+
+    let mut heard = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let events = handle
+            .read_events_for_soul(Some("mia"))
+            .await
+            .unwrap_or_default();
+        heard = (events.iter())
+            .filter(|event| event.place.as_str().starts_with("app:"))
+            .filter_map(|event| match &event.detail {
+                Some(EventDetail::PerceptMeta { addressees, .. }) => Some((
+                    event.place.as_str().to_owned(),
+                    addressees.clone(),
+                    event.audience.contains(&ActorId::new("mia")),
+                )),
+                _ => None,
+            })
+            .collect();
+        if heard.len() == 2 {
+            break;
+        }
+    }
+    heard.sort();
+    let mia = vec![ActorId::new("mia")];
+    assert_eq!(
+        heard,
+        [
+            (private.to_owned(), mia, true),
+            (group.to_owned(), Vec::new(), true)
+        ]
+    );
+    let main = handle.read_events().await.expect("log");
+    assert!(!main.iter().any(|e| e.place.as_str().starts_with("app:")));
+
+    // The main assistant looks after all, so the owner can speak to it about that group.
+    let allow = json!({ "name": "Members", "group": "tunas muda", "may": "ask for the time" });
+    monoharness_gateway::action_registry::apply_action(&owner, "people.allow", &allow, None)
+        .await
+        .expect("the group is found by its name");
+}
+
 /// A linked account goes along when another assistant takes over its app, and comes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_connection_is_handed_to_another_assistant_with_its_account() {
@@ -1232,6 +1312,29 @@ async fn a_plugin_works_for_the_assistants_it_is_on_for() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(connected("scoped@without"), "started without a message");
+
+    // It goes on when something else about the assistant changes.
+    let process = || {
+        let own = handle.soul_supervisor("without").expect("its plugins");
+        let info = own.info("scoped").expect("scoped");
+        (info.pid, info.state)
+    };
+    let before = process();
+    assert!(before.0.is_some(), "{before:?}");
+    let about = owner
+        .souls_get(&json!({ "soul_id": "without" }))
+        .expect("assistant");
+    let epoch = about["epoch"].clone();
+    owner
+        .souls_update(&json!({
+            "soul_id": "without",
+            "expected_epoch": epoch,
+            "config_patch": { "soul": { "instructions": "Be brief." } },
+        }))
+        .await
+        .expect("change");
+    request_of("without", start + 1_000_000).await;
+    assert_eq!(process(), before, "the same process");
 
     // A key entered for one assistant is kept for it alone.
     let key = json!({ "SCOPED_TOKEN": "only-for-without" });

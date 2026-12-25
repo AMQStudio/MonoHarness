@@ -487,6 +487,12 @@ impl PluginSupervisor {
         ctx.plugin_env = env;
     }
 
+    /// The folders and keys that its plugins start with.
+    #[must_use]
+    pub fn env_context(&self) -> PluginEnvContext {
+        self.inner.env_ctx()
+    }
+
     /// Runs the readiness check of plugin `id` (used to refuse enabling an unready adapter). What
     /// is missing is kept, so that [`Self::info`] tells it also while the plugin is off.
     pub async fn readiness(&self, id: &str) -> Option<crate::readiness::Readiness> {
@@ -1098,7 +1104,14 @@ async fn supervise(
                         None,
                     );
                     signal_first(&mut first, FirstOutcome::RunningElsewhere);
-                    return;
+                    tokio::select! {
+                        biased;
+                        () = wait_stop(&mut stop) => {
+                            inner.set_state(&id, PluginState::Stopped, None, None, None, None);
+                            return;
+                        }
+                        () = tokio::time::sleep(READINESS_POLL) => continue,
+                    }
                 }
                 Err(err @ LockError::Io { .. }) => {
                     let reason = format!("plugin lock failed: {err}");

@@ -8,23 +8,22 @@ use std::time::Duration;
 
 use monoharness_core::{Core, CoreConfig, DoorDecision, Input, MemStore, ModelPurpose, NoopDoors};
 use monoharness_protocol::{
-    ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, EmbeddingTag, EventId, ExpectKind, ModalitySlot, OpaquePayload, Percept,
-    PlaceId, ResolveOutcome, TaggedEmbedding, ThoughtAct, Time, VisibleScope,
+    ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ExpectKind, ModalitySlot,
+    OpaquePayload, Percept, PlaceId, ResolveOutcome, TaggedEmbedding, ThoughtAct, Time,
+    VisibleScope,
 };
 use monoharness_reason::{
-    AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
+    AttachmentAccessContext, AttachmentError, CallOutcome, ConfigSourceKind,
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError,
     EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, GenAiDialect,
     GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig, GenerateContentModelProvider,
     HUMAN_PROMPT_PAYLOAD_KEY, HashEmbedder, InMemoryAttachmentStore, MessagesModelConfig,
     MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest, MotivationLevel, ParseOptions,
-    ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedModelProvider,
-    ScriptedReply, SecretError, SecretString, TaskPrefix, ToolSelectionBudget, decode_rubric,
-    is_l2_normalized, parse_thought_output, parse_thought_output_with_options, partitioned_cosine,
-    resolve_authorized_attachment, search_asymmetric_q_to_d, search_partitioned, select_tools,
-    strict_classification_verdict_schema, strict_thought_batch_schema, validate_no_secrets_in_json,
-    validate_no_secrets_in_str,
+    ProviderFailureClass, ProviderSecrets, ScriptedModelProvider, ScriptedReply, SecretError,
+    SecretString, TaskPrefix, decode_rubric, is_l2_normalized, parse_thought_output,
+    parse_thought_output_with_options, partitioned_cosine, resolve_authorized_attachment,
+    search_asymmetric_q_to_d, search_partitioned, strict_classification_verdict_schema,
+    strict_thought_batch_schema, validate_no_secrets_in_json, validate_no_secrets_in_str,
 };
 use serde_json::{Value, json};
 
@@ -1149,80 +1148,6 @@ fn secrets_rejected_in_scenario_or_soul_files_and_loaded_from_env_or_secrets_fil
         loaded_file.model_api_key.as_ref().map(SecretString::expose),
         Some("sk-file-secret-abcdef")
     );
-}
-
-#[test]
-fn tool_selection_respects_static_core_budget_and_excludes_schema_drifted_procedures() {
-    let alice = ActorId::new("per_alice");
-    let soul = ActorId::new("soul");
-    let public_aud = Audience::new([alice, soul]);
-    let scope = VisibleScope::new(public_aud.clone(), Some(PlaceId::new("room:1")));
-
-    let mut caps = Vec::new();
-    for i in 0..60 {
-        caps.push(CapabilityCatalogItem {
-            descriptor: CapabilityDescriptor {
-                id: CapabilityId::new(format!("cap.{i:02}")),
-                description: if i == 42 {
-                    "send status email notification".to_owned()
-                } else {
-                    format!("generic tool {i}")
-                },
-                places: vec![PlaceId::new("room:1")],
-                flags: CapabilityFlags::default(),
-                typical_latency_ms: 50,
-                capability_schema_hash: CapabilitySchemaHash::new(format!("hash_{i:02}")),
-                sensed_effect: None,
-                parameters: None,
-            },
-            is_static_core: i < 2,
-            owner_signed: i < 2,
-            active: true,
-            audience: public_aud.clone(),
-            embedding: None,
-        });
-    }
-
-    let procedures = vec![
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(100),
-            name: "valid_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("hash_42"),
-            audience: public_aud.clone(),
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(101),
-            name: "stale_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("stale_old_hash"),
-            audience: public_aud,
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-    ];
-
-    let selected = select_tools(
-        "send status email",
-        None,
-        &caps,
-        &procedures,
-        &scope,
-        Time::from_millis(1000),
-        ToolSelectionBudget::default(),
-    );
-    assert_eq!(selected.static_core.len(), 2);
-    assert_eq!(selected.dynamic_caps.len(), 8);
-    assert_eq!(selected.dynamic_caps[0].id, CapabilityId::new("cap.42"));
-    assert_eq!(selected.procedures.len(), 1);
-    assert_eq!(selected.procedures[0].name, "valid_status_proc");
-    assert_eq!(selected.excluded_stale_procedures, 1);
 }
 
 /// Task 24.4: Configured usage paths are read; absent cached-token fields record `None` (`unknown`,

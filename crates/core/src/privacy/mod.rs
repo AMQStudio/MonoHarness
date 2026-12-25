@@ -2,7 +2,4 @@
 
 pub mod visible_scope;
 
-pub use visible_scope::{
-    ScopedCandidate, build_visible_scope, is_valid_declass_token, project_candidate_ids,
-    project_visible_scope,
-};
+pub use visible_scope::{ScopedCandidate, build_visible_scope, is_valid_declass_token};

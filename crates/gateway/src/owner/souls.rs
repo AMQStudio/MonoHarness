@@ -557,12 +557,20 @@ impl GatewayOwner {
         self.souls.lock_unpoisoned("souls registry lock").soul_ids()
     }
 
-    /// The id and the name of the assistant that answers at `place`.
-    pub(crate) fn assistant_at(&self, place: &monoharness_protocol::PlaceId) -> (String, String) {
-        let souls = self.souls.lock_unpoisoned("souls registry lock");
-        let id = (souls.place_bindings().get(place.as_str()).cloned())
+    /// The id and the name of the assistant that answers at `place`: the one that the app is
+    /// `linked` to, the one that the place was given to, or the main one.
+    pub(crate) fn assistant_at(
+        &self,
+        linked: Option<&str>,
+        place: &monoharness_protocol::PlaceId,
+    ) -> (String, String) {
+        let given = || {
+            let souls = self.souls.lock_unpoisoned("souls registry lock");
+            souls.place_bindings().get(place.as_str()).cloned()
+        };
+        let id = (linked.map(ToOwned::to_owned))
+            .or_else(given)
             .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-        drop(souls);
         self.approval_soul_identity(&id)
     }
 

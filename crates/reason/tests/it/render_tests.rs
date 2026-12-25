@@ -16,12 +16,11 @@ use monoharness_protocol::{
     ReceiptOutcome, Taint, ThoughtAct, Time, VisibleScope,
 };
 use monoharness_reason::{
-    CapabilityCatalogItem, GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput,
-    ModelProvider, ProcedureCatalogItem, RenderExtras, SELF_GUIDE_MAX_TOKENS,
-    ScriptedModelProvider, ScriptedReply, SecretString, ToolSelectionBudget, apply_selected_tools,
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput, ModelProvider, RenderExtras,
+    SELF_GUIDE_MAX_TOKENS, ScriptedModelProvider, ScriptedReply, SecretString,
     build_model_request_from_plan, format_absolute_utc, render_context_plan,
-    render_context_plan_with, render_segment, render_self_guide, select_tools,
-    self_guide_section_line, spotlight_delimiters,
+    render_context_plan_with, render_segment, render_self_guide, self_guide_section_line,
+    spotlight_delimiters,
 };
 use serde_json::{Value, json};
 
@@ -890,128 +889,6 @@ fn jit_cues_for_auto_recall_and_canonical_held_refused_receipts() {
     assert!(r_cues.full_prompt.contains(
         "- cue: receipt outcome=refused capability=email.send action=act-3 reason=oversubscription"
     ));
-}
-
-#[test]
-fn sixty_capabilities_render_at_most_8_dynamic_stable_prefix_and_exclude_drifted_procedure() {
-    let alice = ActorId::new("alice");
-    let soul = ActorId::new("soul");
-    let aud = Audience::new([alice, soul]);
-    let scope = VisibleScope::new(aud.clone(), Some(PlaceId::new("room:main")));
-
-    let mut catalog = Vec::new();
-    for i in 0..60usize {
-        let is_static = i < 2;
-        catalog.push(CapabilityCatalogItem {
-            descriptor: cap_desc(
-                &format!("cap.{i:02}"),
-                if i == 42 {
-                    "send status summary email"
-                } else {
-                    "generic capability tool"
-                },
-                &format!("hash_{i:02}"),
-                i == 0,
-            ),
-            is_static_core: is_static,
-            owner_signed: is_static,
-            active: true,
-            audience: aud.clone(),
-            embedding: None,
-        });
-    }
-
-    let procs = vec![
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(100),
-            name: "valid_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("hash_42"),
-            audience: aud.clone(),
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(101),
-            name: "drifted_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("old_drifted_hash"),
-            audience: aud,
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-    ];
-
-    let selected = select_tools(
-        "send status email",
-        None,
-        &catalog,
-        &procs,
-        &scope,
-        t(1_700_000_000_000),
-        ToolSelectionBudget::default(),
-    );
-
-    let mut plan_wake1 = sample_plan(true, None);
-    apply_selected_tools(&mut plan_wake1.sections, &selected);
-    plan_wake1.refresh_static_prefix_digest();
-
-    let mut plan_wake2 = plan_wake1.clone();
-    plan_wake2.sections.now_ms = t(1_700_000_999_000);
-    if let Some(trig) = &mut plan_wake2.sections.trigger {
-        trig.label = "different second wake".to_owned();
-    }
-
-    let r1 = render_context_plan(&plan_wake1);
-    let r2 = render_context_plan(&plan_wake2);
-
-    assert_eq!(
-        r1.static_prefix, r2.static_prefix,
-        "cacheable static prefix must remain byte-identical across wakes"
-    );
-
-    let dyn_block = r1
-        .full_prompt
-        .split("[DYNAMIC_CAPABILITIES]\n")
-        .nth(1)
-        .and_then(|s| s.split("\n[/DYNAMIC_CAPABILITIES]").next())
-        .expect("dynamic block");
-    let dyn_bullets: Vec<&str> = dyn_block
-        .lines()
-        .filter(|l| l.starts_with("- cap."))
-        .collect();
-    assert!(
-        dyn_bullets.len() <= 8,
-        "expected <= 8 dynamic bullets, got {}",
-        dyn_bullets.len()
-    );
-    assert!(dyn_block.contains("cap.42"));
-
-    assert!(r1.full_prompt.contains("valid_status_proc"));
-    assert!(!r1.full_prompt.contains("drifted_status_proc"));
-
-    // Defensive check: even if a schema-drifted procedure is injected directly into ContextPlan, renderer drops it
-    let mut direct_drifted = plan_wake1;
-    direct_drifted.sections.procedures.push(ProcedureEntry {
-        procedure_id: EventId::new(202),
-        name: "injected_drifted_proc".to_owned(),
-        steps: vec!["step".to_owned()],
-        required_cap_ids: vec![CapabilityId::new("cap.42")],
-        capability_schema_hash: CapabilitySchemaHash::new("stale_hash_xyz"),
-        audience: scope.audience,
-        domain: None,
-        active: true,
-        retired: false,
-        owner_signed: true,
-        embedding: None,
-    });
-    let r_direct = render_context_plan(&direct_drifted);
-    assert!(!r_direct.full_prompt.contains("injected_drifted_proc"));
-    assert_eq!(r_direct.excluded_stale_procedures, 2);
 }
 
 #[test]

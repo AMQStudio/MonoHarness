@@ -571,7 +571,7 @@ struct RouterState {
     looks: crate::plugin_looks::PluginLooks,
     archive: Option<Arc<crate::app_archive::AppArchive>>,
     /// Who weighs what nobody in a group addressed to an assistant.
-    unaddressed: Option<mpsc::UnboundedSender<monoharness_protocol::Percept>>,
+    unaddressed: Option<mpsc::UnboundedSender<Unaddressed>>,
 }
 
 /// Registers `body_id`'s declared places without letting a per-soul plugin instance
@@ -693,6 +693,9 @@ fn persist_background_origins(st: &RouterState) {
         let _ = std::fs::rename(&tmp, path);
     }
 }
+
+/// A message that names nobody, with the assistant that its app is linked to; `None` is the main one.
+pub(crate) type Unaddressed = (Option<String>, monoharness_protocol::Percept);
 
 /// Receipts settled for a crashed/disconnected body with their origin souls.
 type CrashedSettlements = Vec<(Receipt, Option<String>)>;
@@ -821,9 +824,7 @@ impl BodyRouter {
     }
 
     /// Hands what apps bring without an addressee to the receiver, which passes it on.
-    pub(crate) fn take_unaddressed(
-        &self,
-    ) -> mpsc::UnboundedReceiver<monoharness_protocol::Percept> {
+    pub(crate) fn take_unaddressed(&self) -> mpsc::UnboundedReceiver<Unaddressed> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.inner.lock_unpoisoned("router lock").unaddressed = Some(tx);
         rx

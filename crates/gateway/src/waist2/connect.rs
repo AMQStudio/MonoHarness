@@ -2,17 +2,6 @@
 use super::*;
 
 impl BodyRouter {
-    /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout`, runs
-    /// `body/discover` under `hook_timeout_ms`, and registers it into routing and Core.
-    pub async fn connect_stdio_process(
-        &self,
-        command: &str,
-        args: &[String],
-    ) -> Result<BodyId, BodyRpcError> {
-        self.connect_stdio_process_with_env(command, args, &[])
-            .await
-    }
-
     /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout` with extra
     /// injected environment variables (e.g. `MONOHARNESS_PLUGIN_CONFIG`), runs `body/discover`
     /// under `hook_timeout_ms`, and registers it into routing and Core.

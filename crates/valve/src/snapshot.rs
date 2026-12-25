@@ -17,16 +17,6 @@ pub struct AttestedPlacePresence {
     pub attested_at: Time,
 }
 
-/// Verified physical co-location presence attested by a body (`physical_presence_ttl_s = 15 s`,
-/// `physical_room_radius_m = 4.0 m`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AttestedPhysicalPresence {
-    pub actor: ActorId,
-    pub place: PlaceId,
-    pub distance_m: f64,
-    pub attested_at: Time,
-}
-
 /// Per-wake / per-action scheduling metadata used by budget and monitor guards (`R-46`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WakeDispatchHint {

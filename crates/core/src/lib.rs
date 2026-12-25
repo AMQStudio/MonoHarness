@@ -62,18 +62,17 @@ pub use consolidation::{
 pub use context::{
     BeforeEnd, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, FailingCapability,
-    IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
-    ProcedureEntry, RunningTask, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
-    SourceLedgerCard, TaskActivity, ToolSelectionBudget, TrustSegmentKind, TurnNote,
-    ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
-    compute_report_threshold, compute_static_prefix_digest, enforce_context_budget,
-    estimate_record_bytes, segment_from_event, segment_from_recalled, select_tools_for_context,
-    self_guide_template_table,
+    IdentityAnchor, ModelTask, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry, RunningTask,
+    SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem, SourceLedgerCard, TaskActivity,
+    ToolSelectionBudget, TrustSegmentKind, TurnNote, ValveSelfSnapshot, VisibleScopeSummary,
+    calibrate_confidence_0_20, classify_trust_segment, compute_report_threshold,
+    compute_static_prefix_digest, enforce_context_budget, estimate_record_bytes,
+    segment_from_event, segment_from_recalled, select_tools_for_context, self_guide_template_table,
 };
 pub use event::{
     CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
-    EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, EventRecordV1,
-    ExpectationLifecycleState, LogSeq, NumericFeatures,
+    EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, ExpectationLifecycleState,
+    LogSeq, NumericFeatures,
 };
 pub use expectations::{
     DEFAULT_WAKE_GATE_LO, DeferredDependentAct, EffectPredictionSpec, ExpectationBook,
@@ -91,8 +90,7 @@ pub use gate::{
 };
 pub use ledger::{
     ActorCard, CapabilityHealthStats, FalseBeliefFlag, OpenRequestItem, PerceptionLedger,
-    PrincipleRecordSummary, RecalibrationTrigger, SelfCalibrationStats, ToldLedgerItem,
-    WitnessedFactSummary, collect_source_card_actors,
+    SelfCalibrationStats, ToldLedgerItem, WitnessedFactSummary,
 };
 pub use r#loop::{
     CLASS_A_CAPACITY, CLASS_B_CAPACITY, CLASS_C_CAPACITY, QueueClass, QueueOverflow,
@@ -113,7 +111,7 @@ pub use replay::{
     RecordedDecisionValue, ReplayMismatch, ReplayMode, ReplayReport, replay_from_checkpoint,
     replay_log,
 };
-pub use rng::{GateDraw, SeededRng};
+pub use rng::SeededRng;
 pub use state::without_member;
 pub use state::{
     ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
@@ -1091,11 +1089,6 @@ impl<S: Store> Core<S> {
             self.state.apply_event(&rec);
         }
         Ok(extracted)
-    }
-
-    /// Links an outbound action to an extracted procedure so receipts drive CUSUM tracking (`14.3`).
-    pub fn link_action_to_procedure(&mut self, action_id: ActionId, procedure_id: EventId) {
-        self.state.procedure_links.insert(action_id, procedure_id);
     }
 
     /// Records a failure episode observation for future contrastive lesson clustering (`14.1`).
