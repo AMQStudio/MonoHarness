@@ -200,7 +200,8 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
   // Lines and folders say something about code, not about a shopping list.
   const plain = files.every((file) => noteName(file.path));
   const back = kept?.state === "restored";
-  const title = plural(back ? t.putBackDone : t.changedCount, files.length);
+  const saved = plain && files.every((file) => file.change !== "deleted");
+  const title = plural(back ? t.putBackDone : saved ? t.notesSaved : t.changedCount, files.length);
   const change = async (force: string[]) => {
     if (!turnId) return;
     setBusy(true);
@@ -224,7 +225,7 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
     <div role="group" aria-label={title} data-testid="turn-changes" className="overflow-hidden rounded-lg border border-border bg-surface text-sm">
       <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pr-1.5 pl-3">
         <p key={String(back)} className="mono-swap min-w-0 flex-1 origin-left font-medium text-fg">{title}</p>
-        {kept ? <Button size="sm" variant="ghost" disabled={busy || kept.running} onClick={() => void change([])}>{back ? <Redo2 aria-hidden="true" /> : <History aria-hidden="true" />}{back ? t.putBackAgain : t.putBack}</Button> : null}
+        {kept ? <Button size="sm" variant="ghost" disabled={busy || kept.running} onClick={() => void change([])}>{back ? <Redo2 aria-hidden="true" /> : <History aria-hidden="true" />}{back ? t.putBackAgain : saved ? t.undoChange : t.putBack}</Button> : null}
       </div>
       <Reveal>{conflicts.length > 0 ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">

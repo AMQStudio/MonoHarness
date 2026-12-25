@@ -72,7 +72,7 @@ describe("a turn", () => {
 
   it("lists changed files when it is over", () => {
     show(asstMsg("a1", [ev.tool("1", "x", "completed", { action: WRITE, args: { path: "b.md" } }), ev.speech("2", "Done.")]));
-    expect(within(screen.getByRole("group", { name: "1 item changed" })).getByText("B")).toHaveAttribute("title", "b.md");
+    expect(within(screen.getByRole("group", { name: "Note saved" })).getByText("B")).toHaveAttribute("title", "b.md");
   });
 });
 
