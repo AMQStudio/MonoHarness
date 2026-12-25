@@ -64,6 +64,40 @@ impl GatewayOwner {
         crate::plugins::plugin_on_for(soul_id, own.as_ref(), id, scope, general)
     }
 
+    /// What runs plugin `id` for an assistant: its own one, or else the shared one, also for an
+    /// assistant that answers in chats of the main one's app. `None` while an assistant that has the
+    /// plugin for itself is not loaded: the shared one is somebody else's.
+    #[must_use]
+    pub fn supervisor_with(&self, id: &str, soul_id: Option<&str>) -> Option<PluginSupervisor> {
+        let Some(soul) = soul_id.filter(|_| !Self::is_default_soul(soul_id)) else {
+            return Some(self.supervisor.clone());
+        };
+        let own = self.handle.soul_supervisor(soul);
+        if let Some(own) = own.filter(|own| own.info(id).is_some()) {
+            return Some(own.as_ref().clone());
+        }
+        let is_shared = self.plugin_assistant_scope(id, &[])
+            != crate::plugins::AssistantScope::PerAssistant
+            || !self.plugin_on(soul, id);
+        is_shared.then(|| self.supervisor.clone())
+    }
+
+    /// Whether `soul_id` (the main one without it) has the app that `place` belongs to, connected or
+    /// not.
+    #[must_use]
+    pub fn has_app_of(&self, soul_id: Option<&str>, place: &monoharness_protocol::PlaceId) -> bool {
+        let router = self.handle.router();
+        let soul = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        router.has_app_at(soul_id, place)
+            || (router.plugin_of_app(place)).is_some_and(|plugin| {
+                // The main one has every installed app; one that was never linked does not count.
+                let is_unlinked = Self::is_default_soul(Some(soul))
+                    && (self.supervisor.info(&plugin))
+                        .is_some_and(|i| i.state == crate::supervisor::PluginState::NeedsSetup);
+                !is_unlinked && self.plugin_on(soul, &plugin)
+            })
+    }
+
     /// The assistant that plugin `id` is on for, the main one first.
     #[must_use]
     pub fn plugin_holder(&self, id: &str) -> Option<String> {
@@ -458,6 +492,13 @@ impl GatewayOwner {
             "expected_epoch": epoch,
             "config_patch": { "plugins": plugins_patch },
         }))?;
+        let did = if enabled {
+            crate::changes::Did::SwitchedOn
+        } else {
+            crate::changes::Did::SwitchedOff
+        };
+        let (app, assistant) = (self.plugin_name(id), self.soul_display_name(sid));
+        self.note_change(did, crate::changes::Thing::App, &app, &assistant);
         if let Some(sup) = self.handle.soul_supervisor(sid)
             && sup.info(id).is_some()
         {
@@ -528,7 +569,9 @@ impl GatewayOwner {
                 "assistant '{to}' has a connection of its own to '{id}': switch that off first"
             )));
         }
-        let app = self.app_of_plugin(&from, id);
+        // How the ids of its chats begin, which is known also while it is stopped.
+        let look = self.handle.router().plugin_look(id);
+        let app = look.and_then(|look| look.app).map(|app| format!("{app}:"));
 
         self.plugin_set_enabled_soul(id, false, Some(&from)).await?;
         if Self::is_default_soul(Some(&from)) {
@@ -554,16 +597,6 @@ impl GatewayOwner {
         }
         self.plugin_set_enabled_soul(id, true, Some(to)).await?;
         Ok(from)
-    }
-
-    /// The beginning of the ids of the chats that plugin `id` of `soul_id` brings: `wa:`.
-    fn app_of_plugin(&self, soul_id: &str, id: &str) -> Option<String> {
-        let own = self.handle.soul_supervisor(soul_id);
-        let info = own.map_or_else(|| self.supervisor.info(id), |own| own.info(id))?;
-        let body = monoharness_protocol::BodyId::new(info.body_id?);
-        let places = self.handle.router().owned_places(&body);
-        let place = (places.iter()).find(|place| place.as_str().contains(':'))?;
-        Some(format!("{}:", place.as_str().split(':').next()?))
     }
 
     async fn move_plugin_settings(
@@ -608,9 +641,13 @@ impl GatewayOwner {
             crate::souls::DEFAULT_SOUL_ID => String::new(),
             other => other.to_owned(),
         };
+        let answers = crate::app_archive::answers_of(&log, from, &self.soul_display_name(from));
         let (app, from, to) = (app.to_owned(), owner(from), owner(to));
         tokio::task::spawn_blocking(move || {
             archive.give(&from, &to, &app)?;
+            for (place, payload, at) in answers.iter().filter(|(p, _, _)| p.starts_with(&app)) {
+                archive.keep_message(&to, place, payload.as_bytes(), *at)?;
+            }
             for event in &log {
                 let place = event.place.as_str();
                 if event.kind == monoharness_core::EventKind::Percept && place.starts_with(&app) {
@@ -670,7 +707,7 @@ impl GatewayOwner {
     }
 
     /// Loads an assistant now, which starts its plugins, instead of at its next message.
-    fn wake_assistant(&self, soul_id: &str) {
+    pub(super) fn wake_assistant(&self, soul_id: &str) {
         let ingress = self.handle.ingress();
         if ingress
             .try_submit_for_soul(Some(soul_id.to_owned()), Input::Tick, None)
@@ -748,7 +785,9 @@ impl GatewayOwner {
             .zip(step)
             .and_then(|(plugin, step)| {
                 let none = serde_json::Map::new();
-                self.connect_plugin(plugin, &step, &env_ctx, "", &none, None)
+                // It starts by itself once it is linked, also when nobody looks at the card.
+                let starts_for = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+                self.connect_plugin(plugin, &step, &env_ctx, "", &none, Some(starts_for))
             })
             .ok_or_else(|| {
                 AdminError::invalid_params(format!("plugin '{id}' has nothing to connect"))
@@ -756,7 +795,8 @@ impl GatewayOwner {
     }
 
     /// Shows the card of a setup step whose command talks to a phone or a website. `None` for a
-    /// plugin without a command of its own.
+    /// plugin without a command of its own. `starts_for` is the assistant for whom the plugin starts
+    /// once it is connected.
     pub(crate) fn connect_plugin(
         &self,
         plugin: &crate::config::PluginConfig,
@@ -764,7 +804,7 @@ impl GatewayOwner {
         env_ctx: &crate::plugins::PluginEnvContext,
         explain: &str,
         params: &serde_json::Map<String, Value>,
-        auto_start: Option<crate::PluginSupervisor>,
+        starts_for: Option<&str>,
     ) -> Option<crate::interactions::InteractionSession> {
         let crate::config::BodyTransportConfig::Stdio { command, .. } = &plugin.transport else {
             return None;
@@ -781,18 +821,35 @@ impl GatewayOwner {
                 progress_pct: None,
                 can_confirm: false,
             },
-            auto_start.is_some().then(|| plugin.id.clone()),
+            starts_for.is_some().then(|| plugin.id.clone()),
             self.handle.clock().now().as_millis(),
         );
         let run = crate::interactions::SetupRun {
             command: command.clone(),
             args: step.command_args.clone(),
             envs: crate::plugins::build_plugin_env(&plugin.id, env_ctx),
-            starts: auto_start.map(|supervisor| (supervisor, plugin.id.clone())),
+            starts: starts_for.map(|soul| self.starter(&plugin.id, soul)),
         };
         self.interactions()
             .run_setup(&session.id, run, params, step.asks());
         self.interactions().get(&session.id)
+    }
+
+    /// Starts plugin `id` of an assistant later, who may not be loaded yet now.
+    fn starter(&self, id: &str, soul_id: &str) -> crate::interactions::Starter {
+        let (handle, shared) = (self.handle.clone(), self.supervisor.clone());
+        let soul = Some(soul_id.to_owned()).filter(|soul| !Self::is_default_soul(Some(soul)));
+        let is_own =
+            self.plugin_assistant_scope(id, &[]) == crate::plugins::AssistantScope::PerAssistant;
+        crate::interactions::Starter {
+            plugin: id.to_owned(),
+            supervisor: std::sync::Arc::new(move || match &soul {
+                Some(soul) => (handle.soul_supervisor(soul))
+                    .map(|own| own.as_ref().clone())
+                    .or_else(|| (!is_own).then(|| shared.clone())),
+                None => Some(shared.clone()),
+            }),
+        }
     }
 
     /// Whom assistants answer in connected apps, for an assistant that connects or explains one.
@@ -1084,10 +1141,8 @@ impl GatewayOwner {
                                 map.insert(existing_id.to_owned(), json!({ "enabled": true }));
                             }
                         }
-                        map.insert(
-                            id.to_owned(),
-                            json!({ "config": Value::Object(merged_cfg) }),
-                        );
+                        let own = map.entry(id.to_owned()).or_insert_with(|| json!({}));
+                        own["config"] = Value::Object(merged_cfg);
                         Value::Object(map)
                     }
                     _ => json!({ id: { "config": Value::Object(merged_cfg) } }),

@@ -11,6 +11,7 @@ Plugins declare contributions in `mono.plugin.toml` (or `[package.metadata.mono.
 `Cargo.toml`):
 
 ```toml
+kind = "adapter"     # "adapter" connects a messaging app or a body, "capability" (default) adds tools
 activation_events = ["on_startup", "on_place:demo:", "on_capability:demo.read", "on_ui:chat_panels"]
 
 [[contributes.ui.sidebar_views]]

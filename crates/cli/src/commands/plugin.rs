@@ -452,7 +452,7 @@ fn cmd_plugin_install(
                 id,
                 display_name: None,
                 enabled: true,
-                kind: resolved.kind,
+                kind: parsed_kind.or(outcome.kind).unwrap_or(resolved.kind),
                 transport: BodyTransportConfig::Stdio {
                     command: outcome.installed_path.display().to_string(),
                     args: resolved.args,
@@ -540,7 +540,7 @@ fn cmd_plugin_install(
                         outcome.integrity,
                         Some(outcome.repo_slug),
                         Some(outcome.resolved_version),
-                        parsed_kind.unwrap_or(entry.kind),
+                        parsed_kind.or(outcome.kind).unwrap_or(entry.kind),
                     )
                 };
 

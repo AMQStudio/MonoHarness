@@ -289,12 +289,12 @@ impl Default for ModelConfig {
 pub struct SoulConfig {
     /// # Soul Name
     /// Persistent display name used by the agent.
-    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
+    #[schemars(extend("x-subsection" = "All assistants", "x-tier" = "primary", "x-apply" = "live"))]
     pub name: String,
     /// # Notice Language
     /// Language for gateway-generated user notices (en or id).
     #[schemars(extend(
-        "x-subsection" = "Soul Identity",
+        "x-subsection" = "All assistants",
         "x-tier" = "primary",
         "x-apply" = "live",
         "x-enum" = [
@@ -305,19 +305,19 @@ pub struct SoulConfig {
     pub language: String,
     /// # Soul Timezone
     /// IANA timezone for prompt local times and Valve quiet hours (e.g. UTC, Asia/Jakarta).
-    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
+    #[schemars(extend("x-subsection" = "All assistants", "x-tier" = "primary", "x-apply" = "live"))]
     pub timezone: String,
     /// # Deterministic Seed
     /// Deterministic PRNG seed for replay.
-    #[schemars(range(min = 0, max = i64::MAX), extend("x-subsection" = "Soul Identity"))]
+    #[schemars(range(min = 0, max = i64::MAX), extend("x-subsection" = "All assistants"))]
     pub seed: u64,
     /// # Core Config File
     /// Optional CoreConfig JSON file overriding built-in core parameters.
-    #[schemars(extend("x-subsection" = "Soul Identity", "x-path" = "exists"))]
+    #[schemars(extend("x-subsection" = "All assistants", "x-path" = "exists"))]
     pub core_config: Option<PathBuf>,
     /// # Custom Instructions
     /// Optional system instructions applied to the default soul's turns.
-    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
+    #[schemars(extend("x-subsection" = "All assistants", "x-tier" = "primary", "x-apply" = "live"))]
     pub instructions: Option<String>,
 }
 

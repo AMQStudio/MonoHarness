@@ -147,8 +147,37 @@ pub(super) async fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -
     done(json!({
         "ok": true,
         "now": now,
+        "recent_changes": recent_changes(owner),
         "actions": entries_out,
     }))
+}
+
+/// What was changed lately, the newest first, in the clock time of the owner.
+fn recent_changes(owner: &GatewayOwner) -> Value {
+    const SHOWN: usize = 15;
+    let zone = owner.time_zone_of(crate::souls::DEFAULT_SOUL_ID);
+    let at = |ms| {
+        monoharness_reason::format_when(monoharness_protocol::Time::from_millis(ms), Some(&zone))
+    };
+    let changes = owner.recent_changes(SHOWN);
+    let told = changes.iter().rev().map(|change| {
+        let mut line = json!({
+            "at": at(change.at_ms),
+            "by": change.by.as_deref().map_or_else(
+                || "the owner".to_owned(),
+                |id| owner.soul_display_name(id),
+            ),
+            "did": change.did,
+            "thing": change.thing,
+        });
+        for (key, text) in [("name", &change.name), ("about", &change.about)] {
+            if !text.is_empty() {
+                line[key] = json!(text);
+            }
+        }
+        line
+    });
+    told.collect()
 }
 
 /// Splits an input into the name of what it changes and the new value. A change of the whole

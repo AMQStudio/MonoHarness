@@ -15,6 +15,8 @@ use crate::plugins::PluginVisualMetadata;
 pub(crate) struct PluginLook {
     pub name: Option<String>,
     pub visual: PluginVisualMetadata,
+    /// How the ids of its chats begin: `wa` for `wa:dm:62…`.
+    pub app: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -38,6 +40,14 @@ impl PluginLooks {
 
     pub fn of(&self, plugin_id: &str) -> Option<&PluginLook> {
         self.by_plugin.get(plugin_id)
+    }
+
+    /// The plugin whose chats have ids that begin with `app`.
+    pub fn of_app(&self, app: &str) -> Option<&str> {
+        let mut plugins = self.by_plugin.iter();
+        plugins
+            .find(|(_, look)| look.app.as_deref() == Some(app))
+            .map(|(id, _)| id.as_str())
     }
 
     /// Keeps which settings a plugin has; `schema` is what it said about them.
@@ -87,10 +97,16 @@ mod tests {
                 icon_svg: Some("<svg/>".to_owned()),
                 ..PluginVisualMetadata::default()
             },
+            app: Some("wa".to_owned()),
         };
         let mut looks = PluginLooks::open(path.clone());
         looks.remember("chat-app", look.clone());
         looks.remember("chat-app", PluginLook::default());
-        assert_eq!(PluginLooks::open(path).of("chat-app"), Some(&look));
+        let looks = PluginLooks::open(path);
+        assert_eq!(looks.of("chat-app"), Some(&look));
+        assert_eq!(
+            (looks.of_app("wa"), looks.of_app("tg")),
+            (Some("chat-app"), None)
+        );
     }
 }

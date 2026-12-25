@@ -1532,6 +1532,17 @@ impl ActiveTurnRegistry {
             .map(|r| r.turn_id.clone())
     }
 
+    /// The chats in which `soul_id` is at work.
+    #[must_use]
+    pub fn active_places_of(&self, soul_id: &str) -> std::collections::BTreeSet<String> {
+        let inner = self.lock();
+        let active = (inner.turns.values()).filter(|r| !r.status.is_terminal());
+        active
+            .filter(|r| r.soul_id == soul_id)
+            .map(|r| r.place.clone())
+            .collect()
+    }
+
     /// All turns of this chat that are known here, oldest first.
     #[must_use]
     pub fn turn_ids_at_place(&self, soul_id: &str, place: &str) -> Vec<String> {

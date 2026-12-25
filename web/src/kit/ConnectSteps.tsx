@@ -11,20 +11,27 @@ import { useT } from "./useT";
 
 /** How often the card is read again; a plugin replaces its code every few seconds. */
 const REFRESH_MS = 1000;
+/** A phone can be linked at the moment the card is closed; the server knows it a little later. */
+const CLOSED_LOOK_MS = 3000;
 
 /** Follows the card `id` until it is answered. `null` when the server does not know it any more. */
 export function useInteraction(id: string | undefined): Interaction | null | undefined {
   const api = useMonoApi();
   const [now, setNow] = useState<Interaction | null>();
   const over = now?.state.status === "completed" || now?.state.status === "cancelled" || now === null;
+  const settled = now?.state.status === "completed" || now === null;
   useEffect(() => {
-    if (!id || over) return;
+    if (!id || settled) return;
     let left = false;
     const read = () => api.interaction(id).then((next) => { if (!left) setNow(next ?? null); }, () => { /* the next look may work */ });
+    if (over) {
+      const last = setTimeout(() => void read(), CLOSED_LOOK_MS);
+      return () => { left = true; clearTimeout(last); };
+    }
     void read();
     const timer = setInterval(() => void read(), REFRESH_MS);
     return () => { left = true; clearInterval(timer); };
-  }, [api, id, over]);
+  }, [api, id, over, settled]);
   return now;
 }
 
@@ -47,6 +54,11 @@ export function ConnectSteps({ live }: { live: Interaction }) {
   const [typing, setTyping] = useState(onPhone);
   const [number, setNumber] = useState("");
   const [asked, setAsked] = useState(false);
+  const [shown, setShown] = useState(false);
+  const hasCode = !!qr || !!code;
+  useEffect(() => { if (hasCode) setShown(true); }, [hasCode]);
+  // The code goes away when the phone has read it.
+  const linked = shown && !hasCode && live.kind.kind === "live_status";
   const ended = live.state.status === "failed";
   const byCode = !!asks && typing;
   const phone = asks?.key === "phone";
@@ -69,7 +81,7 @@ export function ConnectSteps({ live }: { live: Interaction }) {
     setAsked(true);
     void again({ [asks.key]: phone ? international(number, locale) : number.trim() });
   };
-  const waiting = byCode && !asked ? undefined : ended ? t.connectEnded : byCode ? (code ? t.connectType : t.connectPreparing) : qr ? t.connectScan : code ? t.connectType : url ? t.connectFinish : t.connectPreparing;
+  const waiting = byCode && !asked ? undefined : ended ? (shown ? t.connectEnded : t.connectNoStart) : linked ? t.connectLinked : byCode ? (code ? t.connectType : t.connectPreparing) : qr ? t.connectScan : code ? t.connectType : url ? t.connectFinish : t.connectPreparing;
 
   return (
     <div className="space-y-3" role="status">

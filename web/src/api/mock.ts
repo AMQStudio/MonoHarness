@@ -56,7 +56,7 @@ export const mockConfigSchema: ConfigSchema = {
   version: 1,
   sections: [
     { id: "appearance", label: "Appearance" },
-    { id: "soul", label: "Soul & Brain" },
+    { id: "soul", label: "Assistants" },
     { id: "embeddings", label: "Embeddings" },
     { id: "model", label: "Model" },
     { id: "valve", label: "Valve" },
@@ -69,8 +69,8 @@ export const mockConfigSchema: ConfigSchema = {
   settings: [
     { key: "appearance.theme", label: "Theme", description: "Light, dark, or follow the system.", section: "appearance", subsection: "Theme & Layout", kind: { type: "enum", options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }, { value: "system", label: "System" }] }, tier: "primary", apply_mode: "live" },
     { key: "appearance.reduce_motion", label: "Reduce motion", description: "Calm down animations and shimmer.", section: "appearance", subsection: "Motion & Shimmer", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: false },
-    { key: "soul.name", label: "Soul name", description: "Display name for this bot.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
-    { key: "soul.timezone", label: "Timezone", description: "IANA timezone, e.g. Asia/Jakarta.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "Asia/Jakarta" },
+    { key: "soul.language", label: "Notice language", description: "en or id.", section: "soul", subsection: "All assistants", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
+    { key: "soul.seed", label: "Seed", description: "Seed for replay.", section: "soul", subsection: "All assistants", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "1" },
     { key: "embeddings.model", label: "Embedding model", description: "Multilingual embedding model for recall.", section: "embeddings", subsection: "Embeddings", kind: { type: "text" }, tier: "advanced", apply_mode: "restart_required" },
     { key: "model.provider", label: "Provider", description: "Default model provider.", section: "model", subsection: "Provider & Model", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
     { key: "model.reasoning_effort", label: "Reasoning effort", description: "How hard the model thinks per reply.", section: "model", subsection: "Provider & Model", kind: { type: "enum", options: [{ value: "auto", label: "Auto" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "max", label: "Max" }] }, tier: "primary", apply_mode: "live", default_value: "medium" },

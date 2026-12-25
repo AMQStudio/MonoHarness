@@ -10,6 +10,11 @@ on:
         description: "Release tag to build (e.g. v0.1.0)"
         required: true
         type: string
+      publish:
+        description: "Publish the release. Off: only build the selected branch, to try all platforms before tagging"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -29,12 +34,19 @@ jobs:
           REQUESTED_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           REPO_PATH: ${{ github.repository }}
+          TRIAL_BUILD: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
         run: |
           set -euo pipefail
           tag="$REQUESTED_TAG"
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
             echo "::error::Invalid release tag '$tag' (expected vMAJOR.MINOR.PATCH with optional -/+ suffix)" >&2
             exit 1
+          fi
+          if [ "$TRIAL_BUILD" = "true" ]; then
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "Trial build of $GITHUB_SHA, nothing is published"
+            exit 0
           fi
           repo_url="https://x-access-token:${GH_TOKEN}@github.com/${REPO_PATH}.git"
           refs="$(git ls-remote "$repo_url" "refs/tags/${tag}" "refs/tags/${tag}^{}")"
@@ -162,6 +174,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [resolve, build]
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -180,5 +193,6 @@ jobs:
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           target_commitish: ${{ needs.resolve.outputs.sha }}
+          prerelease: ${{ contains(needs.resolve.outputs.tag, '-') }}
           generate_release_notes: true
           files: dist/*

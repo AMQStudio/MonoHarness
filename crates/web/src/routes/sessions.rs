@@ -255,9 +255,12 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 let Some(old) = ChatState::of_archive(&last) else {
                     continue;
                 };
+                let at_ms = old.last_activity_ms;
                 let chat = chats.entry(last.place.clone()).or_insert(old);
-                if chat.title.is_none() {
-                    chat.title = archive.title(sid, &last.place);
+                chat.last_activity_ms = chat.last_activity_ms.max(at_ms);
+                let is_private = last.message().is_some_and(|said| !said.is_group);
+                if chat.title.is_none() || is_private {
+                    chat.title = archive.title(sid, &last.place).or(chat.title.take());
                 }
             }
         }
@@ -269,6 +272,22 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
     let plugins = s.owner.body_to_plugin_map();
     let channels_all = s.owner.channels_list();
     let meta = session_meta(&s);
+
+    // A chat that several assistants know belongs to the one that has its app now, or else to the one
+    // that was there last.
+    let mut holders: BTreeMap<&String, ((bool, u64), &String)> = BTreeMap::new();
+    for (sid, chats) in &summaries_by_soul {
+        let mut apps: BTreeMap<&str, bool> = BTreeMap::new();
+        for (place, chat) in chats {
+            let app = place.split(':').next().unwrap_or_default();
+            let at = monoharness_protocol::PlaceId::new(place);
+            let has_app = *(apps.entry(app)).or_insert_with(|| s.owner.has_app_of(Some(sid), &at));
+            let rank = (has_app, chat.last_activity_ms);
+            if holders.get(place).is_none_or(|(best, _)| rank > *best) {
+                holders.insert(place, (rank, sid));
+            }
+        }
+    }
 
     let mut contacts = Vec::with_capacity(soul_ids.len());
     let mut other = Vec::new();
@@ -304,9 +323,14 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
 
         if let Some(m) = summaries_by_soul.get(sid) {
             for (place, st) in m {
-                if place == &contact_place
+                // The chat with another assistant is that one's contact, whoever else has a trace of it.
+                let is_contact = place
+                    .strip_prefix("web:")
+                    .is_some_and(|id| soul_ids.iter().any(|s| s == id));
+                if is_contact
                     || monoharness_gateway::is_group_place(place)
                     || meta.is_hidden(place)
+                    || holders.get(place).is_some_and(|(_, holder)| *holder != sid)
                     || !seen_other.insert(place.clone())
                 {
                     continue;
@@ -343,10 +367,14 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     None,
                     None,
                 );
-                let app = (s.owner.handle().router())
-                    .body_of_place_or_prefix(&monoharness_protocol::PlaceId::new(place));
-                if let Some(body) = app.filter(|_| kind == "app") {
-                    row["plugin"] = json!(plugins.get(body.as_str()));
+                if kind == "app" {
+                    let (router, at) = (
+                        s.owner.handle().router(),
+                        monoharness_protocol::PlaceId::new(place),
+                    );
+                    let running = router.body_at(Some(sid), &at);
+                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
+                    row["plugin"] = json!(running.or_else(|| router.plugin_of_app(&at)));
                 }
                 other.push(row);
             }
@@ -531,6 +559,9 @@ pub async fn channels_delete_handler(
             match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
                 Ok(removed) => {
                     let _ = s.owner.handle().router().forget_contexts(&removed.place);
+                    for member in &removed.members {
+                        super::chat::cancel_turns_at(&s, member, &removed.place).await;
+                    }
                     emit_plugin_event(
                         &s,
                         "session.deleted",
@@ -1297,10 +1328,14 @@ pub async fn session_delete_handler(
     if place == format!("web:{soul}") {
         return err_json(StatusCode::CONFLICT, "main_conversation");
     }
+    let channel = s.owner.channel_by_place(&place);
     if monoharness_gateway::is_channel_place(&place)
         && let Err(err) = s.owner.channel_delete(&place)
     {
         return channel_err_response(err);
+    }
+    for member in channel.map_or_else(|| vec![soul.clone()], |channel| channel.members) {
+        super::chat::cancel_turns_at(&s, &member, &place).await;
     }
     if let Err(e) = s.owner.handle().router().forget_contexts(&place) {
         return admin_err(&AdminError::server(e.to_string()));
@@ -1326,11 +1361,8 @@ pub(crate) fn emit_plugin_event_for_owner(
     if subscribers.is_empty() {
         return;
     }
-    let sup = owner.supervisor();
-    for plugin_id in subscribers {
-        let Some(info) = sup.info(&plugin_id) else {
-            continue;
-        };
+    for info in subscribers {
+        let plugin_id = info.id.clone();
         if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
             continue;
         }

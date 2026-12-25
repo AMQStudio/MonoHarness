@@ -87,6 +87,14 @@ describe("tasks", () => {
     expect(screen.queryByText("Ask on Friday")).toBeNull();
   });
 
+  it("a job that waits for messages names the chat, for it has no time", async () => {
+    mockApi({ listJobs: [] });
+    const waits = { id: "s", soul_id: chat().main, place: chat().place, prompt: "Answer", watch: "wa:group:1", timezone: "UTC", status: "active" as const, next_due_ms: 2 ** 62 };
+    renderWithStore(<Tasks chat={chat()} />, { ...base, schedules: [waits], conversations: [...base.conversations, { ...channel, place: "wa:group:1", title: "Family" }] });
+    expect(await screen.findByText("Answer")).toBeInTheDocument();
+    expect(screen.getByText(/Family/)).toBeInTheDocument();
+  });
+
   it("says what will be here while there is nothing", async () => {
     mockApi({ listJobs: [] });
     renderWithStore(<Tasks chat={chat()} />, base);

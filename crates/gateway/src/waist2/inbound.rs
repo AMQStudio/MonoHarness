@@ -166,46 +166,26 @@ impl BodyRouter {
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
         if let Some(bid) = body_id {
             let mut st = self.inner.lock_unpoisoned("router lock");
-            match st.place_to_body.get(&percept.place) {
-                None => {
-                    st.place_to_body.insert(percept.place.clone(), bid.clone());
-                    if let Some(conn) = st.bodies.get_mut(bid)
-                        && !conn.places.contains(&percept.place)
-                    {
-                        conn.places.push(percept.place.clone());
-                    }
-                }
-                Some(existing_owner) if existing_owner != bid => {
-                    // Multiple instances of the same plugin family (global + per-soul)
-                    // legitimately declare a shared place. Only reject a body that did
-                    // not declare the place (dynamic hijack attempt).
-                    let sender_declares = st
-                        .bodies
-                        .get(bid)
-                        .is_some_and(|conn| conn.places.contains(&percept.place));
-                    if !sender_declares {
-                        let owner = existing_owner.clone();
-                        drop(st);
-                        self.diagnostics.log(
-                            self.clock.now(),
-                            LogLevel::Warn,
-                            "gateway.waist2",
-                            &format!(
-                                "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
-                                percept.place
-                            ),
-                        );
-                        return serialize_err_response(
-                            rpc_id,
-                            RPC_INVALID_PARAMS,
-                            &format!(
-                                "ERR_PLACE_OWNED_BY_OTHER_BODY: place '{}' is already owned by body '{owner}'",
-                                percept.place
-                            ),
-                        );
-                    }
-                }
-                Some(_) => {}
+            let claimed = claim_place(&mut st, bid, &percept.place);
+            drop(st);
+            if let Err(owner) = claimed {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.waist2",
+                    &format!(
+                        "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
+                        percept.place
+                    ),
+                );
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_INVALID_PARAMS,
+                    &format!(
+                        "ERR_PLACE_OWNED_BY_OTHER_BODY: place '{}' is already owned by body '{owner}'",
+                        percept.place
+                    ),
+                );
             }
         }
 
@@ -370,7 +350,13 @@ impl BodyRouter {
                 )
             };
             if let Some(reply) = reply {
-                self.spawn_direct_reply(percept.place.clone(), percept.actor.clone(), reply);
+                let soul = body_id.and_then(|body| self.body_soul(body));
+                self.spawn_direct_reply(
+                    soul.as_deref(),
+                    percept.place.clone(),
+                    percept.actor.clone(),
+                    reply,
+                );
                 return ok_response(rpc_id, PerceptEmitResult { accepted: true });
             }
         }

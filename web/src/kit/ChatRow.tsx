@@ -1,7 +1,7 @@
 import { CalendarClock, Hash, Pin } from "lucide-react";
 import { memo } from "react";
 import type { Conversation, Soul } from "../api/types";
-import { chatName, shortWhen } from "../lib/chats";
+import { chatName, lastLine, shortWhen } from "../lib/chats";
 import { tint } from "../lib/look";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
@@ -98,7 +98,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
                 : working ? <span data-testid="chat-state-working">{t.chatWorking}…</span>
                 : troubled ? <span className={coloured ? "" : "text-err"}>{t.cannotAnswer}</span>
                 : draft ? <><span className="text-err">{t.draft}: </span>{draft}</>
-                : last ? <>{speaker ? `${speaker}: ` : ""}{last.text}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
+                : last ? <>{speaker ? `${speaker}: ` : ""}{lastLine(chat, t)}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
             </span>
             {unread > 0 || promise ? (
               <span data-testid="chat-state-new" className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-1.5 text-xs font-semibold text-accentfg">

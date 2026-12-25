@@ -136,9 +136,15 @@ fn exclusive(key: String) -> Claim {
 /// The connected plugin that will run `action`: the owner of its place, or any that can.
 fn plugin_of<'a>(
     state: &'a RouterState,
-    action: &Action,
+    action: &'a Action,
     soul_id: Option<&str>,
 ) -> Option<&'a BodyConnection> {
+    // It will be refused: no reason to wait for the account of somebody else.
+    let is_away = (action.places.iter()).any(|p| super::has_app_switched_on(state, soul_id, p));
+    let own = super::own_app_for(state, soul_id, action);
+    if is_away || own.is_some() {
+        return own;
+    }
     let can_run = |plugin: &&BodyConnection| {
         let bound = state.body_soul.get(&plugin.body_id);
         plugin.is_alive()
@@ -196,7 +202,10 @@ fn claims(plugin: &BodyConnection, action: &Action) -> (Option<Claim>, Vec<Claim
 }
 
 impl BodyConnection {
-    fn capability(&self, action: &Action) -> Option<&monoharness_protocol::CapabilityDescriptor> {
+    pub(super) fn capability(
+        &self,
+        action: &Action,
+    ) -> Option<&monoharness_protocol::CapabilityDescriptor> {
         self.capabilities
             .iter()
             .find(|capability| capability.id == action.capability_id)

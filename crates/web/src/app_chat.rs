@@ -11,6 +11,7 @@ use crate::sse::{detail_field, value_text};
 /// What the page needs to draw a message the way its app does. The bytes come as attachments.
 const SHOWN: &[&str] = &[
     "type",
+    "message_id",
     "kind",
     "mime_type",
     "seconds",
@@ -27,6 +28,9 @@ const SHOWN: &[&str] = &[
     "options",
     "selected_options",
     "quoted_text",
+    "quoted_from",
+    "seen_once",
+    "mentions",
     "history",
 ];
 
@@ -112,6 +116,13 @@ impl AppChat {
         true
     }
 
+    /// Whether the page has this message already. One that is asked again after the AI provider was
+    /// away stands twice in the log.
+    pub(crate) fn has(&self, event: &Value) -> bool {
+        let id = payload(event)["message_id"].as_str().map(str::to_owned);
+        id.is_some_and(|id| self.rows.contains_key(&id))
+    }
+
     /// Applies the assistant's own reaction.
     pub(crate) fn reacted(&self, event: &Value, by: &str, rows: &mut [Value]) {
         let reaction = payload(event);
@@ -144,5 +155,6 @@ fn payload(event: &Value) -> Value {
 
 /// Who wrote it, for the page; `None` for the owner.
 pub(crate) fn sender(said: AppMessage) -> Option<String> {
-    (!said.from_me).then(|| said.from.or(said.chat).unwrap_or_default())
+    let name = said.assistant.or(said.from).or(said.chat);
+    (!said.from_me).then(|| name.unwrap_or_default())
 }

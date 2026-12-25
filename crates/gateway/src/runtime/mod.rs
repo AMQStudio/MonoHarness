@@ -38,6 +38,7 @@ mod approvals;
 mod dispatch;
 mod handle;
 mod memory_admin;
+mod owed;
 pub(crate) use self::memory_admin::extract_plain_message_text;
 mod soul;
 mod start;
@@ -73,8 +74,9 @@ use self::soul::{
 pub(crate) use self::soul::{
     capabilities_for_soul_view, soul_effective_gateway_config, soul_plugin_env, soul_secrets_path,
 };
+pub(crate) use self::start::SoulSupervisors;
 pub use self::start::{GatewayOptions, GatewayRuntime};
-use self::start::{SoulBudgets, SoulSupervisors, shutdown_all_soul_supervisors};
+use self::start::{SoulBudgets, shutdown_all_soul_supervisors};
 use self::wake::{WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan};
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
@@ -137,6 +139,7 @@ struct OwnerTaskContext {
         (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
         Time,
     >,
+    owed: owed::Owed,
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
     soul_data_root: std::path::PathBuf,
@@ -666,7 +669,20 @@ async fn run_core_owner_task<S, F>(
                 coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
-        let mut question_ends: Option<Time> = None;
+        for (sid, percept) in ctx.owed.due(flush_now, |soul, place| {
+            ctx.router.body_at(Some(soul), place).is_some()
+        }) {
+            let input = Input::Percept(Box::new(percept));
+            if let Err(err) = ctx.ingress.try_submit_for_soul(Some(sid), input, None) {
+                ctx.diagnostics.log(
+                    flush_now,
+                    LogLevel::Warn,
+                    "gateway.model",
+                    &format!("a message was not asked again: {err}"),
+                );
+            }
+        }
+        let mut question_ends: Option<Time> = ctx.owed.next();
         for (sid, soul) in souls.iter_mut() {
             let coord = wake_by_soul.entry(sid.clone()).or_default();
             // One millisecond later it has run out.
@@ -762,6 +778,17 @@ async fn run_core_owner_task<S, F>(
     }
 }
 
+/// Whether the assistant is meant: every message in a private chat, and in a group what is
+/// addressed to it. What the owner writes to people there is not.
+fn asks_for_an_answer(message: &monoharness_protocol::Percept) -> bool {
+    let said: serde_json::Value =
+        serde_json::from_slice(message.payload.as_bytes()).unwrap_or_default();
+    let is_group = matches!(said["chat_kind"].as_str(), Some("group" | "channel"));
+    said["from_me"] != true
+        && said["type"] != "reaction"
+        && (!is_group || !message.addressees.is_empty())
+}
+
 fn process_envelope(
     souls: &mut std::collections::BTreeMap<String, Soul>,
     target_id: &str,
@@ -855,6 +882,24 @@ fn process_one(
         )),
         _ => None,
     };
+    let question = match &env.input {
+        Input::Percept(message)
+            if asks_for_an_answer(message)
+                && ctx.router.is_external_chat_place(
+                    Some(core.state().soul_actor_id.as_str()),
+                    &message.place,
+                ) =>
+        {
+            Some(message.clone())
+        }
+        _ => None,
+    };
+    let answered_place = match &env.input {
+        Input::ModelResult { request_id, .. } => core
+            .turn_cause_and_place_for_request(*request_id)
+            .map(|(_, place)| place),
+        _ => None,
+    };
     doors.set_wake_hint(derive_wake_hint(core, &env.input));
     ctx.stats.enter_step();
     let step_res = core.step(env.input, now, doors);
@@ -879,6 +924,15 @@ fn process_one(
     } else {
         Vec::new()
     };
+    let refused = new_events.iter().any(|event| {
+        matches!(&event.detail, Some(monoharness_core::EventDetail::DoorVerdict {
+            door: monoharness_core::DoorKind::Inbound, verdict, ..
+        }) if verdict.starts_with("refuse"))
+    });
+    if let Some(question) = question.filter(|_| !refused) {
+        ctx.owed
+            .heard(core.state().soul_actor_id.as_str(), &question, now);
+    }
     if !new_events.is_empty() {
         doors.sync_item_audiences(&new_events);
         forget_settled_owners(
@@ -1049,6 +1103,25 @@ fn process_one(
                     core.register_capability_item(entry);
                 }
             }
+            let goes_on = effects.iter().any(|effect| match effect {
+                Effect::Model { .. } => true,
+                Effect::Dispatch(action) => action.capability_id.as_str() != "chat.speak",
+                _ => false,
+            });
+            for effect in &effects {
+                if let Effect::Dispatch(action) = effect
+                    && matches!(action.capability_id.as_str(), "chat.speak" | "chat.react")
+                {
+                    for place in &action.places {
+                        (ctx.owed).settled(core.state().soul_actor_id.as_str(), place);
+                    }
+                }
+            }
+            let failed = new_events.iter().any(|ev| ev.kind == EventKind::Failure);
+            if let Some(place) = answered_place.filter(|_| !goes_on && !failed) {
+                ctx.owed
+                    .settled(core.state().soul_actor_id.as_str(), &place);
+            }
             let last_error = last_error_of_failed_turn(core, ctx, &new_events);
             let is_digest_turn = new_events.iter().any(|ev| {
                 ev.kind == EventKind::Failure
@@ -1059,7 +1132,7 @@ fn process_one(
             });
             maybe_send_user_visible_fallbacks(
                 ctx,
-                &soul.language,
+                (core.state().soul_actor_id.as_str(), &soul.language),
                 last_error.as_deref(),
                 is_digest_turn,
                 &new_events,
@@ -1399,6 +1472,7 @@ async fn handle_control_command(
                         continue;
                     }
                     if let Some(rec) = reg.soul_record(sid)
+                        && rec.state != "tombstoned"
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
                         soul.core.set_soul_timezone(

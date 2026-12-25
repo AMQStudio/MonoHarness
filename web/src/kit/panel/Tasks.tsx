@@ -7,7 +7,7 @@ import { activeTurnTasks } from "../../lib/turnParts";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { Plan } from "../Plan";
-import { moment } from "../../lib/schedules";
+import { moment, watchText } from "../../lib/schedules";
 import { List, Cell } from "../ui/list";
 import { Each, Reveal } from "../ui/stay";
 import { useT } from "../useT";
@@ -43,6 +43,7 @@ export function Tasks({ chat }: { chat: Conversation }) {
   const promised = jobs.filter((j) => j.state === "later" && mine(j.soul_id, j.place));
   const later = schedules.filter((s) => s.status !== "completed" && mine(s.soul_id, s.place)).sort((a, b) => a.next_due_ms - b.next_due_ms);
   const where = (place: string | undefined) => (place && place !== chat.place ? chatName(conversations.find((c) => c.place === place), souls, t) : "");
+  const titleOf = (place: string) => conversations.find((c) => c.place === place)?.title;
   const who = (soul: string | undefined) => (chat.kind === "channel" ? souls.find((x) => x.id === soul)?.name ?? "" : "");
   const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
   const open = (place: string | undefined) => (place && place !== chat.place && conversations.some((c) => c.place === place) ? () => void selectSession(place) : undefined);
@@ -63,7 +64,7 @@ export function Tasks({ chat }: { chat: Conversation }) {
       <Reveal className={SECTION}>{later.length || promised.length ? (
         <List title={t.tasksLater}>
           <Each of={promised} id={byId}>{(j) => <Cell icon={<AlarmClock />} title={j.title} hint={line(j.step, who(j.soul_id), where(j.place))} onClick={open(j.place)} />}</Each>
-          <Each of={later} id={byId}>{(s) => <Cell icon={<AlarmClock />} title={s.label || s.prompt} hint={line(s.status === "paused" ? t.schedulePaused : moment(s.next_due_ms, locale), who(s.soul_id), where(s.place))} onClick={() => openScheduled({ place: s.place, name: s.label })} />}</Each>
+          <Each of={later} id={byId}>{(s) => <Cell icon={<AlarmClock />} title={s.label || s.prompt} hint={line(s.status === "paused" ? t.schedulePaused : s.watch ? watchText(s.watch, titleOf(s.watch), t) : moment(s.next_due_ms, locale), who(s.soul_id), where(s.place))} onClick={() => openScheduled({ place: s.place, name: s.label })} />}</Each>
         </List>
       ) : null}</Reveal>
       <Reveal className={SECTION}>{done.length ? <List title={t.tasksDone}><Each of={done} id={byId}>{(j) => <Cell icon={<Check className={j.state === "failed" ? "text-err!" : "text-ok!"} />} title={j.title} hint={line(j.state === "failed" ? t.taskFailed : j.step, who(j.soul_id), where(j.place))} onClick={open(j.place)} />}</Each></List> : null}</Reveal>

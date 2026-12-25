@@ -521,7 +521,7 @@ fn snippet_around_query(text: &str, query: &str, max_chars: usize) -> String {
         .find(|t| !t.is_empty() && lowered.contains(t));
     let start_char = needle
         .and_then(|n| lowered.find(&n))
-        .map(|byte_idx| clean[..byte_idx].chars().count())
+        .map(|byte_idx| lowered[..byte_idx].chars().count())
         .map_or(0, |hit| hit.saturating_sub(max_chars / 3));
     let end_char = (start_char + max_chars).min(chars.len());
     let adjusted_start = end_char.saturating_sub(max_chars);
@@ -836,4 +836,16 @@ pub(super) fn update_commitment_on_core<S: Store>(
         )?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_letter_that_grows_in_lower_case_does_not_break_the_search() {
+        let text = format!("{} kata yang dicari ada di sini", "İ".repeat(60));
+        let piece = snippet_around_query(&text, "dicari", 30);
+        assert!(piece.contains("dicari"), "{piece}");
+    }
 }

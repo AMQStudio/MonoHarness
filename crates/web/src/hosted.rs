@@ -430,13 +430,15 @@ pub fn required_scope(method: &Method, path: &str) -> Option<&'static str> {
             }
         }
         "plugins" => {
-            if second == "contributions" || second == "icon" || second == "ui" {
+            // `plugins/contributions`, or `plugins/<id>/icon` with what is asked of one plugin.
+            let asked = seg.get(2).copied().unwrap_or(second);
+            if asked == "contributions" || asked == "icon" || asked == "ui" {
                 if joined.contains("/invoke") && !read {
                     "workspace:write"
                 } else {
                     "sessions:read"
                 }
-            } else if second == "config" && read {
+            } else if asked == "config" && read {
                 "runtime:admin"
             } else if read && second != "marketplace" {
                 "sessions:read"
@@ -870,6 +872,24 @@ mod tests {
         assert_eq!(
             required_scope(&Method::POST, "/api/approvals/x/resolve"),
             Some("approvals:act")
+        );
+        let of_plugin = |method, rest| required_scope(&method, &format!("/api/plugins/{rest}"));
+        assert_eq!(
+            of_plugin(Method::GET, "mono-x/config"),
+            Some("runtime:admin")
+        );
+        assert_eq!(
+            of_plugin(Method::PUT, "mono-x/config"),
+            Some("runtime:admin")
+        );
+        assert_eq!(
+            of_plugin(Method::POST, "mono-x/ui/invoke"),
+            Some("workspace:write")
+        );
+        assert_eq!(of_plugin(Method::GET, "mono-x/icon"), Some("sessions:read"));
+        assert_eq!(
+            of_plugin(Method::GET, "contributions"),
+            Some("sessions:read")
         );
         assert_eq!(
             required_scope(&Method::POST, "/api/setup/connect"),

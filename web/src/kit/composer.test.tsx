@@ -61,6 +61,27 @@ it("a card that changes by its own button does not move the page", async () => {
   expect(scrollTo).toHaveBeenCalled();
 });
 
+it("who has scrolled to the end of a long answer stays there while it goes on", () => {
+  const scrollTo = vi.fn();
+  HTMLElement.prototype.scrollTo = scrollTo;
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(3000);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return { top: this.dataset.messageId === "u" ? -1800 : 0 } as DOMRect; });
+  const show = (text: string) => act(() => {
+    const messages = [{ id: "u", role: "user", text: "Explain" }, { id: "a", role: "assistant", text, soul_id: "soul" }];
+    useStore.setState({ messages, messagesByPlace: { [PLACE]: messages }, isStreaming: true } as never);
+  });
+  renderWithStore(<Chat />);
+  show("One");
+  const page = document.querySelector<HTMLElement>(".thin-scroll.overflow-x-hidden")!;
+  page.scrollTop = 2400;
+  fireEvent.scroll(page);
+  scrollTo.mockClear();
+  show("One two");
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: 3000, behavior: "auto" });
+  vi.restoreAllMocks();
+});
+
 describe("sending", () => {
   it("Enter sends, Shift+Enter does not, and an empty field cannot be sent", async () => {
     const send = vi.fn(async () => undefined);
@@ -250,11 +271,13 @@ describe("emoji", () => {
     field().setSelectionRange(1, 1);
     fireEvent.click(screen.getByRole("button", { name: "Emoji" }));
     const search = await screen.findByRole("textbox", { name: "Find an emoji" });
-    fireEvent.change(search, { target: { value: "coffee" } });
+    expect((await screen.findAllByTitle("Indonesia")).length).toBe(1);
+    fireEvent.change(search, { target: { value: "hot beverage" } });
     fireEvent.keyDown(search, { key: "Enter" });
     expect(field()).toHaveValue("a☕b");
     await waitFor(() => expect(screen.queryByTestId("emoji-picker")).toBeNull());
-    type("nice :cof");
+    type("nice :coffee");
+    await screen.findByRole("option", { name: /hot beverage/ });
     fireEvent.keyDown(field(), { key: "Enter" });
     expect(field()).toHaveValue("nice ☕ ");
   });

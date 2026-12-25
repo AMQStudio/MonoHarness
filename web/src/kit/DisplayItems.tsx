@@ -115,6 +115,7 @@ function TerminalView({ item }: { item: Extract<DisplayItem, { type: "terminal" 
 export function DisplayItems({ items, pluginId }: { items: readonly DisplayItem[]; pluginId?: string }) {
   const t = useT();
   const preview = useStore((s) => s.setPluginPreview);
+  const soulId = useStore((s) => s.activeSoulId);
   return (
     <div className="divide-y divide-border">
       {items.map((item, i) => {
@@ -133,7 +134,7 @@ export function DisplayItems({ items, pluginId }: { items: readonly DisplayItem[
             key={i}
             type="button"
             className={cn(focusRing, "flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-fg2 hover:bg-hover hover:text-fg")}
-            onClick={() => preview({ name: item.name, mime: item.mime, streamUrl: pluginBlobUrl(pluginId, item.handle) })}
+            onClick={() => preview({ name: item.name, mime: item.mime, streamUrl: pluginBlobUrl(pluginId, item.handle, soulId) })}
           >
             <FileText className="size-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 truncate">{item.name}</span>
@@ -247,7 +248,7 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
           const look = "flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-fg2 max-md:min-h-11";
           const there = kept?.files.find((k) => k.handle && isSame(file, k));
           const openFile = there?.handle && kept?.plugin_id
-            ? () => preview({ name: file.path.split("/").pop() ?? file.path, mime: there.mime, streamUrl: pluginBlobUrl(kept.plugin_id!, there.handle!) })
+            ? () => preview({ name: file.path.split("/").pop() ?? file.path, mime: there.mime, streamUrl: pluginBlobUrl(kept.plugin_id!, there.handle!, soulId) })
             : undefined;
           const seeChange = file.change && shown.includes(file) ? () => openChanges({ messageId, path: file.path }) : undefined;
           // A new file is all new, and a note is there to be read: the file itself says more than its difference.

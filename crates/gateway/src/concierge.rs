@@ -287,7 +287,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_HARNESS_STATE,
-            "What can be changed in this app, with the present values and the ids for harness.change. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
+            "What can be changed in this app, with the present values, the ids for harness.change, and `recent_changes`: what the owner or an assistant changed lately. Something you remember that is not here any more was changed or deleted; look there and take it as wanted. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
             false,
             60,
         ),
@@ -519,11 +519,14 @@ async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
         .handle()
         .router()
         .take_action_provenance(&call.action_id);
-    let (outcome, reason_code, detail) = execute_concierge_action_with_provenance(
-        owner,
-        call.capability_id.as_str(),
-        call.payload.as_bytes(),
-        prov.as_ref(),
+    let (outcome, reason_code, detail) = crate::changes::done_by(
+        prov.as_ref().map(|p| p.soul_id.as_str()),
+        execute_concierge_action_with_provenance(
+            owner,
+            call.capability_id.as_str(),
+            call.payload.as_bytes(),
+            prov.as_ref(),
+        ),
     )
     .await;
     let receipt = Receipt {

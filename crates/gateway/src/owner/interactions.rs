@@ -131,19 +131,24 @@ impl GatewayOwner {
                     .ok_or_else(|| {
                         AdminError::invalid_params("missing non-empty secret 'value'")
                     })?;
+                let soul = session.soul_id.as_deref();
                 if section == "provider" {
                     self.secrets_set(key, raw_val).await?;
                 } else {
-                    self.secrets_set_named(section, key, Some(raw_val))?;
+                    self.secrets_set_for(soul, section, key, raw_val)?;
                 }
                 let updated = self
                     .interactions
                     .complete(id, format!("Saved secret '{key}' (redacted)"), None, now_ms)
                     .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
                 if let Some(pid) = session.auto_start_plugin.as_deref() {
-                    let _ = self.plugins_restart(pid).await;
+                    if let Some(supervisor) = self.supervisor_with(pid, soul) {
+                        let _ = supervisor.restart(pid).await;
+                    } else if let Some(soul) = soul {
+                        self.wake_assistant(soul);
+                    }
                 } else if let Some(pid) = session.plugin_id.as_deref() {
-                    self.restart_where_running(pid, None).await;
+                    self.restart_where_running(pid, soul).await;
                 }
                 Some(updated)
             }

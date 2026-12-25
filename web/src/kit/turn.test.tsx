@@ -139,7 +139,7 @@ describe("a failed turn", () => {
     ["model_not_found", "This model is not available", "Change model"],
     ["empty_reply", "The model gave no usable answer", "Try again"],
     ["reply_withheld", "A safety rule stopped this answer", "Edit message"],
-    ["doom_loop", "MonoHarness got stuck", "Try again"],
+    ["doom_loop", "The assistant got stuck", "Try again"],
     ["restart_loop", "The app restarted during this", "Try again"],
     ["delivery_refused", "The answer could not be delivered", "Try again"],
     ["a_code_from_tomorrow", "This did not finish", "Try again"],

@@ -300,6 +300,7 @@ mod online_marketplace_mock_tests {
         let bin_path = src_dir.join(bin_name);
         fs::write(&bin_path, format!("#!/bin/sh\necho {marker}\n")).expect("write bin");
         fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::write(src_dir.join("mono.plugin.toml"), "kind = \"adapter\"\n").expect("manifest");
         let archive_path = dir.join(archive_name);
         let status = Command::new("tar")
             .args([
@@ -308,6 +309,7 @@ mod online_marketplace_mock_tests {
                 "-C",
                 src_dir.to_str().unwrap(),
                 bin_name,
+                "mono.plugin.toml",
             ])
             .status()
             .expect("run tar");
@@ -417,6 +419,10 @@ mod online_marketplace_mock_tests {
 
         let cfg_raw = fs::read_to_string(&cfg_path).unwrap();
         assert!(cfg_raw.contains("[plugins.telegram]"));
+        assert!(
+            cfg_raw.contains("kind = \"adapter\""),
+            "the manifest of the release says what the plugin is"
+        );
         assert!(cfg_raw.contains(&expected_bin.display().to_string()));
     }
 

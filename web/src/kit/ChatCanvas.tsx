@@ -8,7 +8,7 @@ import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
 import { BrandSymbol } from "./Brand";
-import { chatName, standings } from "../lib/chats";
+import { chatName, isOnlyRead, standings } from "../lib/chats";
 import { tint } from "../lib/look";
 import { sentenceText, statusOf } from "../lib/steps";
 import { isVisibleSpeech } from "../lib/turnParts";
@@ -249,7 +249,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     onRegenerate: () => void regenerate(),
     onEditSend: (text, attachments) => { void sendRef.current(text, { attachments }); },
     onShareMessage: onShare ? (messageId?: string) => setShareTarget({ messageId }) : undefined,
-    onForkMessage: activePlace
+    readOnly: chat !== undefined && isOnlyRead(chat),
+    onForkMessage: activePlace && (chat?.kind === "contact" || chat?.kind === "other")
       ? (messageId?: string) => {
           void forkSession(activePlace, {
             up_to_message_id: messageId,
@@ -261,10 +262,15 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     running: isStreaming,
   };
 
+  // Where the page put itself last, and whether the person has gone on from there to the end.
+  const placedAt = useRef(0);
+  const atEnd = useRef(false);
+  const question = useRef<string | undefined>(undefined);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = viewportRef.current;
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior });
+    placedAt.current = el.scrollTop;
     stickRef.current = true;
     setNearBottom(true);
   }, []);
@@ -318,8 +324,10 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     const asked = messages.findLast((m) => m.role === "user");
     const row = asked && el.querySelector(`[data-message-id="${CSS.escape(asked.id)}"]`);
     const room = row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : Infinity;
-    if (room + el.scrollTop > 0 && el.scrollHeight - el.clientHeight > el.scrollTop + room) {
+    if (asked?.id !== question.current) { question.current = asked?.id; atEnd.current = false; }
+    if (!atEnd.current && room + el.scrollTop > 0 && el.scrollHeight - el.clientHeight > el.scrollTop + room) {
       el.scrollTo({ top: el.scrollTop + room, behavior: "auto" });
+      placedAt.current = el.scrollTop;
       return;
     }
     scrollToBottom("auto");
@@ -332,6 +340,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isNear = dist < 140;
     stickRef.current = isNear;
+    if (!isNear) atEnd.current = false;
+    else if (el.scrollTop > placedAt.current + 4) atEnd.current = true;
     setNearBottom(isNear);
     if (activePlace) {
       try {
@@ -403,11 +413,11 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                       <Skeleton className="h-4 w-5/6 rounded-md" />
                     </div>
                   </div>
-                ) : messages.length === 0 && chat && (chat.kind === "channel" || chat.kind === "pair") ? (
+                ) : messages.length === 0 && chat && (chat.kind === "channel" || chat.kind === "pair" || chat.kind === "app") ? (
                   <div className="mono-rise mx-auto flex max-w-sm flex-col items-center px-4 pt-[89px] text-center">
                     <ChatFace chat={chat} souls={souls} size={64} />
                     <h2 className="mt-5 text-2xl font-semibold">{chatName(chat, souls, t)}</h2>
-                    <p className="mt-1.5 text-pretty text-sm text-mutedfg">{chat.kind === "pair" ? t.pairAbout : t.channelEmpty}</p>
+                    <p className="mt-1.5 text-pretty text-sm text-mutedfg">{chat.kind === "pair" ? t.pairAbout : chat.kind === "app" ? t.appChatEmpty : t.channelEmpty}</p>
                   </div>
                 ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">

@@ -11,7 +11,7 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, Soul, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS, productName } from "./i18n";
 import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
 import { effortOf, modelInUse } from "./lib/models";
@@ -304,6 +304,10 @@ function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolea
 
 /** Full pages lie over the chat, so what opens beside it closes them. */
 const CLOSE_PAGES = { settingsOpen: false };
+
+/** The chat that opens when there is no other choice: the one with the main assistant. */
+const homeChat = (conversations: readonly Conversation[], souls: readonly Soul[]) =>
+  conversations.find((c) => c.kind === "contact" && souls.some((x) => x.id === c.main && x.is_default)) ?? conversations[0];
 
 /** What the panel shows apart from an opened file: there it goes back to when the file is closed. */
 function besideFiles(s: State): string | null {
@@ -638,6 +642,12 @@ export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) =
   return [...rest.slice(0, place), answer, ...rest.slice(place)];
 }
 
+/** Stops showing the answer in a chat that is no longer there. */
+function leaveAnswer(place: string) {
+  const answer = abortControllersByPlace.get(place);
+  if (answer) { cancelledPlaces.add(place); answer.abort(); }
+}
+
 /**
  * Sends while a turn is open. The server takes the message into that turn, whose stream then shows
  * it, or lets it wait and starts a turn of its own.
@@ -685,7 +695,12 @@ async function sendToOpenTurn(
     return;
   }
   settle(true);
+  const wasListed = chatAt(get(), place) !== undefined;
   while (abortControllersByPlace.has(place)) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  if (wasListed && !chatAt(get(), place)) { // deleted meanwhile
+    controller.abort();
+    return;
+  }
   const answer: UiMessage = { id: nextMsgId("assistant"), role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
   placeAssistantCache.set(place, answer);
   set((s) => ({
@@ -1223,6 +1238,9 @@ export const useStore = create<State>((set, get) => ({
   loadConversations: async () => {
     try {
       const conversations = await api.listConversations();
+      const open = get().activePlace;
+      get().conversations.filter((c) => !conversations.some((x) => x.place === c.place)).forEach((c) => { leaveAnswer(c.place); });
+      const isGone = get().conversations.some((c) => c.place === open) && !conversations.some((c) => c.place === open);
       // An app that was just connected brings its name and logo along; both were unknown before.
       const known = new Set(get().conversations.map((c) => c.plugin));
       if (conversations.some((c) => c.plugin && !known.has(c.plugin) && !get().plugins.find((p) => p.id === c.plugin)?.icon_svg)) void get().loadPlugins();
@@ -1230,6 +1248,9 @@ export const useStore = create<State>((set, get) => ({
         conversations,
         unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),
       }));
+      // The open chat was deleted elsewhere: on another page, or by an assistant.
+      const next = isGone ? homeChat(conversations, get().souls) : undefined;
+      if (next) await get().selectSession(next.place, true);
     } catch (e) {
       if (get().conversations.length === 0) set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
     }
@@ -1241,8 +1262,7 @@ export const useStore = create<State>((set, get) => ({
       set({ souls });
       const { activePlace, conversations } = get();
       const chat = conversations.find((c) => c.place === activePlace)
-        ?? conversations.find((c) => c.kind === "contact" && souls.some((x) => x.id === c.main && x.is_default))
-        ?? conversations[0];
+        ?? homeChat(conversations, souls);
       if (chat) await get().selectSession(chat.place, true);
     } catch (e) {
       set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
@@ -1264,7 +1284,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   selectSession: async (place, keepPage) => {
-    if (!keepPage) set({ scheduledPage: null });
+    if (!keepPage) set({ scheduledPage: null, ...CLOSE_PAGES });
     const state = get();
     // The main assistant of a channel stands for it where one is needed: its model, its plugins.
     const soulId = chatAt(state, place)?.main ?? state.activeSoulId;
@@ -1461,6 +1481,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place)) : api.deleteSession(place, options));
       const wasOpen = get().activePlace === place;
+      leaveAnswer(place);
       set((s) => {
         const nextUnread = { ...s.unreadPlaces };
         delete nextUnread[place];

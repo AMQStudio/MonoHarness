@@ -1,9 +1,46 @@
 # Changelog
 
-## v0.1.0-rc.2 (unreleased)
+## v0.1.0-rc.2 (2026-12-25)
 
 ### Promises and watched chats
 
+- Fixed: a messaging app installed from its GitHub address was taken for a tool, so its page had no
+  button to link it. A plugin now says what it is with `kind` in `mono.plugin.toml`, whichever way it is
+  installed from a release.
+- When the AI provider is away, a message in a connected app is answered by itself once it is back:
+  the assistant says once that it comes later and tries again after 1, 4, 10 and 30 minutes.
+- An assistant that has a messaging app is always told whom it answers there now, and that only the
+  setting changes it. Before, "answer only in this group" could end as a note that nothing kept to.
+- People of a connected app have the names of the owner's address book, also in older messages, when
+  the plugin tells them (`type` `person`); a mention shows the name, not the number of the account.
+- Old messages of an app that belongs to one assistant show on the page, its chats have the sign of
+  the app again, and a file that such an assistant saved opens.
+- After `plugin.move` the page still shows what the former assistant answered, with its name.
+- Settings, Advanced, Activity lists what was changed, by whom and when. Assistants read the same
+  list in `harness.state`, so a deleted assistant is no riddle to them.
+- The card that links a phone says when the phone is linked, finishes also when it was closed too
+  early, and no longer calls a connection that never started an expired code.
+- Photos, videos, voice messages, stickers and documents from before an app was connected open when
+  they are pressed: the app fetches them from the phone.
+- The chats of connected apps stand under their app and the assistant it is linked to.
+- Stickers show by themselves. A photo or video to be seen only once says that it opens only in the
+  app on the phone.
+- A quoted message says who wrote it, and a mention is set apart from the words around it. Members of
+  groups who are not in the address book are named too.
+- A location opens in Google Maps.
+- Web addresses in messages of people can be pressed.
+- The emoji picker has every emoji of the current Unicode, found by its name in your language or in
+  English, and puts first what you use most.
+- In a group that an assistant may answer, it answers, reacts with a sign or stays silent, whichever
+  fits. The log says how many messages it weighed.
+- Fixed: the page went blank when the side panel listed a schedule that waits for messages. A part
+  that cannot be shown now says so, and the rest of the page stays.
+- Fixed: while an answer came in, scrolling down jumped back to the question.
+- Fixed: what a plugin of a single assistant writes to its log was lost.
+- Settings, Advanced lists only what holds for all assistants.
+- Settings has "Providers" in place of "Models", with the accounts first: which model an assistant
+  uses is its own choice. The page of an assistant in the settings shows everything its Profile does.
+- An empty chat of a connected app shows no suggestions of what to ask.
 - A message that belongs to a promise no longer wakes the assistant when nobody answers it at once;
   the promise wakes it at its own time. Before, this could repeat without end.
 - An assistant knows which chats of connected apps it watches with a schedule, and that it learns of
@@ -203,6 +240,8 @@
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
 - Words for a chat of a connected app go only through that app. While it is away they are refused, before a card asks for
   them; they were taken as delivered by the app itself.
+- What was on its way when an app stopped is always recorded as unknown. It was sometimes recorded as failed, as if it
+  had surely not been sent.
 - An assistant knows what the person did with its last cards: applied, refused, taken back or still open.
 - A note in the list of changes opens as it reads; its difference is the second button.
 - The model reads one clock: `<now>`, message times, plans and `chats.read` are in the time zone of the assistant, with today
@@ -227,6 +266,19 @@
 - An assistant can write in another chat (`chat.speak` with `places`); the owner sees the words first.
 - Messages from before the app was connected (`history: true`) go to `app_archive.db`; `chats.read` finds
   them with `words`.
+- Old messages and contacts of an app belong to the assistant that has the app, the main one included; no other
+  assistant finds them. They go along when the app moves. `GET /api/chats/file` needs `soul_id`, unless the main one has it.
+- Two assistants can have the same app, each with its own account, and be in the same group. While the account of
+  one is not connected, nothing of that assistant goes out by the account of the other. The page still shows a chat that
+  both are in once, with the log of the one that wrote there last.
+- A chat of a connected app is read only on the page: `POST /api/sessions/{place}/chat` answers 409 `read_only`.
+- An answer that could not be given because the provider was away is still given after a restart, and never twice.
+- An assistant that is deleted lets its apps go at once. A schedule that is over runs again when it gets a new time.
+- Taking back a change to a person brings back their accounts and roles, and is refused when they were changed since.
+- A key that a card asks for goes to the assistant whose app needs it, not to all of them.
+- Deleting a chat or an assistant ends what was still being answered there.
+- "Keep" on a learned skill keeps it for the assistant that learned it, no longer for all.
+- For hosted tokens, reading the settings of a plugin needs `runtime:admin`, and calling its page needs `workspace:write`.
 - `GET /api/conversations` has the kind `app` with `plugin`. Messages of such chats have `sender`, `app`,
   `reactions`, `edited` and `revoked`.
 - Enabled plugins start with the app; `monoharness web --with-plugins` is gone.

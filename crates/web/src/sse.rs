@@ -1128,7 +1128,7 @@ pub fn messages_from_events_for_soul(
             }
             if let Some(chat) = &app {
                 let by = app_message(ev, place).and_then(crate::app_chat::sender);
-                if chat.changed(ev, &by.unwrap_or_default(), &mut out) {
+                if chat.changed(ev, &by.unwrap_or_default(), &mut out) || chat.has(ev) {
                     continue;
                 }
             }

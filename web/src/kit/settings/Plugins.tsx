@@ -1,5 +1,5 @@
 import { Search, Server } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MarketplaceEntry, McpServerInfo, PluginInfo } from "../../api/types";
 import { cn, focusRing } from "../../lib/utils";
 import { useStore } from "../../store";
@@ -34,7 +34,7 @@ export function isNewer(offered: string | undefined, installed: string | undefin
 function UpdateButton({ name, version, onUpdate }: { name: string; version: string; onUpdate: () => Promise<void> }) {
   const t = useT();
   const { error, busy, run } = useChange<true>();
-  return <Button size="sm" variant="outline" disabled={busy} title={error ?? t.setVersion.replace("{version}", version)} aria-label={`${t.setUpdate} ${name}`} onClick={() => void run(true, onUpdate)}>{busy ? t.setInstalling : t.setUpdate}</Button>;
+  return <>{error ? <span role="alert" className="text-xs text-err">{error}</span> : null}<Button size="sm" variant="outline" disabled={busy} title={t.setVersion.replace("{version}", version)} aria-label={`${t.setUpdate} ${name}`} onClick={() => void run(true, onUpdate)}>{busy ? t.setInstalling : t.setUpdate}</Button></>;
 }
 
 function Installed({ plugins, catalog, reload, query, onUpdate }: { plugins: PluginInfo[]; catalog: MarketplaceEntry[]; reload: () => Promise<void>; query: string; onUpdate: (id: string) => Promise<void> }) {
@@ -126,9 +126,10 @@ export function Plugins() {
   const item = useStore((s) => s.settingsItem);
   const souls = useStore((s) => s.souls);
   const loadContributions = useStore((s) => s.loadContributions);
+  const loadPlugins = useStore((s) => s.loadPlugins);
   const [tab, setTab] = useState<Tab>("plugins");
   const [query, setQuery] = useState("");
-  const [plugins, setPlugins] = useState<PluginInfo[] | null>(null);
+  const [known, setKnown] = useState<{ soulId?: string; list: PluginInfo[] } | null>(null);
   const [catalog, setCatalog] = useState<MarketplaceEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,21 +137,28 @@ export function Plugins() {
   const soulId = item && at > 0 && souls.some((s) => s.id === item.slice(at + 1)) ? item.slice(at + 1) : undefined;
   const pluginId = soulId ? item?.slice(0, at) : item;
 
+  // What is on for one assistant is not what is on for another.
+  const plugins = known && known.soulId === soulId ? known.list : null;
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++asked.current;
+    setError(null);
     try {
       const [list, catalog] = await Promise.all([api.listPlugins(soulId), api.listMarketplace().catch(() => [])]);
-      setPlugins(list);
+      if (mine !== asked.current) return;
+      setKnown({ soulId, list });
       setCatalog(catalog);
-      setError(null);
     } catch (e) {
-      setError(errorText(e, t.errorGeneric));
+      if (mine === asked.current) setError(errorText(e, t.errorGeneric));
     }
   }, [api, soulId, t]);
   useEffect(() => { void load(); }, [load]);
-  const reload = async () => { await Promise.all([load(), loadContributions()]); };
+  const reload = async () => { await Promise.all([load(), loadContributions(), loadPlugins()]); };
 
   const open = plugins?.find((p) => p.id === pluginId);
   if (open) return <PluginPage key={item} plugin={open} soulId={soulId} onChanged={reload} />;
+
+  if (pluginId && !plugins && !error) return <Empty>{t.loading}</Empty>;
 
   const install = async (body: { id?: string; repo?: string }) => { await api.installPlugin(body); await reload(); };
   const needle = query.trim().toLowerCase();

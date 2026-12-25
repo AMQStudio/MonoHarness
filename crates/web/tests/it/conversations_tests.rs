@@ -260,6 +260,16 @@ async fn stage1_conversations_channels_pairs_errors_and_delete_main_member() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(err["error"], "read_only");
+    // So are the chats of connected apps: the owner writes there in the app.
+    let path = "/api/sessions/wa:dm:62811@s.whatsapp.net/chat";
+    let (st, err) = send_json(&env, "POST", path, Some(json!({ "text": "halo" }))).await;
+    assert_eq!(
+        (st, &err["error"]),
+        (StatusCode::CONFLICT, &json!("read_only"))
+    );
+    let path = "/api/sessions/wa:dm:62811@s.whatsapp.net/regenerate";
+    let (st, _) = send_json(&env, "POST", path, None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
     let (st, err) = send_json(&env, "DELETE", &format!("/api/channels/{}", pair.id), None).await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(err["error"], "read_only");

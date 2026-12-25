@@ -239,6 +239,12 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
     }
     // An unknown assistant has no epoch; the registry then answers with its own error.
     let params = json!({ "soul_id": id, "expected_epoch": soul_epoch(&s.owner, &id).unwrap_or(0) });
+    if s.owner.soul_routable_known(&id) {
+        for place in s.turns.active_places_of(&id) {
+            super::chat::cancel_turns_at(&s, &id, &place).await;
+        }
+        let _ = s.owner.turn_cancel_soul(Some(&id), None);
+    }
     match s.owner.souls_delete(&with_idempotency(params)) {
         Ok(v) => {
             s.chats.lock().await.drop_soul(&id);

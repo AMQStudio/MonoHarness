@@ -115,11 +115,11 @@ async function installPluginPanels(page: Page) {
   await page.route(`**/api/plugins/${PLUGIN_ID}/ui/panel.html`, (r) => r.fulfill({ status: 200, contentType: "text/html", body: panelHtml }));
   await page.route(`**/api/plugins/${PLUGIN_ID}/ui/files.html`, (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body><p>Files Browser Ready</p></body></html>" }));
   await page.route(`**/api/plugins/${PLUGIN_ID}/ui/board.html`, (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body><p>Demo Board Content</p></body></html>" }));
-  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-pdf`, (r) => r.fulfill({ status: 200, contentType: "application/pdf", body: pdf }));
-  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-docx`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", body: docx }));
-  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-xlsx`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", body: xlsx }));
-  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-pptx`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", body: pptx }));
-  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-obj`, (r) => r.fulfill({ status: 200, contentType: "text/plain", body: MINIMAL_OBJ }));
+  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-pdf*`, (r) => r.fulfill({ status: 200, contentType: "application/pdf", body: pdf }));
+  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-docx*`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", body: docx }));
+  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-xlsx*`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", body: xlsx }));
+  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-pptx*`, (r) => r.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", body: pptx }));
+  await page.route(`**/api/plugins/${PLUGIN_ID}/blob/b-obj*`, (r) => r.fulfill({ status: 200, contentType: "text/plain", body: MINIMAL_OBJ }));
 }
 
 async function openPluginPanel(page: Page) {

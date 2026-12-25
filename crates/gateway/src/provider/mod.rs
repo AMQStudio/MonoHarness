@@ -92,6 +92,8 @@ pub struct GatewayModelExecutor {
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
     user_memory_root: Option<std::path::PathBuf>,
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
+    /// What runs the plugins that one assistant has for itself, by assistant.
+    soul_supervisors: crate::runtime::SoulSupervisors,
     discovery_cache: Arc<RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
     last_prompt_tokens: Arc<Mutex<HashMap<(String, String), u64>>>,

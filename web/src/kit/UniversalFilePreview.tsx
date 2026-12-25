@@ -1,12 +1,13 @@
 import {
   Download, ExternalLink, File as FileIcon, Loader2, Music, RotateCcw, ZoomIn, ZoomOut,
 } from "lucide-react";
-import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
+import { Guard } from "./ui/guard";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { Button } from "./ui/button";
 import { DataTableView } from "./viewers/DataTableView";
@@ -61,11 +62,13 @@ export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
 
   if (ext === "svg" || lowerMime === "image/svg+xml") return "svg";
+  // A PDF is known by its content. Any other name does not make a page something else.
+  if (ext !== "pdf" && (lowerMime === "text/html" || lowerMime === "application/xhtml+xml")) return "html";
   if (lowerMime.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
   if (lowerMime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
   if (lowerMime.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
   if (lowerMime === "application/pdf" || ext === "pdf") return "pdf";
-  if (lowerMime === "text/html" || ext === "html" || ext === "htm") return "html";
+  if (ext === "html" || ext === "htm") return "html";
   if (lowerMime === "text/vnd.mermaid" || ext === "mmd" || ext === "mermaid") return "mermaid";
   if (lowerMime === "text/csv" || lowerMime === "text/tab-separated-values" || ext === "csv" || ext === "tsv") return "csv";
   if (
@@ -163,19 +166,6 @@ export function parseDelimitedTable(text: string, delimiter = ","): string[][] {
     rows.push(row);
   }
   return rows;
-}
-
-class PreviewErrorBoundary extends Component<
-  { fallback: ReactNode; children: ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
-  }
 }
 
 export interface UniversalFilePreviewProps {
@@ -283,12 +273,12 @@ export function UniversalFilePreview({
       setBlobUrl(null);
       return;
     }
-    // A blob URL carries the app's origin, so a PDF preview must never become a blob the browser renders as a page.
+    // A blob URL carries the app's origin, so it must never be of a type that the browser renders as a page.
     if (kind === "pdf" && !hasPdfSignature(effectiveBytes)) {
       setBlobUrl(null);
       return;
     }
-    const blobType = kind === "pdf" ? "application/pdf" : mime || "application/octet-stream";
+    const blobType = kind === "pdf" ? "application/pdf" : /^(image\/(?!svg)|audio\/|video\/)/i.test(mime ?? "") ? mime : "application/octet-stream";
     const blob = new Blob([effectiveBytes], { type: blobType });
     const url = URL.createObjectURL(blob);
     setBlobUrl(url);
@@ -594,14 +584,14 @@ export function UniversalFilePreview({
     );
     const ab = effectiveBytes.buffer;
     return (
-      <PreviewErrorBoundary fallback={fallbackCard}>
+      <Guard fallback={fallbackCard}>
         <Suspense fallback={lazyLoader}>
           {kind === "spreadsheet" ? <SpreadsheetViewer name={name} buffer={ab} /> : null}
           {kind === "docx" ? <DocxViewer name={name} buffer={ab} /> : null}
           {kind === "pptx" ? <PptxViewer buffer={ab} /> : null}
           {kind === "model3d" ? <ThreeDViewer name={name} buffer={ab} /> : null}
         </Suspense>
-      </PreviewErrorBoundary>
+      </Guard>
     );
   }
 

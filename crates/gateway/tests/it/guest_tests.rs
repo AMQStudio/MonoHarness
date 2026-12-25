@@ -1381,6 +1381,75 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
 }
 
 #[tokio::test]
+async fn a_message_is_answered_by_itself_once_the_provider_is_back() {
+    let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
+    let mut cfg = mock_config("mock");
+    cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.rbac = Some(rbac.clone());
+
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let away = || {
+        monoharness_reason::ScriptedReply::failure(
+            monoharness_reason::ProviderFailureClass::Server,
+            "HTTP 503 Service Unavailable",
+        )
+    };
+    let answer =
+        crate::fixtures::act_reply("chat.speak", PLACE, "{\"text\":\"Setornya ke Bu Ratih.\"}");
+    let rt = start_runtime(
+        cfg,
+        &secrets,
+        controller(&rbac).await,
+        runtime_options(
+            &secrets,
+            Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
+            Some(Arc::new(ScriptedModelProvider::from_replies([
+                away(),
+                away(),
+                answer,
+            ]))),
+        ),
+    )
+    .await;
+    let handle = rt.handle();
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("setor ke siapa?"));
+
+    for (failures, wait_ms) in [(1, 60_000), (2, 240_000)] {
+        wait_for(&handle, |events| {
+            events
+                .iter()
+                .filter(|e| e.kind == EventKind::Failure)
+                .count()
+                == failures
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock.advance_by(wait_ms);
+    }
+    wait_for(&handle, |events| {
+        events.iter().any(|e| e.kind == EventKind::Action)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    rt.shutdown().await;
+    let texts = reply_texts(&body_task.await.expect("body task"));
+    let said = |words: &str| texts.iter().filter(|t| t.contains(words)).count();
+    assert_eq!(said("temporary error"), 1, "told once: {texts:?}");
+    assert_eq!(said("Bu Ratih"), 1, "answered by itself: {texts:?}");
+}
+
+#[tokio::test]
 async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
     async fn run_gateway_once() -> (
         monoharness_protocol::ActionExecuteParams,

@@ -134,6 +134,16 @@ pub(crate) fn iso_from_ms(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
+/// What the owner or an assistant changed lately, the newest first, with names in place of ids.
+pub async fn changes_handler(State(s): State<AppState>) -> Response {
+    let mut changes = s.owner.recent_changes(100);
+    changes.reverse();
+    for change in &mut changes {
+        change.by = change.by.take().map(|id| s.owner.soul_display_name(&id));
+    }
+    ok_json(json!({ "ok": true, "changes": changes }))
+}
+
 pub async fn activity_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let mut params = typed_query_params(&q, &["limit", "since", "until"]);
     if let Some(sid) = q
