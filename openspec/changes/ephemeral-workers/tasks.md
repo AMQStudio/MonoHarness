@@ -13,6 +13,6 @@
 - [x] 7. Web: task card, transcript view, stop; texts EN and ID; live view equals reloaded view.
       `cd web && TZ=UTC npm test`, Playwright replay.
 - [x] 8. Greeting budget still holds. `cargo run -p monoharness-conformance -- eval`
-- [ ] 9. Live check: "compare these three pages" with three workers; parent prompt contains reports only.
+- [x] 9. Live check: "compare these three pages" with three workers; parent prompt contains reports only.
 - [ ] 10. Docs, `CHANGELOG.md`, MonoDocs EN/ID, `openspec validate ephemeral-workers --strict`,
       `bash scripts/ci-local.sh --full`.
