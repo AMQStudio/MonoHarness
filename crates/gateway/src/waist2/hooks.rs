@@ -47,12 +47,17 @@ impl BodyRouter {
         }
     }
 
-    /// Forgets the hooks of a plugin that was stopped on purpose.
+    /// Notes that a plugin has all it needs, such as a linked phone, and starts now.
+    pub(crate) fn plugin_starts(&self, instance: PluginInstance) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.switched_on.insert(instance);
+    }
+
+    /// Forgets a plugin that was stopped on purpose, with its hooks.
     pub(crate) fn withdraw_hooks(&self, instance: &PluginInstance) {
-        self.inner
-            .lock_unpoisoned("router lock")
-            .action_hooks
-            .remove(instance);
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.switched_on.remove(instance);
+        state.action_hooks.remove(instance);
     }
 
     /// Links a started plugin to the body it connected as, and adds the capability kinds and
@@ -89,6 +94,11 @@ impl BodyRouter {
             name: state.body_display_names.get(body_id).cloned(),
             visual: (state.body_visual_metadata.get(body_id).cloned()).unwrap_or_default(),
             app: (state.bodies.get(body_id).into_iter())
+                .filter(|conn| {
+                    conn.capabilities()
+                        .iter()
+                        .any(|c| c.id.as_str() == "chat.speak")
+                })
                 .flat_map(|conn| &conn.places)
                 .filter_map(|place| Some(place.as_str().split_once(':')?.0))
                 .find(|app| crate::concierge::chats::is_connected_app(&format!("{app}:")))

@@ -1003,14 +1003,14 @@ export const api = {
         name: learned.title,
         description: learned.summary,
         enabled: true,
-        scope: "global",
+        scope: soulId ? `soul:${soulId}` : "global",
         content: learned.summary || `# ${learned.title}`,
       };
       mockCustomSkills.push(sk);
       learned.promoted_slug = slug;
       return sk;
     }
-    const r = rec(await request<Raw>(`/api/skills/learned/${encodeURIComponent(id)}/promote`, post({ soul_id: soulId })));
+    const r = rec(await request<Raw>(`/api/skills/learned/${encodeURIComponent(id)}/promote`, post({ soul_id: soulId, scope: soulId ? `soul:${soulId}` : undefined })));
     return (r.skill ?? r) as unknown as CustomSkill;
   },
 

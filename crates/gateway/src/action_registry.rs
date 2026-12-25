@@ -889,21 +889,23 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
                 .and_then(|v| v.get("display_name").cloned())
                 .unwrap_or(Value::Null))
         }
-        "people.allow" | RESTORE_PERSON => {
-            Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
-                let of = |body: &str| {
-                    let account = (person.accounts.iter()).find(|a| a.body_id.as_str() == body);
-                    account.map(|account| account.account_id.clone())
-                };
-                json!({
-                    "name": person.name,
-                    "number": of(crate::config::ANY_APP),
-                    "group": of(crate::config::GROUP),
-                    "may": person.limits.as_ref().map(|limits| &limits.may),
-                    "sees": person.limits.as_ref().map(|limits| &limits.sees),
-                })
-            }))
-        }
+        // All of the person, because all of it is put back.
+        RESTORE_PERSON => Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
+            crate::concierge::persons_patch_json(&[person])
+        })),
+        "people.allow" => Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
+            let of = |body: &str| {
+                let account = (person.accounts.iter()).find(|a| a.body_id.as_str() == body);
+                account.map(|account| account.account_id.clone())
+            };
+            json!({
+                "name": person.name,
+                "number": of(crate::config::ANY_APP),
+                "group": of(crate::config::GROUP),
+                "may": person.limits.as_ref().map(|limits| &limits.may),
+                "sees": person.limits.as_ref().map(|limits| &limits.sees),
+            })
+        })),
         "soul.look" => {
             let sid = req_str(input, "soul_id")?;
             let record = owner.soul_record(sid);
@@ -1712,8 +1714,8 @@ pub async fn apply_action(
                 undo: Some(UndoRecord {
                     id: RESTORE_PERSON.to_owned(),
                     undo_input: json!({ "name": name["name"], "person": before }),
+                    applied_to: read_action_value(owner, RESTORE_PERSON, &name)?,
                     read_input: name,
-                    applied_to: to.clone(),
                 }),
                 from,
                 result: to.clone(),

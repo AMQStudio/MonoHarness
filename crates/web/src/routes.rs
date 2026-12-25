@@ -216,7 +216,8 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
     if place.starts_with("web:") {
         return resolve_soul_for_place(owner, place);
     }
-    let mut souls = vec![default_soul_id(owner)];
+    // In the order of the list of chats, so that both choose the same one of two that are alike.
+    let mut souls = std::collections::BTreeSet::from([default_soul_id(owner)]);
     let listed = owner.souls_list().unwrap_or_default();
     let rows = listed["souls"].as_array().into_iter().flatten();
     souls.extend(rows.filter_map(|row| row["soul_id"].as_str().map(str::to_owned)));
@@ -225,14 +226,14 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
     let mut last: Option<((bool, _), String)> = None;
     for soul in souls {
         // The one that has the app now comes before one that had it.
-        let has_app = router.has_app_at(Some(&soul), &id);
+        let has_app = owner.has_app_of(Some(&soul), &id);
         let at = chat_log::last_at(owner, &soul, place).await;
         let old = || {
             let end = monoharness_gateway::app_archive::Before::END;
             let last = router.archive()?.before(&soul, place, end, 1).pop()?;
             Some(monoharness_protocol::Time::from_millis(last.at_ms))
         };
-        let Some(at) = at.or_else(|| old().filter(|_| has_app)) else {
+        let Some(at) = at.max(old()) else {
             continue;
         };
         let rank = (has_app, at);
@@ -500,6 +501,7 @@ mod tests {
             updated_at_ms: 1,
             result: None,
             asks: None,
+            soul_id: None,
             auto_start_plugin: None,
         };
         let q = interaction_to_turn_question(&sess).expect("question");

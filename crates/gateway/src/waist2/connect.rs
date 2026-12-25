@@ -48,17 +48,19 @@ impl BodyRouter {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        self.connect_ndjson_stream_for_soul(reader, writer, expected_body_id, None)
+        self.connect_ndjson_stream_for_soul(reader, writer, expected_body_id, None, None)
             .await
     }
 
-    /// Connects a bidirectional NDJSON stream and binds it to `soul_id` when specified.
+    /// Connects a bidirectional NDJSON stream and binds it to `soul_id` when specified. `plugin_id`
+    /// is known from the start, because messages can come before this returns.
     pub async fn connect_ndjson_stream_for_soul<R, W>(
         &self,
         reader: R,
         writer: W,
         expected_body_id: Option<BodyId>,
         soul_id: Option<String>,
+        plugin_id: Option<&str>,
     ) -> Result<BodyId, BodyRpcError>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -121,7 +123,7 @@ impl BodyRouter {
             }
 
             alive_r.store(false, Ordering::SeqCst);
-            fail_pending_rpcs(&pending_r);
+            drop_pending_rpcs(&pending_r);
             let disconnected_bid = body_slot_r.lock_unpoisoned("body_slot lock").clone();
             if let Some(bid) = disconnected_bid {
                 router_r
@@ -260,6 +262,9 @@ impl BodyRouter {
             if let Some(soul) = soul_id.or_else(|| soul_binding_of(&body_id)) {
                 st.body_soul.insert(body_id.clone(), soul);
             }
+            if let Some(plugin) = plugin_id {
+                st.body_plugins.insert(body_id.clone(), plugin.to_owned());
+            }
             register_body_places(&mut st, &body_id, &discover.places);
             if let Some(name) = declared_display_name {
                 st.body_display_names.insert(body_id.clone(), name);
@@ -368,7 +373,7 @@ impl BodyRouter {
             }
 
             alive_r.store(false, Ordering::SeqCst);
-            fail_pending_rpcs(&pending_r);
+            drop_pending_rpcs(&pending_r);
             router_r
                 .handle_body_disconnect_async(&bid_r, "in-process body stream closed")
                 .await;
@@ -434,17 +439,10 @@ impl BodyRouter {
     }
 }
 
-/// Fails every RPC still waiting on a body whose stream closed.
-fn fail_pending_rpcs(pending: &PendingRpcMap) {
-    let drained: Vec<_> = {
-        let mut map = pending.lock_unpoisoned("pending_rpcs lock");
-        map.drain().map(|(_, tx)| tx).collect()
-    };
-    for tx in drained {
-        let _ = tx.send(Err(Waist2Error::invalid_receipt_transition(
-            "body stream closed",
-        )));
-    }
+/// Lets go of every RPC still waiting on a body whose stream closed. The caller learns that the
+/// connection is gone, not that the body refused: whether it did the work is unknown.
+fn drop_pending_rpcs(pending: &PendingRpcMap) {
+    pending.lock_unpoisoned("pending_rpcs lock").clear();
 }
 
 /// Writes each outbound line to the body, newline-terminated; a write failure marks the

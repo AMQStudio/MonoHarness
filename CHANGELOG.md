@@ -240,6 +240,8 @@
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
 - Words for a chat of a connected app go only through that app. While it is away they are refused, before a card asks for
   them; they were taken as delivered by the app itself.
+- What was on its way when an app stopped is always recorded as unknown. It was sometimes recorded as failed, as if it
+  had surely not been sent.
 - An assistant knows what the person did with its last cards: applied, refused, taken back or still open.
 - A note in the list of changes opens as it reads; its difference is the second button.
 - The model reads one clock: `<now>`, message times, plans and `chats.read` are in the time zone of the assistant, with today
@@ -266,11 +268,16 @@
   them with `words`.
 - Old messages and contacts of an app belong to the assistant that has the app, the main one included; no other
   assistant finds them. They go along when the app moves. `GET /api/chats/file` needs `soul_id`, unless the main one has it.
-- Two assistants can have the same app, each with its own account, and be in the same group.
+- Two assistants can have the same app, each with its own account, and be in the same group. While the account of
+  one is not connected, nothing of that assistant goes out by the account of the other. The page still shows a chat that
+  both are in once, with the log of the one that wrote there last.
 - A chat of a connected app is read only on the page: `POST /api/sessions/{place}/chat` answers 409 `read_only`.
 - An answer that could not be given because the provider was away is still given after a restart, and never twice.
 - An assistant that is deleted lets its apps go at once. A schedule that is over runs again when it gets a new time.
-- Taking back a change to a person brings back their accounts and roles.
+- Taking back a change to a person brings back their accounts and roles, and is refused when they were changed since.
+- A key that a card asks for goes to the assistant whose app needs it, not to all of them.
+- Deleting a chat or an assistant ends what was still being answered there.
+- "Keep" on a learned skill keeps it for the assistant that learned it, no longer for all.
 - For hosted tokens, reading the settings of a plugin needs `runtime:admin`, and calling its page needs `workspace:write`.
 - `GET /api/conversations` has the kind `app` with `plugin`. Messages of such chats have `sender`, `app`,
   `reactions`, `edited` and `revoked`.

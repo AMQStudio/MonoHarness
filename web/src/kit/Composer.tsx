@@ -297,7 +297,9 @@ function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boo
   const soulId = useStore((s) => s.activeSoulId) ?? undefined;
   // What is on for the assistant of this chat, which another one need not have.
   const [own, setOwn] = useState<{ soulId?: string; list: PluginInfo[] }>();
-  const plugins = own && own.soulId === soulId ? own.list : shared;
+  const isKnown = own !== undefined && own.soulId === soulId;
+  // What is off for everybody is switched on in the settings; here it would only be refused.
+  const plugins = (isKnown ? own.list : shared).filter((p) => p.assistant_scope !== "all_assistants" || shared.find((s) => s.id === p.id)?.enabled !== false);
   const asked = useRef(0);
   const loadOwn = useCallback(async () => {
     const mine = ++asked.current;
@@ -354,9 +356,10 @@ function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boo
             <MenuItem
               key={p.id}
               role="menuitemcheckbox"
-              aria-checked={p.enabled}
+              aria-checked={isKnown ? p.enabled : undefined}
+              disabled={!isKnown}
               icon={<PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />}
-              trailing={<span aria-hidden={p.status !== "error"} className="text-xs text-mutedfg">{p.status === "error" ? t.needsAttention : p.enabled ? t.pluginOn : t.pluginOff}</span>}
+              trailing={<span aria-hidden={p.status !== "error"} className="text-xs text-mutedfg">{!isKnown ? "" : p.status === "error" ? t.needsAttention : p.enabled ? t.pluginOn : t.pluginOff}</span>}
               onClick={() => {
                 void api.pluginAction(p.id, p.enabled ? "disable" : "enable", soulId).then(() => Promise.all([loadOwn(), loadPlugins()])).catch((e: unknown) => {
                   toast("err", e instanceof Error ? e.message : t.errorGeneric);

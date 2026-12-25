@@ -103,7 +103,7 @@ fn rules_now(
     }
     let router = owner.handle().router();
     // It is still that assistant's app, unless another one has it now.
-    let taken_over = (!router.has_app_at(linked, &percept.place))
+    let taken_over = (!owner.has_app_of(linked, &percept.place))
         .then(|| router.body_of_place_or_prefix(&percept.place))
         .flatten();
     let linked = match taken_over {

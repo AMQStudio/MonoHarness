@@ -669,7 +669,9 @@ async fn run_core_owner_task<S, F>(
                 coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
-        for (sid, percept) in ctx.owed.due(flush_now) {
+        for (sid, percept) in ctx.owed.due(flush_now, |soul, place| {
+            ctx.router.body_at(Some(soul), place).is_some()
+        }) {
             let input = Input::Percept(Box::new(percept));
             if let Err(err) = ctx.ingress.try_submit_for_soul(Some(sid), input, None) {
                 ctx.diagnostics.log(
@@ -882,7 +884,11 @@ fn process_one(
     };
     let question = match &env.input {
         Input::Percept(message)
-            if ctx.router.is_external_chat_place(&message.place) && asks_for_an_answer(message) =>
+            if asks_for_an_answer(message)
+                && ctx.router.is_external_chat_place(
+                    Some(core.state().soul_actor_id.as_str()),
+                    &message.place,
+                ) =>
         {
             Some(message.clone())
         }

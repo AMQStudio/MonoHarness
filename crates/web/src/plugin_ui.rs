@@ -579,7 +579,9 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    let supervisor = state.owner.supervisor_with(&plugin_id, soul_id.as_deref());
+    let Some(supervisor) = (state.owner).supervisor_with(&plugin_id, soul_id.as_deref()) else {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+    };
     if let Some(mut info) = supervisor.info(&plugin_id) {
         if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
             supervisor
@@ -818,7 +820,9 @@ pub async fn plugin_blob_handler(
     }
     // An assistant with a plugin of its own has its files there.
     let soul = asked.get("soul_id").map(String::as_str);
-    let supervisor = state.owner.supervisor_with(&plugin_id, soul);
+    let Some(supervisor) = state.owner.supervisor_with(&plugin_id, soul) else {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+    };
     let Some(mut info) = supervisor.info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
@@ -859,7 +863,10 @@ pub async fn chat_file_handler(
         return err_json(StatusCode::NOT_FOUND, "message_not_found");
     };
     let holder = Some(soul).filter(|soul| !soul.is_empty());
-    let Some(body) = router.body_at(holder, &PlaceId::new(place)) else {
+    // Only the account that got the message can fetch what belongs to it.
+    let at = PlaceId::new(place);
+    let body = router.body_at(holder, &at);
+    let Some(body) = body.filter(|_| router.has_app_at(holder, &at)) else {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
     };
     let read = |old: &Archived| -> Value { serde_json::from_str(&old.payload).unwrap_or_default() };

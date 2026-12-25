@@ -159,8 +159,8 @@ export function PluginWebviewHost({
   contribution, soulId, embedded = false, tall = false, onInsertRef, onPreview, onContextSet, lastEvent, part,
 }: {
   contribution: PluginContribution;
-  /** The assistant it is about, when that is not the one of the open chat. */
-  soulId?: string;
+  /** The assistant it is about, when that is not the one of the open chat; `null` for all of them. */
+  soulId?: string | null;
   /** Inline in a turn, a menu or a settings page; otherwise it fills its container. */
   embedded?: boolean;
   /** Room for a view with a list to choose from. */
@@ -176,7 +176,7 @@ export function PluginWebviewHost({
   const api = useMonoApi();
   const theme = useStore((s) => s.theme);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
-  const activeSoulId = useStore((s) => soulId ?? s.activeSoulId);
+  const activeSoulId = useStore((s) => (soulId === undefined ? s.activeSoulId : soulId));
   const activePlace = useStore((s) => s.activePlace);
   const t = DICTS[resolvedLocale];
   const frameRef = useRef<HTMLIFrameElement | null>(null);

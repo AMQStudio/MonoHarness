@@ -11,6 +11,10 @@ const WAITS_MS: [u64; 4] = [60_000, 4 * 60_000, 10 * 60_000, 30 * 60_000];
 /// What nobody answered and nothing went wrong with is forgotten after this time.
 const REMEMBERED_MS: u64 = 2 * 60 * 60_000;
 const MOST: usize = 100;
+/// How long to wait for the app of a chat that is not connected at the time of the next try.
+const APP_WAIT_MS: u64 = 30_000;
+/// An answer that could not be tried for this long would only surprise people.
+const TOO_LATE_MS: u64 = 24 * 60 * 60_000;
 
 #[derive(Serialize, Deserialize)]
 struct Question {
@@ -124,16 +128,28 @@ impl Owed {
         found
     }
 
-    /// What has to be asked again now, with the assistant it is for.
-    pub(super) fn due(&mut self, now: Time) -> Vec<(String, Percept)> {
-        let due = (self.questions.iter_mut()).filter(|q| q.again_at.is_some_and(|at| at <= now));
-        let due: Vec<_> = due
-            .map(|q| {
+    /// What has to be asked again now, with the assistant it is for. It waits while `can_answer`
+    /// says that the app of its chat is away, as it is for a moment after a start.
+    pub(super) fn due(
+        &mut self,
+        now: Time,
+        can_answer: impl Fn(&str, &PlaceId) -> bool,
+    ) -> Vec<(String, Percept)> {
+        let before = self.questions.len();
+        let mut due = Vec::new();
+        self.questions.retain_mut(|q| {
+            if q.again_at.is_none_or(|at| at > now) {
+                return true;
+            }
+            if can_answer(&q.soul, &q.percept.place) {
                 q.again_at = None;
-                (q.soul.clone(), q.percept.clone())
-            })
-            .collect();
-        if !due.is_empty() {
+                due.push((q.soul.clone(), q.percept.clone()));
+                return true;
+            }
+            q.again_at = Some(now.saturating_add_ms(APP_WAIT_MS));
+            now.as_millis().saturating_sub(q.heard.as_millis()) < TOO_LATE_MS
+        });
+        if !due.is_empty() || self.questions.len() != before {
             self.keep();
         }
         due
@@ -160,6 +176,22 @@ mod tests {
     }
 
     #[test]
+    fn a_question_waits_for_the_app_of_its_chat() {
+        let at = Time::from_millis;
+        let place = PlaceId::new("wa:group:1");
+        let mut owed = Owed::default();
+        owed.heard("mia", &asks("sum", "kapan setor?"), at(0));
+        owed.failed("mia", &place, at(0));
+        assert!(owed.due(at(60_000), |_, _| false).is_empty());
+        assert_eq!(owed.next(), Some(at(90_000)));
+        assert_eq!(owed.due(at(90_000), |soul, _| soul == "mia").len(), 1);
+
+        owed.failed("mia", &place, at(90_000));
+        assert!(owed.due(at(TOO_LATE_MS), |_, _| false).is_empty());
+        assert_eq!(owed.next(), None, "nobody expects it any more");
+    }
+
+    #[test]
     fn a_question_is_asked_again_until_it_is_answered_or_given_up() {
         let at = Time::from_millis;
         let place = PlaceId::new("wa:group:1");
@@ -173,11 +205,11 @@ mod tests {
         owed.heard("soul", &asks("sum", "kapan setor?"), at(0));
         assert_eq!(owed.failed("soul", &place, at(0)), Failed::ComesLater);
         assert_eq!(owed.next(), Some(at(60_000)));
-        assert!(owed.due(at(59_999)).is_empty());
+        assert!(owed.due(at(59_999), |_, _| true).is_empty());
 
         owed.heard("soul", &asks("tono", "di mana?"), at(1_000));
         owed.settled("soul", &place);
-        let again = owed.due(at(60_000));
+        let again = owed.due(at(60_000), |_, _| true);
         assert_eq!(again.len(), 1, "only what was not answered");
         assert_eq!(again[0].0, "soul");
 
@@ -186,7 +218,7 @@ mod tests {
             owed.heard("soul", &again[0].1, at(now));
             assert_eq!(owed.failed("soul", &place, at(now)), Failed::StillWaiting);
             now += wait;
-            assert_eq!(owed.due(at(now)).len(), 1);
+            assert_eq!(owed.due(at(now), |_, _| true).len(), 1);
         }
         assert_eq!(owed.failed("soul", &place, at(now)), Failed::GivenUp);
         assert_eq!(owed.next(), None);
@@ -224,7 +256,7 @@ mod tests {
         let mut owed = Owed::open(path.clone());
         assert_eq!(owed.next(), Some(at(60_001)));
         assert_eq!(
-            owed.due(at(60_001)),
+            owed.due(at(60_001), |_, _| true),
             [("soul".to_owned(), asks("sum", "halo"))]
         );
         assert_eq!(Owed::open(path).next(), None);

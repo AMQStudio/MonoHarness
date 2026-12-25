@@ -334,22 +334,15 @@ impl GatewayModelExecutor {
         Arc::clone(&self.soul_supervisors)
     }
 
-    /// The plugins that work for `soul_id`: its own ones, and the shared ones that it has no own of.
+    /// The plugins that work for `soul_id`. The main assistant has the shared ones, every other one
+    /// a set of its own, or none.
     fn plugins_of(&self, soul_id: &str) -> Vec<crate::supervisor::PluginInfo> {
-        let own = self
-            .soul_supervisors
-            .lock_unpoisoned("soul supervisors lock");
-        let mut plugins = own.get(soul_id).map(|own| own.list()).unwrap_or_default();
-        drop(own);
-        let shared = self
-            .plugin_supervisor
-            .read_unpoisoned("plugin supervisor lock");
-        for info in shared.iter().flat_map(|shared| shared.list()) {
-            if plugins.iter().all(|own| own.id != info.id) {
-                plugins.push(info);
-            }
+        if soul_id != crate::souls::DEFAULT_SOUL_ID {
+            let own = (self.soul_supervisors).lock_unpoisoned("soul supervisors lock");
+            return own.get(soul_id).map(|own| own.list()).unwrap_or_default();
         }
-        plugins
+        let shared = (self.plugin_supervisor).read_unpoisoned("plugin supervisor lock");
+        shared.iter().flat_map(|shared| shared.list()).collect()
     }
 
     pub(crate) fn watches(&self) -> Watches {
@@ -836,7 +829,7 @@ impl GatewayModelExecutor {
             let body_display_names = router.body_display_names();
             let groups = group_names(plan, store);
             for place in plan_places {
-                if let Some(bid) = router.body_of_place_or_prefix(&place) {
+                if let Some(bid) = router.body_at(Some(soul_id), &place) {
                     let label = resolve_body_display_label(
                         &bid,
                         &body_display_names,

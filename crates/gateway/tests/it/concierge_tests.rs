@@ -3017,6 +3017,16 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
         .await
         .expect("undone");
     assert_eq!(person(), before);
+
+    // What was changed after it, such as a role, is not lost by undoing it.
+    let applied = apply_action(&h.owner, "people.allow", &ask, None).await;
+    let mut later = sari.clone();
+    later["person"][0]["roles"] = json!(["manager"]);
+    h.owner.config_apply(&later).await.expect("another role");
+    let undo = applied.expect("allowed").undo.expect("undo");
+    let refused = undo_changes_checked(&h.owner, &[undo]).await;
+    assert!(refused.unwrap_err().contains("changed since"));
+    assert_eq!(person().roles, ["manager"]);
     h.shutdown().await;
 }
 

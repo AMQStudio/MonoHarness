@@ -58,13 +58,15 @@ function SkillForm({ start, onClose, onSaved }: { start: Draft; onClose: () => v
 function Learned({ skills, onChanged }: { skills: SkillsState["learned_skills"]; onChanged: () => Promise<void> }) {
   const t = useT();
   const api = useMonoApi();
+  const souls = useStore((s) => s.souls);
   const { error, busy, run } = useChange<string>();
   if (skills.length === 0) return null;
+  const learnedBy = (id?: string) => (souls.length > 1 ? souls.find((x) => x.id === id)?.name : undefined);
   return (
     <Section title={t.setLearned} hint={t.setLearnedHint}>
       {error ? <p role="alert" className="py-2 text-xs text-err">{error}</p> : null}
       {skills.map((s) => (
-        <SettingRow key={`${s.soul_id} ${s.id}`} label={s.title} hint={s.summary}>
+        <SettingRow key={`${s.soul_id} ${s.id}`} label={s.title} hint={[s.summary, learnedBy(s.soul_id)].filter(Boolean).join(" · ")}>
           {s.promoted_slug ? <span className="text-xs text-mutedfg">{t.setKept}</span>
             : <Button size="sm" variant="outline" disabled={busy} aria-label={`${t.setKeep} ${s.title}`} onClick={() => void run(s.id, async () => { await api.promoteLearnedSkill(s.id, s.soul_id); await onChanged(); })}>{t.setKeep}</Button>}
         </SettingRow>
@@ -80,16 +82,20 @@ function useSkills() {
   const ids = useStore((s) => s.souls.map((x) => x.id).join(" "));
   const [state, setState] = useState<SkillsState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++asked.current;
     try {
       const each = await Promise.all(ids.split(" ").map(async (id) => {
         const of = await api.listSkills(id || undefined);
         return { ...of, learned_skills: of.learned_skills.map((s) => ({ ...s, soul_id: s.soul_id ?? (id || undefined) })) };
       }));
+      if (mine !== asked.current) return;
+      setError(null);
       const once = new Map(each.flatMap((x) => x.custom_skills).map((s) => [`${s.scope} ${s.slug}`, s]));
       setState({ custom_skills: [...once.values()], plugin_skills: each[0].plugin_skills, learned_skills: each.flatMap((x) => x.learned_skills) });
     } catch (e) {
-      setError(errorText(e, t.errorGeneric));
+      if (mine === asked.current) setError(errorText(e, t.errorGeneric));
     }
   }, [api, ids, t]);
   useEffect(() => { void load(); }, [load]);

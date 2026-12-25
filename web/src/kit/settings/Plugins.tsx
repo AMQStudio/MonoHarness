@@ -142,12 +142,12 @@ export function Plugins() {
   const asked = useRef(0);
   const load = useCallback(async () => {
     const mine = ++asked.current;
+    setError(null);
     try {
       const [list, catalog] = await Promise.all([api.listPlugins(soulId), api.listMarketplace().catch(() => [])]);
       if (mine !== asked.current) return;
       setKnown({ soulId, list });
       setCatalog(catalog);
-      setError(null);
     } catch (e) {
       if (mine === asked.current) setError(errorText(e, t.errorGeneric));
     }

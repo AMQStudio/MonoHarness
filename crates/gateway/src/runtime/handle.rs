@@ -646,7 +646,7 @@ impl GatewayHandle {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         self.router
-            .connect_ndjson_stream_for_soul(reader, writer, expected_body_id, soul_id)
+            .connect_ndjson_stream_for_soul(reader, writer, expected_body_id, soul_id, None)
             .await
     }
 

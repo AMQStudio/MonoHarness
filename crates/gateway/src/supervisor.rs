@@ -1097,6 +1097,8 @@ async fn supervise(
             }
         }
 
+        inner.router.plugin_starts(inner.instance(&id));
+
         // Second guard: a plugin started outside the gateway keeps its own lock.
         let _plugin_lock: Option<FileLock> = match inner.env_ctx().data_dir.as_deref() {
             Some(data_dir) => match acquire_plugin_lock(data_dir, &id) {
@@ -1383,7 +1385,13 @@ async fn run_once(
             (BodyTransportConfig::Stdio { .. }, Some((stdin, stdout))) => {
                 inner
                     .router
-                    .connect_ndjson_stream(stdout, stdin, expected_body_id.clone())
+                    .connect_ndjson_stream_for_soul(
+                        stdout,
+                        stdin,
+                        expected_body_id.clone(),
+                        None,
+                        Some(id),
+                    )
                     .await
             }
             (BodyTransportConfig::UnixSocket { path }, _) => {

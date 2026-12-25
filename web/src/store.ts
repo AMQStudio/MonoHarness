@@ -642,6 +642,12 @@ export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) =
   return [...rest.slice(0, place), answer, ...rest.slice(place)];
 }
 
+/** Stops showing the answer in a chat that is no longer there. */
+function leaveAnswer(place: string) {
+  const answer = abortControllersByPlace.get(place);
+  if (answer) { cancelledPlaces.add(place); answer.abort(); }
+}
+
 /**
  * Sends while a turn is open. The server takes the message into that turn, whose stream then shows
  * it, or lets it wait and starts a turn of its own.
@@ -689,7 +695,12 @@ async function sendToOpenTurn(
     return;
   }
   settle(true);
+  const wasListed = chatAt(get(), place) !== undefined;
   while (abortControllersByPlace.has(place)) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  if (wasListed && !chatAt(get(), place)) { // deleted meanwhile
+    controller.abort();
+    return;
+  }
   const answer: UiMessage = { id: nextMsgId("assistant"), role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
   placeAssistantCache.set(place, answer);
   set((s) => ({
@@ -1228,6 +1239,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const conversations = await api.listConversations();
       const open = get().activePlace;
+      get().conversations.filter((c) => !conversations.some((x) => x.place === c.place)).forEach((c) => { leaveAnswer(c.place); });
       const isGone = get().conversations.some((c) => c.place === open) && !conversations.some((c) => c.place === open);
       // An app that was just connected brings its name and logo along; both were unknown before.
       const known = new Set(get().conversations.map((c) => c.plugin));
@@ -1469,8 +1481,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place)) : api.deleteSession(place, options));
       const wasOpen = get().activePlace === place;
-      const answer = abortControllersByPlace.get(place);
-      if (answer) { cancelledPlaces.add(place); answer.abort(); }
+      leaveAnswer(place);
       set((s) => {
         const nextUnread = { ...s.unreadPlaces };
         delete nextUnread[place];

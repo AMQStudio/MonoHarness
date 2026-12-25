@@ -305,7 +305,7 @@ pub(super) async fn handle_plugin_manage(
                         .secret_env
                         .clone()
                         .unwrap_or_else(|| format!("{}_TOKEN", pid.to_ascii_uppercase()));
-                    let session = owner.interactions().create(
+                    let mut session = owner.interactions().create(
                         step.title,
                         if step.description.is_empty() {
                             format!("Enter secret '{key}' for plugin '{pid}'")
@@ -321,6 +321,8 @@ pub(super) async fn handle_plugin_manage(
                         auto_start,
                         now_ms,
                     );
+                    owner.interactions().is_for(&session.id, soul.clone());
+                    session.soul_id = soul;
                     done(json!({
                         "ok": true,
                         "action": action,
@@ -341,7 +343,9 @@ pub(super) async fn handle_plugin_manage(
                         &env_ctx,
                         explain,
                         params.unwrap_or(&none),
-                        auto_start.and_then(|_| supervisor_of(owner, soul.as_deref())),
+                        auto_start
+                            .as_ref()
+                            .map(|_| soul.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID)),
                     ) else {
                         return refuse(
                             "UNSUPPORTED_SETUP_TRANSPORT",

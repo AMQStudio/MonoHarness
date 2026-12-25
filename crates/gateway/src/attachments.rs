@@ -1023,11 +1023,6 @@ impl AttachmentStore {
         handle_id: &str,
         now_ms: Time,
     ) -> Result<Vec<u8>, AttachmentCustodyError> {
-        let cache_key = (scope_id.to_owned(), handle_id.to_owned());
-        if let Some(cached) = self.decoded_cache.get(&cache_key) {
-            return Ok(cached.clone());
-        }
-
         let mut stmt = self
             .conn
             .prepare(
@@ -1061,7 +1056,11 @@ impl AttachmentStore {
         drop(stmt);
 
         let expires_at = Time::from_millis(expires_ms as u64);
+        let cache_key = (scope_id.to_owned(), handle_id.to_owned());
         if now_ms > expires_at {
+            if let Some(mut old) = self.decoded_cache.remove(&cache_key) {
+                zero_bytes(&mut old);
+            }
             return Err(AttachmentCustodyError::Expired {
                 handle_id: handle_id.to_owned(),
                 expires_at_ms: expires_at,
@@ -1069,6 +1068,9 @@ impl AttachmentStore {
             });
         }
 
+        if let Some(cached) = self.decoded_cache.get(&cache_key) {
+            return Ok(cached.clone());
+        }
         let abs_path = self.root_dir.join(&rel_path);
         let plaintext = self.decrypt_custody_file(scope_id, &blob_hex, &abs_path)?;
         self.remember_decoded(cache_key, &plaintext);

@@ -114,6 +114,9 @@ pub struct InteractionSession {
     /// A value that the person can give instead, such as a phone number for a code to type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<InteractionField>,
+    /// The assistant whose plugin the card is about; `None` is the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_id: Option<String>,
     /// Internal hint: plugin id to start/reload automatically after successful completion.
     #[serde(skip)]
     pub auto_start_plugin: Option<String>,
@@ -183,7 +186,15 @@ pub struct SetupRun {
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
     /// The plugin that starts once it is connected.
-    pub starts: Option<(crate::PluginSupervisor, String)>,
+    pub starts: Option<Starter>,
+}
+
+/// Starts a plugin once it is connected.
+#[derive(Clone)]
+pub struct Starter {
+    pub plugin: String,
+    /// What runs the plugin, asked for when it is needed: an assistant may still be loading before.
+    pub supervisor: std::sync::Arc<dyn Fn() -> Option<crate::PluginSupervisor> + Send + Sync>,
 }
 
 impl SetupRun {
@@ -245,12 +256,21 @@ impl InteractionManager {
             updated_at_ms: now_ms,
             result: None,
             asks: None,
+            soul_id: None,
             auto_start_plugin,
         };
         store.order.push(id.clone());
         store.sessions.insert(id, session.clone());
         prune_closed(&mut store);
         session
+    }
+
+    /// Says that the card `id` is about a plugin of the assistant `soul_id`.
+    pub fn is_for(&self, id: &str, soul_id: Option<String>) {
+        let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = store.sessions.get_mut(id) {
+            session.soul_id = soul_id;
+        }
     }
 
     /// Registers a cancellation channel for an attached background subprocess.
@@ -486,7 +506,8 @@ fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, r
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     // The phone may be linked already while the card still waits to hear of it.
-                    if let Some((supervisor, plugin)) = starts
+                    if let Some(Starter { plugin, supervisor }) = starts
+                        && let Some(supervisor) = supervisor()
                         && supervisor.readiness(&plugin).await.is_some_and(|r| r.ready)
                     {
                         manager.complete(&interaction_id, "Setup completed", None, now_epoch_ms());
@@ -577,7 +598,10 @@ fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, r
             }
         }
 
-        if succeeded && let Some((supervisor, plugin)) = starts {
+        if succeeded
+            && let Some(Starter { plugin, supervisor }) = starts
+            && let Some(supervisor) = supervisor()
+        {
             let _ = supervisor.start(&plugin).await;
         }
     });

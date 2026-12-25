@@ -335,10 +335,17 @@ pub(super) fn handle_interaction_request(
     };
 
     let now_ms = owner.handle().clock().now().as_millis();
-    let session =
+    let mut session =
         owner
             .interactions()
             .create(title, prompt, plugin_id, kind, auto_start_plugin, now_ms);
+    if let Some(plugin) = &session.plugin_id {
+        let named = (args.get("soul_id").and_then(Value::as_str))
+            .filter(|soul| owner.soul_routable_known(soul));
+        let soul = owner.plugin_meant(plugin, named);
+        owner.interactions().is_for(&session.id, soul.clone());
+        session.soul_id = soul;
+    }
     done(json!({
         "ok": true,
         "interaction_id": session.id,

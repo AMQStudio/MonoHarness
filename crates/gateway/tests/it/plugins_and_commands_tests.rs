@@ -1016,6 +1016,7 @@ account_id = "tg:user:123"
         let plain_sent = handle
             .router()
             .dispatch_approval_prompt(
+                None,
                 &PlaceId::new("plain:chat:1"),
                 Audience::new([owner.clone()]),
                 &prompt_req,
@@ -1028,6 +1029,7 @@ account_id = "tg:user:123"
         let tg_sent = handle
             .router()
             .dispatch_approval_prompt(
+                None,
                 &PlaceId::new("tg:chat:1"),
                 Audience::new([owner.clone()]),
                 &prompt_req,

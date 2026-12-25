@@ -60,7 +60,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
         std::collections::BTreeSet::new();
 
     for ev in new_events {
-        if !ctx.router.is_external_chat_place(&ev.place) {
+        if !ctx.router.is_external_chat_place(Some(soul_id), &ev.place) {
             continue;
         }
         let target_actor = ev
@@ -385,7 +385,10 @@ pub(super) fn dispatch_step_effects(
                     continue;
                 };
                 let should_debounce = ctx.burst_debounce_ms > 0
-                    && ctx.router.is_external_chat_place(&key.0)
+                    && ctx.router.is_external_chat_place(
+                        Some(soul.core.state().soul_actor_id.as_str()),
+                        &key.0,
+                    )
                     && is_percept_trigger(&soul.core, &plan);
                 let slot = wake_coord.slots.entry(key.clone()).or_default();
                 let is_chain_continuation =

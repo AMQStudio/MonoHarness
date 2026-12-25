@@ -255,7 +255,9 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 let Some(old) = ChatState::of_archive(&last) else {
                     continue;
                 };
+                let at_ms = old.last_activity_ms;
                 let chat = chats.entry(last.place.clone()).or_insert(old);
+                chat.last_activity_ms = chat.last_activity_ms.max(at_ms);
                 let is_private = last.message().is_some_and(|said| !said.is_group);
                 if chat.title.is_none() || is_private {
                     chat.title = archive.title(sid, &last.place).or(chat.title.take());
@@ -275,9 +277,11 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
     // that was there last.
     let mut holders: BTreeMap<&String, ((bool, u64), &String)> = BTreeMap::new();
     for (sid, chats) in &summaries_by_soul {
+        let mut apps: BTreeMap<&str, bool> = BTreeMap::new();
         for (place, chat) in chats {
+            let app = place.split(':').next().unwrap_or_default();
             let at = monoharness_protocol::PlaceId::new(place);
-            let has_app = s.owner.handle().router().has_app_at(Some(sid), &at);
+            let has_app = *(apps.entry(app)).or_insert_with(|| s.owner.has_app_of(Some(sid), &at));
             let rank = (has_app, chat.last_activity_ms);
             if holders.get(place).is_none_or(|(best, _)| rank > *best) {
                 holders.insert(place, (rank, sid));
@@ -555,6 +559,9 @@ pub async fn channels_delete_handler(
             match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
                 Ok(removed) => {
                     let _ = s.owner.handle().router().forget_contexts(&removed.place);
+                    for member in &removed.members {
+                        super::chat::cancel_turns_at(&s, member, &removed.place).await;
+                    }
                     emit_plugin_event(
                         &s,
                         "session.deleted",
@@ -1321,10 +1328,14 @@ pub async fn session_delete_handler(
     if place == format!("web:{soul}") {
         return err_json(StatusCode::CONFLICT, "main_conversation");
     }
+    let channel = s.owner.channel_by_place(&place);
     if monoharness_gateway::is_channel_place(&place)
         && let Err(err) = s.owner.channel_delete(&place)
     {
         return channel_err_response(err);
+    }
+    for member in channel.map_or_else(|| vec![soul.clone()], |channel| channel.members) {
+        super::chat::cancel_turns_at(&s, &member, &place).await;
     }
     if let Err(e) = s.owner.handle().router().forget_contexts(&place) {
         return admin_err(&AdminError::server(e.to_string()));

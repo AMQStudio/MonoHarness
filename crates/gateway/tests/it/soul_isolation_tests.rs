@@ -2326,6 +2326,23 @@ async fn commands_and_interactions_soul_scoping() {
         .await
         .expect("origin soul interaction submit");
     assert_eq!(ok["ok"], true, "{ok}");
+
+    // A key for a plugin of one assistant is kept with that assistant alone.
+    let kind = monoharness_gateway::InteractionKind::SecretInput {
+        section: "env".to_owned(),
+        key: "BOT_TOKEN".to_owned(),
+        help_url: None,
+    };
+    let card = (owner.interactions()).create("Token", "Paste it", None, kind, None, 1);
+    owner
+        .interactions()
+        .is_for(&card.id, Some("bot-a".to_owned()));
+    let answer = json!({"id": card.id, "value": "tok-of-bot-a"});
+    owner.interactions_submit(&answer).await.expect("saved");
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let of_bot = read(dir.path().join("souls/bot-a/secrets.toml"));
+    assert!(of_bot.contains("tok-of-bot-a"), "{of_bot}");
+    assert!(!read(dir.path().join("secrets.toml")).contains("tok-of-bot-a"));
     rt.shutdown().await;
 }
 

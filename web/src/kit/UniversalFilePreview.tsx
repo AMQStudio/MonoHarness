@@ -62,11 +62,13 @@ export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
 
   if (ext === "svg" || lowerMime === "image/svg+xml") return "svg";
+  // A PDF is known by its content. Any other name does not make a page something else.
+  if (ext !== "pdf" && (lowerMime === "text/html" || lowerMime === "application/xhtml+xml")) return "html";
   if (lowerMime.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
   if (lowerMime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
   if (lowerMime.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
   if (lowerMime === "application/pdf" || ext === "pdf") return "pdf";
-  if (lowerMime === "text/html" || lowerMime === "application/xhtml+xml" || ext === "html" || ext === "htm") return "html";
+  if (ext === "html" || ext === "htm") return "html";
   if (lowerMime === "text/vnd.mermaid" || ext === "mmd" || ext === "mermaid") return "mermaid";
   if (lowerMime === "text/csv" || lowerMime === "text/tab-separated-values" || ext === "csv" || ext === "tsv") return "csv";
   if (
@@ -271,12 +273,12 @@ export function UniversalFilePreview({
       setBlobUrl(null);
       return;
     }
-    // A blob URL carries the app's origin, so a PDF preview must never become a blob the browser renders as a page.
+    // A blob URL carries the app's origin, so it must never be of a type that the browser renders as a page.
     if (kind === "pdf" && !hasPdfSignature(effectiveBytes)) {
       setBlobUrl(null);
       return;
     }
-    const blobType = kind === "pdf" ? "application/pdf" : mime || "application/octet-stream";
+    const blobType = kind === "pdf" ? "application/pdf" : /^(image\/(?!svg)|audio\/|video\/)/i.test(mime ?? "") ? mime : "application/octet-stream";
     const blob = new Blob([effectiveBytes], { type: blobType });
     const url = URL.createObjectURL(blob);
     setBlobUrl(url);

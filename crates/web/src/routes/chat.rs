@@ -1357,53 +1357,39 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
         }
         let mut any_cancelled = false;
         for member in &ch.members {
-            let turn_id = s.turns.active_turn_id_for_place(member, &place);
-            if let Some(tid) = &turn_id {
-                cancel_questions_for_turn(&s, tid).await;
-            }
-            any_cancelled |= s
-                .turns
-                .cancel_active_for_place(member, &place, now_ms(&s.owner));
-            if let Some(tid) = &turn_id {
-                let _ = s.owner.turn_cancel_by_id(member, tid).await;
-            }
-            any_cancelled |= s
-                .owner
-                .turn_cancel_soul(Some(member), Some(&place))
-                .ok()
-                .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
-                .unwrap_or(false);
+            any_cancelled |= cancel_turns_at(&s, member, &place).await;
         }
         return ok_json(json!({ "cancelled": any_cancelled }));
     }
     let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
-        let turn_id = s.turns.active_turn_id_for_place(&soul, &place);
-        if let Some(tid) = &turn_id {
-            // Pending question cards settle as `cancelled` when the turn turns terminal.
-            cancel_questions_for_turn(&s, tid).await;
-        }
-        let cancelled = s
-            .turns
-            .cancel_active_for_place(&soul, &place, now_ms(&s.owner));
-        if let Some(tid) = &turn_id {
-            // Before the model call: a turn that ended through its model call would keep its
-            // actions and background jobs.
-            let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
-        }
-        let reasoning_cancelled = s
-            .owner
-            .turn_cancel_soul(Some(&soul), Some(&place))
-            .ok()
-            .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
-            .unwrap_or(false);
-        ok_json(json!({ "cancelled": cancelled || reasoning_cancelled }))
+        ok_json(json!({ "cancelled": cancel_turns_at(&s, &soul, &place).await }))
     } else {
         ok_json(s.owner.turn_cancel())
     }
 }
 
+/// Ends what the assistant `soul` is doing for the chat at `place`; tells whether there was anything.
+pub(super) async fn cancel_turns_at(s: &AppState, soul: &str, place: &str) -> bool {
+    let turn_id = s.turns.active_turn_id_for_place(soul, place);
+    if let Some(tid) = &turn_id {
+        // Pending question cards settle as `cancelled` when the turn turns terminal.
+        cancel_questions_for_turn(s, tid).await;
+    }
+    let cancelled = (s.turns).cancel_active_for_place(soul, place, now_ms(&s.owner));
+    if let Some(tid) = &turn_id {
+        // Before the model call: a turn that ended through its model call would keep its
+        // actions and background jobs.
+        let _ = s.owner.turn_cancel_by_id(soul, tid).await;
+    }
+    let of_model = s.owner.turn_cancel_soul(Some(soul), Some(place)).ok();
+    cancelled || of_model.is_some_and(|v| v["cancelled"] == true)
+}
+
 pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
+    if super::is_only_read(&place) {
+        return err_json(StatusCode::CONFLICT, "read_only");
+    }
     let Some(soul) = resolve_soul_for_place(&s.owner, &place) else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };

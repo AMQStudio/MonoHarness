@@ -110,6 +110,8 @@ function AssistantPlugins({ soul }: { soul: Soul }) {
   const t = useT();
   const api = useMonoApi();
   const setSettings = useStore((s) => s.setSettings);
+  const loadPlugins = useStore((s) => s.loadPlugins);
+  const loadContributions = useStore((s) => s.loadContributions);
   const [general, setGeneral] = useState<PluginInfo[]>([]);
   const [rows, setRows] = useState<PluginInfo[] | null>(null);
   const load = async () => {
@@ -133,7 +135,7 @@ function AssistantPlugins({ soul }: { soul: Soul }) {
             label={name}
             checked={p.enabled}
             disabled={p.managed}
-            onSave={async (next) => { await api.pluginAction(p.id, next ? "enable" : "disable", soul.id); await load(); }}
+            onSave={async (next) => { await api.pluginAction(p.id, next ? "enable" : "disable", soul.id); await Promise.all([load(), loadPlugins(), loadContributions()]); }}
             testId={`assistant-plugin-${p.id}`}
             extra={own ? <Button size="sm" variant="ghost" aria-label={`${t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", `${p.id}@${soul.id}`)}>{t.setManage}</Button> : null}
           />

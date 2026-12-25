@@ -930,15 +930,6 @@ impl GatewayOwner {
         &self.supervisor
     }
 
-    /// What runs plugin `id` for an assistant: its own one, or else the shared one.
-    #[must_use]
-    pub fn supervisor_with(&self, id: &str, soul_id: Option<&str>) -> PluginSupervisor {
-        soul_id
-            .and_then(|soul| self.handle.soul_supervisor(soul))
-            .filter(|own| own.info(id).is_some())
-            .map_or_else(|| self.supervisor.clone(), |own| own.as_ref().clone())
-    }
-
     #[must_use]
     pub fn runlog(&self) -> &RunLog {
         &self.runlog
@@ -1839,6 +1830,26 @@ impl GatewayOwner {
         val: Option<&str>,
     ) -> Result<Value, AdminError> {
         self.write_secret(&self.secrets_path, section, name, val)
+    }
+
+    /// Saves a key that only the plugins of the assistant `soul_id` get; without one, a key of all.
+    fn secrets_set_for(
+        &self,
+        soul_id: Option<&str>,
+        section: &str,
+        name: &str,
+        val: &str,
+    ) -> Result<Value, AdminError> {
+        let own = soul_id.filter(|soul| *soul != crate::souls::DEFAULT_SOUL_ID);
+        let Some(soul) = own.filter(|_| section == "env") else {
+            return self.secrets_set_named(section, name, Some(val));
+        };
+        let path = crate::runtime::soul_secrets_path(&self.data_dir, soul);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| AdminError::server(format!("secrets directory: {e}")))?;
+        }
+        self.write_secret(&path, section, name, Some(val))
     }
 
     fn write_secret(
