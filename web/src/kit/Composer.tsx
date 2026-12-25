@@ -1,11 +1,11 @@
 import { ArrowUp, AtSign, Check, CornerUpLeft, FileText, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
-import type { Conversation, PluginContribution, UiMessage } from "../api/types";
+import type { Conversation, PluginContribution, PluginInfo, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
 import { PHONE } from "../lib/useMedia";
 import { cn } from "../lib/utils";
-import { chatName } from "../lib/chats";
+import { chatName, isOnlyRead } from "../lib/chats";
 import { useShallow } from "zustand/react/shallow";
 import { chatAt, selectIsPlaceStreaming, useStore, pendingHere } from "../store";
 import { AssistantState } from "./AssistantState";
@@ -104,7 +104,14 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const main = souls.find((x) => x.id === chat?.main)?.name || "Mono";
   const placeholder = answering ? t.placeholderRequest.replace("{name}", main) : working ? t.placeholderWorking : t.messageTo.replace("{name}", chat?.kind === "channel" ? chatName(chat, souls, t) : main);
 
-  if (chat?.kind === "pair" || chat?.kind === "app") return <ReadOnlyFoot chat={chat} />;
+  if (chat && isOnlyRead(chat)) {
+    return (
+      <>
+        <Reveal>{requests.length > 0 ? <div className="mb-2 rounded-3xl bg-surface2" data-testid="composer"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
+        <ReadOnlyFoot chat={chat} />
+      </>
+    );
+  }
   return (
     <>
       {connectionLost ? (
@@ -286,7 +293,18 @@ function NotifyOffer() {
 function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boolean; onOpenChange: (open: boolean) => void; chooseFiles: () => void; insert: (what: string) => void; input: RefObject<HTMLTextAreaElement | null> }) {
   const t = useT();
   const api = useMonoApi();
-  const plugins = useStore((s) => s.plugins);
+  const shared = useStore((s) => s.plugins);
+  const soulId = useStore((s) => s.activeSoulId) ?? undefined;
+  // What is on for the assistant of this chat, which another one need not have.
+  const [own, setOwn] = useState<{ soulId?: string; list: PluginInfo[] }>();
+  const plugins = own && own.soulId === soulId ? own.list : shared;
+  const asked = useRef(0);
+  const loadOwn = useCallback(async () => {
+    const mine = ++asked.current;
+    const list = await api.listPlugins(soulId);
+    if (mine === asked.current) setOwn({ soulId, list });
+  }, [api, soulId]);
+  useEffect(() => { if (open) void loadOwn().catch(() => undefined); }, [open, loadOwn]);
   const loadPlugins = useStore((s) => s.loadPlugins);
   const actions = useStore((s) => s.contributions?.composer_actions) ?? [];
   const setSettings = useStore((s) => s.setSettings);
@@ -340,7 +358,7 @@ function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boo
               icon={<PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />}
               trailing={<span aria-hidden={p.status !== "error"} className="text-xs text-mutedfg">{p.status === "error" ? t.needsAttention : p.enabled ? t.pluginOn : t.pluginOff}</span>}
               onClick={() => {
-                void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e: unknown) => {
+                void api.pluginAction(p.id, p.enabled ? "disable" : "enable", soulId).then(() => Promise.all([loadOwn(), loadPlugins()])).catch((e: unknown) => {
                   toast("err", e instanceof Error ? e.message : t.errorGeneric);
                 });
               }}

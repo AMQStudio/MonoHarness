@@ -232,7 +232,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
       )}
       {listed ? null : <ConfigForm key={`${plugin.id}@${soulId}`} plugin={plugin} soulId={soulId} onSaved={onChanged} />}
       {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === plugin.id && !listed).map((c) => (
-        <Section key={c.id} title={c.title}><PluginWebviewHost contribution={c} embedded /></Section>
+        <Section key={c.id} title={c.title}><PluginWebviewHost contribution={c} soulId={soulId} embedded /></Section>
       ))}
       {soul ? null : <PluginSkills pluginId={plugin.id} />}
       {soul ? null : <Menus plugin={plugin} />}

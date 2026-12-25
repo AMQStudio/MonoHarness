@@ -34,25 +34,34 @@ const fetchFew = fewAtOnce(2);
 function Known({ app }: { app: AppNative }) {
   const t = useT();
   const place = useStore((s) => s.activePlace);
+  const holder = useStore((s) => s.conversations.find((c) => c.place === s.activePlace)?.main ?? "");
   const preview = useStore((s) => s.setPluginPreview);
   const [state, setState] = useState<"known" | "coming" | "failed" | "only there">(app.seen_once ? "only there" : "known");
   const [src, setSrc] = useState("");
+  const file = useRef<Uint8Array<ArrayBuffer>>(undefined);
+  const left = useRef(false);
+  useEffect(() => { left.current = false; return () => { left.current = true; }; }, []);
   useEffect(() => () => { if (src) URL.revokeObjectURL(src); }, [src]);
   const type = app.mime_type?.split(";")[0] ?? (app.type === "sticker" ? "image/webp" : "");
   const isShownHere = app.type === "sticker" || (app.kind !== "document" && app.kind !== undefined);
   const id = app.message_id;
+  const show = (bytes: Uint8Array<ArrayBuffer>) => preview({ name: app.filename || t.appFile, mime: type, bytes });
   const open = async () => {
     if (!place || !id || state === "coming") return;
-    if (src) { preview({ name: app.filename || t.appFile, mime: type, streamUrl: src }); return; }
+    if (file.current) { show(file.current); return; }
     setState("coming");
     try {
-      const res = await fetchFew(() => fetch(prefixApiUrl(`/api/chats/file?${new URLSearchParams({ place, message_id: id })}`), { credentials: "same-origin" }));
+      const res = await fetchFew(() => fetch(prefixApiUrl(`/api/chats/file?${new URLSearchParams({ soul_id: holder, place, message_id: id })}`), { credentials: "same-origin" }));
       if (res.status === 410) { setState("only there"); return; }
       if (!res.ok) throw new Error(String(res.status));
-      const here = URL.createObjectURL(new Blob([await res.arrayBuffer()], { type }));
-      setSrc(here);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      // Meanwhile another chat was opened: the file would lie over that one.
+      if (left.current) return;
       setState("known");
-      if (!isShownHere) preview({ name: app.filename || t.appFile, mime: type, streamUrl: here });
+      // An address of this page may only hold what cannot run in it.
+      const inert = /^(image\/(?!svg)|audio\/|video\/)/.test(type) ? type : "application/octet-stream";
+      if (isShownHere) setSrc(URL.createObjectURL(new Blob([bytes], { type: inert })));
+      else { file.current = bytes; show(bytes); }
     } catch {
       setState("failed");
     }

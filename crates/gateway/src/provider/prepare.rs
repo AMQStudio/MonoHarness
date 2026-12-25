@@ -278,6 +278,7 @@ impl GatewayModelExecutor {
             user_memory: None,
             user_memory_root: None,
             plugin_supervisor: Arc::new(RwLock::new(None)),
+            soul_supervisors: crate::runtime::SoulSupervisors::default(),
             discovery_cache: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
             last_prompt_tokens: Arc::new(Mutex::new(HashMap::new())),
@@ -327,6 +328,28 @@ impl GatewayModelExecutor {
         &self,
     ) -> Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>> {
         Arc::clone(&self.plugin_supervisor)
+    }
+
+    pub(crate) fn soul_supervisors(&self) -> crate::runtime::SoulSupervisors {
+        Arc::clone(&self.soul_supervisors)
+    }
+
+    /// The plugins that work for `soul_id`: its own ones, and the shared ones that it has no own of.
+    fn plugins_of(&self, soul_id: &str) -> Vec<crate::supervisor::PluginInfo> {
+        let own = self
+            .soul_supervisors
+            .lock_unpoisoned("soul supervisors lock");
+        let mut plugins = own.get(soul_id).map(|own| own.list()).unwrap_or_default();
+        drop(own);
+        let shared = self
+            .plugin_supervisor
+            .read_unpoisoned("plugin supervisor lock");
+        for info in shared.iter().flat_map(|shared| shared.list()) {
+            if plugins.iter().all(|own| own.id != info.id) {
+                plugins.push(info);
+            }
+        }
+        plugins
     }
 
     pub(crate) fn watches(&self) -> Watches {
@@ -964,32 +987,26 @@ impl GatewayModelExecutor {
                     .cloned()
                     .unwrap_or_default();
             }
-            if let Some(sup) = self
-                .plugin_supervisor
-                .read_unpoisoned("plugin supervisor lock")
-                .as_ref()
-            {
-                rt_snap.plugins = sup
-                    .list()
-                    .into_iter()
-                    .map(|info| {
-                        let error_summary = match info.state {
-                            crate::supervisor::PluginState::Failed => info.reason.clone(),
-                            crate::supervisor::PluginState::NeedsSetup if info.needs.is_empty() => {
-                                info.reason.clone()
-                            }
-                            _ => None,
-                        };
-                        RuntimePluginStatus {
-                            kind: rcfg.plugin_kinds.get(&info.id).cloned(),
-                            id: info.id,
-                            state: info.state.as_str().to_owned(),
-                            needs: info.needs,
-                            error_summary,
+            rt_snap.plugins = self
+                .plugins_of(soul_id)
+                .into_iter()
+                .map(|info| {
+                    let error_summary = match info.state {
+                        crate::supervisor::PluginState::Failed => info.reason.clone(),
+                        crate::supervisor::PluginState::NeedsSetup if info.needs.is_empty() => {
+                            info.reason.clone()
                         }
-                    })
-                    .collect();
-            }
+                        _ => None,
+                    };
+                    RuntimePluginStatus {
+                        kind: rcfg.plugin_kinds.get(&info.id).cloned(),
+                        id: info.id,
+                        state: info.state.as_str().to_owned(),
+                        needs: info.needs,
+                        error_summary,
+                    }
+                })
+                .collect();
             rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
             rt_snap.answer_everyone = Some(rcfg.valve_answer_everyone);
             rt_snap.answers_others = rcfg.valve_answers_others;
@@ -1106,19 +1123,11 @@ impl GatewayModelExecutor {
             if soul_ids.is_empty() {
                 soul_ids.push(soul_id.to_owned());
             }
-            let running_plugins: Vec<String> = self
-                .plugin_supervisor
-                .read_unpoisoned("plugin supervisor lock")
-                .as_ref()
-                .map(|sup| {
-                    sup.list()
-                        .into_iter()
-                        .filter(|p| p.state == crate::supervisor::PluginState::Running)
-                        .map(|p| p.id)
-                        .take(6)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let running_plugins: Vec<String> = (self.plugins_of(soul_id).into_iter())
+                .filter(|p| p.state == crate::supervisor::PluginState::Running)
+                .map(|p| p.id)
+                .take(6)
+                .collect();
             let problems: Vec<String> = soul_ids
                 .iter()
                 .filter_map(|sid| {

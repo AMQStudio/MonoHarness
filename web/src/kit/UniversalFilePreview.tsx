@@ -66,7 +66,7 @@ export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
   if (lowerMime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
   if (lowerMime.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
   if (lowerMime === "application/pdf" || ext === "pdf") return "pdf";
-  if (lowerMime === "text/html" || ext === "html" || ext === "htm") return "html";
+  if (lowerMime === "text/html" || lowerMime === "application/xhtml+xml" || ext === "html" || ext === "htm") return "html";
   if (lowerMime === "text/vnd.mermaid" || ext === "mmd" || ext === "mermaid") return "mermaid";
   if (lowerMime === "text/csv" || lowerMime === "text/tab-separated-values" || ext === "csv" || ext === "tsv") return "csv";
   if (

@@ -264,6 +264,14 @@
 - An assistant can write in another chat (`chat.speak` with `places`); the owner sees the words first.
 - Messages from before the app was connected (`history: true`) go to `app_archive.db`; `chats.read` finds
   them with `words`.
+- Old messages and contacts of an app belong to the assistant that has the app, the main one included; no other
+  assistant finds them. They go along when the app moves. `GET /api/chats/file` needs `soul_id`, unless the main one has it.
+- Two assistants can have the same app, each with its own account, and be in the same group.
+- A chat of a connected app is read only on the page: `POST /api/sessions/{place}/chat` answers 409 `read_only`.
+- An answer that could not be given because the provider was away is still given after a restart, and never twice.
+- An assistant that is deleted lets its apps go at once. A schedule that is over runs again when it gets a new time.
+- Taking back a change to a person brings back their accounts and roles.
+- For hosted tokens, reading the settings of a plugin needs `runtime:admin`, and calling its page needs `workspace:write`.
 - `GET /api/conversations` has the kind `app` with `plugin`. Messages of such chats have `sender`, `app`,
   `reactions`, `edited` and `revoked`.
 - Enabled plugins start with the app; `monoharness web --with-plugins` is gone.

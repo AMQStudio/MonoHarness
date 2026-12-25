@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import { sectionLabel as settingsLabel } from "./settings/Settings";
+import { isOneField } from "./settings/SchemaForm";
 import type { FoundMessage, SettingDescriptor } from "../api/types";
 import { showInThread } from "../lib/showInThread";
 import { matchScore } from "./settings/SchemaForm";
@@ -12,7 +13,7 @@ import { Dialog } from "./ui/dialog";
 import { useMonoApi } from "./MonoClientProvider";
 import { panelKey } from "./SidePanel";
 import { Input } from "./ui/field";
-import { chatName, sortChats } from "../lib/chats";
+import { chatName, lastLine, sortChats } from "../lib/chats";
 import { cn, modShiftHintCombo } from "../lib/utils";
 
 interface PaletteEntry {
@@ -60,7 +61,7 @@ export function QuickSearch() {
     if (!open) return;
     setActive(0);
     let alive = true;
-    void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings); }).catch(() => undefined);
+    void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings.filter(isOneField)); }).catch(() => undefined);
     return () => { alive = false; };
   }, [open, api]);
 
@@ -82,7 +83,7 @@ export function QuickSearch() {
     };
 
     for (const chat of sortChats(conversations, [])) {
-      push({ section: chat.kind === "contact" ? "assistants" : "chats", label: chatName(chat, souls, t), sub: chat.last_message?.text ?? "", icon: <ChatFace chat={chat} souls={souls} size={24} />, run: () => { void selectSession(chat.place); close(); } });
+      push({ section: chat.kind === "contact" ? "assistants" : "chats", label: chatName(chat, souls, t), sub: lastLine(chat, t), icon: <ChatFace chat={chat} souls={souls} size={24} />, run: () => { void selectSession(chat.place); close(); } });
     }
 
     // The server has already found these.

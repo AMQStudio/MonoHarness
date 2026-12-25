@@ -30,6 +30,8 @@ export interface FilePreview {
   name?: string;
   mime?: string;
   streamUrl?: string;
+  /** A file that the page holds itself. Bytes from outside never become an address of the page. */
+  bytes?: Uint8Array<ArrayBuffer>;
   text?: string;
 }
 

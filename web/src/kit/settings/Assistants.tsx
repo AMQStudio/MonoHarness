@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import type { ResetMode, Soul } from "../../api/types";
+import { plural } from "../../lib/steps";
 import { useStore } from "../../store";
 import { BotAvatar } from "../BotAvatar";
 import { useMonoApi } from "../MonoClientProvider";
@@ -84,7 +85,7 @@ export function Assistants() {
     <Page title={t.setAssistants} lead={t.setAssistantsLead}>
       <Section title={t.setYourAssistants} action={<Button size="sm" variant="outline" onClick={() => edit("new")}><Plus aria-hidden="true" />{t.setNewAssistant}</Button>}>
         {souls.map((s) => (
-          <SettingRow key={s.id} icon={<BotAvatar soul={s} size={28} />} label={s.name} hint={s.bio || t.setRemembers.replace("{n}", (s.memory_facts ?? 0).toLocaleString())}>
+          <SettingRow key={s.id} icon={<BotAvatar soul={s} size={28} />} label={s.name} hint={s.bio || plural(t.setRemembers, s.memory_facts ?? 0)}>
             <Button size="sm" variant="ghost" aria-label={`${t.setManage} ${s.name}`} onClick={() => setSettings(true, "assistants", s.id)}>{t.setManage}</Button>
           </SettingRow>
         ))}

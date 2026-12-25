@@ -127,7 +127,10 @@ function Defaults() {
   const models = useStore((s) => s.models);
   const providers = useStore((s) => s.providers);
   const loadModels = useStore((s) => s.loadModels);
-  const { config, save } = useConfig();
+  const loadAssistants = useStore((s) => s.loadAssistants);
+  const { config, save: saveConfig } = useConfig();
+  // The main assistant has these too.
+  const save = async (change: Parameters<typeof saveConfig>[0]) => { await saveConfig(change); await loadAssistants(); };
   const model = useChange<string>();
   const effort = useChange<string>();
   const alias = model.wanted?.value ?? models.find((m) => m.current)?.alias ?? "";

@@ -176,6 +176,13 @@ pub(crate) fn is_internal_place(place: &str) -> bool {
         || place.ends_with(":system")
 }
 
+/// Whether the owner can read `place` but not write there: what two assistants say to each other,
+/// and a chat of a connected app, whose people are answered in that app.
+fn is_only_read(place: &str) -> bool {
+    monoharness_gateway::is_pair_place(place)
+        || monoharness_gateway::concierge::chats::is_connected_app(place)
+}
+
 fn soul_from_place(place: &str) -> String {
     if let Some(rest) = place.strip_prefix("web:") {
         let soul = rest.split(':').next().unwrap_or("");
@@ -213,11 +220,24 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
     let listed = owner.souls_list().unwrap_or_default();
     let rows = listed["souls"].as_array().into_iter().flatten();
     souls.extend(rows.filter_map(|row| row["soul_id"].as_str().map(str::to_owned)));
-    let mut last = None;
+    let router = owner.handle().router();
+    let id = monoharness_protocol::PlaceId::new(place);
+    let mut last: Option<((bool, _), String)> = None;
     for soul in souls {
+        // The one that has the app now comes before one that had it.
+        let has_app = router.has_app_at(Some(&soul), &id);
         let at = chat_log::last_at(owner, &soul, place).await;
-        if at.is_some() && at > last.as_ref().and_then(|(at, _)| *at) {
-            last = Some((at, soul));
+        let old = || {
+            let end = monoharness_gateway::app_archive::Before::END;
+            let last = router.archive()?.before(&soul, place, end, 1).pop()?;
+            Some(monoharness_protocol::Time::from_millis(last.at_ms))
+        };
+        let Some(at) = at.or_else(|| old().filter(|_| has_app)) else {
+            continue;
+        };
+        let rank = (has_app, at);
+        if last.as_ref().is_none_or(|(best, _)| rank > *best) {
+            last = Some((rank, soul));
         }
     }
     // Nobody may have written there since the app was connected: then the old messages say whose it is.

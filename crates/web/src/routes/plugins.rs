@@ -369,7 +369,7 @@ pub async fn plugin_config_put_handler(
     {
         Ok(v) => {
             // What was missing may be there now.
-            let supervisor = s.owner.supervisor();
+            let supervisor = s.owner.supervisor_with(&id, opt_soul_id(&q));
             if supervisor.info(&id).is_some_and(|i| !i.needs.is_empty()) {
                 supervisor.readiness(&id).await;
             }

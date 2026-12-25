@@ -149,7 +149,16 @@ pub fn is_connected_app(place: &str) -> bool {
     let app = place.split_once(':').map_or("", |(app, _)| app);
     !matches!(
         app,
-        "" | "web" | "core" | "task" | "internal" | "gateway" | "sys" | "concierge" | "cli"
+        "" | "web"
+            | "core"
+            | "task"
+            | "internal"
+            | "gateway"
+            | "sys"
+            | "system"
+            | "concierge"
+            | "cli"
+            | "tui"
     ) && !place.ends_with(":system")
 }
 

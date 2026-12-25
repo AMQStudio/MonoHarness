@@ -271,6 +271,20 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
     let channels_all = s.owner.channels_list();
     let meta = session_meta(&s);
 
+    // A chat that several assistants know belongs to the one that has its app now, or else to the one
+    // that was there last.
+    let mut holders: BTreeMap<&String, ((bool, u64), &String)> = BTreeMap::new();
+    for (sid, chats) in &summaries_by_soul {
+        for (place, chat) in chats {
+            let at = monoharness_protocol::PlaceId::new(place);
+            let has_app = s.owner.handle().router().has_app_at(Some(sid), &at);
+            let rank = (has_app, chat.last_activity_ms);
+            if holders.get(place).is_none_or(|(best, _)| rank > *best) {
+                holders.insert(place, (rank, sid));
+            }
+        }
+    }
+
     let mut contacts = Vec::with_capacity(soul_ids.len());
     let mut other = Vec::new();
     let mut seen_other = std::collections::BTreeSet::new();
@@ -312,6 +326,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 if is_contact
                     || monoharness_gateway::is_group_place(place)
                     || meta.is_hidden(place)
+                    || holders.get(place).is_some_and(|(_, holder)| *holder != sid)
                     || !seen_other.insert(place.clone())
                 {
                     continue;
@@ -348,10 +363,14 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     None,
                     None,
                 );
-                let app = (s.owner.handle().router())
-                    .body_of_place_or_prefix(&monoharness_protocol::PlaceId::new(place));
-                if let Some(body) = app.filter(|_| kind == "app") {
-                    row["plugin"] = json!(plugins.get(body.as_str()));
+                if kind == "app" {
+                    let (router, at) = (
+                        s.owner.handle().router(),
+                        monoharness_protocol::PlaceId::new(place),
+                    );
+                    let running = router.body_at(Some(sid), &at);
+                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
+                    row["plugin"] = json!(running.or_else(|| router.plugin_of_app(&at)));
                 }
                 other.push(row);
             }
@@ -1331,11 +1350,8 @@ pub(crate) fn emit_plugin_event_for_owner(
     if subscribers.is_empty() {
         return;
     }
-    let sup = owner.supervisor();
-    for plugin_id in subscribers {
-        let Some(info) = sup.info(&plugin_id) else {
-            continue;
-        };
+    for info in subscribers {
+        let plugin_id = info.id.clone();
         if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
             continue;
         }

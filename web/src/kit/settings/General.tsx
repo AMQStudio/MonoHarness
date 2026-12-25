@@ -24,6 +24,7 @@ export function General() {
   const setLocale = useStore((s) => s.setLocale);
   const notifications = useStore((s) => s.notifications);
   const setNotification = useStore((s) => s.setNotification);
+  const loadAssistants = useStore((s) => s.loadAssistants);
   const { config, save, loaded } = useConfig();
   const zone = useChange<string>();
   const [permission, setPermission] = useState(browserPermission);
@@ -56,7 +57,7 @@ export function General() {
           </Select>
         </SettingRow>
         <SettingRow label={t.timezone} hint={t.setTimezoneHint} error={zone.error} stack>
-          <TimezonePicker value={timezone} ariaLabel={t.timezone} autoDetect={loaded} className="w-full md:w-80" onChange={(next) => void zone.run(next, () => save({ soul: { timezone: next } }))} />
+          <TimezonePicker value={timezone} ariaLabel={t.timezone} autoDetect={loaded} className="w-full md:w-80" onChange={(next) => void zone.run(next, async () => { await save({ soul: { timezone: next } }); await loadAssistants(); })} />
         </SettingRow>
       </Section>
       <Section title={t.setNotifications} hint={blocked ?? (permission === "default" ? t.setNotifyAsk : undefined)}

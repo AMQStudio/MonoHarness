@@ -33,6 +33,7 @@ impl GatewayOwner {
                         summary: entry.summary.clone(),
                         ..Default::default()
                     },
+                    app: None,
                 };
                 router.remember_plugin_look(&entry.id, look);
             }

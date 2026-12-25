@@ -1,9 +1,10 @@
 import { Clock, MessageCircleQuestion, Signpost, Star, Trash2, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import type { Conversation, Soul } from "../../api/types";
-import { chatName } from "../../lib/chats";
+import { chatName, isOnlyRead } from "../../lib/chats";
 import { tint } from "../../lib/look";
-import { useStore } from "../../store";
+import { WIDE, useMedia } from "../../lib/useMedia";
+import { chatAt, useStore } from "../../store";
 import { BotAvatar } from "../BotAvatar";
 import { ChatFace } from "../ChatRow";
 import { DeleteChatModal } from "../DeleteChatModal";
@@ -23,15 +24,23 @@ export function Profile({ chat }: { chat: Conversation }) {
   return soul ? <Assistant key={soul.id} soul={soul} /> : null;
 }
 
-/** Puts words into the message field, for the person to finish. */
-function useStartWriting() {
-  const setDraft = useStore((s) => s.setDraft);
-  return (text: string) => { setDraft(text); document.getElementById("message")?.focus(); };
+/** Puts words for an assistant into the message field, for the person to finish. */
+function useStartWriting(soulId: string) {
+  const wide = useMedia(WIDE);
+  return (text: string) => {
+    const { activePlace, selectSession, setDraft, openPanel } = useStore.getState();
+    const chat = chatAt(useStore.getState(), activePlace);
+    if (chat && isOnlyRead(chat)) void selectSession(`web:${soulId}`);
+    setDraft(text);
+    // The panel lies over the message field here.
+    if (!wide) openPanel(null);
+    setTimeout(() => document.getElementById("message")?.focus());
+  };
 }
 
 function Assistant({ soul }: { soul: Soul }) {
   const t = useT();
-  const write = useStartWriting();
+  const write = useStartWriting(soul.id);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
   const edit = () => setAssistantForm(soul.id);
   return (

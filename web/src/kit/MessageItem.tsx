@@ -34,6 +34,8 @@ export interface Actions {
   onForkMessage?: (messageId?: string) => void;
   onEditSend: (text: string, attachments: AttachmentInfo[]) => void;
   running: boolean;
+  /** Nobody writes here, so nothing is answered, changed or asked for again. */
+  readOnly?: boolean;
 }
 export const ActionsCtx = createContext<Actions>({
   attachmentsByMessage: {},
@@ -117,7 +119,7 @@ const OneMessage: FC = memo(function OneMessage() {
   const contact = useStore((s) => { const chat = chatAt(s, s.activePlace); return chat?.kind === "contact" ? chat.place : null; });
   const onMove = contact ? () => void useStore.getState().channelFrom(contact, raw?.id ?? String(message.id)) : undefined;
   const onReply = (words: string) => {
-    const quoted = raw && quoteOf(raw, words);
+    const quoted = raw && !actions.readOnly && quoteOf(raw, words);
     return quoted ? () => { useStore.getState().setReplyTo(quoted); document.getElementById("message")?.focus(); } : undefined;
   };
   // Only what was sent just now comes up from the composer, not a chat that is opened again.
@@ -172,7 +174,7 @@ const OneMessage: FC = memo(function OneMessage() {
               text={markers.text}
               running={actions.running}
               onReply={onReply(markers.text)}
-              onEdit={() => setEditing(true)}
+              onEdit={actions.readOnly ? undefined : () => setEditing(true)}
               onShare={actions.onShareMessage ? () => actions.onShareMessage?.(rawUser?.id || String(message.id)) : undefined}
               onFork={actions.onForkMessage ? () => actions.onForkMessage?.(rawUser?.id || String(message.id)) : undefined}
               onMove={onMove}
@@ -216,10 +218,10 @@ const OneMessage: FC = memo(function OneMessage() {
       {raw?.status === "interrupted" ? (
         <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-mutedfg" data-testid="turn-stopped">
           {hasChanges(raw.parts ?? []) ? t.stoppedKept : t.stoppedClean}
-          {isLast ? <Button size="xs" variant="ghost" onClick={() => void useStore.getState().sendMessage(t.continueMessage)}>{t.continueTurn}</Button> : null}
+          {isLast && !actions.readOnly ? <Button size="xs" variant="ghost" onClick={() => void useStore.getState().sendMessage(t.continueMessage)}>{t.continueTurn}</Button> : null}
         </p>
       ) : null}
-      {raw?.error ? <TurnFailure message={raw} onSwitchModel={actions.onSwitchModel} /> : null}
+      {raw?.error ? <TurnFailure message={raw} onSwitchModel={actions.onSwitchModel} readOnly={actions.readOnly} /> : null}
       {!raw?.parts && raw?.media?.length ? (
         <AssistantMediaList
           messageId={raw.id}
@@ -240,7 +242,7 @@ const OneMessage: FC = memo(function OneMessage() {
           onShare={actions.onShareMessage ? () => actions.onShareMessage?.(raw.id) : undefined}
           onFork={actions.onForkMessage ? () => actions.onForkMessage?.(raw.id) : undefined}
           onMove={onMove}
-          onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
+          onRegenerate={isLast && !actions.readOnly ? () => actions.onRegenerate() : undefined}
           revealOnHover={!isLast}
         />
       ) : null}

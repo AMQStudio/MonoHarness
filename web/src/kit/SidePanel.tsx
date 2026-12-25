@@ -124,7 +124,7 @@ export const SidePanel = memo(function SidePanel() {
           </div>
         ) : panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
           <div className="p-3">
-            <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} textContent={preview.text} />
+            <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} bytes={preview.bytes} textContent={preview.text} />
           </div>
         ) : view ? (
           <Suspense fallback={null}><PluginWebviewHost key={panelKey(view)} contribution={view} /></Suspense>

@@ -11,6 +11,14 @@ export function chatName(chat: Conversation | undefined, souls: readonly Soul[],
   return displaySessionTitle(chat, chat.kind === "channel" ? names().join(", ") : t.untitledChat);
 }
 
+/** What two assistants say to each other and a chat of a connected app can be read, not written in. */
+export const isOnlyRead = (chat: Conversation) => chat.kind === "pair" || chat.kind === "app";
+
+/** The last message of a chat, in one line. A sticker comes as a sign that is made for the assistants. */
+export function lastLine(chat: Conversation, t: Dictionary): string {
+  return (chat.last_message?.text ?? "").replace(/^\[sticker\]/, t.appSticker);
+}
+
 /** Pinned ones first, then the one with the newest message. Assistants nobody wrote to yet keep their order. */
 export function sortChats(chats: readonly Conversation[], pinned: readonly string[]): Conversation[] {
   const at = (c: Conversation) => c.last_message?.timestamp_ms ?? 0;

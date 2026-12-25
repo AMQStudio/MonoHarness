@@ -8,7 +8,7 @@ import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
 import { BrandSymbol } from "./Brand";
-import { chatName, standings } from "../lib/chats";
+import { chatName, isOnlyRead, standings } from "../lib/chats";
 import { tint } from "../lib/look";
 import { sentenceText, statusOf } from "../lib/steps";
 import { isVisibleSpeech } from "../lib/turnParts";
@@ -249,7 +249,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     onRegenerate: () => void regenerate(),
     onEditSend: (text, attachments) => { void sendRef.current(text, { attachments }); },
     onShareMessage: onShare ? (messageId?: string) => setShareTarget({ messageId }) : undefined,
-    onForkMessage: activePlace
+    readOnly: chat !== undefined && isOnlyRead(chat),
+    onForkMessage: activePlace && (chat?.kind === "contact" || chat?.kind === "other")
       ? (messageId?: string) => {
           void forkSession(activePlace, {
             up_to_message_id: messageId,

@@ -759,7 +759,9 @@ impl GatewayOwner {
             .zip(step)
             .and_then(|(plugin, step)| {
                 let none = serde_json::Map::new();
-                self.connect_plugin(plugin, &step, &env_ctx, "", &none, None)
+                // It starts by itself once it is linked, also when nobody looks at the card.
+                let starts = Some(self.supervisor_with(id, soul_id));
+                self.connect_plugin(plugin, &step, &env_ctx, "", &none, starts)
             })
             .ok_or_else(|| {
                 AdminError::invalid_params(format!("plugin '{id}' has nothing to connect"))
@@ -1095,10 +1097,8 @@ impl GatewayOwner {
                                 map.insert(existing_id.to_owned(), json!({ "enabled": true }));
                             }
                         }
-                        map.insert(
-                            id.to_owned(),
-                            json!({ "config": Value::Object(merged_cfg) }),
-                        );
+                        let own = map.entry(id.to_owned()).or_insert_with(|| json!({}));
+                        own["config"] = Value::Object(merged_cfg);
                         Value::Object(map)
                     }
                     _ => json!({ id: { "config": Value::Object(merged_cfg) } }),

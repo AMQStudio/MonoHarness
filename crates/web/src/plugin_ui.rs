@@ -267,7 +267,8 @@ fn enabled_plugins(state: &AppState) -> Vec<(String, String)> {
             out.push((plugin.id, name));
         }
     }
-    for info in state.owner.supervisor().list() {
+    let all = state.owner.handle().all_supervisors();
+    for info in all.iter().flat_map(|supervisor| supervisor.list()) {
         if info.enabled && !out.iter().any(|(id, _)| id == &info.id) {
             let dirs = plugin_candidate_dirs(state, &info.id);
             let name =
@@ -578,14 +579,13 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    if let Some(mut info) = state.owner.supervisor().info(&plugin_id) {
+    let supervisor = state.owner.supervisor_with(&plugin_id, soul_id.as_deref());
+    if let Some(mut info) = supervisor.info(&plugin_id) {
         if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
-            state
-                .owner
-                .supervisor()
+            supervisor
                 .activate_for(&[format!("on_ui:{plugin_id}")])
                 .await;
-            if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+            if let Some(updated) = supervisor.info(&plugin_id) {
                 info = updated;
             }
         }
@@ -817,11 +817,8 @@ pub async fn plugin_blob_handler(
         return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
     }
     // An assistant with a plugin of its own has its files there.
-    let own = (asked.get("soul_id"))
-        .and_then(|soul| state.owner.handle().soul_supervisor(soul))
-        .filter(|own| own.info(&plugin_id).is_some());
-    let shared = state.owner.supervisor();
-    let supervisor = own.as_deref().unwrap_or(shared);
+    let soul = asked.get("soul_id").map(String::as_str);
+    let supervisor = state.owner.supervisor_with(&plugin_id, soul);
     let Some(mut info) = supervisor.info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
@@ -844,7 +841,7 @@ pub async fn plugin_blob_handler(
     blob_response(&state, &body_id, &handle, &headers).await
 }
 
-/// `GET /api/chats/file?place=…&message_id=…`: the photo, voice message or document of a message
+/// `GET /api/chats/file?soul_id=…&place=…&message_id=…`: the photo, voice message or document of a message
 /// from before its app was connected. The app fetches it when somebody opens it.
 pub async fn chat_file_handler(
     State(state): State<AppState>,
@@ -854,10 +851,15 @@ pub async fn chat_file_handler(
     let named = |key: &str| asked.get(key).map(String::as_str).unwrap_or_default();
     let (place, id) = (named("place"), named("message_id"));
     let router = state.owner.handle().router();
-    let Some(message) = router.archive().and_then(|old| old.message(place, id)) else {
+    let soul = named("soul_id");
+    let Some(message) = router
+        .archive()
+        .and_then(|old| old.message(soul, place, id))
+    else {
         return err_json(StatusCode::NOT_FOUND, "message_not_found");
     };
-    let Some(body) = router.body_of_place_or_prefix(&PlaceId::new(place)) else {
+    let holder = Some(soul).filter(|soul| !soul.is_empty());
+    let Some(body) = router.body_at(holder, &PlaceId::new(place)) else {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
     };
     let read = |old: &Archived| -> Value { serde_json::from_str(&old.payload).unwrap_or_default() };

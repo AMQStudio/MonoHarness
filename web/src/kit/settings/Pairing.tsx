@@ -13,6 +13,7 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
   const api = useMonoApi();
   const [card, setCard] = useState<string>();
   const [error, setError] = useState<string>();
+  const [starting, setStarting] = useState(false);
   const live = useInteraction(card);
   const paired = live?.state.status === "completed";
   const over = live === null || live?.state.status === "cancelled";
@@ -22,13 +23,14 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
 
   const start = async () => {
     setError(undefined);
-    try { setCard((await api.pairPlugin(pluginId, soulId)).id); } catch (e) { setError(errorText(e, t.errorGeneric)); }
+    setStarting(true);
+    try { setCard((await api.pairPlugin(pluginId, soulId)).id); } catch (e) { setError(errorText(e, t.errorGeneric)); } finally { setStarting(false); }
   };
 
   return (
     <div data-testid="pairing">
       <SettingRow label={paired ? t.paired : t.setPairLabel} hint={paired ? undefined : t.setPairHint} error={error}>
-        {paired ? <Check className="size-4 text-ok" aria-hidden="true" /> : <Button size="sm" variant="outline" disabled={!!card && !over} onClick={() => void start()}>{t.setPair}</Button>}
+        {paired ? <Check className="size-4 text-ok" aria-hidden="true" /> : <Button size="sm" variant="outline" disabled={starting || (!!card && !over)} onClick={() => void start()}>{t.setPair}</Button>}
       </SettingRow>
       <Reveal>{live && !paired && !over ? <div className="pb-4"><ConnectSteps live={live} /></div> : null}</Reveal>
     </div>

@@ -229,9 +229,9 @@ describe("lost connection", () => {
 
 describe("the name of the product", () => {
   it("is MonoHarness on one's own computer and Mono where it is hosted", () => {
-    expect(DICTS.en.permissionTitle).toBe("When MonoHarness wants to do something");
+    expect(DICTS.en.connectCardBody).toBe("MonoHarness needs one before it can answer.");
     setBrand("mono");
-    expect(DICTS.id.permissionTitle).toBe("Saat Mono ingin melakukan sesuatu");
+    expect(DICTS.id.connectCardBody).toMatch(/^Mono /);
     setBrand("harness");
   });
 });

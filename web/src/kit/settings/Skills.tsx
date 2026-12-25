@@ -6,26 +6,27 @@ import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Stay } from "../ui/stay";
-import { Field, Input, Textarea } from "../ui/field";
+import { Field, Input, Select, Textarea } from "../ui/field";
 import { getPluginDisplayName } from "../PluginIcon";
 import { useT } from "../useT";
 import { Empty, Section, SettingRow, SwitchRow, errorText, useChange } from "./parts";
 
-interface Draft { slug?: string; name: string; description: string; tags: string; content: string }
+/** `scope` is `global` or, for one assistant, `soul:<id>`. */
+interface Draft { slug?: string; scope: string; name: string; description: string; tags: string; content: string }
 
-const draftOf = (s: CustomSkill): Draft => ({ slug: s.slug, name: s.name, description: s.description ?? "", tags: (s.tags ?? []).join(", "), content: s.content });
+const draftOf = (s: CustomSkill): Draft => ({ slug: s.slug, scope: s.scope ?? "global", name: s.name, description: s.description ?? "", tags: (s.tags ?? []).join(", "), content: s.content });
 
 function SkillForm({ start, onClose, onSaved }: { start: Draft; onClose: () => void; onSaved: () => Promise<void> }) {
   const t = useT();
   const api = useMonoApi();
-  const soulId = useStore((s) => s.activeSoulId) ?? undefined;
+  const souls = useStore((s) => s.souls);
   const [draft, setDraft] = useState(start);
   const { error, busy, run } = useChange<true>();
   const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
   const finish = async (change: Promise<unknown>) => { await change; await onSaved(); onClose(); };
   const save = () => {
     const body = { name: draft.name.trim(), description: draft.description.trim() || undefined, tags: draft.tags.split(",").map((x) => x.trim()).filter(Boolean), content: draft.content.trim() };
-    return finish(draft.slug ? api.updateSkill(draft.slug, body) : api.createSkill({ ...body, scope: soulId ? "soul" : "global", soul_id: soulId, enabled: true }));
+    return finish(draft.slug ? api.updateSkill(draft.slug, { ...body, scope: draft.scope }) : api.createSkill({ ...body, scope: draft.scope, enabled: true }));
   };
   return (
     <Dialog open onClose={onClose} title={draft.slug ? t.editSkill : t.newSkill}>
@@ -34,9 +35,17 @@ function SkillForm({ start, onClose, onSaved }: { start: Draft; onClose: () => v
         <Field label={t.skillDescription}><Input id="skill-description" value={draft.description} onChange={(e) => set({ description: e.target.value })} /></Field>
         <Field label={t.skillTags}><Input id="skill-tags" value={draft.tags} onChange={(e) => set({ tags: e.target.value })} /></Field>
         <Field label={t.setSkillText} hint={t.setSkillTextHint}><Textarea id="skill-content" rows={9} value={draft.content} onChange={(e) => set({ content: e.target.value })} /></Field>
+        {draft.slug || souls.length < 2 ? null : (
+          <Field label={t.setSkillFor}>
+            <Select id="skill-for" value={draft.scope} onChange={(e) => set({ scope: e.target.value })}>
+              <option value="global">{t.setForAll}</option>
+              {souls.map((s) => <option key={s.id} value={`soul:${s.id}`}>{t.setForSome.replace("{names}", s.name)}</option>)}
+            </Select>
+          </Field>
+        )}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
         <div className="flex gap-2">
-          {draft.slug ? <Button variant="ghost" className="text-err" disabled={busy} onClick={() => void run(true, () => finish(api.deleteSkill(draft.slug ?? "")))}>{t.delete}</Button> : null}
+          {draft.slug ? <Button variant="ghost" className="text-err" disabled={busy} onClick={() => void run(true, () => finish(api.deleteSkill(draft.slug ?? "", draft.scope)))}>{t.delete}</Button> : null}
           <span className="flex-1" />
           <Button variant="outline" onClick={onClose}>{t.cancel}</Button>
           <Button type="submit" disabled={busy || !draft.name.trim() || !draft.content.trim()}>{t.save}</Button>
@@ -55,33 +64,46 @@ function Learned({ skills, onChanged }: { skills: SkillsState["learned_skills"];
     <Section title={t.setLearned} hint={t.setLearnedHint}>
       {error ? <p role="alert" className="py-2 text-xs text-err">{error}</p> : null}
       {skills.map((s) => (
-        <SettingRow key={s.id} label={s.title} hint={s.summary}>
+        <SettingRow key={`${s.soul_id} ${s.id}`} label={s.title} hint={s.summary}>
           {s.promoted_slug ? <span className="text-xs text-mutedfg">{t.setKept}</span>
-            : <Button size="sm" variant="outline" disabled={busy} aria-label={`${t.setKeep} ${s.title}`} onClick={() => void run(s.id, async () => { await api.promoteLearnedSkill(s.id); await onChanged(); })}>{t.setKeep}</Button>}
+            : <Button size="sm" variant="outline" disabled={busy} aria-label={`${t.setKeep} ${s.title}`} onClick={() => void run(s.id, async () => { await api.promoteLearnedSkill(s.id, s.soul_id); await onChanged(); })}>{t.setKeep}</Button>}
         </SettingRow>
       ))}
     </Section>
   );
 }
 
+/** The skills of all assistants, each once. */
 function useSkills() {
   const t = useT();
   const api = useMonoApi();
-  const soulId = useStore((s) => s.activeSoulId) ?? undefined;
+  const ids = useStore((s) => s.souls.map((x) => x.id).join(" "));
   const [state, setState] = useState<SkillsState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    try { setState(await api.listSkills(soulId)); } catch (e) { setError(errorText(e, t.errorGeneric)); }
-  }, [api, soulId, t]);
+    try {
+      const each = await Promise.all(ids.split(" ").map(async (id) => {
+        const of = await api.listSkills(id || undefined);
+        return { ...of, learned_skills: of.learned_skills.map((s) => ({ ...s, soul_id: s.soul_id ?? (id || undefined) })) };
+      }));
+      const once = new Map(each.flatMap((x) => x.custom_skills).map((s) => [`${s.scope} ${s.slug}`, s]));
+      setState({ custom_skills: [...once.values()], plugin_skills: each[0].plugin_skills, learned_skills: each.flatMap((x) => x.learned_skills) });
+    } catch (e) {
+      setError(errorText(e, t.errorGeneric));
+    }
+  }, [api, ids, t]);
   useEffect(() => { void load(); }, [load]);
   return { state, error, load };
 }
 
 function SkillRow({ skill, action, onOpen, onChanged }: { skill: CustomSkill; action: string; onOpen: () => void; onChanged: () => Promise<void> }) {
+  const t = useT();
   const api = useMonoApi();
+  const only = useStore((s) => s.souls.length > 1 ? s.souls.find((x) => skill.scope === `soul:${x.id}`)?.name : undefined);
+  const place = skill.source === "plugin" ? { source: skill.source, plugin_id: skill.plugin_id } : { scope: skill.scope };
   return (
-    <SwitchRow label={skill.name} hint={skill.description} checked={skill.enabled} testId={`skill-${skill.slug}`}
-      onSave={async (enabled) => { await api.updateSkill(skill.slug, { enabled }); await onChanged(); }}
+    <SwitchRow label={skill.name} hint={[skill.description, only && t.setForSome.replace("{names}", only)].filter(Boolean).join(" · ") || undefined} checked={skill.enabled} testId={`skill-${skill.slug}`}
+      onSave={async (enabled) => { await api.updateSkill(skill.slug, { ...place, enabled }); await onChanged(); }}
       extra={<Button size="sm" variant="ghost" aria-label={`${action} ${skill.name}`} onClick={onOpen}>{action}</Button>} />
   );
 }
@@ -95,7 +117,7 @@ export function PluginSkills({ pluginId }: { pluginId: string }) {
   if (skills.length === 0) return null;
   return (
     <Section title={t.skillsTab} hint={t.setPluginSkillsHint} testId="plugin-skills">
-      {skills.map((s) => <SkillRow key={s.slug} skill={s} action={t.setCustomize} onOpen={() => setDraft({ ...draftOf(s), slug: undefined })} onChanged={load} />)}
+      {skills.map((s) => <SkillRow key={s.slug} skill={s} action={t.setCustomize} onOpen={() => setDraft({ ...draftOf(s), slug: undefined, scope: "global" })} onChanged={load} />)}
       <Stay>{draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}</Stay>
     </Section>
   );
@@ -111,7 +133,7 @@ export function Skills({ query }: { query: string }) {
 
   const importFile = async (f: File | undefined) => {
     const content = await f?.text().catch(() => "");
-    if (f && content?.trim()) setDraft({ name: f.name.replace(/\.(md|markdown|txt)$/i, ""), description: "", tags: "", content });
+    if (f && content?.trim()) setDraft({ scope: "global", name: f.name.replace(/\.(md|markdown|txt)$/i, ""), description: "", tags: "", content });
   };
   if (error) return <p role="alert" className="text-err">{error}</p>;
   if (!state) return <Empty>{t.loading}</Empty>;
@@ -125,10 +147,10 @@ export function Skills({ query }: { query: string }) {
         <span className="flex shrink-0 gap-2">
           <input ref={file} type="file" accept=".md,.markdown,.txt" className="hidden" aria-label={t.importMarkdown} onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
           <Button size="sm" variant="ghost" onClick={() => file.current?.click()}><Upload aria-hidden="true" />{t.setImport}</Button>
-          <Button size="sm" variant="outline" data-testid="new-skill" onClick={() => setDraft({ name: "", description: "", tags: "", content: "" })}><Plus aria-hidden="true" />{t.newSkill}</Button>
+          <Button size="sm" variant="outline" data-testid="new-skill" onClick={() => setDraft({ scope: "global", name: "", description: "", tags: "", content: "" })}><Plus aria-hidden="true" />{t.newSkill}</Button>
         </span>
       )}>
-        {own.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : own.map((s) => <SkillRow key={s.slug} skill={s} action={t.edit} onOpen={() => setDraft(draftOf(s))} onChanged={load} />)}
+        {own.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : own.map((s) => <SkillRow key={`${s.scope} ${s.slug}`} skill={s} action={t.edit} onOpen={() => setDraft(draftOf(s))} onChanged={load} />)}
       </Section>
       {plugins.length > 0 ? (
         <Section title={t.setPluginSkills}>

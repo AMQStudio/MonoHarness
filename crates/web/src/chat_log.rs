@@ -167,15 +167,52 @@ pub(crate) async fn chat_page(
     if monoharness_gateway::concierge::chats::is_connected_app(place)
         && let Some(archive) = owner.handle().router().archive()
     {
-        for event in page.logs.iter_mut().flat_map(|(_, events)| events) {
-            name_people(&archive, place, event);
+        for (soul, events) in &mut page.logs {
+            let known = Known {
+                archive: &archive,
+                soul,
+                place,
+            };
+            for event in events {
+                name_people(&known, event);
+            }
         }
     }
     Ok(page)
 }
 
+/// The people that the assistant `soul` knows at `place`.
+struct Known<'a> {
+    archive: &'a AppArchive,
+    soul: &'a str,
+    place: &'a str,
+}
+
+impl Known<'_> {
+    fn with_names(&self, text: &str) -> Option<(String, Vec<Value>)> {
+        self.archive.with_names(self.soul, self.place, text)
+    }
+
+    /// What the writer of a message is called. A name without a letter gets the number beside it.
+    fn writer(&self, said: &Value) -> Option<String> {
+        let phone = said["sender_phone"].as_str();
+        if let Some(person) = phone.and_then(|p| self.archive.person(self.soul, self.place, p))
+            && person.in_book
+            && !person.me
+        {
+            return Some(person.name);
+        }
+        match (said["sender_name"].as_str(), phone) {
+            (Some(name), Some(phone)) if !name.contains(char::is_alphanumeric) => {
+                Some(format!("{name} {phone}"))
+            }
+            (name, phone) => name.or(phone).map(ToOwned::to_owned),
+        }
+    }
+}
+
 /// Shows who wrote, who is mentioned and who is answered by the names of the address book.
-fn name_people(archive: &AppArchive, place: &str, event: &mut Value) {
+fn name_people(known: &Known<'_>, event: &mut Value) {
     let Some(payload) = event.get("payload").map(crate::sse::value_text) else {
         return;
     };
@@ -185,44 +222,27 @@ fn name_people(archive: &AppArchive, place: &str, event: &mut Value) {
     if !said.is_object() {
         return;
     }
-    if let Some(name) = writer(archive, &said) {
+    if let Some(name) = known.writer(&said) {
         said["sender_name"] = json!(name);
     }
-    if let Some((text, mentions)) = said["text"].as_str().and_then(|t| archive.with_names(t)) {
+    if let Some((text, mentions)) = said["text"].as_str().and_then(|t| known.with_names(t)) {
         said["text"] = json!(text);
         said["mentions"] = json!(mentions);
     }
-    if let Some((text, _)) = (said["quoted_text"].as_str()).and_then(|t| archive.with_names(t)) {
+    if let Some((text, _)) = (said["quoted_text"].as_str()).and_then(|t| known.with_names(t)) {
         said["quoted_text"] = json!(text);
     }
     if said["quoted_text"].is_string() && said["quoted_from"].is_null() {
         let answered = (said["reply_to_message_id"].as_str())
-            .and_then(|id| archive.message(place, id))
+            .and_then(|id| known.archive.message(known.soul, known.place, id))
             .and_then(|old| serde_json::from_str::<Value>(&old.payload).ok());
         if let Some(answered) = answered
-            && let Some(name) = writer(archive, &answered)
+            && let Some(name) = known.writer(&answered)
         {
             said["quoted_from"] = json!({ "name": name, "me": answered["from_me"] == true });
         }
     }
     event["payload"] = json!(said.to_string());
-}
-
-/// What the writer of a message is called. A name without a letter gets the number beside it.
-fn writer(archive: &AppArchive, said: &Value) -> Option<String> {
-    let phone = said["sender_phone"].as_str();
-    if let Some(person) = phone.and_then(|phone| archive.person(phone))
-        && person.in_book
-        && !person.me
-    {
-        return Some(person.name);
-    }
-    match (said["sender_name"].as_str(), phone) {
-        (Some(name), Some(phone)) if !name.contains(char::is_alphanumeric) => {
-            Some(format!("{name} {phone}"))
-        }
-        (name, phone) => name.or(phone).map(ToOwned::to_owned),
-    }
 }
 
 async fn read_page(

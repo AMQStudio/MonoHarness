@@ -8,7 +8,7 @@ import { SETTINGS_SECTIONS, useStore } from "../../store";
 import { mockConfigSchema } from "../../api/mock";
 import { mockApi } from "../../test-utils/mockApi";
 import { chatStoreState, renderWithStore } from "../../test-utils/render";
-import { OF_ONE_ASSISTANT, matchScore, schemaRows } from "./SchemaForm";
+import { isOneField, matchScore, schemaRows } from "./SchemaForm";
 import { Settings } from "./Settings";
 
 const openai: ProviderInfo = { id: "openai", name: "OpenAI", keyless: false, configured: true, current: true, enabled: true, last_call: { ok: true } };
@@ -240,27 +240,30 @@ describe("Plugins", () => {
     expect(screen.queryByTestId("skill-pdf")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Manage Maps" }));
     fireEvent.click(await screen.findByTestId("skill-pdf"));
-    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("pdf", { enabled: false }));
+    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("pdf", expect.objectContaining({ enabled: false })));
   });
 
   it("writes, changes and deletes a skill, and keeps a learned one", async () => {
-    const skill = { slug: "report", name: "Report", content: "Write it", enabled: true };
-    mockApi({ listPlugins: [], listMarketplace: [], listSkills: { custom_skills: [skill], plugin_skills: [], learned_skills: [{ id: "l1", title: "Sort mail", lifecycle: "Active" }] } });
+    const skill = { slug: "report", name: "Report", content: "Write it", enabled: true, scope: "soul:work" };
+    mockApi({ listPlugins: [], listMarketplace: [] });
+    // Each assistant has its own; what all have comes with every one of them.
+    vi.spyOn(api, "listSkills").mockImplementation((id) => Promise.resolve({ custom_skills: id === "work" ? [skill] : [], plugin_skills: [], learned_skills: id === "work" ? [{ id: "l1", title: "Sort mail", source: "learned", lifecycle: "Active" }] : [] }));
     const calls = mockApi({ createSkill: skill, updateSkill: skill, deleteSkill: undefined, promoteLearnedSkill: skill });
     open("plugins");
     fireEvent.click(await screen.findByRole("tab", { name: "Skills" }));
     fireEvent.click(await screen.findByTestId("skill-report"));
-    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("report", { enabled: false }));
+    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("report", { scope: "soul:work", enabled: false }));
     fireEvent.click(screen.getByRole("button", { name: "Keep Sort mail" }));
-    await waitFor(() => expect(calls.promoteLearnedSkill).toHaveBeenCalledWith("l1"));
+    await waitFor(() => expect(calls.promoteLearnedSkill).toHaveBeenCalledWith("l1", "work"));
     fireEvent.click(screen.getByTestId("new-skill"));
     fireEvent.change(await screen.findByLabelText("Skill name"), { target: { value: "Plan" } });
     fireEvent.change(screen.getByLabelText(/^Instructions/), { target: { value: "Make a plan" } });
+    fireEvent.change(screen.getByLabelText("Who uses it"), { target: { value: "soul:work" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.createSkill).toHaveBeenCalledWith(expect.objectContaining({ name: "Plan", content: "Make a plan" })));
+    await waitFor(() => expect(calls.createSkill).toHaveBeenCalledWith(expect.objectContaining({ name: "Plan", content: "Make a plan", scope: "soul:work" })));
     fireEvent.click(await screen.findByRole("button", { name: "Edit Report" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(calls.deleteSkill).toHaveBeenCalledWith("report"));
+    await waitFor(() => expect(calls.deleteSkill).toHaveBeenCalledWith("report", "soul:work"));
   });
 });
 
@@ -331,7 +334,7 @@ describe("Advanced", () => {
     const search = await screen.findByLabelText("Search all settings");
     for (const s of settings) {
       fireEvent.change(search, { target: { value: s.key } });
-      if (OF_ONE_ASSISTANT.has(s.key)) expect(screen.queryByText(s.key)).toBeNull();
+      if (!isOneField(s)) expect(screen.queryByText(s.key)).toBeNull();
       else expect((await screen.findAllByTestId("schema-row"))[0]).toHaveTextContent(s.key);
     }
   });

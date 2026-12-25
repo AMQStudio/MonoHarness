@@ -778,7 +778,7 @@ pub async fn chat_handler(
         return err_json(StatusCode::BAD_REQUEST, "missing_text");
     };
     let is_concierge = place == CONCIERGE_PLACE;
-    if monoharness_gateway::is_pair_place(&place) {
+    if super::is_only_read(&place) {
         return err_json(StatusCode::CONFLICT, "read_only");
     }
     if let Some(resp) = reject_if_model_not_entitled(&s, &body) {

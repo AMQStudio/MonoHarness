@@ -4,6 +4,7 @@ import type { PluginInfo, Soul } from "../../api/types";
 import { effortLabel, effortOf, modelInUse } from "../../lib/models";
 import { tint } from "../../lib/look";
 import { limitChoices, shareOfAll, spent, money, usedShare } from "../../lib/money";
+import { plural } from "../../lib/steps";
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
 import { APPROVAL_PRESETS, OFFERED_PRESETS, detectPreset, presetText } from "../approvalMode";
@@ -33,7 +34,7 @@ export function AssistantDetails({ soul }: { soul: Soul }) {
       <Usage soul={soul} />
       <AssistantPlugins soul={soul} />
       <List title={t.memoryStats}>
-        <Cell icon={<Sparkles />} title={t.setRemembers.replace("{n}", (soul.memory_facts ?? 0).toLocaleString())} onClick={() => setSettings(true, "assistants")} />
+        <Cell icon={<Sparkles />} title={plural(t.setRemembers, soul.memory_facts ?? 0)} onClick={() => setSettings(true, "assistants")} />
         <Cell icon={<CalendarClock />} title={t.scheduled} value={String(schedules)} onClick={() => { setSettings(false); openScheduled({ place: `web:${soul.id}` }); }} />
       </List>
     </div>

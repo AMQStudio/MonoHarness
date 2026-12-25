@@ -131,7 +131,11 @@ fn normalize_scope(raw: Option<&str>, soul_id: Option<&str>) -> Result<String, A
         if s.eq_ignore_ascii_case("global") {
             return Ok("global".to_owned());
         }
-        let sid = s.strip_prefix("soul:").unwrap_or(s).trim();
+        // `soul` alone says that it belongs to one assistant; `soul_id` says to which.
+        let named = soul_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && s == "soul");
+        let sid = named.unwrap_or_else(|| s.strip_prefix("soul:").unwrap_or(s).trim());
         validate_soul_id_segment(sid)?;
         return Ok(format!("soul:{sid}"));
     }
@@ -1107,5 +1111,15 @@ mod tests {
                 .expect("resolve learned skill");
         assert_eq!(learned_loaded.source, "learned");
         assert!(learned_loaded.content.contains("Run tests"));
+    }
+
+    #[test]
+    fn a_skill_of_one_assistant_is_kept_for_the_one_that_is_named() {
+        let scope = |raw, soul| normalize_scope(raw, soul).expect("a scope");
+        assert_eq!(scope(Some("soul"), Some("mia")), "soul:mia");
+        assert_eq!(scope(Some("soul"), None), "soul:soul");
+        assert_eq!(scope(Some("soul:budi"), Some("mia")), "soul:budi");
+        assert_eq!(scope(Some("global"), Some("mia")), "global");
+        assert_eq!(scope(None, Some("mia")), "soul:mia");
     }
 }

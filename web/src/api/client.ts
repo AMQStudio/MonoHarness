@@ -974,7 +974,7 @@ export const api = {
   },
   async updateSkill(
     slug: string,
-    patch: Partial<Pick<CustomSkill, "name" | "description" | "enabled" | "scope" | "tags" | "content">>,
+    patch: Partial<Pick<CustomSkill, "name" | "description" | "enabled" | "scope" | "source" | "plugin_id" | "tags" | "content">>,
   ): Promise<CustomSkill> {
     if (isMockApi()) {
       const sk = mockCustomSkills.find((x) => x.slug === slug) ?? mockPluginSkills.find((x) => x.slug === slug);
@@ -985,15 +985,15 @@ export const api = {
     const r = rec(await request<Raw>(`/api/skills/${encodeURIComponent(slug)}`, { method: "PUT", ...json(patch) }));
     return (r.skill ?? r) as unknown as CustomSkill;
   },
-  async deleteSkill(slug: string): Promise<void> {
+  async deleteSkill(slug: string, scope?: string): Promise<void> {
     if (isMockApi()) {
       const idx = mockCustomSkills.findIndex((x) => x.slug === slug);
       if (idx >= 0) mockCustomSkills.splice(idx, 1);
       return;
     }
-    await request(`/api/skills/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    await request(`/api/skills/${encodeURIComponent(slug)}${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`, { method: "DELETE" });
   },
-  async promoteLearnedSkill(id: string): Promise<CustomSkill> {
+  async promoteLearnedSkill(id: string, soulId?: string): Promise<CustomSkill> {
     if (isMockApi()) {
       const learned = mockLearnedSkills.find((x) => x.id === id);
       if (!learned) throw new Error("Learned skill not found");
@@ -1010,7 +1010,7 @@ export const api = {
       learned.promoted_slug = slug;
       return sk;
     }
-    const r = rec(await request<Raw>(`/api/skills/learned/${encodeURIComponent(id)}/promote`, post({})));
+    const r = rec(await request<Raw>(`/api/skills/learned/${encodeURIComponent(id)}/promote`, post({ soul_id: soulId })));
     return (r.skill ?? r) as unknown as CustomSkill;
   },
 

@@ -557,8 +557,8 @@ struct RouterState {
     body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
-    approval_warnings: BTreeMap<ActionId, String>,
-    action_provenance: BTreeMap<ActionId, ActionProvenance>,
+    approval_warnings: Recent<String>,
+    action_provenance: Recent<ActionProvenance>,
     /// What the manifest of a connected plugin says about its capabilities.
     manifest_capabilities: BTreeMap<BodyId, BTreeMap<String, crate::plugins::PluginCapabilityMeta>>,
     body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
@@ -582,10 +582,6 @@ struct RouterState {
     unaddressed: Option<mpsc::UnboundedSender<Unaddressed>>,
 }
 
-/// Registers `body_id`'s declared places without letting a per-soul plugin instance
-/// clobber the canonical owner for a shared place (e.g. `saas:workspace`). The
-/// unbound/global body stays canonical; per-soul instances still declare and receive
-/// percepts for the shared place.
 /// What an assistant reads when it wrote in a chat whose app is away.
 pub(crate) const NOT_SENT: &str = "nothing was sent: the app of this chat is not connected";
 
@@ -605,6 +601,74 @@ fn has_app_of(conn: &BodyConnection, places: &[PlaceId]) -> bool {
         .any(|place| conn.places.iter().any(|own| app(own) == app(place)))
 }
 
+/// How many actions have a note; some are never asked for, because the action was refused.
+const KEPT_NOTES: usize = 2_000;
+
+/// Notes about actions, of which the oldest go when there are too many.
+struct Recent<T> {
+    notes: BTreeMap<ActionId, T>,
+    order: std::collections::VecDeque<ActionId>,
+}
+
+impl<T> Default for Recent<T> {
+    fn default() -> Self {
+        Self {
+            notes: BTreeMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl<T> Recent<T> {
+    fn insert(&mut self, action: ActionId, note: T, most: usize) {
+        self.order.push_back(action.clone());
+        self.notes.insert(action, note);
+        while self.order.len() > most {
+            if let Some(oldest) = self.order.pop_front() {
+                self.notes.remove(&oldest);
+            }
+        }
+    }
+
+    fn get(&self, action: &ActionId) -> Option<&T> {
+        self.notes.get(action)
+    }
+
+    fn remove(&mut self, action: &ActionId) -> Option<T> {
+        self.notes.remove(action)
+    }
+}
+
+/// How `soul` is at `place`: by its own app where it has that app, and else by the app that has the
+/// place. Two assistants can be in one chat, each with an account of its own.
+fn conn_at<'a>(
+    st: &'a RouterState,
+    soul: Option<&str>,
+    place: &'a PlaceId,
+) -> Option<&'a BodyConnection> {
+    own_apps_at(st, soul, place)
+        .max_by_key(|conn| conn.places.contains(place))
+        .or_else(|| st.bodies.get(st.place_to_body.get(place)?))
+}
+
+/// The connected apps of `soul` that `place` can belong to.
+fn own_apps_at<'a>(
+    st: &'a RouterState,
+    soul: Option<&str>,
+    place: &'a PlaceId,
+) -> impl Iterator<Item = &'a BodyConnection> {
+    let main = crate::souls::DEFAULT_SOUL_ID;
+    let soul = soul.unwrap_or(main).to_owned();
+    st.bodies.values().filter(move |conn| {
+        let holder = st.body_soul.get(&conn.body_id).map_or(main, String::as_str);
+        holder == soul && conn.is_alive() && has_app_of(conn, std::slice::from_ref(place))
+    })
+}
+
+/// Registers `body_id`'s declared places without letting a per-soul plugin instance
+/// clobber the canonical owner for a shared place (e.g. `saas:workspace`). The
+/// unbound/global body stays canonical; per-soul instances still declare and receive
+/// percepts for the shared place.
 fn register_body_places(st: &mut RouterState, body_id: &BodyId, places: &[PlaceId]) {
     let new_bound = st.body_soul.contains_key(body_id);
     for place in places {
@@ -622,6 +686,29 @@ fn register_body_places(st: &mut RouterState, body_id: &BodyId, places: &[PlaceI
             }
         }
     }
+}
+
+/// Lets `body_id` speak for `place`, or tells whose place it is. Two assistants can have the same
+/// app, each with its own account, and so be in the same chat. A body of another plugin that did
+/// not declare the place is refused: it would take the chat over.
+fn claim_place(st: &mut RouterState, body_id: &BodyId, place: &PlaceId) -> Result<(), BodyId> {
+    let knows_place =
+        |st: &RouterState| (st.bodies.get(body_id)).is_some_and(|conn| conn.places.contains(place));
+    if let Some(owner) = st.place_to_body.get(place) {
+        let plugin = st.body_plugins.get(body_id);
+        let is_same_app = plugin.is_some() && plugin == st.body_plugins.get(owner);
+        if owner != body_id && !is_same_app && !knows_place(st) {
+            return Err(owner.clone());
+        }
+    } else {
+        st.place_to_body.insert(place.clone(), body_id.clone());
+    }
+    if !knows_place(st)
+        && let Some(conn) = st.bodies.get_mut(body_id)
+    {
+        conn.places.push(place.clone());
+    }
+    Ok(())
 }
 
 /// Re-elects a canonical owner for places previously owned by a disconnected body.
@@ -1002,20 +1089,18 @@ impl BodyRouter {
             })
     }
 
-    /// Sends `text` to `actor` at `place` through the body owning the place, bypassing the core
+    /// Sends `text` of `soul` to `actor` at `place` through its app there, bypassing the core
     /// (no model call, no event). Used for gateway-answered slash commands and failure/refusal notices.
     pub(crate) fn spawn_direct_reply(
         &self,
+        soul: Option<&str>,
         place: PlaceId,
         actor: monoharness_protocol::ActorId,
         text: String,
     ) {
         let conn = {
             let st = self.inner.lock_unpoisoned("router lock");
-            st.place_to_body
-                .get(&place)
-                .and_then(|bid| st.bodies.get(bid))
-                .cloned()
+            conn_at(&st, soul, &place).cloned()
         };
         let Some(conn) = conn else { return };
         let Some(capability_id) = conn
@@ -1217,6 +1302,31 @@ impl BodyRouter {
             .place_to_body
             .get(place)
             .cloned()
+    }
+
+    /// Whether `soul` has an app connected that `place` belongs to.
+    #[must_use]
+    pub fn has_app_at(&self, soul: Option<&str>, place: &PlaceId) -> bool {
+        let st = self.inner.lock_unpoisoned("router lock");
+        own_apps_at(&st, soul, place).next().is_some()
+    }
+
+    /// The body by which `soul` is at `place`, if one is connected.
+    #[must_use]
+    pub fn body_at(&self, soul: Option<&str>, place: &PlaceId) -> Option<BodyId> {
+        let own = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            conn_at(&st, soul, place).map(|conn| conn.body_id.clone())
+        };
+        own.or_else(|| self.body_of_place_or_prefix(place))
+    }
+
+    /// The plugin whose app `place` belongs to, also while it is stopped.
+    #[must_use]
+    pub fn plugin_of_app(&self, place: &PlaceId) -> Option<String> {
+        let app = place.as_str().split(':').next()?;
+        let st = self.inner.lock_unpoisoned("router lock");
+        st.looks.of_app(app).map(ToOwned::to_owned)
     }
 
     /// Resolves the body owning `place` directly, or—if that exact place has not yet been seen
@@ -1718,7 +1828,7 @@ impl BodyRouter {
         self.inner
             .lock_unpoisoned("router lock")
             .approval_warnings
-            .insert(action_id.clone(), warning);
+            .insert(action_id.clone(), warning, KEPT_NOTES);
     }
 
     /// Reads any approval preflight warning stored for `action_id`.
@@ -1736,7 +1846,7 @@ impl BodyRouter {
         self.inner
             .lock_unpoisoned("router lock")
             .action_provenance
-            .insert(action_id, prov);
+            .insert(action_id, prov, KEPT_NOTES);
     }
 
     /// Pops kernel-verified provenance for `action_id` inside an in-process body handler.
@@ -2667,5 +2777,61 @@ fn make_terminal_receipt(
         delivered_units,
         h_act,
         timestamp_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connect(st: &mut RouterState, body: &str, plugin: &str, soul: Option<&str>, place: &str) {
+        let id = BodyId::new(body);
+        let conn = BodyConnection {
+            body_id: id.clone(),
+            run_nonce: 0,
+            places: vec![PlaceId::new(place)],
+            capabilities: Vec::new(),
+            concurrent: false,
+            resources: BTreeMap::new(),
+            outbound_tx: mpsc::channel(1).0,
+            pending_rpcs: PendingRpcMap::default(),
+            next_rpc_id: Arc::default(),
+            alive: Arc::new(AtomicBool::new(true)),
+        };
+        if let Some(soul) = soul {
+            st.body_soul.insert(id.clone(), soul.to_owned());
+        }
+        st.body_plugins.insert(id.clone(), plugin.to_owned());
+        st.bodies.insert(id, conn);
+    }
+
+    #[test]
+    fn two_assistants_with_the_same_app_are_in_one_group() {
+        let mut st = RouterState::default();
+        connect(&mut st, "wa", "whatsapp", None, "wa:system");
+        connect(&mut st, "wa@mia", "whatsapp", Some("mia"), "wa:system");
+        connect(&mut st, "other", "other", None, "tg:system");
+        let group = PlaceId::new("wa:group:1");
+        let [main, mia, other] = ["wa", "wa@mia", "other"].map(BodyId::new);
+        assert_eq!(claim_place(&mut st, &main, &group), Ok(()));
+        assert_eq!(claim_place(&mut st, &mia, &group), Ok(()));
+        assert_eq!(claim_place(&mut st, &other, &group), Err(main.clone()));
+
+        let at = |soul| conn_at(&st, soul, &group).map(|conn| conn.body_id.clone());
+        assert_eq!(at(None), Some(main.clone()));
+        assert_eq!(at(Some("soul")), Some(main.clone()));
+        assert_eq!(at(Some("mia")), Some(mia));
+        assert_eq!(at(Some("budi")), Some(main), "one without the app");
+        assert!(own_apps_at(&st, Some("budi"), &group).next().is_none());
+    }
+
+    #[test]
+    fn notes_about_actions_do_not_pile_up() {
+        let mut notes = Recent::default();
+        for n in 1..=3 {
+            notes.insert(ActionId::new(n.to_string()), n, 2);
+        }
+        assert_eq!(notes.get(&ActionId::new("1")), None);
+        assert_eq!(notes.remove(&ActionId::new("3")), Some(3));
     }
 }

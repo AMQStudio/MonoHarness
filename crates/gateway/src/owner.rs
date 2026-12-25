@@ -930,6 +930,15 @@ impl GatewayOwner {
         &self.supervisor
     }
 
+    /// What runs plugin `id` for an assistant: its own one, or else the shared one.
+    #[must_use]
+    pub fn supervisor_with(&self, id: &str, soul_id: Option<&str>) -> PluginSupervisor {
+        soul_id
+            .and_then(|soul| self.handle.soul_supervisor(soul))
+            .filter(|own| own.info(id).is_some())
+            .map_or_else(|| self.supervisor.clone(), |own| own.as_ref().clone())
+    }
+
     #[must_use]
     pub fn runlog(&self) -> &RunLog {
         &self.runlog
@@ -947,8 +956,13 @@ impl GatewayOwner {
 
     /// Plugin ids subscribed to `event` via `[contributes.events].observe`.
     #[must_use]
-    pub fn plugin_observers_for_event(&self, event: &str) -> Vec<String> {
-        self.supervisor.observers_for_event(event)
+    pub fn plugin_observers_for_event(&self, event: &str) -> Vec<crate::supervisor::PluginInfo> {
+        let all = self.handle.all_supervisors();
+        let observing = all.iter().flat_map(|supervisor| {
+            let ids = supervisor.observers_for_event(event);
+            ids.into_iter().filter_map(|id| supervisor.info(&id))
+        });
+        observing.collect()
     }
 
     /// Invokes a live Waist-2 body capability via `action/execute` with `owner_actor` in

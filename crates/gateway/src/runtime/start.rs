@@ -94,6 +94,7 @@ impl GatewayRuntime {
         let preview = model_exec.preview().clone();
         let last_wake_stats = model_exec.last_wake_stats_handle();
         let plugin_supervisor = model_exec.plugin_supervisor_handle();
+        let soul_supervisors = model_exec.soul_supervisors();
         let watches = model_exec.watches();
         let apps_to_have = model_exec.apps_to_have();
         let discovery_cache = model_exec.discovery_cache_handle();
@@ -178,8 +179,6 @@ impl GatewayRuntime {
         let ownership_stats = OwnershipStats::default();
         let data_root = config.data_dir.clone().unwrap_or_default();
         let provider_secrets = Arc::new(std::sync::RwLock::new(secrets.clone()));
-        let soul_supervisors: SoulSupervisors =
-            Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
         let soul_budgets: SoulBudgets = Arc::new(std::sync::Mutex::new(
             [(crate::souls::DEFAULT_SOUL_ID.to_owned(), budget.clone())]
                 .into_iter()
@@ -204,7 +203,9 @@ impl GatewayRuntime {
             stats: ownership_stats.clone(),
             pre_queue_service: pre_queue_for_owner,
             guest_notice_cooldown: std::collections::HashMap::new(),
-            owed: super::owed::Owed::default(),
+            owed: (config.data_dir.as_ref())
+                .map(|dir| super::owed::Owed::open(dir.join("owed_answers.json")))
+                .unwrap_or_default(),
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
             promises_snapshot: Arc::clone(&promises_snapshot),
@@ -370,7 +371,7 @@ pub(super) async fn shutdown_all_soul_supervisors(supervisors: &SoulSupervisors)
     }
 }
 
-pub(super) type SoulSupervisors = Arc<
+pub(crate) type SoulSupervisors = Arc<
     std::sync::Mutex<std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>>,
 >;
 

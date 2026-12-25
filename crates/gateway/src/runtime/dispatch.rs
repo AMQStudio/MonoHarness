@@ -34,7 +34,7 @@ pub(super) fn last_error_of_failed_turn(
 /// door refuses `chat.speak` without any reply being dispatched in that turn.
 pub(super) fn maybe_send_user_visible_fallbacks(
     ctx: &mut OwnerTaskContext,
-    soul_language: &str,
+    (soul_id, soul_language): (&str, &str),
     last_error: Option<&str>,
     is_digest_turn: bool,
     new_events: &[EventRecord],
@@ -67,7 +67,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
             .audience
             .members
             .iter()
-            .find(|a| a.as_str() != "soul" && a.as_str() != "core")
+            .find(|a| a.as_str() != "soul" && a.as_str() != "core" && a.as_str() != soul_id)
             .cloned()
             .unwrap_or_else(|| ev.origin_actor.actor_id().clone());
 
@@ -97,13 +97,14 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                 let kind = if detail.to_ascii_lowercase().contains("budget") {
                     crate::notices::GatewayNoticeKind::BudgetExhausted
                 } else {
-                    match ctx.owed.failed(&ev.place, now) {
+                    match ctx.owed.failed(soul_id, &ev.place, now) {
                         Failed::ComesLater => crate::notices::GatewayNoticeKind::AnswersLater,
                         Failed::StillWaiting => continue,
                         Failed::GivenUp => crate::notices::GatewayNoticeKind::ModelFailure,
                     }
                 };
                 ctx.router.spawn_direct_reply(
+                    Some(soul_id),
                     ev.place.clone(),
                     target_actor,
                     crate::notices::render_notice(soul_language, kind).to_owned(),
@@ -122,6 +123,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                 && notified_places.insert(ev.place.clone()) =>
             {
                 ctx.router.spawn_direct_reply(
+                    Some(soul_id),
                     ev.place.clone(),
                     target_actor,
                     crate::notices::render_notice(
@@ -158,7 +160,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                     crate::notices::render_gave_up(soul_language, last_error)
                 };
                 ctx.router
-                    .spawn_direct_reply(ev.place.clone(), target_actor, text);
+                    .spawn_direct_reply(Some(soul_id), ev.place.clone(), target_actor, text);
             }
             _ => {}
         }

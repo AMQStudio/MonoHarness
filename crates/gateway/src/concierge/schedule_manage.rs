@@ -302,6 +302,12 @@ async fn update_schedule(
         watch: req_non_empty_str(args, "watch").map(ToOwned::to_owned),
         from_others: taint == Taint::Untrusted
             || (before.from_others && !args.contains_key("prompt")),
+        // One that is over starts again when it gets a new time.
+        status: if before.status == "completed" && (timed || args.contains_key("watch")) {
+            "active".to_owned()
+        } else {
+            before.status.clone()
+        },
         ..before.clone()
     };
     // The repetition is a fixed part of a commitment, so a changed schedule is a new one.
@@ -462,9 +468,23 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
             } else {
                 Taint::Trusted
             };
-            let _ = owner
-                .turn_submit_scheduled(&msg, &fired.place, &fired.soul_id, taint)
-                .await;
+            start_turn(&owner, &fired, &msg, taint).await;
+        }
+    }
+}
+
+/// Starts what a schedule asks for. The queue can be full for a moment, so it is tried more than once.
+async fn start_turn(owner: &GatewayOwner, fired: &PersistedSchedule, msg: &str, taint: Taint) {
+    const TRIES: u64 = 4;
+    for n in 1..=TRIES {
+        let started = owner.turn_submit_scheduled(msg, &fired.place, &fired.soul_id, taint);
+        let Err(err) = started.await else { return };
+        let name = fired.label.as_deref().unwrap_or(&fired.id);
+        let more = if n < TRIES { "tried again" } else { "given up" };
+        let line = format!("schedule '{name}' did not start, {more}: {}", err.message);
+        owner.runlog().warn("schedules", &line);
+        if n < TRIES {
+            tokio::time::sleep(std::time::Duration::from_secs(n)).await;
         }
     }
 }

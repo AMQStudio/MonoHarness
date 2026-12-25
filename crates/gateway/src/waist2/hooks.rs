@@ -88,6 +88,11 @@ impl BodyRouter {
         let look = crate::plugin_looks::PluginLook {
             name: state.body_display_names.get(body_id).cloned(),
             visual: (state.body_visual_metadata.get(body_id).cloned()).unwrap_or_default(),
+            app: (state.bodies.get(body_id).into_iter())
+                .flat_map(|conn| &conn.places)
+                .filter_map(|place| Some(place.as_str().split_once(':')?.0))
+                .find(|app| crate::concierge::chats::is_connected_app(&format!("{app}:")))
+                .map(ToOwned::to_owned),
         };
         state.looks.remember(&instance.0, look);
         state

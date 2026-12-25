@@ -748,6 +748,9 @@ impl GatewayOwner {
             .souls
             .lock_unpoisoned("souls registry lock")
             .delete_soul(params, "owner", true, now_ms)?;
+        if let Some(sid) = params["soul_id"].as_str() {
+            self.handle.stop_plugins_of(sid);
+        }
         self.note_change(Did::Deleted, Thing::Assistant, &name, "");
         if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
             && let Ok(changed) = self

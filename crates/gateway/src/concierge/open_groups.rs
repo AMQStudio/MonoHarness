@@ -61,7 +61,7 @@ type PassedOver = Arc<Mutex<Vec<Passed>>>;
 /// place of a message than when it was passed over.
 fn to_weigh_again(
     passed: &PassedOver,
-    rules_now: impl Fn(&Percept) -> Option<(Option<String>, String)>,
+    rules_now: impl Fn(Option<&str>, &Percept) -> Option<(Option<String>, String)>,
 ) -> Vec<(Option<String>, Held)> {
     let mut passed = passed.lock_unpoisoned("messages passed over lock");
     let mut again = Vec::new();
@@ -69,7 +69,7 @@ fn to_weigh_again(
         if item.since.elapsed() >= FRESH {
             continue;
         }
-        match rules_now(&item.percept) {
+        match rules_now(item.linked.as_deref(), &item.percept) {
             Some((linked, rules)) if item.rules.as_ref() != Some(&rules) => {
                 let name = |soul: &Option<String>| {
                     ActorId::new(soul.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID))
@@ -91,15 +91,26 @@ fn to_weigh_again(
     again
 }
 
-/// Who answers in a group now, and by which rules. `None` when nobody does without being called.
-fn rules_now(owner: &GatewayOwner, percept: &Percept) -> Option<(Option<String>, String)> {
+/// Who answers in a group now, and by which rules, for what the app of `linked` heard there. `None`
+/// when nobody does without being called.
+fn rules_now(
+    owner: &GatewayOwner,
+    linked: Option<&str>,
+    percept: &Percept,
+) -> Option<(Option<String>, String)> {
     if !is_open(owner, percept) {
         return None;
     }
     let router = owner.handle().router();
-    let linked = (router.body_of_place_or_prefix(&percept.place))
-        .and_then(|body| router.body_soul(&body))
-        .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
+    // It is still that assistant's app, unless another one has it now.
+    let taken_over = (!router.has_app_at(linked, &percept.place))
+        .then(|| router.body_of_place_or_prefix(&percept.place))
+        .flatten();
+    let linked = match taken_over {
+        Some(body) => router.body_soul(&body),
+        None => linked.map(ToOwned::to_owned),
+    }
+    .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
     let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
     let rules = rules(&soul, &instructions_there(owner, &soul, &percept.place));
     Some((linked, rules))
@@ -141,7 +152,7 @@ pub(super) async fn run_open_groups(
                 }
                 None => break,
             },
-            _ = look_back.tick() => to_weigh_again(&passed, |percept| rules_now(&owner, percept)),
+            _ = look_back.tick() => to_weigh_again(&passed, |linked, percept| rules_now(&owner, linked, percept)),
         };
         for (linked, held) in arrived {
             let group = (linked, held.percept.place.clone());
@@ -562,7 +573,9 @@ mod tests {
             linked: None,
             rules: rules.map(ToOwned::to_owned),
         };
-        let now = |_: &Percept| Some((Some("info".to_owned()), "info: meetings".to_owned()));
+        let now = |_: Option<&str>, _: &Percept| {
+            Some((Some("info".to_owned()), "info: meetings".to_owned()))
+        };
         let passed = PassedOver::default();
         *passed.lock().expect("lock") = vec![
             said(FRESH.as_secs() + 1, None),
@@ -570,7 +583,10 @@ mod tests {
             said(50, Some("mono: nothing")),
             said(50, Some("info: meetings")),
         ];
-        assert!(to_weigh_again(&passed, |_| None).is_empty(), "still closed");
+        assert!(
+            to_weigh_again(&passed, |_, _| None).is_empty(),
+            "still closed"
+        );
         let again = to_weigh_again(&passed, now);
         assert_eq!(again.len(), 2);
         assert!((again.iter()).all(|(to, held)| to.as_deref() == Some("info") && held.has_waited));

@@ -74,8 +74,9 @@ use self::soul::{
 pub(crate) use self::soul::{
     capabilities_for_soul_view, soul_effective_gateway_config, soul_plugin_env, soul_secrets_path,
 };
+pub(crate) use self::start::SoulSupervisors;
 pub use self::start::{GatewayOptions, GatewayRuntime};
-use self::start::{SoulBudgets, SoulSupervisors, shutdown_all_soul_supervisors};
+use self::start::{SoulBudgets, shutdown_all_soul_supervisors};
 use self::wake::{WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan};
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
@@ -781,7 +782,9 @@ fn asks_for_an_answer(message: &monoharness_protocol::Percept) -> bool {
     let said: serde_json::Value =
         serde_json::from_slice(message.payload.as_bytes()).unwrap_or_default();
     let is_group = matches!(said["chat_kind"].as_str(), Some("group" | "channel"));
-    said["from_me"] != true && (!is_group || !message.addressees.is_empty())
+    said["from_me"] != true
+        && said["type"] != "reaction"
+        && (!is_group || !message.addressees.is_empty())
 }
 
 fn process_envelope(
@@ -877,13 +880,14 @@ fn process_one(
         )),
         _ => None,
     };
-    if let Input::Percept(message) = &env.input
-        && ctx.router.is_external_chat_place(&message.place)
-        && asks_for_an_answer(message)
-    {
-        ctx.owed
-            .heard(core.state().soul_actor_id.as_str(), message, now);
-    }
+    let question = match &env.input {
+        Input::Percept(message)
+            if ctx.router.is_external_chat_place(&message.place) && asks_for_an_answer(message) =>
+        {
+            Some(message.clone())
+        }
+        _ => None,
+    };
     let answered_place = match &env.input {
         Input::ModelResult { request_id, .. } => core
             .turn_cause_and_place_for_request(*request_id)
@@ -914,6 +918,15 @@ fn process_one(
     } else {
         Vec::new()
     };
+    let refused = new_events.iter().any(|event| {
+        matches!(&event.detail, Some(monoharness_core::EventDetail::DoorVerdict {
+            door: monoharness_core::DoorKind::Inbound, verdict, ..
+        }) if verdict.starts_with("refuse"))
+    });
+    if let Some(question) = question.filter(|_| !refused) {
+        ctx.owed
+            .heard(core.state().soul_actor_id.as_str(), &question, now);
+    }
     if !new_events.is_empty() {
         doors.sync_item_audiences(&new_events);
         forget_settled_owners(
@@ -1089,9 +1102,19 @@ fn process_one(
                 Effect::Dispatch(action) => action.capability_id.as_str() != "chat.speak",
                 _ => false,
             });
+            for effect in &effects {
+                if let Effect::Dispatch(action) = effect
+                    && matches!(action.capability_id.as_str(), "chat.speak" | "chat.react")
+                {
+                    for place in &action.places {
+                        (ctx.owed).settled(core.state().soul_actor_id.as_str(), place);
+                    }
+                }
+            }
             let failed = new_events.iter().any(|ev| ev.kind == EventKind::Failure);
             if let Some(place) = answered_place.filter(|_| !goes_on && !failed) {
-                ctx.owed.settled(&place);
+                ctx.owed
+                    .settled(core.state().soul_actor_id.as_str(), &place);
             }
             let last_error = last_error_of_failed_turn(core, ctx, &new_events);
             let is_digest_turn = new_events.iter().any(|ev| {
@@ -1103,7 +1126,7 @@ fn process_one(
             });
             maybe_send_user_visible_fallbacks(
                 ctx,
-                &soul.language,
+                (core.state().soul_actor_id.as_str(), &soul.language),
                 last_error.as_deref(),
                 is_digest_turn,
                 &new_events,
@@ -1443,6 +1466,7 @@ async fn handle_control_command(
                         continue;
                     }
                     if let Some(rec) = reg.soul_record(sid)
+                        && rec.state != "tombstoned"
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
                         soul.core.set_soul_timezone(

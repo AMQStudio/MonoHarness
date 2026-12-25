@@ -76,7 +76,10 @@ function nested(entries: [string[], unknown][]): Tree {
 }
 
 /** Each assistant has its own of these; they are set on its page. */
-export const OF_ONE_ASSISTANT = new Set(["soul.name", "soul.timezone", "soul.instructions", "model.alias"]);
+const OF_ONE_ASSISTANT = new Set(["soul.name", "soul.timezone", "soul.instructions", "model.alias"]);
+
+/** Whether a setting is one field here. People are a list, which is changed under Permissions. */
+export const isOneField = (d: SettingDescriptor) => !OF_ONE_ASSISTANT.has(d.key) && !d.key.startsWith("person.");
 
 const OWNER: Partial<Record<string, SettingsSection>> = { providers: "models", env: "plugins" };
 
@@ -116,7 +119,7 @@ export function SchemaForm({ query }: { query: string }) {
     return () => { current = false; };
   }, [api]);
 
-  const rows = useMemo(() => schemaRows((settings ?? []).filter((d) => !OF_ONE_ASSISTANT.has(d.key)), config), [settings, config]);
+  const rows = useMemo(() => schemaRows((settings ?? []).filter(isOneField), config), [settings, config]);
   const shown = useMemo(() => {
     const scored = rows.map((row) => ({ row, score: matchScore(query, `${row.path.join(".")} ${row.d.label} ${row.d.subsection}`) })).filter((x) => x.score !== null);
     return (query ? scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : scored).map((x) => x.row);

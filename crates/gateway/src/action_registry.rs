@@ -889,19 +889,21 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
                 .and_then(|v| v.get("display_name").cloned())
                 .unwrap_or(Value::Null))
         }
-        "people.allow" => Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
-            let of = |body: &str| {
-                let account = (person.accounts.iter()).find(|a| a.body_id.as_str() == body);
-                account.map(|account| account.account_id.clone())
-            };
-            json!({
-                "name": person.name,
-                "number": of(crate::config::ANY_APP),
-                "group": of(crate::config::GROUP),
-                "may": person.limits.as_ref().map(|limits| &limits.may),
-                "sees": person.limits.as_ref().map(|limits| &limits.sees),
-            })
-        })),
+        "people.allow" | RESTORE_PERSON => {
+            Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
+                let of = |body: &str| {
+                    let account = (person.accounts.iter()).find(|a| a.body_id.as_str() == body);
+                    account.map(|account| account.account_id.clone())
+                };
+                json!({
+                    "name": person.name,
+                    "number": of(crate::config::ANY_APP),
+                    "group": of(crate::config::GROUP),
+                    "may": person.limits.as_ref().map(|limits| &limits.may),
+                    "sees": person.limits.as_ref().map(|limits| &limits.sees),
+                })
+            }))
+        }
         "soul.look" => {
             let sid = req_str(input, "soul_id")?;
             let record = owner.soul_record(sid);
@@ -1698,19 +1700,33 @@ pub async fn apply_action(
             })
         }
         "people.allow" => {
+            let before = person_named(owner, input)?;
+            let before = before.and_then(|person| {
+                let mut kept = crate::concierge::persons_patch_json(&[person]);
+                kept["person"].as_array_mut()?.pop()
+            });
             allow_person(owner, input).await?;
             let to = read_action_value(owner, id, input)?;
             let name = json!({ "name": input["name"] });
             Ok(ActionApplied {
                 undo: Some(UndoRecord {
-                    id: id.to_owned(),
-                    read_input: name.clone(),
+                    id: RESTORE_PERSON.to_owned(),
+                    undo_input: json!({ "name": name["name"], "person": before }),
+                    read_input: name,
                     applied_to: to.clone(),
-                    undo_input: if from.is_null() { name } else { from.clone() },
                 }),
                 from,
                 result: to.clone(),
                 to,
+            })
+        }
+        RESTORE_PERSON => {
+            restore_person(owner, input).await?;
+            Ok(ActionApplied {
+                undo: None,
+                from,
+                to: Value::Null,
+                result: json!({ "ok": true }),
             })
         }
         "people.link" | "people.unlink" => {
@@ -1834,6 +1850,28 @@ fn person_named(
     Ok(person)
 }
 
+/// Undoes `people.allow`. It is not in the registry, so no assistant can ask for it.
+const RESTORE_PERSON: &str = "people.restore";
+
+/// Puts a person back as they were, with their accounts and roles; nobody when there was nobody.
+async fn restore_person(owner: &GatewayOwner, input: &Value) -> Result<(), String> {
+    let now = person_named(owner, input)?;
+    let (_, mut persons) = owner.rbac_and_persons();
+    persons.retain(|person| {
+        now.as_ref()
+            .is_none_or(|now| person.actor_id != now.actor_id)
+    });
+    let mut patch = crate::concierge::persons_patch_json(&persons);
+    if let Some(before) = input.get("person").filter(|person| !person.is_null()) {
+        match patch["person"].as_array_mut() {
+            Some(all) => all.push(before.clone()),
+            None => patch["person"] = json!([before]),
+        }
+    }
+    let answer = owner.config_apply(&patch).await;
+    answer.map(|_| ()).map_err(|e| e.message)
+}
+
 /// Adds or changes a person who may only do what the owner says; without `may` they are removed.
 async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String> {
     let name = req_str(input, "name")?.trim();
@@ -1861,7 +1899,8 @@ async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String>
         }
         let number = input["number"].as_str().map(str::trim);
         let digits = number.map_or(0, |n| n.chars().filter(char::is_ascii_digit).count());
-        let mut accounts = known.map_or_else(Vec::new, |person| person.accounts);
+        let (mut accounts, roles) =
+            known.map_or_else(Default::default, |person| (person.accounts, person.roles));
         let group = input["group"].as_str().map(str::trim).unwrap_or_default();
         if !group.is_empty() {
             let place = crate::concierge::chats::group_named(owner, group).await?;
@@ -1903,7 +1942,7 @@ async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String>
             name: Some(name.to_owned()),
             is_owner: false,
             accounts,
-            roles: Vec::new(),
+            roles,
             limits: Some(crate::config::PersonLimits {
                 may: may.to_owned(),
                 sees,

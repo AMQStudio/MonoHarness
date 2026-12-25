@@ -1071,8 +1071,22 @@ impl AttachmentStore {
 
         let abs_path = self.root_dir.join(&rel_path);
         let plaintext = self.decrypt_custody_file(scope_id, &blob_hex, &abs_path)?;
-        self.decoded_cache.insert(cache_key, plaintext.clone());
+        self.remember_decoded(cache_key, &plaintext);
         Ok(plaintext)
+    }
+
+    /// Keeps decoded bytes in memory, and wipes the others when they take too much of it.
+    fn remember_decoded(&mut self, key: (String, String), bytes: &[u8]) {
+        const MOST_BYTES: usize = 32 * 1024 * 1024;
+        let kept: usize = self.decoded_cache.values().map(Vec::len).sum();
+        if kept + bytes.len() > MOST_BYTES {
+            for (_, mut old) in std::mem::take(&mut self.decoded_cache) {
+                zero_bytes(&mut old);
+            }
+        }
+        if bytes.len() <= MOST_BYTES {
+            self.decoded_cache.insert(key, bytes.to_vec());
+        }
     }
 
     /// Looks up custody handle metadata for `(scope_id, handle_id)` without fetching bytes.

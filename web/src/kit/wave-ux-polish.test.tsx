@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { Sidebar } from "./Sidebar";
+import { api } from "../api/client";
 import { useStore } from "../store";
 import { chat, renderWithStore, phoneMatchMedia } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
@@ -150,6 +151,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
 
   it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and Connectors in the + menu", async () => {
     const actionSpy = mockApi({ pluginAction: undefined }).pluginAction;
+    vi.spyOn(api, "listPlugins").mockImplementation(async () => useStore.getState().plugins);
     useStore.setState({
       deploymentMode: "managed",
       messages: [
@@ -183,7 +185,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(within(connMenu).getByText("Workspace")).toBeInTheDocument();
     expect(within(connMenu).getByText("WhatsApp")).toBeInTheDocument();
     fireEvent.click(within(connMenu).getByRole("menuitemcheckbox", { name: "WhatsApp" }));
-    await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable"));
+    await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable", useStore.getState().activeSoulId ?? undefined));
   });
 
 
