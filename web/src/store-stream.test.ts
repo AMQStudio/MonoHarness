@@ -408,6 +408,30 @@ describe("a message that changes while an answer is written", () => {
   });
 });
 
+describe("an app that goes away while a message is sent", () => {
+  it.each([
+    ["shows what is on record there once it is back", true],
+    ["keeps the message that never arrived", false],
+  ])("%s", async (_, arrived) => {
+    let connection: (lost: boolean) => void = () => undefined;
+    // eslint-disable-next-line require-yield
+    streamImpl = async function* () { throw new TypeError("network error"); };
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const messages = (arrived ? [{ id: "1", role: "user", text: "Keep it" }, { id: "2", role: "assistant", soul_id: "soul", text: "Kept." }] : []) as UiMessage[];
+    const subscribeEvents = (_cb: unknown, lost: typeof connection) => { connection = lost; return () => undefined; };
+    Object.assign(getMonoApiClient(), { listMessages: async () => ({ messages }), getActiveTurns: async () => [], subscribeEvents });
+    await useStore.getState().init().catch(() => undefined);
+    useStore.setState({ activePlace: "web:test-place", messages: [] });
+    connection(false);
+    await useStore.getState().sendMessage("Keep it");
+    expect(useStore.getState().messages.at(-1)?.error_code).toBe("app_unreachable");
+    connection(false);
+    const shown = () => useStore.getState().messages.map((m) => m.error_code ?? m.text);
+    await vi.waitFor(() => expect(shown()).toEqual(arrived ? ["Keep it", "Kept."] : ["Keep it", "app_unreachable"]));
+  });
+});
+
 describe("history that arrives while an answer is written", () => {
   it("keeps the person's message beside the answer of the same turn", async () => {
     installFakeClient();

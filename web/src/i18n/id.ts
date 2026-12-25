@@ -672,6 +672,8 @@ export const id: Dictionary = {
   failStuckBody: "Langkah yang sama terus dicoba tanpa hasil. Lanjutkan, atau jelaskan dengan cara lain.",
   failUndelivered: "Jawaban tidak bisa dikirim",
   failUndeliveredBody: "Aplikasi tempat obrolan ini tidak menerimanya. Periksa koneksinya, lalu coba lagi.",
+  failUnreachable: "{app} sedang tidak menjawab",
+  failUnreachableBody: "Begitu tersambung lagi, obrolan ini dimuat ulang. Kalau pesanmu tidak ada di sana, kirim sekali lagi.",
   failUnknown: "Ini tidak selesai",
   failUnknownBody: "Terjadi sesuatu yang tidak terduga. Coba lagi.",
   failKept: "Yang sudah dikerjakan tetap tersimpan.",

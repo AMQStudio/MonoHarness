@@ -154,6 +154,19 @@ const recentlyFinishedStreamAt = new Map<string, number>();
 const changedMeanwhile = new Set<string>();
 
 /** Reads the messages of `place` again, unless an answer is being written: then once it is done. */
+/** The app itself did not answer, whatever the model does. */
+const UNREACHABLE = "app_unreachable";
+
+/** What was sent while the app could not be reached, and is not on record there. */
+function unsent(shown: UiMessage[], onRecord: UiMessage[]): UiMessage[] {
+  const failed = shown.at(-1);
+  const sent = shown.at(-2);
+  if (failed?.error_code !== UNREACHABLE || !sent?.sent_at) return [];
+  const since = sent.sent_at - 120_000;
+  const arrived = onRecord.some((m) => m.role === "user" && m.text.trim() === sent.text.trim() && !(Date.parse(m.created_at ?? "") < since));
+  return arrived ? [] : [sent, failed];
+}
+
 function rereadMessages(place: string, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, get: () => State): void {
   if (get().activePlace !== place) return;
   if (selectIsPlaceStreaming(get(), place)) { changedMeanwhile.add(place); return; }
@@ -161,7 +174,7 @@ function rereadMessages(place: string, set: (partial: Partial<State> | ((s: Stat
   // What changed can be an older message.
   void readAsFarAs(messagesForPlace(get(), place)[0]?.id, place).then((page) => {
     if (selectIsPlaceStreaming(get(), place)) changedMeanwhile.add(place);
-    else set((s) => ({ ...patchPlaceMessagesState(s, place, () => page.messages), olderByPlace: withOlder(s, place, page.older) }));
+    else set((s) => ({ ...patchPlaceMessagesState(s, place, (shown) => [...page.messages, ...unsent(shown, page.messages)]), olderByPlace: withOlder(s, place, page.older) }));
   }).then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
 }
 const notifiedEventKeys = new Set<string>();
@@ -498,7 +511,7 @@ async function consumeChatStream(
       patchAssistant({
         error: friendly,
         pending: false,
-        error_code: (e as { code?: string } | null)?.code || "provider_connection_failed",
+        error_code: (e as { code?: string } | null)?.code || (e instanceof TypeError ? UNREACHABLE : "provider_connection_failed"),
         error_detail: raw,
       });
       notifyTurnError(get, place, friendly);
@@ -1062,16 +1075,20 @@ export const useStore = create<State>((set, get) => ({
         reattachActiveTurns(running, get().activePlace, set, get);
       }
     }
-    onPageSleep((asleep) => {
-      if (asleep) { restStreams(get); return; }
-      // What happened meanwhile was not heard here.
+    // What happened meanwhile was not heard here.
+    const catchUp = () => {
       const { activePlace } = get();
       if (activePlace) rereadMessages(activePlace, set, get);
       void get().loadConversations();
       void get().loadAssistants();
       void get().loadApprovals();
       void get().loadSchedules();
+    };
+    onPageSleep((asleep) => {
+      if (asleep) restStreams(get);
+      else catchUp();
     });
+    let heardBefore = false;
     // One subscription for the lifetime of the page.
     api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
@@ -1177,12 +1194,10 @@ export const useStore = create<State>((set, get) => ({
         }
       }
     }, (lost) => {
-      const back = get().connectionLost && !lost;
       set({ connectionLost: lost });
-      if (back) {
-        void get().loadAssistants();
-        void get().loadApprovals();
-      }
+      if (lost) return;
+      if (heardBefore) catchUp();
+      heardBefore = true;
     });
   },
 

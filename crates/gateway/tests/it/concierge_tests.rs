@@ -2944,7 +2944,7 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
     let doni = "wa:user:6281277770002@s.whatsapp.net";
     let ask = json!({
         "name": "Doni", "number": "0812-7777-0002", "may": "lihat stok",
-        "sees": [{ "tool": "workspace.read", "with": { "path": "stok.md" } }],
+        "sees": [{ "tool": "workspace_read", "with": { "path": "stok.md" } }],
     });
     let without_number = json!({ "name": "Doni", "may": "lihat stok" });
     let refused = apply_action(&h.owner, "people.allow", &without_number, None).await;

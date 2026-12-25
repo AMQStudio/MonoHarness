@@ -5,6 +5,7 @@ import { failureOf, type FailureAction } from "../lib/failures";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { extractUsageResetLabel } from "../lib/utils";
 import { useStore } from "../store";
+import { productName } from "../i18n";
 import { formatProviderName } from "./ProviderBrand";
 import { Button } from "./ui/button";
 import { Reveal } from "./ui/stay";
@@ -38,7 +39,7 @@ export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; on
   ].filter(Boolean).join("\n");
   const kept = Boolean(message.parts?.some((p) => p.kind === "tool" || p.kind === "speech"));
   const reset = failure.title === "failLimit" ? extractUsageResetLabel(raw) : null;
-  const say = (text: string) => text.replace("{provider}", provider.name);
+  const say = (text: string) => text.replace("{provider}", provider.name).replace("{app}", productName());
   const body = [
     reset ? t.failLimitReset.replace("{time}", reset) : say(t[failure.body]),
     kept ? t.failKept : "",

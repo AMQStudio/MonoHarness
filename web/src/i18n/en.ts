@@ -670,6 +670,8 @@ export const en = {
   failStuckBody: "It kept trying the same step without success. Continue, or explain it differently.",
   failUndelivered: "The answer could not be delivered",
   failUndeliveredBody: "The app this chat belongs to did not take it. Check its connection, then try again.",
+  failUnreachable: "{app} does not answer right now",
+  failUnreachableBody: "This chat loads again as soon as it is back. If your message is not there, send it once more.",
   failUnknown: "This did not finish",
   failUnknownBody: "Something unexpected happened. Try again.",
   failKept: "What was already done is kept.",

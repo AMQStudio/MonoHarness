@@ -25,6 +25,8 @@
 - A schedule waits until the assistant has finished in its conversation, for five minutes at most.
   Before, several of them and a message of the owner could share one turn, and the silence of one was
   shown as an error to the owner.
+- After the app was away, for instance after a power cut, an open page loads its chat again. A message
+  that arrived no longer looks failed, one that did not stays there, and the AI provider is not blamed.
 - A newer change of the same thing closes the older card, which says so, instead of leaving a button
   that would bring back the older text.
 - `harness.state` says in which connected apps each assistant answers, and a change of an assistant

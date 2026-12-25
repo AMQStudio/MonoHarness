@@ -272,7 +272,7 @@ fn what_is_written_in_another_chat_stands_there_too() {
     use monoharness_core::{EventDetail, EventKind};
     use monoharness_protocol::{Action, CapabilityId, ReceiptOutcome, Taint};
     let mut core = Core::open(monoharness_core::MemStore::new(), CoreConfig::default()).unwrap();
-    let ratna = PlaceId::new("wa:dm:628111@s.whatsapp.net");
+    let ratna = PlaceId::new("app:dm:628111");
     let owner = monoharness_protocol::OriginActor::new(ActorId::new("owner"));
     let sent = |id: &str| {
         let action = Action {

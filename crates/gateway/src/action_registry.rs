@@ -634,7 +634,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"workspace.read","with":{"path":"string: the owner's file"}}]}"#,
+        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
         secret: None,
     },
     DomainSpec {
@@ -1840,12 +1840,22 @@ async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String>
     let (_, mut persons) = owner.rbac_and_persons();
     persons.retain(|person| Some(&person.actor_id) != actor_id.as_ref());
     if let Some(may) = input["may"].as_str().map(str::trim) {
-        let sees = match input.get("sees").filter(|sees| !sees.is_null()) {
-            Some(sees) => serde_json::from_value(sees.clone()).map_err(|_| {
-                "'sees' is a list of {\"tool\", \"with\"}, with the values as text".to_owned()
-            })?,
-            None => Vec::new(),
-        };
+        let mut sees: Vec<monoharness_valve::Share> =
+            match input.get("sees").filter(|sees| !sees.is_null()) {
+                Some(sees) => serde_json::from_value(sees.clone()).map_err(|_| {
+                    "'sees' is a list of {\"tool\", \"with\"}, with the values as text".to_owned()
+                })?,
+                None => Vec::new(),
+            };
+        // Models see the dots of tool names as underscores.
+        let tools = owner.handle().router().all_capabilities();
+        for share in &mut sees {
+            let named = share.tool.replace('_', ".");
+            let known = tools.iter().map(|tool| tool.id.as_str());
+            if let Some(tool) = known.into_iter().find(|id| id.replace('_', ".") == named) {
+                share.tool = tool.to_owned();
+            }
+        }
         let number = input["number"].as_str().map(str::trim);
         let digits = number.map_or(0, |n| n.chars().filter(char::is_ascii_digit).count());
         let mut accounts = known.map_or_else(Vec::new, |person| person.accounts);

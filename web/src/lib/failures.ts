@@ -24,9 +24,11 @@ const STUCK: Failure = { title: "failStuck", body: "failStuckBody", action: "con
 const UNANSWERED: Failure = { title: "failUnanswered", body: "failUnansweredBody", action: "continue" };
 const RESTARTED: Failure = { title: "failRestarted", body: "failRestartedBody", action: "again" };
 const UNDELIVERED: Failure = { title: "failUndelivered", body: "failUndeliveredBody", action: "again" };
+const UNREACHABLE: Failure = { title: "failUnreachable", body: "failUnreachableBody", action: "again" };
 const UNKNOWN: Failure = { title: "failUnknown", body: "failUnknownBody", action: "again", other: "model" };
 
 const BY_CODE: Record<string, Failure> = {
+  app_unreachable: UNREACHABLE,
   no_provider: NO_MODEL,
   provider_auth_failed: KEY,
   provider_forbidden: KEY,
