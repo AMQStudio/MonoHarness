@@ -95,14 +95,26 @@ fn lower_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The id in an entry such as "Board (wa:group:1)". It alone counts then, for anybody can give a
+/// group of their own the same name.
+#[must_use]
+pub fn chat_id_in(entry: &str) -> Option<&str> {
+    let (_, id) = entry.trim().strip_suffix(')')?.rsplit_once('(')?;
+    id.contains(':').then_some(id)
+}
+
 /// Whether one of `list` is the chat itself, by its id or its full name, not only somebody in it.
 #[must_use]
 pub fn names_chat(list: &[String], percept: &Percept) -> bool {
     let message: serde_json::Value =
         serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
     let title = lower_words(message["chat_title"].as_str().unwrap_or_default());
-    list.iter().any(|entry| {
-        entry.trim() == percept.place.as_str() || !title.is_empty() && lower_words(entry) == title
+    list.iter().any(|entry| match chat_id_in(entry) {
+        Some(id) => id == percept.place.as_str(),
+        None => {
+            entry.trim() == percept.place.as_str()
+                || !title.is_empty() && lower_words(entry) == title
+        }
     })
 }
 
@@ -113,6 +125,9 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     let entry = entry.trim();
     if entry.is_empty() {
         return false;
+    }
+    if let Some(id) = chat_id_in(entry) {
+        return id == percept.place.as_str();
     }
     if is_id_or_number(entry, &[percept.place.as_str(), percept.actor.as_str()]) {
         return true;

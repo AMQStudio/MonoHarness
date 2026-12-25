@@ -148,9 +148,11 @@ pub fn is_connected_app(place: &str) -> bool {
     ) && !place.ends_with(":system")
 }
 
-/// The one group of a connected app that `named` means: its id, or its full name. Anybody can give
-/// a group any name, so a name that two groups have means none of them.
-pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<String, String> {
+/// The groups of connected apps that have the id or the full name `named`.
+async fn groups_named(
+    owner: &GatewayOwner,
+    named: &str,
+) -> Result<std::collections::BTreeSet<String>, String> {
     let named = named.trim();
     let mut found = std::collections::BTreeSet::new();
     let mut look = |place: &str, said: Option<AppMessage>| {
@@ -175,8 +177,15 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
         }
     }
     if found.contains(named) {
-        return Ok(named.to_owned());
+        found.retain(|place| place == named);
     }
+    Ok(found)
+}
+
+/// The one group that `named` means. Anybody can give a group any name, so a name that two groups
+/// have means none of them.
+pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<String, String> {
+    let mut found = groups_named(owner, named).await?;
     match (found.pop_first(), found.is_empty()) {
         (Some(place), true) => Ok(place),
         (Some(_), false) => Err(format!(
@@ -186,6 +195,24 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
             "no group {named} is known yet: chats.read shows the groups, by their exact names"
         )),
     }
+}
+
+/// Entries of `valve.always_answer` that name a group keep the id of the group that has the name
+/// now: "Board" becomes "Board (wa:group:1)". The names of people stay as they are.
+pub(crate) async fn with_group_ids(
+    owner: &GatewayOwner,
+    entries: &mut [Value],
+) -> Result<(), String> {
+    for entry in entries {
+        let Some(name) = entry.as_str().map(str::trim) else {
+            continue;
+        };
+        if name.contains(':') || groups_named(owner, name).await?.is_empty() {
+            continue;
+        }
+        *entry = json!(format!("{name} ({})", group_named(owner, name).await?));
+    }
+    Ok(())
 }
 
 /// The assistants whose chats `asker` may read: its own, and for the main assistant, which looks

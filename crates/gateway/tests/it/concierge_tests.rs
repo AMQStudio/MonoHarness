@@ -3185,18 +3185,36 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     assert_eq!(is_called(1), ("seru ya kemarin", false));
     assert_eq!(is_called(2), ("rapat jam berapa", true));
     assert_eq!(is_called(3), ("rapat jam berapa", false));
-    let captured = h.captured.lock().expect("captured");
-    let weighed: Vec<String> = (captured.iter())
-        .filter(|request| request.purpose == ModelPurpose::Classify)
-        .map(flatten_prompt)
-        .filter(|prompt| prompt.contains("Which of the new messages"))
-        .collect();
-    assert_eq!(
-        weighed.len(),
-        1,
-        "one question for what was written together"
-    );
-    assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
+    {
+        let captured = h.captured.lock().expect("captured");
+        let weighed: Vec<String> = (captured.iter())
+            .filter(|request| request.purpose == ModelPurpose::Classify)
+            .map(flatten_prompt)
+            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .collect();
+        assert_eq!(
+            weighed.len(),
+            1,
+            "one question for what was written together"
+        );
+        assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
+    }
+
+    // The owner opens the other group: its question is taken up, and not written a second time.
+    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[0]}"#.to_owned());
+    let open = json!({ "valve": { "always_answer": ["Tunas Muda", "RT 04"] } });
+    h.owner.config_apply(&open).await.expect("applied");
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        let there = || events.iter().filter(|e| e.place.as_str() == other);
+        let is_start = |e: &&EventRecord| matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.started");
+        if there().any(|e| is_start(&e)) {
+            assert_eq!(there().filter(|e| e.kind == EventKind::Percept).count(), 1);
+            return;
+        }
+    }
+    panic!("the question before the group was opened was not taken up");
 }
 
 /// "Not you" is remembered for the group, and the next question to the model says so.
@@ -3275,6 +3293,14 @@ async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {
         });
         if let Some(called) = called {
             assert!(called, "the assistant reads it");
+            // What it may say depends on the group, which its instructions know by name.
+            crate::settled_events(handle).await;
+            let captured = h.captured.lock().expect("captured");
+            let named = format!("place={place} [app, group \"Tunas Muda\"]").to_lowercase();
+            assert!(
+                (captured.iter().map(flatten_prompt)).any(|p| p.to_lowercase().contains(&named)),
+                "the prompt names the group"
+            );
             return;
         }
     }
@@ -3339,6 +3365,13 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     apply_action(&h.owner, "people.allow", &fajar, None)
         .await
         .expect("allowed");
+    let answer = json!({ "valve": { "always_answer": ["pengurus", "Pak Budi"] } });
+    h.owner.config_apply(&answer).await.expect("applied");
+    assert_eq!(
+        h.owner.config_snapshot().valve.always_answer,
+        [format!("pengurus ({board})"), "Pak Budi".to_owned()],
+        "a group is kept by its id"
+    );
     say(2, board, "Pengurus", "628111");
     say(3, board, "Pengurus", "6281277770002");
     say(4, members, "Anggota", "628111");
@@ -3364,6 +3397,8 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     let again = json!({ "name": "Kas", "group": "Pengurus", "may": "lihat kas" });
     let several = apply_action(&h.owner, "people.allow", &again, None).await;
     assert!(several.unwrap_err().contains("several groups"));
+    let several = h.owner.config_apply(&answer).await;
+    assert!(several.unwrap_err().message.contains("several groups"));
 
     undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
         .await

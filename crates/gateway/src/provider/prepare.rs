@@ -1,6 +1,7 @@
 //! Request rendering, attachment resolution, and executor configuration.
 
 use super::*;
+use crate::concierge::chats::AppMessage;
 
 /// Snapshot of the most recent reasoning wake's context budget & cache telemetry (for `/context`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -808,6 +809,7 @@ impl GatewayModelExecutor {
                 }
             }
             let body_display_names = router.body_display_names();
+            let groups = group_names(plan, store);
             for place in plan_places {
                 if let Some(bid) = router.body_of_place_or_prefix(&place) {
                     let label = resolve_body_display_label(
@@ -815,6 +817,10 @@ impl GatewayModelExecutor {
                         &body_display_names,
                         &rcfg.plugin_display_names,
                     );
+                    let label = match groups.get(&place) {
+                        Some(group) => format!("{label}, group \"{group}\""),
+                        None => label,
+                    };
                     if !label.is_empty() {
                         extras.place_labels.insert(place, label);
                     }
@@ -1310,6 +1316,27 @@ impl GatewayModelExecutor {
 
 /// Every segment the plan shows the model: transcript, recalled events,
 /// coalesced triggers, the trigger and the task's own segments.
+/// The names of the groups in `plan`, as their newest messages tell them. Instructions speak of a
+/// group by its name, never by its id.
+fn group_names(plan: &ContextPlan, store: &dyn Store) -> BTreeMap<PlaceId, String> {
+    let mut names = BTreeMap::new();
+    for id in plan_segments(plan).filter_map(|segment| segment.event_id) {
+        let Ok(Some(event)) = store.get(id) else {
+            continue;
+        };
+        let said = (event.kind == monoharness_core::EventKind::Percept)
+            .then(|| AppMessage::read(event.place.as_str(), event.payload.as_bytes()));
+        if let Some(name) = (said.flatten())
+            .filter(|said| said.is_group)
+            .and_then(|said| said.chat)
+        {
+            // Everybody in a group can give it a name, so the name must not end its own quotes.
+            names.insert(event.place.clone(), name.replace('"', "'"));
+        }
+    }
+    names
+}
+
 pub(super) fn plan_segments(
     plan: &ContextPlan,
 ) -> impl Iterator<Item = &monoharness_core::ContextSegment> {

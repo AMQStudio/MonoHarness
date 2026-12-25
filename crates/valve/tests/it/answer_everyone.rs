@@ -196,6 +196,23 @@ fn nobody_is_answered_except_the_named_ones() {
 }
 
 #[test]
+fn a_group_with_a_copied_name_is_not_the_group_that_was_named() {
+    let answered = |place: &str| {
+        let config = ValveConfig {
+            always_answer: vec!["Pengurus (wa:group:1@g.us)".to_owned()],
+            ..ValveConfig::default()
+        };
+        let mut v = Valve::with_default_policies(config, snapshot()).expect("verified");
+        let mut p = percept(WA);
+        p.place = PlaceId::new(place);
+        p.payload = OpaquePayload::from_bytes(br#"{"chat_title":"Pengurus","text":"kas?"}"#);
+        refusal(&v.inbound(&mut p)).is_none()
+    };
+    assert!(answered("wa:group:1@g.us"));
+    assert!(!answered("wa:group:2@g.us"));
+}
+
+#[test]
 fn registered_people_and_the_owner_still_converse() {
     let mut v = valve(true, Some(rbac(&[])));
     let mut owner = percept("per_owner");

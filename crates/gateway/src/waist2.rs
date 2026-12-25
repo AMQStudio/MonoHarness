@@ -1964,13 +1964,21 @@ impl BodyRouter {
                         .iter()
                         .any(|c| c.id == action.capability_id)
             };
-            let soul_ok = |conn: &BodyConnection| match holder {
+            let is_own = |conn: &BodyConnection| match holder {
                 None => true,
                 Some(s) => st
                     .body_soul
                     .get(&conn.body_id)
                     .is_none_or(|bound| bound.as_str() == s),
             };
+            // The main assistant looks after the others: what it says to a chat of an app that
+            // only another assistant has goes out there.
+            let speaks_for_another = is_said(&action)
+                && holder.is_none_or(|soul| soul == crate::souls::DEFAULT_SOUL_ID)
+                && !(st.bodies.values()).any(|conn| {
+                    body_supports(conn) && is_own(conn) && has_app_of(conn, &action.places)
+                });
+            let soul_ok = |conn: &BodyConnection| speaks_for_another || is_own(conn);
             let place_match = action.places.iter().find_map(|p| {
                 let mut bound: Option<BodyConnection> = None;
                 let mut unbound: Option<BodyConnection> = None;
@@ -1985,8 +1993,8 @@ impl BodyRouter {
                         Some(b) if holder == Some(b.as_str()) => {
                             bound = Some(conn.clone());
                         }
-                        Some(_) => {}
-                        None => {
+                        Some(_) if !speaks_for_another => {}
+                        _ => {
                             if unbound.is_none() {
                                 unbound = Some(conn.clone());
                             }

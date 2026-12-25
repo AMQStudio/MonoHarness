@@ -237,6 +237,9 @@
 - PDF files from browsers and word processors, which number the letters of their fonts themselves, are read correctly.
 - A slow provider can be connected: when the key was good for the list of models, a test answer that takes longer than 20 seconds no longer stops it.
 - When a group is opened, its rules change or its app moves to another assistant, the messages of the last ten minutes that nobody answered are weighed again.
+- A group named in `valve.always_answer` is kept with its id, as `Board (wa:group:…)`, and only that group counts. A name that two groups have is refused.
+- The main assistant can write in the chats of an app that another assistant holds. The owner is asked first, as for every message to another chat.
+- The model reads the name of the group it answers in, not only its id.
 - `harness.change` shows which rights still hold (`still_holds`) when the instructions of an assistant change, and `may` names subjects, not answers.
 
 - Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of

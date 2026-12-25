@@ -1060,7 +1060,7 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         .expect("create assistant");
     let handle = rt.handle();
     let (group, private) = ("app:group:1", "app:dm:628111");
-    let (_body, control, _) = crate::guest_tests::spawn_mock_body_with_caps(
+    let (_body, control, executed) = crate::guest_tests::spawn_mock_body_with_caps(
         &handle,
         "app@mia",
         &[group, private],
@@ -1127,6 +1127,32 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
     monoharness_gateway::action_registry::apply_action(&owner, "people.allow", &allow, None)
         .await
         .expect("the group is found by its name");
+
+    // It can also write there itself, through the app of the other. No third assistant can.
+    let write = |id: &str| monoharness_protocol::Action {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        action_id: monoharness_protocol::ActionId::new(id),
+        capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+        places: vec![PlaceId::new(group)],
+        audience: Audience::new([ActorId::new("per_owner")]),
+        origin_actor: monoharness_protocol::OriginActor::new(ActorId::new("per_owner")),
+        taint: monoharness_protocol::Taint::Trusted,
+        payload: OpaquePayload::from_bytes(b"At seven."),
+        correlation_id: None,
+        h_act: None,
+        expected_effect: None,
+        timestamp_ms: monoharness_protocol::Time::from_millis(1_700_000_000_500),
+    };
+    for (soul, arrives) in [("kai", false), ("soul", true)] {
+        (handle.router())
+            .dispatch_action_for_soul(write(&format!("act-write-{soul}")), Some(soul))
+            .await;
+        let wait = std::time::Duration::from_millis(500);
+        let arrived = tokio::time::timeout(wait, executed.notified())
+            .await
+            .is_ok();
+        assert_eq!(arrived, arrives, "{soul}");
+    }
 
     // Whether it answers there is weighed by its own instructions and by what the group may ask.
     send((3, group, "group", vec![]));

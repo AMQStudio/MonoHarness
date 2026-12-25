@@ -80,6 +80,7 @@ fn to_weigh_again(
                 let held = Held {
                     since: item.since,
                     has_waited: true,
+                    is_recorded: item.linked == linked,
                     ..Held::new(item.percept)
                 };
                 again.push((linked, held));
@@ -158,7 +159,7 @@ pub(super) async fn run_open_groups(
                 listener
             });
             if let Err(e) = listener.try_send(held) {
-                hand_on(&owner, group.0, e.into_inner().percept).await;
+                record(&owner, group.0, e.into_inner()).await;
             }
         }
     }
@@ -171,6 +172,8 @@ struct Held {
     need: Option<Need>,
     /// It was doubtful once, and people had time to answer.
     has_waited: bool,
+    /// The assistant has it in its log already, so only an answer is still to come.
+    is_recorded: bool,
 }
 
 impl Held {
@@ -180,11 +183,12 @@ impl Held {
             since: Instant::now(),
             need: None,
             has_waited: false,
+            is_recorded: false,
         }
     }
 
     fn is_kept_back(&self) -> bool {
-        self.has_waited && self.since.elapsed() < LATER
+        self.has_waited && self.need == Some(Need::Later) && self.since.elapsed() < LATER
     }
 }
 
@@ -266,7 +270,7 @@ async fn listen(
         }
         if is_ending {
             for held in held {
-                hand_on(&owner, linked.clone(), held.percept).await;
+                record(&owner, linked.clone(), held).await;
             }
             return;
         }
@@ -330,7 +334,7 @@ async fn listen(
                         rules: Some(rules(&soul, &instructions)),
                     });
             }
-            hand_on(&owner, linked.clone(), item.percept).await;
+            record(&owner, linked.clone(), item).await;
         }
     }
 }
@@ -368,6 +372,13 @@ impl Lessons {
         if let Ok(file) = serde_json::to_vec_pretty(&all) {
             let _ = std::fs::write(&self.0, file);
         }
+    }
+}
+
+/// Gives a message to the log of its assistant, unless it is there and nothing is to be answered.
+async fn record(owner: &GatewayOwner, linked: Option<String>, held: Held) {
+    if !held.is_recorded || !held.percept.addressees.is_empty() {
+        hand_on(owner, linked, held.percept).await;
     }
 }
 
@@ -524,6 +535,7 @@ mod tests {
             since,
             need: Some(need),
             has_waited,
+            is_recorded: false,
         }
     }
 

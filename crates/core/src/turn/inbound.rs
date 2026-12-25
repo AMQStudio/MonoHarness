@@ -40,6 +40,9 @@ pub(super) fn handle_percept_input<S: Store>(
     if percept.place.task().is_some() {
         return Ok(Vec::new());
     }
+    if let Some(stored) = recorded_unaddressed(core, &percept)? {
+        return answer_recorded_percept(core, &stored, percept, now, doors);
+    }
 
     let origin = percept
         .origin_actor
@@ -93,6 +96,36 @@ pub(super) fn handle_percept_input<S: Store>(
     let stored = append_and_apply(core, root)?;
 
     answer_recorded_percept(core, &stored, percept, now, doors)
+}
+
+/// How many messages of a place are searched for one that came before.
+const SEARCHED: usize = 200;
+
+/// A message that the log holds without an addressee, and that now comes with one because it is to
+/// be answered after all. It is not written a second time.
+fn recorded_unaddressed<S: Store>(
+    core: &Core<S>,
+    percept: &monoharness_protocol::Percept,
+) -> Result<Option<EventRecord>, CoreError> {
+    // Only chats of connected apps are weighed; the owner's own always have an addressee.
+    if percept.addressees.is_empty() || percept.place.as_str().starts_with("web:") {
+        return Ok(None);
+    }
+    let there =
+        (core.store()).read_place_tail(&percept.place, &[EventKind::Percept], None, SEARCHED)?;
+    for mut event in there.into_iter().rev() {
+        let is_same = event.timestamp_ms == percept.timestamp_ms
+            && event.actor == percept.actor
+            && event.payload == percept.payload;
+        if let Some(EventDetail::PerceptMeta { addressees, .. }) = &mut event.detail
+            && is_same
+            && addressees.is_empty()
+        {
+            addressees.clone_from(&percept.addressees);
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
 }
 
 /// Decides what to do about `percept`, which the log already holds as `stored`.
