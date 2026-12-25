@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Defines the Telegram and WhatsApp Waist-2 bodies (`body-telegram`, `body-whatsapp`), guest pseudonymization, typing cues, read receipts, and text envelope alignment.
+Defines the Telegram and WhatsApp plugins (`body-telegram`, `body-whatsapp`): what they can do, how an account is linked, what they take in from before, guest pseudonymization, typing cues and read receipts.
 
 ## Requirements
 
 ### Requirement: Telegram Waist-2 Body (`body-telegram`)
-The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-telegram` in `bodies/body-telegram` that translates between the Telegram Bot API and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
+The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-telegram`, in a repository of its own, that translates between the Telegram Bot API and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
 
 #### Scenario: Native Telegram capability discovery and dispatch
 - **WHEN** Gateway invokes `body/discover` on `body-telegram`
@@ -23,7 +23,7 @@ The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary
 - **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoharness-conformance body --level must`.
 
 ### Requirement: WhatsApp Waist-2 Body (`body-whatsapp`)
-The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-whatsapp` in `bodies/body-whatsapp` powered by `oxidezap/whatsapp-rust` (`whatsapp-rust 0.7`) that translates between WhatsApp Web E2EE sessions and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
+The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-whatsapp`, in a repository of its own, powered by `oxidezap/whatsapp-rust` (`whatsapp-rust 0.7`) that translates between WhatsApp Web E2EE sessions and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
 
 #### Scenario: Native WhatsApp capability discovery and dispatch
 - **WHEN** Gateway invokes `body/discover` on `body-whatsapp`
@@ -32,11 +32,32 @@ The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary
 
 #### Scenario: Inbound WhatsApp event filtering, audience accuracy, and pairing hygiene
 - **WHEN** `body-whatsapp` connects to a paired SQLite session
-- **THEN** it ignores `HistorySync` and pre-boot historical messages, suppresses self-echoes (`is_from_me` and `EchoRegistry`), normalizes DM (`wa:dm:<jid>`) and group (`wa:group:<jid>`) places with non-empty participant `audience`, translates text/media/stickers/reactions/poll votes into `percept/emit`, and writes all QR/pairing/diagnostic output strictly to `stderr` (or via the dedicated `body-whatsapp pair` subcommand) so `stdout` remains pure NDJSON.
+- **THEN** it suppresses echoes of what it sent itself, normalizes DM (`wa:dm:<jid>`) and group (`wa:group:<jid>`) places with non-empty participant `audience`, translates text/media/stickers/reactions/poll votes into `percept/emit`, and writes all QR/pairing/diagnostic output strictly to `stderr` (or via the dedicated `body-whatsapp pair` subcommand) so `stdout` remains pure NDJSON.
 
 #### Scenario: Conformance and offline startup without paired session
 - **WHEN** `body-whatsapp` is started without `--live` / paired SQLite session (or with `--offline`)
 - **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoharness-conformance body --level must`.
+
+### Requirement: WhatsApp is linked with a code picture or a code to type
+An owner who opens the app on a computer SHALL be able to link a number by scanning a QR code, and one who has only their phone SHALL be able to link it by typing an eight-character code in WhatsApp.
+
+#### Scenario: Linking on the phone itself
+- **WHEN** the owner gives their number instead of scanning
+- **THEN** the plugin gives a code to type under Linked devices, and is linked once it was typed.
+
+### Requirement: Old messages are taken in without being answered
+`body-whatsapp` SHALL emit the messages that WhatsApp delivers from before the link with `history: true`, one at a time and after live messages, so that an assistant can look them up without being woken by them. `history = false` SHALL switch this off and `history_days` SHALL limit it.
+
+#### Scenario: A group that existed before
+- **WHEN** a number is linked and WhatsApp delivers the older messages of its groups
+- **THEN** the assistant finds them when it looks, and answers none of them by itself.
+
+### Requirement: Read only sends nothing
+With `read_only = true`, `body-whatsapp` SHALL offer no capability that sends, reacts, edits, deletes, marks as read or shows typing, and SHALL send no read receipts of its own.
+
+#### Scenario: A student's own number
+- **WHEN** the owner links their own number read only
+- **THEN** nobody can see from outside that an assistant reads along.
 
 ### Requirement: Unmapped WhatsApp Guests Are Pseudonymized and `wa:system` Rejects Live Speech
 In live mode, `body-whatsapp` SHALL refuse non-probe `chat.speak` actions addressed to `wa:system` with `ReceiptOutcome::Refused`, and unmapped WhatsApp guest phone numbers SHALL be deterministically pseudonymized to `guest_<hex>` in `events.actor` while gateway local state retains a reverse-lookup map for `people.recent` promotion and `/whoami`.
@@ -57,14 +78,18 @@ When an in-flight wait crosses `working_cue_ms` or `progress_note_ms` for a plac
 - **THEN** the Gateway dispatches `action/execute` for `chat.typing` targeting `wa:dm:123@s.whatsapp.net` before the reply arrives.
 
 ### Requirement: WhatsApp Read Receipts Default Enabled
-`WhatsAppPluginConfig::default()` and generated `plugins/whatsapp.toml` SHALL default `auto_mark_read = true` so processed WhatsApp messages display read receipts unless explicitly disabled by the owner.
+`WhatsAppPluginConfig::default()` and generated `plugins/whatsapp.toml` SHALL default `auto_mark_read = true`: a message is marked as read when an assistant starts to answer it, and one that nobody answers stays unread.
 
 #### Scenario: Fresh WhatsApp plugin config enables auto_mark_read
 - **WHEN** `WhatsAppPluginConfig::load_or_init_at` creates a default `whatsapp.toml`
 - **THEN** `auto_mark_read` is `true`.
 
+#### Scenario: A message that is not answered
+- **WHEN** somebody writes whom the assistant does not answer
+- **THEN** their message stays unread on the phone.
+
 ### Requirement: Text Envelope Unwrapping, Timestamp Normalization, and Identity Doc Alignment
-Prompt rendering SHALL unwrap plain messaging-adapter JSON text envelopes (`{"type":"text",...,"text":"..."}`) into clean human message text for the model. Live adapter `percept/emit` timestamps skewed beyond tolerance relative to the Gateway clock SHALL be normalized to Gateway time. `docs/messaging-bodies.md` §2 SHALL accurately document guest account ID persistence alongside `monoharness link resolve` `per_<hex>` derivation.
+Prompt rendering SHALL unwrap plain messaging-adapter JSON text envelopes (`{"type":"text",...,"text":"..."}`) into clean human message text for the model. Live adapter `percept/emit` timestamps skewed beyond tolerance relative to the Gateway clock SHALL be normalized to Gateway time.
 
 #### Scenario: WhatsApp JSON text envelope renders as plain text to the model
 - **WHEN** a percept payload is `{"type":"text","message_id":"M1","text":"Halo Mono"}`
