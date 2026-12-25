@@ -575,7 +575,7 @@ export const en = {
   putBackSkipped: "Could not be put back: {files}",
   putBackPartly: "Only a part was put back. Try again to finish.",
   putBackBusy: "Another task is working in this folder. Try again in a moment.",
-  notesSaved: "Note saved|{n} notes saved",
+  notesSaved: "Saved|{n} files saved",
   changedCount: "{n} item changed|{n} items changed",
   askIn: "In {label}",
   contextsLabel: "This chat works with",

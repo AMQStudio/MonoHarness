@@ -577,7 +577,7 @@ export const id: Dictionary = {
   putBackSkipped: "Tidak bisa dikembalikan: {files}",
   putBackPartly: "Baru sebagian yang dikembalikan. Coba lagi untuk menyelesaikan.",
   putBackBusy: "Tugas lain sedang bekerja di folder ini. Coba lagi sebentar lagi.",
-  notesSaved: "Catatan disimpan|{n} catatan disimpan",
+  notesSaved: "Tersimpan|{n} berkas tersimpan",
   changedCount: "{n} hal diubah|{n} hal diubah",
   askIn: "Di {label}",
   contextsLabel: "Obrolan ini memakai",
