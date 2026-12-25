@@ -1,5 +1,6 @@
 //! Turn failures: classifying provider, admission and runtime errors into the error the web client shows.
 use super::*;
+use monoharness_reason::model::http_status_in;
 
 /// Structured turn failure surfaced to the web client (never a bare message).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,25 +75,6 @@ impl TurnError {
     }
 }
 
-/// First plausible HTTP status mentioned in free error text.
-pub(super) fn upstream_status_of(text: &str) -> Option<u16> {
-    let mut digits = String::new();
-    for ch in text.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else {
-            if digits.len() == 3
-                && let Ok(n) = digits.parse::<u16>()
-                && (400..=599).contains(&n)
-            {
-                return Some(n);
-            }
-            digits.clear();
-        }
-    }
-    None
-}
-
 /// Maps a gateway admin error from turn submission into a structured
 /// turn error, preserving the exact underlying message as `detail`.
 pub(super) fn turn_error_from_admin(e: &AdminError) -> TurnError {
@@ -127,7 +109,7 @@ fn unanswered_questions(detail: impl Into<String>) -> TurnError {
 /// Classifies a free-text failure detail into a structured turn error.
 pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     let lower = detail.to_ascii_lowercase();
-    let status = upstream_status_of(detail);
+    let status = http_status_in(detail);
     let has = |needle: &str| lower.contains(needle);
     // Checked first: some providers answer an empty balance with the status of a rate limit.
     if status == Some(402) || has("insufficient_quota") || has("insufficient balance") {
@@ -137,7 +119,11 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status.or(Some(402)),
         )
-    } else if has("rate_limit") || has("rate limit") || has("429") || has("too many requests") {
+    } else if has("rate_limit")
+        || has("rate limit")
+        || status == Some(429)
+        || has("too many requests")
+    {
         TurnError::new(
             "rate_limited",
             "The AI provider rate-limited the request. Wait a moment and try again.",
@@ -148,7 +134,7 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
         || has("unauthorized")
         || has("invalid api key")
         || has("invalid_api_key")
-        || has("401")
+        || status == Some(401)
     {
         TurnError::new(
             "provider_auth_failed",
@@ -156,14 +142,14 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status.or(Some(401)),
         )
-    } else if has("403") || has("forbidden") || has("permission denied") {
+    } else if status == Some(403) || has("forbidden") || has("permission denied") {
         TurnError::new(
             "provider_forbidden",
             "The AI provider refused access (403). Check the API key and model permissions.",
             detail,
             status.or(Some(403)),
         )
-    } else if has("404")
+    } else if status == Some(404)
         || has("model not found")
         || (has("model") && has("not found"))
         || has("unknown model")
@@ -262,7 +248,11 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
-    } else if status.is_some_and(|s| s >= 500) || has("upstream") || has("server error") {
+    } else if status.is_some_and(|s| s >= 500)
+        || has("upstream")
+        || has("server error")
+        || has("model call failed (server")
+    {
         TurnError::new(
             "upstream_error",
             "The AI provider failed with a server error. Try again shortly.",

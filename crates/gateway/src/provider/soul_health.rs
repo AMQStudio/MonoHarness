@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use monoharness_reason::ProviderFailureClass;
+use monoharness_reason::model::http_status_in;
 use serde::{Deserialize, Serialize};
 
 use crate::sync_util::UnpoisonedMutexExt;
@@ -120,18 +121,18 @@ impl SoulHealthTracker {
     #[must_use]
     pub fn classify_trouble(class: ProviderFailureClass, detail: &str) -> &'static str {
         let lower = detail.to_ascii_lowercase();
+        let status = http_status_in(detail);
         match class {
             ProviderFailureClass::Authentication => "key_refused",
             ProviderFailureClass::RateLimit => "quota_used",
-            _ if lower.contains("401")
-                || lower.contains("403")
+            _ if matches!(status, Some(401 | 403))
                 || lower.contains("invalid api key")
                 || lower.contains("unauthorized")
                 || lower.contains("authentication failed") =>
             {
                 "key_refused"
             }
-            _ if lower.contains("429")
+            _ if status == Some(429)
                 || lower.contains("quota")
                 || lower.contains("insufficient_quota")
                 || lower.contains("rate limit")

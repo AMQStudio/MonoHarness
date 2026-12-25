@@ -35,9 +35,9 @@ use crate::model::{
     ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest, NativeToolCallInput,
     OutputLimitProfile, ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, RetryBudget,
     TokenUsage, classify_act_like_content, classify_http_status, decode_model_response,
-    is_retryable_http_status, parse_retry_after_ms, prompt_schema_hint, strip_markdown_json_fence,
-    synthesize_acts_from_native_tool_calls, synthesize_single_speak_acts,
-    tool_call_arguments_valid, validate_extra_header_name,
+    http_status_in, is_retryable_http_status, parse_retry_after_ms, prompt_schema_hint,
+    strip_markdown_json_fence, synthesize_acts_from_native_tool_calls,
+    synthesize_single_speak_acts, tool_call_arguments_valid, validate_extra_header_name,
 };
 use crate::parse::{
     anyof_response_schema, strict_classification_verdict_schema, strict_thought_batch_schema,
@@ -2139,7 +2139,7 @@ fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> Normaliz
         GenaiError::ChatResponse { body, .. } => {
             let body_str = body.to_string().to_ascii_lowercase();
             let (class, retryable) = if body_str.contains("rate_limit")
-                || body_str.contains("429")
+                || http_status_in(&body_str) == Some(429)
                 || body_str.contains("resource_exhausted")
             {
                 (ProviderFailureClass::RateLimit, true)

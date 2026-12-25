@@ -510,6 +510,16 @@ pub(crate) const fn classify_http_status(code: u16) -> ProviderFailureClass {
     }
 }
 
+/// The HTTP status that an error text names. A number inside a longer word is none: the reference
+/// `…-5ca66f95b401` says nothing about a key.
+#[must_use]
+pub fn http_status_in(text: &str) -> Option<u16> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse().ok())
+        .find(|status| (400..=599).contains(status))
+}
+
 /// Base delay (ms) for exponential backoff on transient HTTP failures.
 pub(crate) const RETRY_BASE_DELAY_MS: u64 = 500;
 /// Maximum backoff cap (ms) for exponential backoff on transient HTTP failures.

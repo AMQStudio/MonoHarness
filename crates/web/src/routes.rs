@@ -531,10 +531,11 @@ mod tests {
 
     #[test]
     fn upstream_status_parses_plausible_codes_only() {
-        assert_eq!(upstream_status_of("HTTP 429: quota"), Some(429));
-        assert_eq!(upstream_status_of("status_code=503"), Some(503));
-        assert_eq!(upstream_status_of("model call failed in 123ms"), None);
-        assert_eq!(upstream_status_of("no codes here"), None);
+        use monoharness_reason::model::http_status_in;
+        assert_eq!(http_status_in("HTTP 429: quota"), Some(429));
+        assert_eq!(http_status_in("status_code=503"), Some(503));
+        assert_eq!(http_status_in("model call failed in 123ms"), None);
+        assert_eq!(http_status_in("no codes here"), None);
     }
 
     #[test]
@@ -553,6 +554,12 @@ mod tests {
 
         let err = classify_turn_error("no connected body owns target place");
         assert_eq!(err.code, "place_not_routed");
+
+        // The reference of the error ends in 401. The key has nothing to do with it.
+        let err = classify_turn_error(
+            r#"model: model call failed (server, model 'x', latency 3943ms): {"code":"unavailable","message":"This service is temporarily unavailable.","reference":"b7f50bba-a620-5ca66f95b401"}"#,
+        );
+        assert_eq!(err.code, "upstream_error");
 
         let err = classify_turn_error("something odd happened");
         assert_eq!(err.code, "turn_failed");
