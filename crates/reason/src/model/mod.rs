@@ -1007,18 +1007,29 @@ fn message_arguments(capability_id: &str, args: &Value) -> Value {
     args
 }
 
-/// The arguments of a message that a model wrote out as its text instead of calling the tool.
+/// The arguments of a message that a model put inside its text, as an object or written out.
 /// Without this, words for somebody else would appear in the present chat.
 fn spoken_arguments(capability_id: &str, args: &Value) -> Option<Value> {
     if capability_id != "chat.speak" {
         return None;
     }
-    let inner: Value = serde_json::from_str(args.get("payload")?.as_str()?.trim()).ok()?;
-    let inner = message_arguments(capability_id, &inner);
-    let keys = inner.as_object()?;
+    let payload = args.get("payload")?;
+    let written = payload
+        .as_str()
+        .map(|text| serde_json::from_str(text.trim()));
+    let inner = written.map_or_else(|| Some(payload.clone()), Result::ok)?;
+    let mut inner = message_arguments(capability_id, &inner);
+    let keys = inner.as_object_mut()?;
+    // An answer may be a piece of JSON; one that asks for permission or is an object is not.
+    let is_meant = payload.is_object() || !args["human_prompt"].is_null() || keys.len() > 1;
     let known = |key: &String| key == "payload" || NATIVE_ACT_META_KEYS.contains(&key.as_str());
-    let is_call = inner["payload"].is_string() && keys.len() > 1 && keys.keys().all(known);
-    is_call.then_some(inner)
+    if !is_meant || !keys.get("payload")?.is_string() || !keys.keys().all(known) {
+        return None;
+    }
+    for (key, value) in args.as_object()? {
+        keys.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    Some(inner)
 }
 
 fn native_act_json(
@@ -1808,6 +1819,16 @@ mod tests {
             assert_eq!(sent["places"], json!(["wa:dm:1"]), "{sent}");
             assert_eq!(sent["payload"], "hi");
         }
+        // Only the words are inside; where they go stays.
+        for words in [json!({ "message": "hi" }), json!(r#"{"message":"hi"}"#)] {
+            let args = json!({ "places": ["wa:dm:1"], "payload": words, "human_prompt": "May I?" });
+            let sent = act("chat_speak", args);
+            assert_eq!(sent["places"], json!(["wa:dm:1"]), "{sent}");
+            assert_eq!(sent["payload"], "hi", "{sent}");
+        }
+        let answer = r#"{"message":"hi"}"#;
+        let sent = act("chat_speak", json!({ "payload": answer }));
+        assert_eq!(sent["payload"], answer, "an answer in JSON stays one");
     }
 
     #[test]

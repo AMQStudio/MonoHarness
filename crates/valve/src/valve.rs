@@ -523,16 +523,16 @@ impl Valve {
         )
     }
 
-    /// Whether `action` is a look into one of the owner's things that the owner allows the person
-    /// it is made for.
+    /// What the owner allowed, when `action` is a look into one of the owner's things for somebody
+    /// they show it to.
     #[must_use]
-    pub fn owner_shows(&self, action: &Action) -> bool {
+    pub fn owner_shows(&self, action: &Action) -> Option<&crate::Share> {
         let actor = action.origin_actor.actor_id();
-        !self.snapshot.is_owner(actor)
-            && self
-                .snapshot
-                .shown_to(actor)
-                .any(|share| share.covers(action.capability_id.as_str(), action.payload.as_bytes()))
+        if self.snapshot.is_owner(actor) {
+            return None;
+        }
+        (self.snapshot.shown_to(actor))
+            .find(|share| share.covers(action.capability_id.as_str(), action.payload.as_bytes()))
     }
 
     /// The role table that counts for `actor`. Somebody the owner limited gets what is for everyone
@@ -1194,7 +1194,7 @@ impl Valve {
         // `task.report` ends a task the core already let start; neither needs a role grant of its
         // own.
         let strangers = RbacConfig::default();
-        let shown = self.owner_shows(action);
+        let shown = self.owner_shows(action).is_some();
         let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac)
             && !shown
             && !matches!(

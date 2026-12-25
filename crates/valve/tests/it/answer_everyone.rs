@@ -554,6 +554,7 @@ fn looks_only_at_what_is_shown(mut v: Valve) {
         vec![monoharness_valve::Share {
             tool: "workspace.read".to_owned(),
             with: [("path".to_owned(), "stok.md".to_owned())].into(),
+            of: None,
         }],
     );
     v.update_snapshot(snap);
@@ -573,7 +574,7 @@ fn looks_only_at_what_is_shown(mut v: Valve) {
             timestamp_ms: Time::from_millis(1_000_000),
         };
         let allowed = v.action(&mut action) == DoorDecision::Allow;
-        (allowed, v.owner_shows(&action))
+        (allowed, v.owner_shows(&action).is_some())
     };
     let stock = r#"{"path":"stok.md","offset":0}"#;
     assert_eq!(look("workspace.read", stock), (true, true));

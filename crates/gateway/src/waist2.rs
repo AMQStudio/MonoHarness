@@ -529,6 +529,14 @@ pub(crate) struct CommandRuntimeHandles {
     pub promises: Arc<Mutex<Vec<crate::runtime::PromiseListItem>>>,
 }
 
+/// For whom an action is carried out.
+#[derive(Debug, Clone)]
+pub struct OnBehalf {
+    pub person: monoharness_protocol::ActorId,
+    /// The assistant whose things it looks at, when that is not the one that asked.
+    pub holder: Option<String>,
+}
+
 /// Kernel-verified caller provenance for one dispatched action (never taken from model payload).
 #[derive(Debug, Clone)]
 pub(crate) struct ActionProvenance {
@@ -1435,15 +1443,16 @@ impl BodyRouter {
         action: Action,
         soul_id: Option<String>,
         turn_id: Option<String>,
-        person: Option<monoharness_protocol::ActorId>,
+        on_behalf: Option<OnBehalf>,
     ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
-        let ticket = self.enter(&action, soul_id.as_deref());
+        let holder = on_behalf.as_ref().and_then(|on| on.holder.as_deref());
+        let ticket = self.enter(&action, holder.or(soul_id.as_deref()));
         tokio::spawn(async move {
             router
-                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, person, ticket)
+                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, on_behalf, ticket)
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1928,7 +1937,7 @@ impl BodyRouter {
         mut action: Action,
         soul_id: Option<&str>,
         turn_id: Option<String>,
-        person: Option<monoharness_protocol::ActorId>,
+        on_behalf: Option<OnBehalf>,
         mut ticket: turnstile::Ticket,
     ) {
         // Hooks of other plugins, and the plugin's own arguments, never contain it.
@@ -1942,6 +1951,10 @@ impl BodyRouter {
         ticket.ready().await;
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
+        // Whose plugins run it. The result still goes to the assistant that asked.
+        let holder = (on_behalf.as_ref().and_then(|on| on.holder.clone()))
+            .or_else(|| soul_id.map(str::to_owned));
+        let holder = holder.as_deref();
         let find_target = |effective_places: &mut Vec<PlaceId>| {
             let st = self.inner.lock_unpoisoned("router lock");
             let body_supports = |conn: &BodyConnection| {
@@ -1951,7 +1964,7 @@ impl BodyRouter {
                         .iter()
                         .any(|c| c.id == action.capability_id)
             };
-            let soul_ok = |conn: &BodyConnection| match soul_id {
+            let soul_ok = |conn: &BodyConnection| match holder {
                 None => true,
                 Some(s) => st
                     .body_soul
@@ -1969,7 +1982,7 @@ impl BodyRouter {
                         continue;
                     }
                     match st.body_soul.get(&conn.body_id) {
-                        Some(b) if soul_id == Some(b.as_str()) => {
+                        Some(b) if holder == Some(b.as_str()) => {
                             bound = Some(conn.clone());
                         }
                         Some(_) => {}
@@ -2011,7 +2024,7 @@ impl BodyRouter {
                     }
                 });
                 let bound_conn: Option<BodyConnection> =
-                    if namespace_match.is_none() && providers.len() != 1 && soul_id.is_some() {
+                    if namespace_match.is_none() && providers.len() != 1 && holder.is_some() {
                         let mut bound_iter = providers
                             .iter()
                             .filter(|c| st.body_soul.contains_key(&c.body_id));
@@ -2092,7 +2105,7 @@ impl BodyRouter {
         if target_conn.is_none() {
             let activators: Vec<PluginActivator> = {
                 let all = self.activators.read_unpoisoned("router activators lock");
-                let own = soul_id.and_then(|id| all.get(&Some(id.to_owned())));
+                let own = holder.and_then(|id| all.get(&Some(id.to_owned())));
                 own.into_iter().chain(all.get(&None)).cloned().collect()
             };
             if !activators.is_empty() {
@@ -2167,8 +2180,8 @@ impl BodyRouter {
             let turn_id = monoharness_protocol::MetaValue::String(turn_id);
             headers.meta.insert("task_id".to_owned(), turn_id);
         }
-        if let Some(person) = person {
-            let person = monoharness_protocol::MetaValue::String(person.as_str().to_owned());
+        if let Some(on) = on_behalf {
+            let person = monoharness_protocol::MetaValue::String(on.person.as_str().to_owned());
             headers.meta.insert("person".to_owned(), person);
         }
         let params = ActionExecuteParams {

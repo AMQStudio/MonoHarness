@@ -460,6 +460,13 @@ async fn name_of_chat(owner: &GatewayOwner, soul_id: &str, place: &str) -> Strin
     if let Some(name) = owner.name_of_person_at(place) {
         return name;
     }
+    if let Some(channel) = owner.channel_by_place(place) {
+        let names = channel.members.iter().map(|id| owner.soul_display_name(id));
+        return match channel.pair {
+            true => names.collect::<Vec<_>>().join(" · "),
+            false => channel.title,
+        };
+    }
     let last = owner
         .handle()
         .place_tail_for_soul(

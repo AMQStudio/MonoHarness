@@ -114,6 +114,7 @@ export const id: Dictionary = {
   field_number: "Nomor",
   field_may: "Boleh",
   field_sees: "Bisa melihat",
+  field_of: "Disimpan oleh",
   field_title: "Nama",
   field_name: "Nama",
   field_display_name: "Nama",

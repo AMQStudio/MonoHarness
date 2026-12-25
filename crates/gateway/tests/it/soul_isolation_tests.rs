@@ -1612,6 +1612,26 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         !recorded.contains(&marker_seq("for-default")),
         "default dispatch leaked to aux instance: {recorded}"
     );
+    // What the owner shows somebody is looked up at the assistant that has it.
+    let shown = Action {
+        // The plugin never settles, so another place must not wait for this one.
+        places: vec![PlaceId::new("web:soul")],
+        ..make_action("act-shown-1", "for-shown", 1_700_000_101_500)
+    };
+    handle.router().spawn_dispatch_action(
+        shown,
+        Some("soul".to_owned()),
+        None,
+        Some(monoharness_gateway::waist2::OnBehalf {
+            person: ActorId::new("per_owner"),
+            holder: Some("bot-a".to_owned()),
+        }),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !read_record().contains(&marker_seq("for-shown")) {
+        assert!(std::time::Instant::now() < deadline, "never reached bot-a");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     // Aux dispatch reaches aux's own instance.
     handle.router().spawn_dispatch_action(
         make_action("act-aux-1", "for-aux", 1_700_000_102_000),

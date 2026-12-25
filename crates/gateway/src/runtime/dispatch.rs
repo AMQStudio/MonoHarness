@@ -336,9 +336,14 @@ pub(super) fn send_action(
     let is_person = !matches!(asked.as_str(), "core" | "soul")
         && asked.as_str() != soul_id
         && !soul.core.state().is_automated_actor(asked);
-    let person = (soul.doors.shown_by(&action)).or_else(|| is_person.then(|| asked.clone()));
+    let on_behalf = (soul.doors.shown_by(&action)).or_else(|| {
+        is_person.then(|| crate::waist2::OnBehalf {
+            person: asked.clone(),
+            holder: None,
+        })
+    });
     ctx.router
-        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), person);
+        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), on_behalf);
 }
 
 pub(super) fn dispatch_step_effects(

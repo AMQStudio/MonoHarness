@@ -296,6 +296,14 @@ pub(super) async fn handle_harness_change(
         clean_input.remove("from");
         clean_input.remove("secret");
         clean_input.remove("api_key");
+        // What the owner shows somebody is a thing of the assistant that proposes it, whichever
+        // assistant answers there.
+        if let Some(sees) = clean_input.get_mut("sees").and_then(Value::as_array_mut) {
+            let holder = prov.map_or(crate::souls::DEFAULT_SOUL_ID, |p| p.soul_id.as_str());
+            for share in sees.iter_mut().filter_map(Value::as_object_mut) {
+                share.insert("of".to_owned(), json!(holder));
+            }
+        }
         let mut clean_input_val = Value::Object(clean_input);
 
         let mut group_id = None;

@@ -1326,6 +1326,7 @@ mod tests {
                 sees: vec![monoharness_valve::Share {
                     tool: "files.read".to_owned(),
                     with: BTreeMap::from([("path".to_owned(), file.to_owned())]),
+                    of: None,
                 }],
             }),
         };

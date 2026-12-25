@@ -112,6 +112,7 @@ export const en = {
   field_number: "Number",
   field_may: "May",
   field_sees: "Can see",
+  field_of: "Kept by",
   field_title: "Name",
   field_name: "Name",
   field_display_name: "Name",

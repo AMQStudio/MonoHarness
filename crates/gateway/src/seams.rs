@@ -69,8 +69,9 @@ pub trait DoorController: Doors + Send {
     /// message is the owner's or trusted, and has another origin than its sender.
     fn admit_assistant(&mut self, _message: &Percept) {}
 
-    /// The owner, when `action` looks at one of their things for somebody they show it to.
-    fn shown_by(&self, _action: &Action) -> Option<ActorId> {
+    /// The owner, when `action` looks at one of their things for somebody they show it to, and
+    /// the assistant that has it.
+    fn shown_by(&self, _action: &Action) -> Option<crate::waist2::OnBehalf> {
         None
     }
 
@@ -631,9 +632,12 @@ impl DoorController for ValveDoorController {
         }
     }
 
-    fn shown_by(&self, action: &Action) -> Option<ActorId> {
-        let owner = self.valve.snapshot().owner_actor_id.clone();
-        owner.filter(|_| self.valve.owner_shows(action))
+    fn shown_by(&self, action: &Action) -> Option<crate::waist2::OnBehalf> {
+        let share = self.valve.owner_shows(action)?;
+        Some(crate::waist2::OnBehalf {
+            person: self.valve.snapshot().owner_actor_id.clone()?,
+            holder: share.of.clone(),
+        })
     }
 
     fn sync_peer_loop_state(

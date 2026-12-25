@@ -90,10 +90,11 @@ What somebody may ask, and which of your files the assistant opens for them, is 
 actor_id = "per_board"
 name = "Board of the club"
 may = "ask about the cash book"
-sees = [{ tool = "workspace.read", with = { path = "cash.md" } }]
+sees = [{ tool = "workspace.read", with = { path = "cash.md" }, of = "soul" }]
 accounts = [{ body_id = "group", account_id = "wa:group:1203…@g.us" }]
 ```
 
+- `of` is the assistant that has the file, whichever assistant answers there. Without it, the one that answers looks in its own.
 - `body_id = "*"` is a phone number in any app: one person.
 - `body_id = "group"` is a group, by its id: everybody who writes there, and only there. A name is not enough, because anybody can give a group any name; the assistant looks up the id of the name you say.
 - `actor_id = "everybody"` counts for all who write.

@@ -53,6 +53,9 @@ pub struct SpeaksElsewhere {
 pub struct Share {
     pub tool: String,
     pub with: BTreeMap<String, String>,
+    /// The assistant that has the thing; without it, the one that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 /// Values a shared call may have besides those the owner named: where to read on, and the words
