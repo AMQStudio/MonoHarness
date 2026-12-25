@@ -203,29 +203,25 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
     None
 }
 
-/// Finds the soul whose event log holds `place`, checking every known soul for `task:*` places.
+/// Finds the assistant whose log has `place`. A chat of a connected app and a task do not name it;
+/// the one that wrote there last counts, because an app can move to another assistant.
 async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Option<String> {
-    if !place.starts_with("task:") {
+    if place.starts_with("web:") {
         return resolve_soul_for_place(owner, place);
     }
     let mut souls = vec![default_soul_id(owner)];
-    if let Ok(listed) = owner.souls_list()
-        && let Some(rows) = listed.get("souls").and_then(Value::as_array)
-    {
-        for row in rows {
-            if let Some(id) = row.get("soul_id").and_then(Value::as_str)
-                && !souls.iter().any(|s| s == id)
-            {
-                souls.push(id.to_owned());
-            }
-        }
-    }
+    let listed = owner.souls_list().unwrap_or_default();
+    let rows = listed["souls"].as_array().into_iter().flatten();
+    souls.extend(rows.filter_map(|row| row["soul_id"].as_str().map(str::to_owned)));
+    let mut last = None;
     for soul in souls {
-        if chat_log::was_there(owner, &soul, place).await {
-            return Some(soul);
+        let at = chat_log::last_at(owner, &soul, place).await;
+        if at.is_some() && at > last.as_ref().and_then(|(at, _)| *at) {
+            last = Some((at, soul));
         }
     }
-    resolve_soul_for_place(owner, place)
+    last.map(|(_, soul)| soul)
+        .or_else(|| resolve_soul_for_place(owner, place))
 }
 
 // ---------------------------------------------------------------- router

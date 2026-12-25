@@ -659,7 +659,14 @@ pub fn only_reads(capability_id: &str, payload: &[u8]) -> bool {
         return !call.contains_key("auto_start_plugin")
             && matches!(
                 kind.map(str::trim),
-                Some("" | "form" | "question" | "choice" | "select" | "clarification")
+                Some(
+                    "" | "form"
+                        | "question"
+                        | "choice"
+                        | "select"
+                        | "clarification"
+                        | "live_status"
+                )
             );
     }
     match call.get("action") {

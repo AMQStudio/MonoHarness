@@ -1128,6 +1128,71 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         .expect("the group is found by its name");
 }
 
+/// Looks in earlier chats when it is asked about the KASBON.
+#[derive(Debug)]
+struct LooksUpFirst;
+
+impl ModelProvider for LooksUpFirst {
+    fn provider_name(&self) -> &str {
+        "looks-up-first"
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let look = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act", "capability_id": "memory.search",
+                "places": ["__concierge__"], "people": [], "payload": "{\"words\":\"kasbon\"}",
+                "motivation": 4, "confidence_0_20": 18, "used_ids": [],
+            }],
+        });
+        let is_asked = request_text(request).contains("KASBON");
+        let reply = is_asked.then(|| look.to_string());
+        let reply = ScriptedReply::text(reply.unwrap_or_else(|| think_reply_json("ok")));
+        ScriptedModelProvider::from_replies([reply]).invoke(request)
+    }
+}
+
+/// The assistant that is asked can use the same tools as the one that waits for its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_assistant_that_is_asked_can_look_something_up() {
+    let dir = test_dir();
+    let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(LooksUpFirst), vec![], None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    owner.wait_concierge_ready().await;
+    let ask = json!({ "to": "mia", "need": "KASBON", "place": "web:soul" });
+    let ask = Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: ActionId::new("act-ask"),
+        capability_id: CapabilityId::new(monoharness_gateway::CAP_ASSISTANT_ASK),
+        places: vec![PlaceId::new("web:soul")],
+        audience: Audience::new([ActorId::new("per_owner")]),
+        origin_actor: OriginActor::new(ActorId::new("per_owner")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(ask.to_string().as_bytes()),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: Time::from_millis(1),
+    };
+    let asker = Some("soul".to_owned());
+    (owner.handle().router()).spawn_dispatch_action(ask, asker, None, None);
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = owner.handle().read_events_for_soul(Some("mia")).await;
+        // The tool itself answers, that only the owner may look there.
+        let answered = log.unwrap_or_default().iter().any(|event| {
+            String::from_utf8_lossy(event.payload.as_bytes()).contains("memory.search refused")
+        });
+        if answered {
+            return;
+        }
+    }
+    panic!("the one that asks keeps the other from using its tools");
+}
+
 /// What an assistant read of others stays with what it asks another one for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {

@@ -263,10 +263,14 @@ pub(crate) async fn chat_of_action(
     })
 }
 
-/// Whether the log of `soul_id` has anything of the chat.
-pub(crate) async fn was_there(owner: &GatewayOwner, soul_id: &str, place: &str) -> bool {
+/// When something last happened in the chat, as far as the log of `soul_id` knows.
+pub(crate) async fn last_at(
+    owner: &GatewayOwner,
+    soul_id: &str,
+    place: &str,
+) -> Option<monoharness_protocol::Time> {
     let last = owner.place_events(soul_id, place, &CHAT_KINDS, None, 1);
-    last.await.is_ok_and(|events| !events.is_empty())
+    last.await.ok()?.last().map(|event| event.timestamp_ms)
 }
 
 /// The number of the last message that the person wrote in the chat, or 0.

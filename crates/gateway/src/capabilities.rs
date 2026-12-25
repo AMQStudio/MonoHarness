@@ -119,6 +119,11 @@ impl CapabilityText {
         if let Some(exact) = exact {
             self.activity = exact;
         }
+        // Looking something up with a tool that can also change it is no change.
+        let looks = matches!(action, Some("list" | "status" | "discover" | "inspect"));
+        if looks && self.kind.is_some() && id.starts_with("system.") {
+            self.kind = Some(CapabilityKind::Read);
+        }
         self
     }
 }
@@ -507,6 +512,19 @@ mod tests {
             let id = capability.id.as_str();
             assert!(builtin_activity(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn looking_up_what_a_tool_could_change_is_reading() {
+        let id = "system.plugin_manage";
+        let kind = |action: &str| {
+            let (none, meta) = (BTreeMap::new(), PluginCapabilityMeta::default());
+            let text = CapabilityText::new(id, Some(CapabilityKind::Write), None, meta, none);
+            let call = serde_json::json!({ "action": action });
+            text.for_call(id, Some(&call)).kind
+        };
+        assert_eq!(kind("discover"), Some(CapabilityKind::Read));
+        assert_eq!(kind("install"), Some(CapabilityKind::Write));
     }
 
     #[test]

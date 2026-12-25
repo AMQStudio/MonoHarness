@@ -93,6 +93,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
           <Reveal>{all ? <pre data-testid="approval-arguments" tabIndex={0} aria-label={t.askEverything} className={cn(focusRing, CODE)}>{asLines(request.arguments)}</pre> : null}</Reveal>
         </>
       ) : <p role="alert" className="text-err">{t.approvalNotDisplayable}</p>}
+      {plain && (args as { action?: unknown }).action === "install" ? <p className="text-mutedfg">{t.askInstall}</p> : null}
       {approval.warning ? <p data-testid="approval-warning" className="flex gap-2 text-err"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{t.askNoWayBack}</p> : null}
       <div className="flex items-center gap-2 pt-1.5">
         <Button className="max-md:flex-1" disabled={!request || busy} onClick={() => answer("approved")}>{t.allowOnce}</Button>

@@ -967,6 +967,51 @@ async fn stage2_routing_parallel_redirect_about_and_stop() {
     env.rt.shutdown().await;
 }
 
+/// The chats of an app that is linked to another assistant open like those of the main one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_group_of_another_assistant_shows_what_was_said() {
+    let dir = common::test_dir("conv-group-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg = parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(Arc::new(RecordingProvider::new("OK")))).await;
+    let made = Some(json!({ "display_name": "Mia" }));
+    let (_, mia) = send_json(&env, "POST", "/api/souls", made).await;
+    let mia = mia["soul_id"].as_str().unwrap().to_owned();
+    // An assistant has a log from its first message on.
+    let chat = format!("/api/sessions/web:{mia}/chat");
+    let (status, said) = send_json(&env, "POST", &chat, Some(json!({ "text": "hello" }))).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    let owner = &env.state.owner;
+    let place = "wa:group:1@g.us";
+    for (soul, text, timestamp_ms) in [
+        ("soul", "before it moved", 1_000),
+        (&*mia, "now I answer here", 2_000),
+    ] {
+        let one = monoharness_gateway::runtime::SeedSessionMessage {
+            role: "assistant".to_owned(),
+            text: text.to_owned(),
+            timestamp_ms,
+            untrusted: false,
+            source: None,
+        };
+        let person = owner.owner_actor().clone();
+        let seeded = owner
+            .handle()
+            .seed_session_messages(Some(soul), place, person, vec![one]);
+        seeded.await.expect("seed");
+    }
+    let path = format!("/api/sessions/{place}/messages");
+    let (_, page) = send_json(&env, "GET", &path, None).await;
+    let last = page["messages"]
+        .as_array()
+        .and_then(|all| all.last())
+        .expect("a message");
+    assert_eq!(last["text"], "now I answer here", "{page}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stage3_assistant_ask_peers_off_and_pair_reuse() {
     let provider = Arc::new(RecordingProvider::new("OK"));

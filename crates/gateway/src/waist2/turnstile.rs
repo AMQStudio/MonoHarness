@@ -162,6 +162,11 @@ fn plugin_of<'a>(
 
 /// The request slot of a plugin that takes one request at a time, and the resources.
 fn claims(plugin: &BodyConnection, action: &Action) -> (Option<Claim>, Vec<Claim>) {
+    // The other assistant needs the same tools to answer: whoever waited in line for it would keep
+    // it from answering.
+    if action.capability_id.as_str() == crate::concierge::CAP_ASSISTANT_ASK {
+        return (None, Vec::new());
+    }
     let owner = plugin.body_id.as_str();
     let flags = plugin.capability(action).map(|found| found.flags);
     let flags = flags.unwrap_or_default();
