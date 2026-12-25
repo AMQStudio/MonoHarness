@@ -221,13 +221,28 @@ function SettingValue({ name, value }: { name: string; value: unknown }): ReactN
 
 const isLong = (value: unknown) => typeof value === "string" && (value.length > 200 || value.includes("\n"));
 
-/** A text of many lines, such as what an assistant may tell customers: its beginning, and all of it at a press. */
-function LongText({ text }: { text: string }) {
+/** The lines of `text` that `before` did not have, and the ones that are gone. `null` when that says no more than the text. */
+export function changedLines(before: unknown, text: string): { gone: string[]; added: string[] } | null {
+  if (typeof before !== "string" || !before.trim()) return null;
+  const lines = (all: string) => all.split("\n").map((line) => line.trim()).filter(Boolean);
+  const [old, now] = [lines(before), lines(text)];
+  const added = now.filter((line) => !old.includes(line));
+  return added.length < now.length ? { gone: old.filter((line) => !now.includes(line)), added } : null;
+}
+
+/** A text of many lines, such as what an assistant may tell customers: what changes in it or its beginning, and all of it at a press. */
+function LongText({ before, text }: { before: unknown; text: string }) {
   const t = useT();
   const [all, setAll] = useState(false);
+  const changed = changedLines(before, text);
   return (
     <span className="block">
-      <span className={cn("block font-normal whitespace-pre-line", !all && "line-clamp-6")}>{text}</span>
+      {changed && !all ? (
+        <>
+          {changed.gone.map((line) => <s key={line} className="block text-mutedfg">{line}</s>)}
+          {changed.added.map((line) => <span key={line} className="block font-medium">{line}</span>)}
+        </>
+      ) : <span className={cn("whitespace-pre-line", all ? "block" : "line-clamp-6")}>{text}</span>}
       <Button type="button" variant="ghost" size="xs" className="-ml-2 mt-1" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t.showLess : t.showAll}</Button>
     </span>
   );
@@ -270,8 +285,8 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
         <dl className="grid gap-y-1.5 pt-2.5">
           {shown.map((r, i) => (
             <div key={i} className="flex flex-wrap gap-x-4">
-              {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
-              <dd className="min-w-0 break-words">{isLong(r.to) ? <LongText text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
+              <dt className={proposal.rows.length > 1 && (i === 0 || nameOf(shown[i - 1]) !== nameOf(r)) ? "w-full text-mutedfg" : "sr-only"}>{nameOf(r)}</dt>
+              <dd className="min-w-0 break-words">{isLong(r.to) ? <LongText before={r.from} text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
             </div>
           ))}
         </dl>

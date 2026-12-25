@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { mockApi } from "../test-utils/mockApi";
 import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
 import { limitChoices, money, shareOfAll, spent, usedShare } from "../lib/money";
+import { changedLines } from "./MessageNotes";
 import { Chat } from "./ChatCanvas";
 
 const SOULS = [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false }];
@@ -208,5 +209,13 @@ describe("a suggestion that failed", () => {
     expect(card).toHaveTextContent("nothing was changed");
     expect(card).toHaveTextContent("The download was refused.");
     expect(within(card).queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+});
+
+describe("changedLines", () => {
+  it("names what is new and what is gone in a long text", () => {
+    expect(changedLines("Rapat Minggu\nIuran 20.000", "Rapat Minggu\n\nIuran 25.000\nKetua Rudi")).toEqual({ gone: ["Iuran 20.000"], added: ["Iuran 25.000", "Ketua Rudi"] });
+    expect(changedLines("", "Rapat Minggu"), "all of it is new").toBeNull();
+    expect(changedLines("Lain sama sekali", "Rapat Minggu"), "nothing stayed").toBeNull();
   });
 });
