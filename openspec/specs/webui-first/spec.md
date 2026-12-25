@@ -516,7 +516,7 @@ A switch SHALL show the value in force. When a change fails or an outside permis
 - **THEN** the notification switches are off and unavailable, and the row says where to allow them
 
 ### Requirement: Plugins have one home
-All plugin tasks SHALL be on the Plugins page: find, install, set up, pair, turn off, update and remove. Plugin `settings_sections` SHALL render on that plugin's page.
+All plugin tasks SHALL be on the page that people see as "Apps": find, install, set up, pair, turn off, update and remove. Plugin `settings_sections` SHALL render on that plugin's page.
 
 #### Scenario: Plugin needs setup
 - **WHEN** an installed plugin cannot start because a required value is missing
@@ -542,6 +542,13 @@ When a message joins a turn that the runtime started itself, such as that of a s
 #### Scenario: Writing while a schedule works
 - **WHEN** the owner writes while the assistant reads new messages for a schedule
 - **THEN** the answer appears on the page as soon as it is written.
+
+### Requirement: Words in place of a press stay in the chat
+When a person writes while a request for approval waits, the request SHALL be denied, and the words SHALL stay in the chat as their message and SHALL be answered once, in the turn that asked.
+
+#### Scenario: Another wish
+- **WHEN** the owner answers a request for a daily reminder with "Not every day, only on Monday"
+- **THEN** the chat shows that message, and one answer to it.
 
 ### Requirement: Nothing moves under the finger
 A card that changes by its own button SHALL NOT scroll the chat.

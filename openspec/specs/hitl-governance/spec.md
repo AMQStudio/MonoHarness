@@ -84,6 +84,13 @@ Each held action SHALL appear in its turn as a step with its final result: ran, 
 - **WHEN** the owner asks in the app for a message to a customer and the message needs approval
 - **THEN** nothing about the request appears in the customer's chat.
 
+### Requirement: Schedules Run One At A Time
+A schedule that comes due while the assistant works or waits in the same conversation SHALL start when that turn has ended, and after five minutes in any case. Only the schedule service SHALL start schedules.
+
+#### Scenario: Three groups at once
+- **WHEN** new messages in three watched groups come due together and the owner writes as well
+- **THEN** each gets a turn of its own, and one that finds nothing new shows nothing.
+
 ### Requirement: A Schedule Asks When It Acts
 Creating, changing, pausing or resuming a schedule that reports in the app SHALL need no approval in a turn of the owner, also when the turn read words of others. Such a schedule SHALL keep that origin, and its turns SHALL be untrusted. A schedule that speaks in a connected app, and deleting one, SHALL ask as before.
 
