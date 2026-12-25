@@ -58,6 +58,7 @@ fn cap_desc(
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -285,9 +286,14 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
             .any(|c| c.is_fired_or_overdue),
         "Overdue/fired commitment must survive tight budget eviction"
     );
+    let says_cut = plan
+        .sections
+        .notes
+        .iter()
+        .any(|n| n == monoharness_core::context::NOTE_TRANSCRIPT_TRUNCATED);
     assert!(
-        !plan.dropped_items.is_empty(),
-        "Tight 2.4KB budget over 1050+ events must drop volatile items and record drop reasons"
+        says_cut || !plan.dropped_items.is_empty(),
+        "a tight budget leaves things out, and the plan must say so"
     );
     Ok(())
 }
@@ -324,6 +330,7 @@ fn static_prefix_digest_is_byte_identical_across_unrelated_wakes() -> Result<(),
         t(200),
         &mut doors,
     )?;
+    crate::logical_turn::finish_turns(&mut core, 9_000)?;
     let e2 = core.step(
         Input::Percept(Box::new(basic_percept(
             "alice",
@@ -701,6 +708,7 @@ fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutab
         &mut doors,
     )?;
 
+    let wake_id = crate::logical_turn::next_wake(&mut core, "alice", "room:main", 65)?;
     // Attempt 5 forbidden actions + immutable Revise -> ALL must produce ZERO Effect::Dispatch!
     let effects = core.step(
         Input::ModelResult {
@@ -771,6 +779,7 @@ fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutab
         "No forbidden act may ever dispatch"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 72)?;
     // Separate wake attempts unlinked `chat.send` on room:main while exclusive promise is open -> CommitCheck blocks!
     let p_commit_conflict = basic_percept(
         "bob",
@@ -1156,7 +1165,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
 }
 
 #[test]
-fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablation() {
+fn disclosure_pins_4_static_orders_the_rest_and_validates_procedure_schemas() {
     let audience = Audience::new([ActorId::new("soul"), ActorId::new("alice")]);
     let scope = VisibleScope::new(audience.clone(), None);
     let mut caps = Vec::new();
@@ -1232,8 +1241,7 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         },
     ];
 
-    let cfg = CoreConfig::default();
-    let budget = ToolSelectionBudget::from_config(&cfg, caps.len());
+    let budget = ToolSelectionBudget::default();
     let selected = select_tools_for_context(
         &["calendar".to_owned(), "schedule".to_owned()],
         &[],
@@ -1244,7 +1252,9 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         budget,
     );
     assert_eq!(selected.static_core.len(), 4);
-    assert!(selected.dynamic_caps.len() <= 8);
+    // Every other capability is disclosed, in id order whatever the query says.
+    assert_eq!(selected.dynamic_caps.len(), caps.len() - 4);
+    assert!(selected.dynamic_caps.is_sorted_by(|a, b| a.id < b.id));
     assert!(
         selected
             .dynamic_caps
@@ -1255,8 +1265,8 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
     assert_eq!(selected.procedures[0].procedure_id, EventId::new(10));
     assert_eq!(selected.excluded_stale_procedures, 1);
 
-    // Neutral budget: k_cap = |C_avail|, k_proc = 0
-    let neutral_budget = ToolSelectionBudget::neutral(54);
+    // Neutral budget: k_proc = 0
+    let neutral_budget = ToolSelectionBudget::neutral();
     let neutral_sel = select_tools_for_context(
         &["calendar".to_owned()],
         &[],
@@ -1266,7 +1276,7 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         t(1_000),
         neutral_budget,
     );
-    assert_eq!(neutral_sel.dynamic_caps.len(), 54);
+    assert_eq!(neutral_sel.dynamic_caps.len(), caps.len() - 4);
     assert!(neutral_sel.procedures.is_empty());
 }
 
@@ -1418,19 +1428,23 @@ fn place_tail_holds_only_conversation_never_core_bookkeeping() {
         plan.sections.task.is_none(),
         "reasoning wakes carry no task"
     );
-    // Earlier turns reach the prompt (recalled or in the tail); bookkeeping never does.
-    assert!(!plan.sections.place_tail.is_empty() || !plan.sections.recalled.is_empty());
+    // Earlier turns reach the prompt (recalled or in the transcript); bookkeeping never does.
+    assert!(!plan.sections.transcript.is_empty() || !plan.sections.recalled.is_empty());
     for seg in plan
         .sections
-        .place_tail
+        .transcript
         .iter()
         .chain(plan.sections.recalled.iter())
     {
-        let id = seg.event_id.expect("tail segment has an event");
-        let rec = core.store().get(id).unwrap().expect("tail event stored");
+        let id = seg.event_id.expect("transcript segment has an event");
+        let rec = core
+            .store()
+            .get(id)
+            .unwrap()
+            .expect("transcript event stored");
         assert!(
             matches!(rec.kind, EventKind::Percept | EventKind::Action),
-            "place tail must not contain {:?}",
+            "transcript must not contain {:?}",
             rec.kind
         );
         assert!(!rec.payload.is_empty());
@@ -1505,6 +1519,7 @@ fn core_step_strips_place_id_from_act_people_preserving_actors_and_response_expe
         "place_id in people must be stripped from opened expectations"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 1_900)?;
     // 2) `people: ["alice", "room_1", "unknown_actor"]` strips only `"room_1"`.
     let p2 = basic_percept(
         "alice",
@@ -1628,8 +1643,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
         embedding: None,
     });
 
-    let cfg = CoreConfig::default();
-    let budget = ToolSelectionBudget::from_config(&cfg, caps.len());
+    let budget = ToolSelectionBudget::default();
     let selected = select_tools_for_context(
         &["2+2?".to_owned()],
         &[],
@@ -1672,10 +1686,9 @@ impl Doors for StrictScopeDoors {
         let mut ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
         for seg in plan
             .sections
-            .recalled
+            .transcript
             .iter()
-            .chain(plan.sections.working_set.iter())
-            .chain(plan.sections.place_tail.iter())
+            .chain(plan.sections.recalled.iter())
         {
             if let Some(id) = seg.event_id {
                 ids.insert(id);
@@ -1732,6 +1745,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: t(100),
         }),
@@ -1756,6 +1770,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                 typical_latency_ms: 200,
                 capability_schema_hash: CapabilitySchemaHash::new("h-web"),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: t(110),
         }),
@@ -2088,8 +2103,8 @@ fn mixed_tool_and_communicative_batch_dispatches_preamble_with_tool_until_receip
         b"The file says: actual note content"
     );
 
-    // Reversed order [chat.speak, workspace.read]: preamble is deferred after the
-    // tool act for ordering but still dispatches in the same batch (Wave 5).
+    crate::logical_turn::finish_turns(&mut core, 450)?;
+    // Reversed order [chat.speak, workspace.read]: both dispatch in the same batch.
     let eff2 = core.step(
         Input::Percept(Box::new(basic_percept(
             "owner",

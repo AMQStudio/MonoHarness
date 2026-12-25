@@ -14,7 +14,7 @@ fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value 
     let mut valve = json!({
         "mode": valve_cfg.mode,
         "max_chain_wakes": valve_cfg.max_chain_wakes,
-        "guest_access": valve_cfg.guest_access,
+        "answer_everyone": valve_cfg.answer_everyone,
         "cedar_abac": valve_cfg.cedar_abac,
         "line2_scope": valve_cfg.line2_scope,
         "taint_blocking": valve_cfg.taint_blocking,
@@ -95,7 +95,7 @@ pub async fn config_patch_handler(
             if let Some(epoch) = epoch {
                 params["expected_epoch"] = json!(epoch);
             }
-            match s.owner.souls_update(&params) {
+            match s.owner.souls_update(&params).await {
                 Ok(v) => ok_json(json!({ "ok": true, "soul": v })),
                 Err(e) => admin_err(&e),
             }

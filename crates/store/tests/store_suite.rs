@@ -597,25 +597,34 @@ fn vector_fade_releases_vectors_below_petrov_threshold_while_keeping_events() {
         .unwrap();
 
     let d = decay_exponent(0.5);
+    let mut t_old = ActivationTrace::default();
+    t_old.record(Time::from_millis(0));
+    assert!(t_old.base_level(now_31d, d) < DEFAULT_FADE_THRESHOLD);
+    let mut t_fresh = ActivationTrace::default();
+    t_fresh.record(Time::from_millis(now_31d.as_millis() - 60_000));
+    let candidates = vec![
+        FadeCandidate {
+            event_id: ev_old,
+            trace: t_old,
+        },
+        FadeCandidate {
+            event_id: ev_fresh,
+            trace: t_fresh,
+        },
+    ];
     // Neutral threshold (-inf) releases nothing.
     let neutral_rep = store
-        .fade_stale_vectors_by_log_age(now_31d, d, f64::NEG_INFINITY)
+        .fade_vectors(&candidates, now_31d, d, f64::NEG_INFINITY)
         .unwrap();
     assert!(neutral_rep.released_event_ids.is_empty());
 
     // Petrov threshold B < -3.29 releases ev_old (31 days, 1 use => B ~ -3.307 < -3.29) and keeps ev_fresh.
-    let mut t_old = ActivationTrace::default();
-    t_old.record(Time::from_millis(0));
-    assert!(t_old.base_level(now_31d, d) < DEFAULT_FADE_THRESHOLD);
-
     let fade_rep = store
-        .fade_stale_vectors_by_log_age(now_31d, d, DEFAULT_FADE_THRESHOLD)
+        .fade_vectors(&candidates, now_31d, d, DEFAULT_FADE_THRESHOLD)
         .unwrap();
     assert_eq!(fade_rep.released_event_ids, vec![ev_old]);
 
     // Also test explicit fade_vectors with FadeCandidate on ev_fresh when advanced 31 more days.
-    let mut t_fresh = ActivationTrace::default();
-    t_fresh.record(Time::from_millis(now_31d.as_millis() - 60_000));
     let far_future = Time::from_millis(now_31d.as_millis() + 31 * 24 * 3_600_000);
     let explicit_rep = store
         .fade_vectors(
@@ -957,10 +966,11 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         .unwrap();
     assert_eq!(direct_hits[0].0, allergy_id);
 
-    let mut q_para = RecallQuery::current_only(VisibleScope::new(
+    let mut q_para = RecallQuery::new(VisibleScope::new(
         Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
         Some(PlaceId::new("room:kitchen")),
     ));
+    q_para.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q_para.query_embeddings = vec![paraphrase_emb.clone()];
     q_para.record_uses = true;
     q_para.limit = 5;
@@ -1015,10 +1025,11 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         .unwrap()
         .id;
 
-    let mut q_bob = RecallQuery::current_only(VisibleScope::new(
+    let mut q_bob = RecallQuery::new(VisibleScope::new(
         Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
         Some(PlaceId::new("room:public")),
     ));
+    q_bob.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q_bob.query_embeddings = vec![make_256(1.0, 0.0, 0.0)];
     let bob_res = monoharness_core::run_recall(
         core.store(),
@@ -1189,7 +1200,8 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
 
     let mut q_vals = vec![0.0_f32; 16];
     q_vals[0] = 1.0;
-    let mut q = RecallQuery::current_only(VisibleScope::new(aud, Some(place)));
+    let mut q = RecallQuery::new(VisibleScope::new(aud, Some(place)));
+    q.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q.query_embeddings = vec![TaggedEmbedding {
         tag: emb_tag,
         values: q_vals,
@@ -1302,6 +1314,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
                 typical_latency_ms: 10,
                 capability_schema_hash: CapabilitySchemaHash::new(format!("h:{cap_id}")),
                 sensed_effect: None,
+                parameters: None,
             },
             is_static_core: pin,
             owner_signed: true,
@@ -1478,7 +1491,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     // Reopen SegmentedStore + Core and verify structured working memory survives intact.
     let reopened_store = SegmentedStore::open(store_cfg).unwrap();
     let mut reopened = Core::open(reopened_store, core_cfg).unwrap();
-    let wm = &reopened.state().working_memory;
+    let wm = &reopened.state().working_memory[&PlaceId::new("cli:terminal")];
     assert_eq!(
         wm.active_goal.as_deref(),
         Some("Refactor parser and verify tests")
@@ -1501,6 +1514,24 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
         OpaquePayload::from_bytes(b"What failed?"),
     );
     p_post.addressees = vec![ActorId::new("soul")];
+    // The last message before the restart gets its answer first, or the next one would join it.
+    for _ in 0..12 {
+        let asked: Vec<_> = reopened
+            .state()
+            .active_wake_snapshots
+            .keys()
+            .copied()
+            .collect();
+        for request_id in asked {
+            let silence = Input::ModelResult {
+                request_id,
+                acts: Vec::new(),
+            };
+            reopened
+                .step(silence, Time::from_millis(80_000), &mut doors)
+                .unwrap();
+        }
+    }
     let eff_post = reopened
         .step(
             Input::Percept(Box::new(p_post)),
@@ -1526,4 +1557,137 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
         .candidates_by_query_text("E0425 parse.rs", None, 10)
         .unwrap();
     assert!(!fts_hits.is_empty());
+}
+
+#[test]
+fn sealed_file_checked() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path().join("store_data"));
+    let mut store = SegmentedStore::open(cfg.clone()).unwrap();
+    for i in 1..=4_u64 {
+        let rec = make_percept_record(
+            "alice",
+            "room:seal",
+            i * 1_000,
+            format!("sealed message {i}").as_bytes(),
+        );
+        store.append(rec).unwrap();
+    }
+    let shard = store
+        .seal_through_seq(LogSeq::new(3), Time::from_millis(5_000))
+        .unwrap()
+        .expect("shard created");
+    drop(store);
+
+    // Append a trailing byte to the sealed shard file so SQLite stays readable
+    // unless the recorded blake3 checksum is verified before reading.
+    let shard_path = shard.path(&cfg.shards_dir());
+    let mut perms = fs::metadata(&shard_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)] // a private temporary file
+    perms.set_readonly(false);
+    fs::set_permissions(&shard_path, perms).unwrap();
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&shard_path)
+        .unwrap();
+    f.write_all(b"X").unwrap();
+    drop(f);
+
+    let reopened = SegmentedStore::open(cfg).unwrap();
+    let err = reopened
+        .read_in_order(None, 100)
+        .expect_err("damaged sealed shard must fail verification on first read");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&shard.shard_id) || msg.contains(&shard.file_name),
+        "expected error to name damaged shard '{}', got: {msg}",
+        shard.shard_id
+    );
+}
+
+#[test]
+fn place_tail_uses_index_filters_kinds_and_crosses_shards() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path().join("place_tail_data"));
+    let mut store = SegmentedStore::open(cfg).expect("open store");
+    let place_a = PlaceId::new("web:a");
+    let place_b = PlaceId::new("web:b");
+    let actor = ActorId::new("owner");
+    let aud = Audience::new([actor.clone()]);
+
+    for i in 1..=30u64 {
+        let place = if i % 3 == 0 { &place_a } else { &place_b };
+        let kind = if i % 5 == 0 {
+            EventKind::Decision
+        } else if i % 2 == 0 {
+            EventKind::Action
+        } else {
+            EventKind::Percept
+        };
+        let mut rec = EventRecord::new_root(
+            kind,
+            Time::from_millis(i * 100),
+            actor.clone(),
+            place.clone(),
+            aud.clone(),
+            OriginActor::new(actor.clone()),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(format!("ev-{i}").as_bytes()),
+            Vec::new(),
+            None,
+        );
+        rec.id = EventId::new(i);
+        store.append(rec).expect("append");
+    }
+
+    assert_eq!(store.last_seq().expect("last_seq"), LogSeq::new(30));
+
+    // Seal the first half into a read-only shard so read_place_tail spans shard + hot.db.
+    store
+        .seal_through_seq(LogSeq::new(15), Time::from_millis(2000))
+        .expect("seal");
+
+    let kinds = [EventKind::Percept, EventKind::Action];
+    let tail = store
+        .read_place_tail(&place_a, &kinds, None, 4)
+        .expect("read tail");
+    let seqs: Vec<u64> = tail.iter().map(|r| r.seq.as_u64()).collect();
+    assert_eq!(
+        seqs,
+        vec![18, 21, 24, 27],
+        "ascending order, Decision 30 excluded"
+    );
+
+    let before_21 = store
+        .read_place_tail(&place_a, &kinds, Some(LogSeq::new(21)), 5)
+        .expect("read before 21");
+    let before_seqs: Vec<u64> = before_21.iter().map(|r| r.seq.as_u64()).collect();
+    assert_eq!(
+        before_seqs,
+        vec![3, 6, 9, 12, 18],
+        "must cross shard boundary in ascending seq order"
+    );
+
+    let plan: String = store
+        .with_hot_connection(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN SELECT seq, raw_bytes FROM events
+                     WHERE place = ?1 AND kind_code IN (1, 7) AND seq < ?2
+                     ORDER BY seq DESC LIMIT 16",
+                )
+                .expect("prepare explain");
+            let lines: Vec<String> = stmt
+                .query_map(rusqlite::params!["web:a", 25i64], |r| r.get::<_, String>(3))
+                .expect("query explain")
+                .map(|r| r.expect("row"))
+                .collect();
+            Ok(lines.join(" | "))
+        })
+        .expect("explain");
+    assert!(
+        plan.contains("idx_events_place_seq"),
+        "expected query plan to use idx_events_place_seq, got: {plan}"
+    );
 }

@@ -67,7 +67,7 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
         };
         resp.headers_mut().insert(
             header::SET_COOKIE,
-            HeaderValue::from_str(&AuthState::cookie_value_for(&sid))
+            HeaderValue::from_str(&state.auth.cookie_value_for(&sid))
                 .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
         );
     } else if !state.owner_auth.is_registered()
@@ -100,6 +100,12 @@ pub fn build_app(state: AppState) -> Router {
             .set_schedule_fired_hook(std::sync::Arc::new(move |payload| {
                 turns.emit_global(payload);
             }));
+        let turns = std::sync::Arc::clone(&state.turns);
+        state
+            .owner
+            .set_channels_changed_hook(std::sync::Arc::new(move |payload| {
+                turns.emit_global(payload);
+            }));
     }
     if let Err(e) = state.auth.bind_data_dir(&state.data_dir) {
         eprintln!("web auth: failed to bind session store: {e}");
@@ -122,14 +128,22 @@ pub struct WebServerHandle {
     pub boot_url: String,
     /// Per-boot auth secrets (cookie + CSRF already derivable).
     pub auth: Arc<AuthState>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl WebServerHandle {
-    /// Aborts the serve task (graceful enough for local owner process exit).
-    pub async fn shutdown(self) {
-        self.task.abort();
-        let _ = self.task.await;
+    /// Signals open SSE streams and graceful HTTP shutdown, exiting cleanly
+    /// within a short bound.
+    pub async fn shutdown(mut self) {
+        let _ = self.shutdown.send(true);
+        if tokio::time::timeout(std::time::Duration::from_secs(3), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
     }
 }
 
@@ -166,9 +180,22 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
     if let Some(warning) = state.web_assets.placeholder_warning() {
         eprintln!("{warning}");
     }
-    let app = build_app(state);
+    let app = build_app(state.clone());
+    let shutdown = state.shutdown.clone();
+    let mut shutdown_rx = shutdown.subscribe();
+    tokio::spawn(routes::resume_interrupted_turns(state));
     let task = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        let signal = async move {
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        if let Err(e) = axum::serve(listener, app)
+            .with_graceful_shutdown(signal)
+            .await
+        {
             eprintln!("web server error: {e}");
         }
     });
@@ -176,6 +203,7 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
         port,
         boot_url,
         auth,
+        shutdown,
         task,
     })
 }

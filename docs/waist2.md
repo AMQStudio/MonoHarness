@@ -18,7 +18,7 @@ Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** (th
 
 ---
 
-## 2. The Twelve Waist-2 Methods
+## 2. Waist-2 Methods
 
 Schema definitions: `Waist2Call` and `Waist2Method`.
 
@@ -31,11 +31,12 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 | `action/execute` | Gateway -> Body | Dispatches an authorized action (`action_id`, `capability_id`, `places`, non-empty `audience`, `payload`, optional `timeout_ms`, `h_act`). `action_id` is an opaque string, unique across all souls of the process, so a body shared by several souls can deduplicate on it alone. | `ActionExecuteParams` / `ActionExecuteResult` |
 | `action/cancel` | Gateway -> Body | Stops an action of a turn that was stopped (see *Stopping a turn*); returns `{ cancelled, receipt }` (`TerminationReason::CanceledByCore` / `PreemptedExternal`). | `ActionCancelParams` / `ActionCancelResult` |
 | `action/receipt` | Body -> Gateway | Delivers asynchronous terminal/held `Receipt` for an accepted action; recorded once. | `ActionReceiptParams` / `ActionReceiptResult` |
-| `approval/resolve` | Gateway -> Body / OOB Control -> Gateway | Settles a `Held` action once (`{ action_id, h_act, state_epoch, approved, resolver, resolved_at_ms }`); returns `{ applied }`. Inbound calls to Gateway (`handle_approval_resolve` in `waist2` in `monoharness-gateway`) reject in-band chat bodies (`from_in_band_body`) and accept only attested out-of-band control bodies registered via `register_out_of_band_control_body`. | `ApprovalResolveParams` / `ApprovalResolveResult` |
+| `approval/resolve` | Gateway -> Body / OOB Control -> Gateway | Settles a `Held` action once (`{ action_id, h_act, state_epoch, approved, resolver, resolved_at_ms, reason? }`; `reason` is what the owner wrote when denying); returns `{ applied }`. Inbound calls to Gateway (`handle_approval_resolve` in `waist2` in `monoharness-gateway`) reject in-band chat bodies (`from_in_band_body`) and accept only attested out-of-band control bodies registered via `register_out_of_band_control_body`. | `ApprovalResolveParams` / `ApprovalResolveResult` |
 | `question/answer` | Bidirectional | Exchanges clarifying question answers. | `QuestionAnswerParams` / `QuestionAnswerResult` |
 | `state/query` | Gateway -> Body | Crash-recovery state probe returning `{ action_id, status }` where `status` is `in_flight`, `terminal { receipt }`, or `unknown`. | `StateQueryParams` / `StateQueryResult` |
 | `blob/put` | Bidirectional | Stages out-of-band attachment bytes (`<= 256 KiB` inline limit for messages) verified by SHA-256; returns `{ blob_ref, sha256, expires_at_ms }`. | `BlobPutParams` / `BlobPutResult` |
 | `blob/get` | Bidirectional | Fetches staged blob bytes with optional `expected_sha256` verification (`-32005` on mismatch). | `BlobGetParams` / `BlobGetResult` |
+| `hook/decide` | Gateway -> Body | Asks a plugin that declared a `guardrails.before_action` hook whether an action Guardrails allowed may be sent (`event`, `capability_id`, `action_id`, `payload`); returns `{ decision: "allow" \| "deny", reason? }`. | `HookDecideParams` / `HookDecideResult` |
 
 ---
 
@@ -51,15 +52,29 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 - Bodies cache `(method, headers.idempotency_key)` responses on disk (`MONOHARNESS_BODY_STATE_DIR`, demonstrated in the `cleanroom-body` example) so replaying `action/execute` returns the identical result and receipt without re-executing side effects.
 - After an abrupt crash (`SIGKILL`), Gateway restarts the body (`body/discover`) and issues `state/query` within the `5000 ms` TCK recovery bound (`B-MUST-03`), receiving `InFlight`, `Terminal { receipt }`, or `Unknown`. Gateway also records `Unknown` once on timeout/crash and rejects late conflicting receipts (`gateway_tests::crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_receipt_rejected`).
 
+### Restarting in the middle of a turn
+- When the whole process stopped (crash, kill, update) while actions were running, Gateway asks about each of them at the next start: one `state/query` per action to the connected bodies that offer its capability, with 5 seconds for a result. `terminal` settles the action with that receipt. After `in_flight` the body may still send its own `action/receipt` within the 5 seconds.
+- If no body can tell in time, the receipt is `unknown` with reason `interrupted_by_restart`. Gateway never sends the action again. The model is told that the action may or may not have happened and decides what to do, for example check with a read.
+- The interrupted turn then goes on by itself, in the same conversation. A turn that waits for an approval or for the user's answer keeps waiting. A message that was recorded but not handled yet is handled now.
+- A turn that is interrupted a second time without a successful action, an answer or a finished background job in between ends as failed with reason `restart_loop`.
+- To give exact answers, a body has to keep its receipts on disk. A body that runs long work outside its own process should answer `in_flight` only while that work is still running.
+- Limits: background jobs that a body runs itself stop with it, and the turn goes on without their result.
+
 ### Stopping a turn (`action/cancel`)
 - When the user stops a turn, Core settles each unfinished action of that turn once, as `failed` with `canceled_by_core`, and Gateway sends `action/cancel` to the body that runs it. Actions of other turns and other souls are not touched. A request that still waits for approval is withdrawn.
 - Gateway does not wait for the body. A receipt that arrives after the stop is ignored, and a body that never answers only leaves a warning in the log.
-- A body has to read `action/cancel` while the action runs. A body that handles one request at a time sees it only when the action is over, so read stdin on its own thread and end the work from there. End child processes too.
+- A body has to read `action/cancel` while the action runs. Gateway sends it at once, also to a body that gets one action at a time, but a body that works on the thread that reads stdin sees it only when the action is over. The SDK reads on while actions run for bodies that declare `concurrent`. End child processes too.
 - `action/cancel` can also name an action that has already returned but left a background job the turn was waiting for. The body decides: end work that only moved to the background because it was slow, keep a job that was started in the background on purpose, and answer `cancelled: false` without a receipt for a job it keeps.
+
+### Several actions at once (`_meta.concurrent`)
+- A body that answers `body/discover` with `_meta: { "concurrent": true }` gets the next `action/execute` while earlier ones still run, and may answer them in any order (`B-MAY-03`). Without it, Gateway sends one action at a time and waits for the answer.
+- Which actions may overlap follows from the manifest. `read` and `network` capabilities run together. `write`, `exec` and capabilities without a `kind` run alone on their `resource`, and a read of that resource waits for them: the value that the JSON pointer finds in the payload, compared as written, or the whole body when none is declared. A messaging capability works on its conversation, so messages keep their order.
+- Actions start in the order in which the assistant called them, and the assistant sees each result as it arrives, with a reference to its call.
+- SDK: implement `ConcurrentBodyHandler` and call `run_stdio_concurrent` (Rust), or set `concurrent` on the handler (Python, TypeScript).
 
 ### Inline Media Strip (`<= 256 KiB`) & `blob/put` / `blob/get`
 - `MAX_INLINE_ATTACHMENT_BYTES` in `facts` in `monoharness-protocol` bounds inline payloads at `256 KiB` (`262_144` bytes).
-- Larger payloads are stripped before entering `Core` and transferred via `blob/put` / `blob/get` with `60 s` staging TTL (`STAGING_TTL_MS = 60_000` in `attachments` in `monoharness-gateway`).
+- Larger payloads are stripped before entering `Core` and transferred via `blob/put` / `blob/get` with `10 min` staging TTL (`STAGING_TTL_MS = 600_000` in `attachments` in `monoharness-gateway`).
 - Both ends verify `byte_len` and SHA-256 hex digest before storing or referencing a blob in a `percept/emit`. Any mismatch fails immediately with `-32005 ERR_HASH_MISMATCH` (`attachment_tests::out_of_band_blob_put_get_hash_mismatch_and_60s_staging_ttl`, `B-MUST-06`).
 
 ### Typed Error Codes (`-32001 .. -32006`)
@@ -97,15 +112,15 @@ Gateway is organized around a single `Core`-owner loop (`runtime` in `monoharnes
    - Precedence: configured `[[person]]` (`C_person`) -> active append-only link (`E_link`) -> length-prefixed `per_<hex32(BLAKE3("monoharness.actor.v1" || kappa(b, a)))>` where `kappa(b, a) = u32_le(|b|) || b || u32_le(|a|) || a`.
    - `HEURISTIC_MERGE_ENABLED = false` (`T_mu = +inf`): heuristic cross-body merging is disabled permanently. Verified by 6 tests in the `identity_tests` tests of `monoharness-gateway`.
 2. **Attachment Custody (`4.4`, `R-37`)** — `attachments` in `monoharness-gateway`:
-   - Strips `> 256 KiB` inline media, stages `blob/put`/`blob/get` with `60 s` TTL, stores encrypted blobs at rest (`XChaCha20Poly1305`, scope-bound keys in `secrets` in `monoharness-gateway`), indexes SQLite `attachment_refs`, and performs synchronous `hard_forget` zero-residue scrub (`5` tests in the `attachment_tests` tests of `monoharness-gateway`).
+   - Strips `> 256 KiB` inline media, stages `blob/put`/`blob/get` with a `10 min` TTL, stores encrypted blobs at rest (`XChaCha20Poly1305`, scope-bound keys in `secrets` in `monoharness-gateway`), indexes SQLite `attachment_refs`, and performs synchronous `hard_forget` zero-residue scrub (`5` tests in the `attachment_tests` tests of `monoharness-gateway`).
 3. **Pre-Queue Enrichment & Tool RAG (`4.5`, `R-38`)** — `prequeue` in `monoharness-gateway`:
-   - Tags percept vectors with `embed_model_ver` (`EmbeddingGemma 2` HTTP/stdio sidecars, `HashEmbedder`, or `NoneEmbedder`), computes bounded `dialogue_act_gap` before queue insertion, and indexes discovered tools into hybrid BM25 + `256d` vector Tool RAG with deterministic BM25 fallback (`4` tests in the `prequeue_tool_rag_tests` tests of `monoharness-gateway`).
+   - Tags percept vectors with `embed_model_ver` (`EmbeddingGemma 2` in the process by default, or as HTTP/stdio/remote sidecar, `openai_compatible`, or `hash`), computes bounded `dialogue_act_gap` before queue insertion, and indexes discovered tools into hybrid BM25 + `256d` vector Tool RAG with deterministic BM25 fallback. The index does not change which tools a message is offered (see Capability Listing in the extension API page) (`4` tests in the `prequeue_tool_rag_tests` tests of `monoharness-gateway`).
 
 ---
 
 ## 6. Minimal Adapter Examples ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk))
 
-All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see the `cleanroom-body` example, 181 LOC, passing `B-MUST-01..07`).
+All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see the `cleanroom-body` example, `331` lines, passing `B-MUST-01..07`).
 
 ### Rust (`monoharness_body_sdk` in `AMQStudio/mono-sdk`)
 

@@ -1,5 +1,4 @@
 import { render, screen } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import { MonoClientProvider } from "./MonoClientProvider";
@@ -14,11 +13,11 @@ function bytesOf(str: string): Uint8Array<ArrayBuffer> {
 
 function renderPreview(name: string, mime: string, bytes: Uint8Array<ArrayBuffer>) {
   return render(
-    <MotionConfig reducedMotion="user">
+    <>
       <MonoClientProvider>
         <UniversalFilePreview name={name} mime={mime} bytes={bytes} />
       </MonoClientProvider>
-    </MotionConfig>,
+    </>,
   );
 }
 

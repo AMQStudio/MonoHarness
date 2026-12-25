@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use monoharness_protocol::DisplayItem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -187,18 +188,49 @@ pub struct TurnMetrics {
     pub effort: Option<String>,
 }
 
-/// What an approval asks for, read from the held action itself.
+/// What a person reads about an action. The capability id is never part of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ApprovalRequest {
+pub struct ActionText {
     /// Declared capability kind; absent when the plugin declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<monoharness_protocol::CapabilityKind>,
     pub label: String,
-    /// The one text argument of the action, such as the command that will run. Absent when the
-    /// action has none or several; `arguments` always has everything.
+    /// What the action works on, such as the command that will run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Step sentences of the plugin, by language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activity: BTreeMap<String, monoharness_gateway::ActivityText>,
+}
+
+/// What an approval asks for, read from the held action itself. `arguments` always has
+/// everything that will run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    #[serde(flatten)]
+    pub action: ActionText,
     pub arguments: Value,
+    /// The context of the plugin it runs in, such as a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextText>,
+}
+
+/// The label a person chose, or the plugin's own words for when nothing is chosen, by language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContextText {
+    Chosen(String),
+    Default(BTreeMap<String, String>),
+}
+
+/// A typed result with its secrets masked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShownItem {
+    #[serde(flatten)]
+    pub item: DisplayItem,
+    /// Attachment that holds the whole text, when the item shows only a part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
 }
 
 /// Kind-specific content of a part (closed union).
@@ -217,6 +249,15 @@ pub enum PartBody {
     Summary {
         text: String,
     },
+    /// What a person wrote while the turn was running.
+    Message {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Value>,
+        /// Name of the schedule that wrote it instead of a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule: Option<String>,
+    },
     Tool {
         call_id: String,
         name: String,
@@ -228,13 +269,15 @@ pub enum PartBody {
         #[serde(default, skip_serializing_if = "is_false")]
         is_error: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        plugin_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        label_i18n: Option<BTreeMap<String, String>>,
+        action: Option<Box<ActionText>>,
+        /// Typed results. Their text is untrusted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        display: Vec<ShownItem>,
+        /// The plugin that ran it, when `display` names a file this plugin holds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        completed_label_i18n: Option<BTreeMap<String, String>>,
+        plugin_id: Option<String>,
     },
     Tasks {
         tasks: Vec<WorkingTask>,
@@ -248,6 +291,12 @@ pub enum PartBody {
         exit_code: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_preview: Option<String>,
+        /// Private place of a side task (`task:<action id>`) when this job is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+        /// Current activity of a running side task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
     },
     Question {
         question: TurnQuestionItem,
@@ -258,6 +307,9 @@ pub enum PartBody {
         decision: ApprovalDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Box<ApprovalRequest>>,
+        /// What the owner said when they did not allow it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Artifact {
         artifact_id: String,
@@ -345,7 +397,7 @@ pub enum ActivityKind {
     Queued,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
     pub kind: ActivityKind,
     pub label_key: String,
@@ -353,6 +405,9 @@ pub struct Activity {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_id: Option<String>,
+    /// What the model is writing a call for, before the step itself exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Box<ActionText>>,
     pub since_ms: u64,
     pub last_event_ms: u64,
 }

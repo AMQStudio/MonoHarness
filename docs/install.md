@@ -47,6 +47,17 @@ When `monoharness.toml` does not exist yet, MonoHarness creates:
 Existing `models.toml` and `monoharness.toml` files are never overwritten. See
 [`model-registry.md`](model-registry.md) to configure providers and model aliases.
 
-Open the WebUI URL printed in the terminal to register the owner account. Restarting the server
-generates a new boot link. If you try to register from an expired or different session, the server
-returns `boot_link_required` and the WebUI directs you back to the terminal link.
+1. **Open the link printed in the terminal.** Only a browser that came through this link can create
+   the owner account. Other browsers show where to find it. Restarting the server prints a new link.
+2. **Create the owner account**: a username and a password of at least 8 characters. Both stay on
+   this computer.
+3. **Connect a model.** The page lists what already works on this computer: a key in the server
+   environment, an account saved earlier, or a local model server such as Ollama. Click one, or
+   choose a provider and paste its key. For any other OpenAI-compatible server choose
+   **More… → Other server** and enter its address.
+
+Connecting sends one very short message to the provider, limited to 16 output tokens. The account is
+saved only when that works, and the model that answered becomes the selected model. If it fails, the
+page says why (for example a rejected key or an empty balance) and nothing is saved.
+
+**Skip for now** opens the app without a model. The chat then shows a card to connect one.

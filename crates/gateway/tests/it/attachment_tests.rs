@@ -452,6 +452,7 @@ fn attachment_secrets_loading_rejects_inline_keys_and_scoped_reader_enforces_doo
         AttachmentAccessContext {
             visible_scope: &scope_bob,
             door_decision: &DoorDecision::Allow,
+            item_place: None,
             item_audience: &Audience::new([ActorId::new("per_alice")]),
             item_event_id: Some(EventId::new(1)),
             now,
@@ -469,6 +470,7 @@ fn attachment_secrets_loading_rejects_inline_keys_and_scoped_reader_enforces_doo
         AttachmentAccessContext {
             visible_scope: &scope_alice,
             door_decision: &DoorDecision::Allow,
+            item_place: None,
             item_audience: &Audience::new([ActorId::new("per_alice")]),
             item_event_id: Some(EventId::new(1)),
             now,
@@ -493,6 +495,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
             name: None,
             is_owner: false,
             roles: Vec::new(),
+            limits: None,
             accounts: vec![monoharness_gateway::PersonAccountConfig {
                 body_id: BodyId::new("body-media"),
                 account_id: "per_alice".to_owned(),

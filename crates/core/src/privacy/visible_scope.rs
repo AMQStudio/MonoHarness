@@ -15,42 +15,6 @@ pub trait ScopedCandidate {
     fn item_event_id(&self) -> Option<EventId>;
 }
 
-/// Projects `candidates` through `scope` BEFORE scoring, returning only permitted references.
-#[must_use]
-pub fn project_visible_scope<'a, T: ScopedCandidate>(
-    scope: &VisibleScope,
-    candidates: &'a [T],
-    now: Time,
-) -> Vec<&'a T> {
-    candidates
-        .iter()
-        .filter(|item| scope.allows(item.item_audience(), item.item_event_id(), now))
-        .collect()
-}
-
-/// Projects candidate `(EventId, Audience)` pairs through `scope` BEFORE scoring, top-k,
-/// or use-count updates, returning only permitted `EventId`s with zero rejected metadata.
-#[must_use]
-pub fn project_candidate_ids<'a, F>(
-    scope: &VisibleScope,
-    candidate_ids: impl IntoIterator<Item = EventId>,
-    mut resolve_audience: F,
-    now: Time,
-) -> Vec<EventId>
-where
-    F: FnMut(EventId) -> Option<&'a Audience>,
-{
-    let mut out = Vec::new();
-    for id in candidate_ids {
-        if let Some(aud) = resolve_audience(id)
-            && scope.allows(aud, Some(id), now)
-        {
-            out.push(id);
-        }
-    }
-    out
-}
-
 /// Validates that an owner-signed [`DeclassToken`] is structurally signed, matches the
 /// anchored owner signer (if present), and is not expired at `now`.
 #[must_use]

@@ -55,11 +55,11 @@ Dokumen katalog (`schema_version: 2`) MUST divalidasi ketat: entri unik dengan `
 - **THEN** pengambilan ditolak tanpa permintaan jaringan
 
 ### Requirement: Pemasangan plugin generik dan eksplisit
-Sistem SHALL memasang plugin hanya lewat langkah eksplisit dari `owner/repo` (aset GitHub Release untuk target platform yang diverifikasi dengan `SHA256SUMS` rilis) atau dari path binary lokal, dan SHALL NOT mendaftarkan plugin secara otomatis dari daftar bawaan. Setelah dipasang, metadata plugin (nama, ikon, kontribusi, rahasia yang dibutuhkan, pairing, `config_schema`) MUST berasal dari manifest dan `status --json` plugin itu sendiri.
+Sistem SHALL memasang plugin hanya lewat langkah eksplisit dari katalog yang dikonfigurasi, dari `owner/repo` (aset GitHub Release untuk target platform yang diverifikasi dengan `SHA256SUMS` rilis) atau dari path binary lokal, dan SHALL NOT mendaftarkan plugin secara otomatis dari daftar bawaan. Setelah dipasang, metadata plugin (nama, ikon, kontribusi, rahasia yang dibutuhkan, pairing, `config_schema`) MUST berasal dari manifest dan `status --json` plugin itu sendiri.
 
 #### Scenario: Enable plugin yang belum terpasang
 - **WHEN** concierge diminta `plugin.manage` `enable` untuk id yang belum terpasang
-- **THEN** permintaan ditolak dengan kode `NOT_INSTALLED` beserta petunjuk memasang (dan repo dari katalog bila id ada di katalog), tanpa membuat entri `[plugins.<id>]`
+- **THEN** permintaan ditolak dengan kode `NOT_INSTALLED` beserta petunjuk untuk asisten: pasang dengan `install` bila id ada di katalog, atau sampaikan dengan bahasa biasa bahwa plugin itu belum tersedia; tanpa membuat entri `[plugins.<id>]`
 
 #### Scenario: Checksum rilis tidak cocok
 - **WHEN** aset rilis yang diunduh tidak cocok dengan `SHA256SUMS`

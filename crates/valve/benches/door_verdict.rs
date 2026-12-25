@@ -37,6 +37,7 @@ fn reference_valve_and_action() -> (Valve, Action) {
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:chat_speak"),
         sensed_effect: None,
+        parameters: None,
     });
 
     let valve =

@@ -2,6 +2,7 @@
 //! range validation, and `toml_edit` format-preserving updates after backup.
 
 use core::fmt;
+use monoharness_reason::model::registry::Price;
 use std::collections::BTreeMap;
 
 mod embed;
@@ -21,7 +22,7 @@ use monoharness_store::{ConfigLoadError, LoadedCoreConfig, load_core_config_or_d
 use monoharness_valve::{ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, Table, Value as TomlValue, value};
+use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::cues::{DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS};
 use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline_secrets_in_toml};
@@ -29,6 +30,8 @@ use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline
 /// Current supported `monoharness.toml` schema version.
 pub const CURRENT_CONFIG_VERSION: u32 = 1;
 
+/// The registry beside a configuration that names none.
+const MODELS_FILENAME: &str = "models.toml";
 /// Canonical config filename.
 pub const CONFIG_FILENAME: &str = "monoharness.toml";
 
@@ -100,6 +103,8 @@ pub struct PluginConfig {
     pub managed: bool,
     /// Indicates the plugin process lifecycle is managed externally by the runtime host.
     pub runtime_managed_lifecycle: bool,
+    /// Indicates this extension is built into the MonoHarness binary (not removable/listed).
+    pub builtin: bool,
 }
 
 impl From<BodyPluginConfig> for PluginConfig {
@@ -115,6 +120,7 @@ impl From<BodyPluginConfig> for PluginConfig {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }
     }
 }
@@ -132,6 +138,7 @@ impl From<&BodyPluginConfig> for PluginConfig {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }
     }
 }
@@ -199,7 +206,7 @@ impl Default for RuntimeConfig {
 pub struct ModelConfig {
     /// Main model alias (`[model] alias`); resolved through the registry. Empty = unset.
     pub model: String,
-    pub daily_token_budget: u64,
+    pub daily_token_budget: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub output_limits: monoharness_reason::OutputLimitProfile,
     pub output_limit_param: String,
@@ -213,15 +220,15 @@ pub struct ModelConfig {
     /// `consolidate`). Empty by default: every purpose uses the `[model] alias`.
     pub purposes: BTreeMap<String, PurposeModelConfig>,
     /// User-entered `[model.prices."<alias>"]`, keyed by model alias.
-    pub prices: BTreeMap<String, ModelPrice>,
+    pub prices: BTreeMap<String, Price>,
 }
 
 /// `[registry]`: location of the provider/model registry (`models.toml`, the single source of
 /// providers, aliases and routes) plus the failover policy shared by every alias.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RegistryConfig {
-    /// Registry file, resolved against the config directory. `None` = no registry (the
-    /// gateway then serves only an injected provider).
+    /// Registry file, resolved against the config directory. A loaded configuration that names
+    /// none uses `models.toml` beside it; `None` = the gateway serves only an injected provider.
     pub path: Option<PathBuf>,
     /// `[registry.fallback]` breaker and retry policy for route failover within one alias.
     pub fallback: ModelFallbackConfig,
@@ -257,26 +264,13 @@ pub struct PurposeModelConfig {
     pub model: String,
 }
 
-/// User-entered price of one model, USD per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ModelPrice {
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-}
-
-impl ModelConfig {
-    /// Price for model `alias` from `[model.prices]`, if the user entered one.
-    #[must_use]
-    pub fn price_for(&self, alias: &str) -> Option<ModelPrice> {
-        self.prices.get(alias).copied()
-    }
-}
+impl ModelConfig {}
 
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
             model: String::new(),
-            daily_token_budget: 100_000,
+            daily_token_budget: None,
             max_output_tokens: None,
             output_limits: monoharness_reason::OutputLimitProfile::default(),
             output_limit_param: monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
@@ -327,10 +321,13 @@ pub struct SoulConfig {
     pub instructions: Option<String>,
 }
 
+/// The name of the assistant that is there from the start.
+pub const DEFAULT_SOUL_NAME: &str = "Mono";
+
 impl Default for SoulConfig {
     fn default() -> Self {
         Self {
-            name: "MonoHarness".to_owned(),
+            name: DEFAULT_SOUL_NAME.to_owned(),
             language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
             timezone: "UTC".to_owned(),
             seed: 1,
@@ -388,10 +385,18 @@ pub struct ValveSectionConfig {
     /// Circuit-breaker limit for consecutive self-triggered wakes.
     #[schemars(range(min = 1, max = 1_000), extend("x-subsection" = "Enforcement", "x-apply" = "live"))]
     pub max_chain_wakes: u32,
-    /// # Allow Guests
-    /// Admit unregistered senders as guests; RBAC agent.converse decides whether they may use the agent.
+    /// # Answer Everyone
+    /// Whether assistants also answer people you have not added, in connected apps such as WhatsApp. Off, their messages are kept but not answered.
     #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
-    pub guest_access: bool,
+    pub answer_everyone: bool,
+    /// # Never Answer
+    /// People and groups that you answer yourself: phone numbers, the names they write under, or the full name of a group.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
+    pub never_answer: Vec<String>,
+    /// # Always Answer
+    /// While not everyone is answered: people and groups that are answered nevertheless. Phone numbers, the names they write under, or the full name of a group.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
+    pub always_answer: Vec<String>,
     /// # Cedar Access Rules
     /// Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
@@ -501,7 +506,9 @@ impl Default for ValveSectionConfig {
         Self {
             mode: "enforcing".to_owned(),
             max_chain_wakes: 8,
-            guest_access: true,
+            answer_everyone: false,
+            never_answer: Vec::new(),
+            always_answer: Vec::new(),
             cedar_abac: toggles.cedar_abac,
             line2_scope: toggles.line2_scope,
             taint_blocking: toggles.taint_blocking,
@@ -531,7 +538,37 @@ pub struct PersonMappingConfig {
     pub is_owner: bool,
     pub accounts: Vec<PersonAccountConfig>,
     pub roles: Vec<String>,
+    /// What this person may ask the assistant; without it they are not limited.
+    pub limits: Option<PersonLimits>,
 }
+
+/// What the owner lets somebody else do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonLimits {
+    /// In the owner's words, for the assistant that answers this person.
+    pub may: String,
+    /// The owner's things the assistant may look at for this person.
+    pub sees: Vec<monoharness_valve::Share>,
+}
+
+impl PersonLimits {
+    /// The owner took back what this person could ask. It holds in a group that may ask it, too.
+    #[must_use]
+    pub fn is_nothing(&self) -> bool {
+        self.may.trim().is_empty() && self.sees.is_empty()
+    }
+}
+
+/// Body id of an account that is a phone number, whatever app it writes from.
+pub const ANY_APP: &str = "*";
+
+/// Body id of an account that is a group: its account id is the place, and it counts for everybody
+/// who writes there.
+pub const GROUP: &str = "group";
+
+/// Added to the actor id of a person with limits who writes in a group. Others read along there, so
+/// the person is not shown what is for them alone.
+pub const AMONG_OTHERS: &str = "@group";
 
 /// Cross-body identity linking configuration (`4.3`, `R-44`).
 ///
@@ -567,6 +604,38 @@ impl Default for IdentityConfig {
     }
 }
 
+/// Channel routing and participation defaults in `[channels]`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ChannelsConfig {
+    /// # Channel Director
+    /// Model used to choose who answers in a group channel: `auto` uses the cheapest connected model, `off` disables it, or set a model id.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "primary", "x-apply" = "live"))]
+    pub director: String,
+    /// # Exchange Answer Limit
+    /// Maximum replies in one assistant-to-assistant exchange before the main assistant summarizes.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub exchange_max_answers: u32,
+    /// # Exchange Cost Share
+    /// Share of an assistant's daily budget one assistant-to-assistant exchange may spend before summarizing.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub exchange_cost_share: f64,
+    /// # Channel Timing Pause (ms)
+    /// Quiet time in milliseconds after a message before the channel timing check decides whether an assistant should speak.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub timing_pause_ms: u64,
+}
+
+impl Default for ChannelsConfig {
+    fn default() -> Self {
+        Self {
+            director: "auto".to_owned(),
+            exchange_max_answers: 12,
+            exchange_cost_share: 0.25,
+            timing_pause_ms: 20_000,
+        }
+    }
+}
+
 /// Web UI feature switches in `[web]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct WebConfig {
@@ -585,6 +654,10 @@ impl Default for WebConfig {
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
+    /// # EmbeddingGemma 2
+    /// EmbeddingGemma 2 on this computer, fetched once (220 MB)
+    #[serde(rename = "embeddinggemma2")]
+    EmbeddingGemma2,
     /// # Hash
     /// Deterministic hash embedder (no model needed)
     #[serde(rename = "hash")]
@@ -612,6 +685,7 @@ impl EmbedBackendKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::EmbeddingGemma2 => "embeddinggemma2",
             Self::Hash => "hash",
             Self::EmbeddingGemma2Http => "embeddinggemma2_http",
             Self::EmbeddingGemma2Stdio => "embeddinggemma2_stdio",
@@ -622,6 +696,7 @@ impl EmbedBackendKind {
 
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
+            "embeddinggemma2" => Some(Self::EmbeddingGemma2),
             "hash" => Some(Self::Hash),
             "embeddinggemma2_http" | "sidecar_http" => Some(Self::EmbeddingGemma2Http),
             "embeddinggemma2_stdio" | "sidecar_stdio" => Some(Self::EmbeddingGemma2Stdio),
@@ -652,7 +727,7 @@ pub struct EmbedConfig {
     #[schemars(range(min = 1, max = 600_000), extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub timeout_ms: u64,
     /// # Embedding Model Path
-    /// Local directory containing embedding model weights.
+    /// Folder with the files of the local model; empty for the usual one, which is filled by itself.
     #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings", "x-path" = "exists"))]
     pub model_path: Option<PathBuf>,
     /// # Embedding Endpoint URL
@@ -676,8 +751,8 @@ pub struct EmbedConfig {
 impl Default for EmbedConfig {
     fn default() -> Self {
         Self {
-            backend: EmbedBackendKind::Hash,
-            model_ver: "hash-blake3-v1".to_owned(),
+            backend: EmbedBackendKind::EmbeddingGemma2,
+            model_ver: monoharness_reason::EMBEDDING_GEMMA_2_VER.to_owned(),
             dim_d: 256,
             timeout_ms: 2_000,
             model_path: None,
@@ -703,6 +778,7 @@ pub struct GatewayConfig {
     pub valve: ValveSectionConfig,
     pub identity: IdentityConfig,
     pub web: WebConfig,
+    pub channels: ChannelsConfig,
     pub persons: Vec<PersonMappingConfig>,
     pub bodies: Vec<BodyPluginConfig>,
     pub plugins: Vec<PluginConfig>,
@@ -719,7 +795,7 @@ pub struct PolicySections<'a> {
     pub persons: &'a [PersonMappingConfig],
     pub soul: &'a SoulConfig,
     /// `[model] daily_token_budget`.
-    pub daily_token_budget: u64,
+    pub daily_token_budget: Option<u64>,
 }
 
 impl Default for GatewayConfig {
@@ -736,6 +812,7 @@ impl Default for GatewayConfig {
             valve: ValveSectionConfig::default(),
             identity: IdentityConfig::default(),
             web: WebConfig::default(),
+            channels: ChannelsConfig::default(),
             persons: Vec::new(),
             bodies: Vec::new(),
             plugins: Vec::new(),
@@ -747,6 +824,16 @@ impl Default for GatewayConfig {
 }
 
 impl GatewayConfig {
+    /// What a new installation starts with: assistants do what they are asked without a question
+    /// at each step, and risky steps that come from other people or from pages stay blocked.
+    #[must_use]
+    pub fn for_new_installation() -> Self {
+        let mut config = Self::default();
+        config.valve.mode = "partial".to_owned();
+        config.valve.pending_approval = false;
+        config
+    }
+
     /// The sections the valve policy and the command context read.
     #[must_use]
     pub fn policy_sections(&self) -> PolicySections<'_> {
@@ -788,8 +875,8 @@ impl GatewayConfig {
                 (
                     k.clone(),
                     serde_json::json!({
-                        "input_per_mtok": p.input_per_mtok,
-                        "output_per_mtok": p.output_per_mtok,
+                        "input_per_mtok": p.input,
+                        "output_per_mtok": p.output,
                     }),
                 )
             })
@@ -804,6 +891,7 @@ impl GatewayConfig {
             "embed": self.embed,
             "identity": self.identity,
             "web": self.web,
+            "channels": self.channels,
             "roles": {
                 "fallback": self.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()),
             },
@@ -869,7 +957,7 @@ impl GatewayConfig {
     pub fn load_core_config(&self) -> Result<LoadedCoreConfig, ConfigLoadError> {
         let mut loaded = load_core_config_or_default(self.soul.core_config.as_deref())?;
         loaded.config.seed = self.soul.seed;
-        loaded.config.daily_budget_limit = self.model.daily_token_budget as f64;
+        loaded.config.daily_budget_limit = self.model.daily_token_budget.unwrap_or(0) as f64;
         loaded.config.validate()?;
         let digest = monoharness_store::compute_config_digest(&loaded.config)?;
         loaded.digest = digest;
@@ -906,7 +994,11 @@ impl LoadedGatewayEnv {
             });
         }
         match crate::model_registry::load_registry(&self.config.registry, &self.secrets) {
-            Ok(Some(_)) => Ok(()),
+            // Also a registry without a chosen model cannot answer: the web interface then starts
+            // without one, so that the person can choose it there.
+            Ok(Some(_)) => crate::provider::build_model_routes(&self.config, &self.secrets, None)
+                .map(|_| ())
+                .map_err(|e| ConfigError::Registry(e.detail)),
             Ok(None) => Err(ConfigError::MissingRegistry {
                 config_path: self.paths.config_path.display().to_string(),
             }),
@@ -1125,7 +1217,7 @@ pub fn extract_cli_config_arg<'a>(
 /// Initial empty `models.toml` written on first run when no registry file exists yet.
 pub const DEFAULT_MODELS_TOML: &str = "\
 # MonoHarness model registry (models.toml)
-# Add providers and model aliases here or from Settings -> AI Providers in the WebUI.
+# Add providers and model aliases here or from Settings -> Models in the WebUI.
 # API keys belong in secrets.toml ([providers.<id>] api_key) or environment variables.
 schema = 1
 
@@ -1171,13 +1263,16 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     if !cfg.model.model.is_empty() {
         model["alias"] = value(cfg.model.model.clone());
     }
-    model["daily_token_budget"] = value(cfg.model.daily_token_budget as i64);
+    if let Some(budget) = cfg.model.daily_token_budget {
+        model["daily_token_budget"] = value(budget as i64);
+    }
     doc["model"] = Item::Table(model);
 
     let mut valve = Table::new();
     valve["mode"] = value(cfg.valve.mode.clone());
     valve["max_chain_wakes"] = value(i64::from(cfg.valve.max_chain_wakes));
-    valve["guest_access"] = value(cfg.valve.guest_access);
+    valve["answer_everyone"] = value(cfg.valve.answer_everyone);
+    valve["pending_approval"] = value(cfg.valve.pending_approval);
     doc["valve"] = Item::Table(valve);
 
     doc
@@ -1243,26 +1338,14 @@ where
     let config = if paths.config_path.exists() {
         load_config_file(&paths.config_path, &paths.secrets_path)?
     } else {
-        let mut default_cfg = GatewayConfig::default();
+        let mut default_cfg = GatewayConfig::for_new_installation();
         let config_dir = paths
             .config_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let models_path = config_dir.join("models.toml");
-        if !models_path.exists() {
-            if let Some(parent) = models_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io {
-                    path: parent.display().to_string(),
-                    detail: e.to_string(),
-                })?;
-            }
-            std::fs::write(&models_path, DEFAULT_MODELS_TOML).map_err(|e| ConfigError::Io {
-                path: models_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        }
-        default_cfg.registry.path = Some(PathBuf::from("models.toml"));
+        let models_path = own_models_file(config_dir)?;
+        default_cfg.registry.path = Some(PathBuf::from(MODELS_FILENAME));
         write_default_config(&paths.config_path, &default_cfg)?;
         default_cfg.registry.path = Some(models_path);
         created_default = true;
@@ -1292,7 +1375,29 @@ pub fn load_config_file(
         path: config_path.display().to_string(),
         detail: e.to_string(),
     })?;
-    parse_config_str(&raw, config_path, secrets_path)
+    let mut config = parse_config_str(&raw, config_path, secrets_path)?;
+    let dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+    if config.registry.path.is_none()
+        && (config.model.model.is_empty() || dir.join(MODELS_FILENAME).exists())
+    {
+        config.registry.path = Some(own_models_file(dir)?);
+    }
+    Ok(config)
+}
+
+/// `models.toml` beside the configuration, written with no accounts when it is not there. A
+/// configuration that names neither a registry nor a model uses it, so an account can be connected.
+fn own_models_file(config_dir: &Path) -> Result<PathBuf, ConfigError> {
+    let path = config_dir.join(MODELS_FILENAME);
+    if !path.exists() {
+        let failed = |e: std::io::Error| ConfigError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        };
+        std::fs::create_dir_all(config_dir).map_err(failed)?;
+        std::fs::write(&path, DEFAULT_MODELS_TOML).map_err(failed)?;
+    }
+    Ok(path)
 }
 
 /// Parses and validates `monoharness.toml` text, rejecting inline secrets, newer versions, and
@@ -1340,6 +1445,7 @@ struct RawConfig {
     identity: Option<people::RawIdentity>,
     person: Option<Vec<people::RawPerson>>,
     web: Option<RawWeb>,
+    channels: Option<RawChannels>,
     roles: Option<valve::RawRoles>,
     places: Option<Entries<valve::RawPlace>>,
     permission_bases: Option<Entries<String>>,
@@ -1374,6 +1480,15 @@ struct RawRuntime {
 #[serde(expecting = "a table")]
 struct RawWeb {
     dictation: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+struct RawChannels {
+    director: Option<String>,
+    exchange_max_answers: Option<i64>,
+    exchange_cost_share: Option<f64>,
+    timing_pause_ms: Option<i64>,
 }
 
 fn check_version(version: Option<i64>) -> Result<(), ConfigError> {
@@ -1460,6 +1575,44 @@ fn validate_config(raw: RawConfig, root: &Table) -> Result<GatewayConfig, Config
     people::validate_identity_and_people(raw.identity, raw.person, root, &mut cfg)?;
     if let Some(dictation) = raw.web.and_then(|web| web.dictation) {
         cfg.web.dictation = dictation;
+    }
+    if let Some(ch) = raw.channels {
+        if let Some(director) = ch.director {
+            let trimmed = director.trim();
+            if !trimmed.is_empty() {
+                cfg.channels.director = trimmed.to_owned();
+            }
+        }
+        if let Some(max_i64) = ch.exchange_max_answers {
+            cfg.channels.exchange_max_answers = u32::try_from(max_i64)
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| ConfigError::OutOfRange {
+                    key: "channels.exchange_max_answers",
+                    value: max_i64.to_string(),
+                    range: "1..=4294967295",
+                })?;
+        }
+        if let Some(share) = ch.exchange_cost_share {
+            if !share.is_finite() || share <= 0.0 || share > 1.0 {
+                return Err(ConfigError::OutOfRange {
+                    key: "channels.exchange_cost_share",
+                    value: share.to_string(),
+                    range: "(0.0, 1.0]",
+                });
+            }
+            cfg.channels.exchange_cost_share = share;
+        }
+        if let Some(pause_i64) = ch.timing_pause_ms {
+            cfg.channels.timing_pause_ms = u64::try_from(pause_i64)
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| ConfigError::OutOfRange {
+                    key: "channels.timing_pause_ms",
+                    value: pause_i64.to_string(),
+                    range: "1..=9223372036854775807",
+                })?;
+        }
     }
     valve::validate_rbac(raw.roles, raw.places, raw.permission_bases, root, &mut cfg)?;
 
@@ -1602,64 +1755,6 @@ impl<T> Lazy<T> {
         match self {
             Self::Value(v) => Ok(v),
             Self::Other(_) => Err(ConfigError::InvalidType { key, expected }),
-        }
-    }
-}
-
-fn toml_item_to_json(item: &Item, key: &str) -> Result<serde_json::Value, ConfigError> {
-    match item {
-        Item::Value(v) => toml_value_to_json(v, key),
-        Item::Table(t) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in t.iter() {
-                map.insert(k.to_owned(), toml_item_to_json(v, &format!("{key}.{k}"))?);
-            }
-            Ok(serde_json::Value::Object(map))
-        }
-        Item::ArrayOfTables(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, t) in arr.iter().enumerate() {
-                let mut map = serde_json::Map::new();
-                for (k, v) in t.iter() {
-                    map.insert(
-                        k.to_owned(),
-                        toml_item_to_json(v, &format!("{key}[{idx}].{k}"))?,
-                    );
-                }
-                out.push(serde_json::Value::Object(map));
-            }
-            Ok(serde_json::Value::Array(out))
-        }
-        Item::None => Ok(serde_json::Value::Null),
-    }
-}
-
-fn toml_value_to_json(val: &TomlValue, key: &str) -> Result<serde_json::Value, ConfigError> {
-    match val {
-        TomlValue::String(s) => Ok(serde_json::Value::String(s.value().clone())),
-        TomlValue::Integer(i) => Ok(serde_json::Value::Number((*i.value()).into())),
-        TomlValue::Float(f) => serde_json::Number::from_f64(*f.value())
-            .map(serde_json::Value::Number)
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: key.to_owned(),
-                value: f.value().to_string(),
-                expected: "finite number",
-            }),
-        TomlValue::Boolean(b) => Ok(serde_json::Value::Bool(*b.value())),
-        TomlValue::Datetime(dt) => Ok(serde_json::Value::String(dt.value().to_string())),
-        TomlValue::Array(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, elem) in arr.iter().enumerate() {
-                out.push(toml_value_to_json(elem, &format!("{key}[{idx}]"))?);
-            }
-            Ok(serde_json::Value::Array(out))
-        }
-        TomlValue::InlineTable(it) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in it.iter() {
-                map.insert(k.to_owned(), toml_value_to_json(v, &format!("{key}.{k}"))?);
-            }
-            Ok(serde_json::Value::Object(map))
         }
     }
 }

@@ -8,9 +8,13 @@
 // in supervisor.rs can opt in with a local `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+pub mod action_registry;
 pub mod admin;
+pub mod app_archive;
 pub mod attachments;
 pub mod capabilities;
+pub mod channel_routing;
+pub mod channels;
 pub mod clock;
 pub mod commands;
 pub mod concierge;
@@ -18,6 +22,7 @@ pub mod config;
 pub mod config_keys;
 pub mod config_schema;
 pub mod cues;
+mod gemma_files;
 pub mod governance;
 pub mod identity;
 pub mod interactions;
@@ -27,8 +32,11 @@ pub mod marketplace;
 pub mod mcp_client;
 pub mod model_registry;
 pub mod notices;
+mod numbers;
 pub mod owner;
 pub mod percept_commands;
+pub mod plugin_context;
+mod plugin_looks;
 pub mod plugins;
 pub mod prequeue;
 pub mod preview;
@@ -46,6 +54,10 @@ pub mod sync_util;
 pub mod user_memory;
 pub mod waist2;
 
+pub use action_registry::{
+    ActionApplied, ActionEntry, ActionRisk, PendingChange, UndoRecord, action_registry,
+    apply_action, apply_changes_atomic, find_action, read_action_value, undo_changes_checked,
+};
 pub use admin::{
     ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in,
 };
@@ -56,27 +68,42 @@ pub use attachments::{
     upload_modality_slot_for_mime,
 };
 pub use capabilities::{
-    CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
+    CAPABILITY_CACHE_FILENAME, CapabilityCache, CapabilityText, friendly_capability_label,
     friendly_capability_label_with_declared, friendly_plugin_label,
+};
+pub use channel_routing::{
+    AboutTask, ChannelExchangeState, DirectorOutput, ExchangeAction, ExchangeProgressVerdict,
+    ExplicitTo, MessageMetaMap, ReplyRef, RouteInfo, RouteWhy, RoutingMember, SpeakCheckOutput,
+    SpeakKind, build_director_request, build_exchange_progress_request, build_speak_check_request,
+    ends_with_question, exchange_cost_cap_usd, match_called_members, members_called_by_assistant,
+    names_need_reading, parse_director_output, parse_exchange_progress, parse_speak_check_output,
+    route_deterministic, should_speak_at_level,
+};
+pub use channels::{
+    AskedItem, CHANNEL_PLACE_PREFIX, CHANNELS_FILENAME, ChannelError, ChannelLevel, ChannelPatch,
+    ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX, ProposalItem, QuietRecord, ReactItem,
+    channel_id_from_place_or_id, channel_place, is_channel_place, is_group_place, is_pair_place,
+    pair_id, pair_place,
 };
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
-    CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
-    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
-    CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
-    list_schedules,
+    CAP_ASSISTANT_ASK, CAP_ASSISTANT_HAND_OVER, CAP_CONFIG_INSPECT, CAP_CONFIG_SET,
+    CAP_HARNESS_CHANGE, CAP_HARNESS_STATE, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
+    CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE, CAP_SKILL_READ,
+    CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
+    CONCIERGE_PLACE_ID, ConciergeBody, PEER_NOTE_PREFIX, change_schedule, concierge_capabilities,
+    execute_concierge_action, fired_schedule, list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
     EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv,
-    McpServerConfig, McpTransport, ModelConfig, ModelFallbackConfig, ModelPrice,
-    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind, PolicySections,
-    PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
-    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
-    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
-    resolve_paths_with, update_config_with_backup, write_default_config,
+    McpServerConfig, McpTransport, ModelConfig, ModelFallbackConfig, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginKind, PolicySections, PurposeModelConfig,
+    RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig, ValveRuleToggles,
+    ValveSectionConfig, default_config_document, extract_cli_config_arg, load_config_file,
+    load_or_init_gateway_env, parse_config_str, resolve_paths, resolve_paths_with,
+    update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,
@@ -98,11 +125,11 @@ pub use identity::{
 };
 pub use interactions::{
     InteractionField, InteractionKind, InteractionManager, InteractionSession, InteractionState,
-    SetupStreamEvent, parse_setup_stream_line, spawn_setup_subprocess,
+    SetupStreamEvent, parse_setup_stream_line,
 };
 pub use lock::{
     DataDirLock, FileLock, GATEWAY_LOCK_FILENAME, LockError, LockHeld, acquire_data_dir_lock,
-    acquire_file_lock, acquire_plugin_lock, read_data_dir_lock_pid,
+    acquire_file_lock, acquire_plugin_lock,
 };
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
 pub use marketplace::{
@@ -113,23 +140,25 @@ pub use marketplace::{
     parse_github_repo_spec, parse_sha256sums_entry, release_target_for_platform,
     resolve_localized_text, validate_catalog_url, verify_bytes_with_sha256sums,
 };
+pub use monoharness_reason::model::http_status_in;
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
-    render_notice,
+    render_notice, render_welcome,
 };
 pub use owner::{
-    AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, OwnerMode, OwnerParams, ReloadReport,
-    apply_config_patch_to_file, write_provider_key,
+    AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
+    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, UnseenTurn, write_provider_key,
 };
 pub use plugins::{
-    AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,
-    ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS,
-    PluginBootPlan, PluginCapabilityMeta, PluginChannelContributes, PluginConfigField,
-    PluginContributes, PluginEnvContext, PluginEventsContributes, PluginHookSpec,
-    PluginIconResolution, PluginManifest, PluginStartupReport, PluginUiContribution,
-    PluginUiContributions, PluginVisualMetadata, SkippedPlugin, build_plugin_env,
-    default_plugin_candidate_dirs, load_plugin_contributes, load_plugin_manifest,
-    load_plugin_manifest_from_dirs, load_plugin_ui_contributions, parse_plugin_contributes,
+    ActivityText, AssistantScope, BuiltinExtension, CapabilityKind, ENV_BODY_STATE_DIR,
+    ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, HookEvent, HookOnFailure,
+    MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS, PluginBootPlan, PluginCapabilityMeta,
+    PluginChangesContributes, PluginChannelContributes, PluginConfigField, PluginContributes,
+    PluginEnvContext, PluginEventsContributes, PluginHookSpec, PluginIconResolution,
+    PluginManifest, PluginUiContribution, PluginUiContributions, PluginVisualMetadata,
+    SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs, find_changes_provider,
+    load_plugin_contributes, load_plugin_manifest, load_plugin_manifest_from_dirs,
+    load_plugin_ui_contributions, merge_builtin_plugins, parse_plugin_contributes,
     parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
     resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,
     resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_icon_svg,
@@ -145,9 +174,9 @@ pub use preview::{
 pub use provider::{
     CANCELLED_BY_OWNER, CircuitBreakerRegistry, CircuitCheck, CircuitState, DailyBudgetTracker,
     GatewayModelExecutor, LastWakeContextStats, LiveModel, ModelRoutes, ProviderInitError,
-    TurnRegistry, UsageCounts, UsageRow, build_model_routes, build_model_routes_async,
-    build_provider_from_config, build_provider_from_config_async, conversation_id_for,
-    purpose_from_name, purpose_name,
+    SOUL_USAGE_FILENAME, SoulHealthTracker, SoulTrouble, TurnRegistry, UsageCounts, UsageRow,
+    build_model_routes, build_model_routes_async, build_provider_from_config,
+    build_provider_from_config_async, conversation_id_for, purpose_from_name, purpose_name,
 };
 pub use readiness::{
     PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,
@@ -157,7 +186,7 @@ pub use runlog::{LogBuffer, LogEntry, LogLevel as RunLogLevel, RotatingLogFile, 
 pub use runtime::{
     BodyConnectOutcome, GatewayError, GatewayHandle, GatewayOptions, GatewayRuntime, IngressQueue,
     OwnershipStats, PromiseListItem, SoulMemoryStats, TurnOutcome, apply_soul_config_overlay,
-    promise_list_items,
+    director_percept, promise_list_items,
 };
 pub use seams::{
     AsyncGatewayHook, DoorController, DoorsAdapter, GatewaySeams, SeamError, ValveDoorController,
@@ -168,7 +197,7 @@ pub use secrets::{
     load_approval_secrets, load_attachment_secrets, load_gateway_secrets, load_plugin_env_secrets,
     load_provider_secrets, load_secrets_toml_file, parse_plugin_env_secrets_str,
     parse_secrets_toml_str, resolve_approval_mac_key, secret_presence_map,
-    secret_presence_map_with_env, validate_no_inline_secrets_in_toml, validate_non_secret_file,
+    secret_presence_map_with_env, validate_no_inline_secrets_in_toml,
 };
 pub use souls::{DelegationTask, SoulRecord, SoulRegistry};
 pub use supervisor::{

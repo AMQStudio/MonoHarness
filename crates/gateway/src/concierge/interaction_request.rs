@@ -77,7 +77,6 @@ fn parse_interaction_fields(
                         description: String::new(),
                         options: Vec::new(),
                         default_value: None,
-                        required: false,
                     });
                 }
                 continue;
@@ -118,17 +117,12 @@ fn parse_interaction_fields(
                 .or_else(|| obj.get("default"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let required = obj
-                .get("required")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             fields.push(crate::interactions::InteractionField {
                 key,
                 label,
                 description,
                 options,
                 default_value,
-                required,
             });
         }
     }
@@ -152,7 +146,6 @@ fn parse_interaction_fields(
                 description: String::new(),
                 options,
                 default_value: None,
-                required: true,
             });
         }
     }
@@ -232,6 +225,14 @@ pub(super) fn handle_interaction_request(
                     json!({ "code": "MISSING_SECRET_KEY", "message": "secret_input requires 'key'" }),
                 );
             };
+            let key = key.strip_prefix("env.").unwrap_or(key);
+            if section != "provider" && !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return refuse(
+                    "INVALID_SECRET_KEY",
+                    json!({ "code": "INVALID_SECRET_KEY", "message": "'key' is the name of a secret, such as SERVICE_API_KEY: letters, digits and _ only" }),
+                );
+            }
             crate::interactions::InteractionKind::SecretInput {
                 section,
                 key: key.to_owned(),
@@ -273,7 +274,7 @@ pub(super) fn handle_interaction_request(
                     "INVALID_FORM_FIELDS",
                     json!({
                         "code": "INVALID_FORM_FIELDS",
-                        "message": "form requires a non-empty 'fields' array (or top-level 'options'/'choices'). Example: {\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}]}",
+                        "message": "form requires a non-empty 'fields' array (or top-level 'options'/'choices'). Example: {\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"]}]}",
                         "example": {
                             "kind": "form",
                             "title": "Pilih format",
@@ -281,8 +282,7 @@ pub(super) fn handle_interaction_request(
                             "fields": [{
                                 "key": "format",
                                 "label": "Format",
-                                "options": ["laporan", "ringkasan", "ide"],
-                                "required": true
+                                "options": ["laporan", "ringkasan", "ide"]
                             }]
                         },
                         "hint": "Pass fields as an array of objects with key, label, and optional options/choices. For a single choice question you may also pass top-level options: [\"a\",\"b\"]."
@@ -326,8 +326,7 @@ pub(super) fn handle_interaction_request(
                         "fields": [{
                             "key": "format",
                             "label": "Format",
-                            "options": ["laporan", "ringkasan", "ide"],
-                            "required": true
+                            "options": ["laporan", "ringkasan", "ide"]
                         }]
                     }
                 }),
@@ -352,9 +351,10 @@ pub(super) fn plugin_lifecycle_error(
     owner: &GatewayOwner,
     pid: &str,
     action: &str,
+    soul: Option<&str>,
     err: AdminError,
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    if let Some(info) = owner.supervisor().info(pid)
+    if let Some(info) = supervisor_of(owner, soul).and_then(|supervisor| supervisor.info(pid))
         && info.state == PluginState::NeedsSetup
     {
         let guidance = plugin_setup_guidance(pid, &info.needs);
@@ -376,19 +376,38 @@ pub(super) fn plugin_lifecycle_error(
     failed("PLUGIN_ACTION_FAILED", err.message)
 }
 
+/// What runs the plugins of an assistant; `None` for one that never had any of its own.
+pub(super) fn supervisor_of(
+    owner: &GatewayOwner,
+    soul: Option<&str>,
+) -> Option<crate::PluginSupervisor> {
+    match soul {
+        None => Some(owner.supervisor().clone()),
+        Some(soul) => (owner.handle().soul_supervisor(soul)).map(|own| own.as_ref().clone()),
+    }
+}
+
+/// How plugin `plugin_id` stands for the assistant that holds it, or for the one named.
 pub(super) async fn build_plugin_status_row(
     owner: &GatewayOwner,
     plugin_id: &str,
     kind: &str,
-    enabled: bool,
+    named: Option<&str>,
 ) -> Value {
-    let info = owner.supervisor().info(plugin_id);
+    let soul = owner.plugin_meant(plugin_id, named);
+    let supervisor = supervisor_of(owner, soul.as_deref());
+    let info = (supervisor.as_ref()).and_then(|supervisor| supervisor.info(plugin_id));
+    let readiness = match &supervisor {
+        Some(supervisor) => supervisor.readiness(plugin_id).await,
+        None => None,
+    };
+    let soul = soul.unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
     let state = info.as_ref().map_or(PluginState::Stopped, |i| i.state);
     let mut needs = info.as_ref().map_or_else(Vec::new, |i| i.needs.clone());
     let mut reason = info.as_ref().and_then(|i| i.reason.clone());
     let ready = if state == PluginState::Running {
         true
-    } else if let Some(r) = owner.supervisor().readiness(plugin_id).await {
+    } else if let Some(r) = readiness {
         if !r.ready {
             needs = r.needs.clone();
             if reason.is_none() {
@@ -399,20 +418,22 @@ pub(super) async fn build_plugin_status_row(
     } else {
         needs.is_empty() && state != PluginState::NeedsSetup
     };
-    let guidance = if !ready || state == PluginState::NeedsSetup {
-        plugin_setup_guidance(plugin_id, &needs)
-    } else {
-        Vec::new()
-    };
-    json!({
+    let mut row = json!({
         "id": plugin_id,
         "kind": kind,
-        "enabled": enabled,
+        "enabled": owner.plugin_on(&soul, plugin_id),
+        "assistant": owner.soul_display_name(&soul),
         "state": state.as_str(),
         "reason": reason,
         "body_id": info.as_ref().and_then(|i| i.body_id.as_deref()),
         "ready": ready,
         "needs": needs,
-        "guidance": guidance,
-    })
+    });
+    if !ready || state == PluginState::NeedsSetup {
+        row["next"] = json!("setup, which shows the person what to do");
+    }
+    if kind == crate::config::PluginKind::Adapter.as_str() {
+        row["who_is_answered"] = json!(owner.who_is_answered());
+    }
+    row
 }

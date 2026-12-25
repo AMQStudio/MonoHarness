@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::AppState;
-use crate::auth::{ct_eq, session_cookie};
+use crate::auth::ct_eq;
 
 /// Environment variable overriding WebUI static asset discovery.
 pub const WEB_DIR_ENV: &str = "MONOHARNESS_WEB_DIR";
@@ -89,15 +89,6 @@ pub fn resolve_asset_source_with_checkout(
         return WebAssetSource::Dir(exe_web);
     }
     WebAssetSource::Embedded
-}
-
-/// Resolves WebUI assets in priority order:
-/// 1. `MONOHARNESS_WEB_DIR` (when set and containing `index.html`),
-/// 2. `<exe_dir>/web` next to the binary (when containing a non-placeholder `index.html`),
-/// 3. the embedded `rust-embed` bundle.
-#[must_use]
-pub fn resolve_asset_source(env_dir: Option<&Path>, exe_dir: Option<&Path>) -> WebAssetSource {
-    resolve_asset_source_with_checkout(env_dir, None, exe_dir)
 }
 
 /// Discovers WebUI assets from the current process environment and executable location.
@@ -186,7 +177,9 @@ fn index_bytes(state: &AppState, headers: &HeaderMap) -> (Bytes, String) {
         .get("index.html")
         .filter(|b| !is_placeholder_html(b))
         .unwrap_or_else(|| Bytes::from_static(FALLBACK_HTML.as_bytes()));
-    let authenticated = session_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+    let authenticated = state
+        .auth
+        .session_in(headers)
         .is_some_and(|v| ct_eq(v, state.auth.session_id()));
     if authenticated {
         let text = String::from_utf8_lossy(&raw);
@@ -328,7 +321,7 @@ mod tests {
         std::fs::write(root.path().join("secret.txt"), "nope").unwrap();
 
         // 1. MONOHARNESS_WEB_DIR wins when both are present.
-        let src = resolve_asset_source(Some(&env_dir), Some(&exe_dir));
+        let src = resolve_asset_source_with_checkout(Some(&env_dir), None, Some(&exe_dir));
         assert_eq!(src, WebAssetSource::Dir(env_dir.clone()));
         assert_eq!(src.get("index.html").unwrap().as_ref(), b"<html>env</html>");
         assert!(src.get("../secret.txt").is_none());
@@ -336,21 +329,24 @@ mod tests {
         // 2. <exe_dir>/web wins when env dir is unset or lacks index.html.
         let empty_env = root.path().join("empty_env");
         std::fs::create_dir_all(&empty_env).unwrap();
-        let src = resolve_asset_source(Some(&empty_env), Some(&exe_dir));
+        let src = resolve_asset_source_with_checkout(Some(&empty_env), None, Some(&exe_dir));
         assert_eq!(src, WebAssetSource::Dir(exe_web.clone()));
         assert_eq!(src.get("index.html").unwrap().as_ref(), b"<html>exe</html>");
 
-        let src = resolve_asset_source(None, Some(&exe_dir));
+        let src = resolve_asset_source_with_checkout(None, None, Some(&exe_dir));
         assert_eq!(src, WebAssetSource::Dir(exe_web));
 
         // 3. Embedded fallback when neither directory provides index.html.
         let empty_exe = root.path().join("empty_bin");
         std::fs::create_dir_all(&empty_exe).unwrap();
         assert_eq!(
-            resolve_asset_source(None, Some(&empty_exe)),
+            resolve_asset_source_with_checkout(None, None, Some(&empty_exe)),
             WebAssetSource::Embedded
         );
-        assert_eq!(resolve_asset_source(None, None), WebAssetSource::Embedded);
+        assert_eq!(
+            resolve_asset_source_with_checkout(None, None, None),
+            WebAssetSource::Embedded
+        );
     }
 
     #[test]

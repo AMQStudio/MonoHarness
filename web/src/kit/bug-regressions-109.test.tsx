@@ -1,44 +1,24 @@
+import type { Conversation } from "../api/types";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UiMessage } from "../api/types";
 import {
   appendReasoningChunk,
   displaySessionTitle,
-  effortOptionsForModel,
   formatBytes,
-  sortSessionsRecentFirst,
 } from "../lib/utils";
 import { useStore } from "../store";
-import { asstMsg, completedTurn, ev, frames, part } from "../test-utils/turnFrames";
+import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
+import { Profile } from "./panel/Profile";
 import { Chat } from "./ChatCanvas";
-import { Sidebar } from "./MultiBotSidebar";
-import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
-import { SchedulesButton } from "./SchedulesMenu";
-import { ScopedSettings } from "./ScopedSettings";
+import { Sidebar } from "./Sidebar";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
-import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 const ORIGINAL_SEND_MESSAGE = useStore.getState().sendMessage;
 
-function renderManagedError(msg: Partial<UiMessage> & Pick<UiMessage, "error">, deploymentMode: "managed" | "local" = "managed") {
-  useStore.setState({
-    deploymentMode,
-    messages: [
-      { id: "u1", role: "user", text: "Run task" },
-      {
-        id: "a1",
-        role: "assistant",
-        text: "",
-        ...msg,
-      },
-    ],
-  });
-  return renderWithStore(<Chat />);
-}
 
 beforeEach(() => {
   localStorage.clear();
@@ -50,12 +30,7 @@ beforeEach(() => {
     souls: [
       { id: "soul", name: "Mono", instructions: "", is_default: true },
     ],
-    sessionsBySoul: {
-      soul: [
-        { place: "web:old", soul_id: "soul", title: "Old thread", last_activity_ms: 1000 },
-        { place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 },
-      ],
-    },
+    conversations: [chat({ kind: "other", place: "web:old", title: "Old thread", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }), chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadedSessionPlace: "web:recent",
@@ -75,10 +50,7 @@ beforeEach(() => {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
-    composerEffortTouched: false,
-    jobs: [],
+    schedules: [],
     approvals: [],
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: {
@@ -119,7 +91,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
       // One status line from real activity: before any token it says the provider is awaited, with the elapsed time.
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for the provider…\s*·\s*5s/);
+      expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Thinking\s*5s$/);
     });
 
     it("never shows chat-loading-skeleton when streaming or messages exist even if loadingSessionPlace matches activePlace, and selectSession clears loadingSessionPlace on error", async () => {
@@ -135,84 +107,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       vi.spyOn(defaultApiClient, "listMessages").mockRejectedValueOnce(new Error("boom"));
       useStore.setState({ isStreaming: false, activePlace: "web:recent", messages: [] });
-      await useStore.getState().selectSession("web:old", "soul");
+      await useStore.getState().selectSession("web:old");
       expect(useStore.getState().loadingSessionPlace).toBeNull();
-    });
-
-    it("a stalled turn (no event for 45s) shows the still-working variant with its timer", () => {
-      const now = Date.now();
-      useStore.setState({
-        isStreaming: true,
-        messages: [
-          { id: "u1", role: "user", text: "Slow one" },
-          asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "plan", t0: now - 70_000 })], {
-            status: "running",
-            activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 80_000, last_event_ms: now - 60_000 },
-            extra: { started_at: new Date(now - 80_000).toISOString() },
-          }),
-        ],
-      });
-      renderWithStore(<Chat />);
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Still working, waiting for the model/);
-    });
-
-    it("ALL-IS-PLUGIN: localized en/id activity labels render as plain text in the status line and completed label in expanded Thought", async () => {
-      const now = Date.now();
-      useStore.setState({
-        resolvedLocale: "en",
-        localeSetting: "en",
-        isStreaming: true,
-        plugins: [
-          {
-            id: "mono-acme-oracle",
-            name: "Acme Oracle",
-            status: "running",
-            enabled: true,
-            capabilities: ["oracle.query"],
-            capability_meta: {
-              "oracle.query": {
-                activity_label_i18n: { en: "Querying Oracle…", id: "Memeriksa Oracle…" },
-                completed_label_i18n: { en: "Queried Oracle", id: "Selesai memeriksa Oracle" },
-              },
-            },
-          },
-        ],
-        messages: [
-          { id: "u1", role: "user", text: "Ask oracle" },
-          asstMsg("a1", [ev.speech("s1", "Checking oracle records.", "opening"), ev.tool("tc-ora", "oracle.query", "running", { plugin_id: "mono-acme-oracle" })], {
-            status: "running",
-            activity: { kind: "tool", label_key: "activity.tool", tool_name: "oracle.query", since_ms: now - 3200, last_event_ms: now },
-          }),
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      const line = screen.getByTestId("ordered-turn-status");
-      expect(line).toHaveTextContent(/Querying Oracle…/);
-      expect(within(line).getByTestId("continuum-loader")).toBeInTheDocument();
-      expect(line.querySelector("svg[data-plugin-icon]")).toBeNull();
-
-      await act(async () => {
-        useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
-      });
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Memeriksa Oracle…/);
-
-      await act(async () => {
-        useStore.setState({
-          isStreaming: false,
-          messages: [
-            { id: "u1", role: "user", text: "Ask oracle" },
-            asstMsg("a1", [
-              ev.reasoning(1, "Need the oracle.", 4000),
-              ev.speech("s1", "Checking oracle records.", "opening"),
-              ev.tool("tc-ora", "oracle.query", "completed", { plugin_id: "mono-acme-oracle", result: "42" }),
-              ev.speech("s2", "Oracle answered 42."),
-            ]),
-          ],
-        });
-      });
-      expect(screen.queryByTestId("ordered-turn-status")).toBeNull();
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir selama 4 dtk/);
     });
 
     it("task parts flow into store state and render pinned while active, not on the turn surface", async () => {
@@ -276,7 +172,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       renderWithStore(<Chat />);
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for your answer/i);
+      expect(screen.getByTestId("turn-status")).toHaveTextContent(/Waiting for your answer/i);
       const qCard = screen.getByTestId("turn-question-card");
       expect(qCard).toHaveTextContent("Which export format?");
       expect(qCard).toHaveTextContent("Formatted document");
@@ -299,91 +195,20 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
       expect(await screen.findByText(/Answered: PDF/i)).toBeInTheDocument();
     });
-  });
 
-  describe("Appendix C #3: Inline error card diagnosability", () => {
-    it("renders distinct managed friendly messages for provider_timeout, rate_limited, and model_not_found", () => {
-      const cases: Array<{ code: string; rawError: string; expected: RegExp }> = [
-        {
-          code: "provider_timeout",
-          rawError: "upstream idle read timeout",
-          expected: /took too long to respond/i,
-        },
-        {
-          code: "rate_limited",
-          rawError: "429 too many requests",
-          expected: /temporarily busy/i,
-        },
-        {
-          code: "model_not_found",
-          rawError: "model missing at upstream",
-          expected: /currently unavailable/i,
-        },
-      ];
-
-      for (const item of cases) {
-        const { unmount } = renderManagedError({
-          error: item.rawError,
-          error_code: item.code,
-          error_detail: "raw trace payload",
-        }, "managed");
-
-        const alert = screen.getByTestId("chat-inline-error");
-        expect(alert).toHaveTextContent(item.expected);
-        expect(within(alert).queryByText(/Technical details/i)).toBeNull();
-        expect(within(alert).getByRole("button", { name: /Switch Model/i })).toBeInTheDocument();
-        unmount();
-      }
-    });
-
-    it("exposes technicalDetails (error_code, error_detail) in standalone local mode", () => {
-      renderManagedError({
-        error: "Upstream provider rejected request",
-        error_code: "provider_timeout",
-        error_upstream_status: 504,
-        error_detail: "gateway_idle_504_detail",
-      }, "local");
-
-      const alert = screen.getByTestId("chat-inline-error");
-      expect(alert).toHaveTextContent("Upstream provider rejected request");
-      expect(within(alert).getByText("Technical details")).toBeInTheDocument();
-      expect(within(alert).getByText(/code: provider_timeout/i)).toBeInTheDocument();
-      expect(within(alert).getByText(/upstream_status: 504/i)).toBeInTheDocument();
-      expect(within(alert).getByText(/gateway_idle_504_detail/i)).toBeInTheDocument();
-    });
-
-    it("renders chat-inline-error with Retry action and diagnosable budget/policy/provider reasons in managed mode (including auxiliary delivery notice)", () => {
-      const { unmount } = renderManagedError({
-        error: "The assistant withheld its reply.",
-        error_code: "reply_withheld",
-      }, "managed");
-
-      const alert = screen.getByTestId("chat-inline-error");
-      expect(alert).toHaveAttribute("data-notice-kind", "turn-error");
-      expect(alert).toHaveTextContent(/withheld its reply/i);
-      expect(alert).toHaveTextContent(/budget|policy|provider|gate/i);
-      expect(within(alert).getByRole("button", { name: /Retry/i })).toBeInTheDocument();
-      unmount();
-
-      const budgetRender = renderManagedError({
-        error: "context_door_blocked",
-        error_code: "daily_token_budget_exhausted",
-        error_detail: "daily_token_budget limit reached",
-      }, "managed");
-      expect(screen.getByTestId("chat-inline-error")).toHaveTextContent(/Daily token budget limit reached/i);
-      budgetRender.unmount();
-
-      const auxRender = renderManagedError({
-        text: "Here is the partial summary we already generated.",
-        error: "delivery_refused",
-        error_code: "delivery_refused",
-        error_detail: "cedar policy gate triggered",
-      }, "managed");
-      const auxAlert = screen.getByTestId("chat-inline-error");
-      expect(auxAlert).toHaveAttribute("data-notice-kind", "auxiliary-warning");
-      expect(auxAlert).toHaveTextContent("Delivery notice");
-      expect(auxAlert).toHaveTextContent(/safety\/policy gate/i);
-      auxRender.unmount();
+    it("a key is typed unseen and does not come back", async () => {
+      const replySpy = mockApi({ replyQuestion: undefined }).replyQuestion;
+      const item = { id: "q-key", header: "Search key", question: "Paste the key.", options: [], custom: true, secret: true };
+      const asks = asstMsg("a1", [ev.question(item)], { status: "requires_action", reason: "question" });
+      useStore.setState({ isStreaming: false, messages: [{ id: "u1", role: "user", text: "Another search" }, asks] });
+      renderWithStore(<Chat />);
+      const field = screen.getByLabelText("Paste the key here");
+      expect(field).toHaveAttribute("type", "password");
+      fireEvent.change(field, { target: { value: "sk-1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(replySpy).toHaveBeenCalledWith("q-key", ["sk-1"]));
+      act(() => useStore.setState({ messages: [asstMsg("a1", [ev.question({ ...item, answers: ["The secret is saved."] }, "answered")])] }));
+      expect(await screen.findByText("Saved as a secret")).toBeInTheDocument();
     });
   });
 
@@ -425,69 +250,15 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("Appendix C #31: isolates active session selection per browser tab via sessionStorage rather than shared localStorage", async () => {
-      mockApi({ listMessages: [] });
-      await useStore.getState().selectSession("web:old", "soul");
+      mockApi({ listMessages: { messages: [] } });
+      await useStore.getState().selectSession("web:old");
 
       expect(sessionStorage.getItem("mono_active_place")).toBe("web:old");
-      expect(sessionStorage.getItem("mono_active_place:soul")).toBe("web:old");
-      expect(localStorage.getItem("mono_active_place")).toBeNull();
-      expect(localStorage.getItem("mono_active_soul_id")).toBeNull();
-
-      useStore.getState().startDraftSession("soul");
-      expect(sessionStorage.getItem("mono_active_draft:soul")).toBe("1");
-      expect(sessionStorage.getItem("mono_active_place:soul")).toBeNull();
       expect(localStorage.getItem("mono_active_place")).toBeNull();
     });
   });
 
   describe("Appendix C #35-#41 & Appendix D #96-#100: Patched kit invariants", () => {
-    it("ApprovalModeSelect renders role='menu' with 3 menuitemradio options each having label + non-empty description", async () => {
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Approval mode/i }));
-
-      const menu = await screen.findByRole("menu", { name: /Approval mode/i });
-      const items = within(menu).getAllByRole("menuitemradio");
-      expect(items).toHaveLength(3);
-
-      const expectedOptions = [
-        { label: "Request", desc: "Asks before risky actions" },
-        { label: "Auto", desc: "Safe actions run automatically" },
-        { label: "YOLO", desc: "Runs immediately without asking" },
-      ];
-      items.forEach((item, idx) => {
-        expect(item).toHaveTextContent(expectedOptions[idx].label);
-        expect(item).toHaveTextContent(expectedOptions[idx].desc);
-      });
-    });
-
-    it("EffortSelect renders role='menu' dynamically filtered by effortOptionsForModel with non-empty descriptions", async () => {
-      expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([]);
-      expect(
-        effortOptionsForModel(
-          { supports_reasoning: true, efforts: ["low", "extra_high"] },
-          "low",
-        ),
-      ).toEqual(["low", "xhigh"]);
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
-
-      const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-      const items = within(menu).getAllByRole("menuitemradio");
-      expect(items).toHaveLength(3);
-
-      const expectedEfforts = [
-        { label: "Low", desc: "Quick, concise reasoning" },
-        { label: "Medium", desc: "Balanced depth and speed" },
-        { label: "High", desc: "Deep analysis for harder problems" },
-      ];
-      items.forEach((item, idx) => {
-        expect(item).toHaveTextContent(expectedEfforts[idx].label);
-        expect(item).toHaveTextContent(expectedEfforts[idx].desc);
-      });
-      expect(within(menu).queryByText(/Maximum reasoning budget/i)).toBeNull();
-    });
-
     it("displaySessionTitle hides raw internal place IDs (web:soul, cli:terminal, tui:main) and preserves topic titles", () => {
       expect(displaySessionTitle({ place: "web:soul", title: "web:soul" }, "New chat")).toBe("New chat");
       expect(displaySessionTitle({ place: "cli:terminal", title: "cli:terminal" }, "New chat")).toBe("New chat");
@@ -496,16 +267,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(displaySessionTitle({ place: "web:123", title: "Quarterly launch plan" }, "New chat")).toBe(
         "Quarterly launch plan",
       );
-    });
-
-    it("sortSessionsRecentFirst places newest activity first across last_activity_ms and ISO timestamps", () => {
-      const sorted = sortSessionsRecentFirst([
-        { place: "web:oldest", last_activity_ms: 1000 },
-        { place: "web:iso", updated_at: "2026-12-16T10:00:00Z" },
-        { place: "web:newest", last_activity_ms: Date.parse("2026-12-16T12:00:00Z") },
-      ]);
-
-      expect(sorted.map((s) => s.place)).toEqual(["web:newest", "web:iso", "web:oldest"]);
     });
 
     it("formatBytes formats B, KiB, MiB, and large GB-scale values deterministically", () => {
@@ -520,99 +281,16 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 2 (Post-Hunter Critical Fixes & Owner UX Refinements)", () => {
-    it("1. renders single bottom composer-approval-bar (and no top global-approval-banner) for active chat and resolves Approve/Deny", async () => {
-      const resolveSpy = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
+    it("2. marks chats a schedule wrote in like any other new reply", () => {
       useStore.setState({
-        approvals: [
-          {
-            id: "ap-cur-1",
-            soul_id: "soul",
-            soul_name: "Mono",
-            places: ["web:recent"],
-            action: "system.schedule_manage",
-            human_prompt: "Create reminder Evaluasi Mono?",
-            request: { kind: "write", label: "Manage Schedule", arguments: { action: "create", prompt: "Check status" } },
-            status: "pending",
-          },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      expect(screen.queryByTestId("global-approval-banner")).toBeNull();
-      const bar = await screen.findByTestId("composer-approval-bar");
-      expect(bar).toHaveTextContent("Create reminder Evaluasi Mono?");
-
-      fireEvent.click(within(bar).getByRole("button", { name: /Approve/i }));
-      await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("ap-cur-1", "approved"));
-    });
-
-    it("2. renders solid bell for promise alerts, outline bell for scheduled chats, dot only for normal replies, and opens Schedules menu", async () => {
-      mockApi({
-        getPromises: [
-          { id: "frag-1", text: "effect", status: "open" },
-          { id: "frag-2", text: "response", status: "open" },
-          { id: "pr-real", text: "Weekly summary", due_ms: 1797472800000, status: "open", place: "web:sched" },
-        ],
-        listJobs: [
-          {
-            id: "job-1",
-            label: "Evaluasi Mono",
-            prompt: "Ingatkan bahwa ada Evaluasi Mono.",
-            place: "web:sched",
-            soul_id: "soul",
-            cron: "0 9 * * *",
-            next_due_ms: 1797472800000,
-            status: "active",
-          },
-        ],
-      });
-
-      useStore.setState({
-        sessionsBySoul: {
-          soul: [
-            { place: "web:recent", soul_id: "soul", title: "Current", last_activity_ms: 5000 },
-            { place: "web:sched", soul_id: "soul", title: "Scheduled chat", last_activity_ms: 4000, active_schedule_count: 1 },
-            { place: "web:alert", soul_id: "soul", title: "Fired promise", last_activity_ms: 3000, has_promise_alert: true, active_schedule_count: 1 },
-            { place: "web:normal", soul_id: "soul", title: "Normal unread", last_activity_ms: 2000, unread_count: 1 },
-          ],
-        },
+        conversations: ["web:sched", "web:alert", "web:normal"].map((place) => chat({ kind: "other", place, title: place })),
         promiseAlertsByPlace: { "web:alert": true },
         unreadPlaces: { "web:normal": 1 },
-        jobs: [
-          {
-            id: "job-1",
-            label: "Evaluasi Mono",
-            prompt: "Ingatkan bahwa ada Evaluasi Mono.",
-            place: "web:sched",
-            soul_id: "soul",
-            cron: "0 9 * * *",
-            next_due_ms: 1797472800000,
-            status: "active",
-          },
-        ],
       });
-
-      const { unmount } = renderWithStore(<Sidebar />);
-      expect(screen.getByTestId("session-schedule-bell-outline")).toBeInTheDocument();
-      expect(screen.getByTestId("session-schedule-bell-solid")).toBeInTheDocument();
-      expect(screen.getAllByTestId("session-unread-dot")).toHaveLength(1);
-
-      fireEvent.click(screen.getByTestId("session-schedule-bell-outline"));
-      const menu = await screen.findByTestId("session-schedules-menu");
-      expect(menu).toHaveTextContent("Evaluasi Mono");
-      expect(menu).toHaveTextContent("0 9 * * *");
-      expect(menu).not.toHaveTextContent("1797472800000");
-      unmount();
-
-      // RuntimeHub Reminders tab filters out "effect"/"response" fragments and formats numeric epoch ms
-      renderWithStore(<RuntimeHub />);
-      fireEvent.click(screen.getByRole("tab", { name: /Reminders & tasks/i }));
-      const list = await screen.findByTestId("reminders-list");
-      expect(list).toHaveTextContent("Evaluasi Mono");
-      expect(list).toHaveTextContent("Weekly summary");
-      expect(list).not.toHaveTextContent(/\beffect\b/i);
-      expect(list).not.toHaveTextContent(/\bresponse\b/i);
-      expect(list).not.toHaveTextContent("1797472800000");
+      renderWithStore(<Sidebar />);
+      expect(within(screen.getByTestId("session-row-web:alert")).getByText("New reply")).toBeInTheDocument();
+      expect(within(screen.getByTestId("session-row-web:normal")).getByText("New reply")).toBeInTheDocument();
+      expect(within(screen.getByTestId("session-row-web:sched")).queryByText("New reply")).toBeNull();
     });
 
     it("3. deduplicates adjacent reasoning chunks and preserves the trace on Stop", async () => {
@@ -639,53 +317,16 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(stoppedMsg.parts?.[0]).toMatchObject({ kind: "reasoning", text: "Partial reasoning trace" });
     });
 
-    it("4. RuntimeHub Usage & cost binds Requests to calls (10) instead of budget.used tokens (72,445)", async () => {
-      mockApi({
-        getUsage: {
-          calls: 10,
-          total_tokens: 72445,
-          total_cost_usd: 0.0091,
-          budget: { used: 72445, limit: 1000000 },
-          by_model: [{ model: "meta/muse-ember-1.1", tokens: 72445, cost_usd: 0.0091 }],
-        },
-      });
-
-      renderWithStore(<RuntimeHub />);
-      fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
-      const panel = await screen.findByTestId("usage-panel");
-      const reqCard = within(panel).getByText("Requests").closest("div")!;
-      const tokCard = within(panel).getByText("Total tokens").closest("div")!;
-      expect(reqCard).toHaveTextContent("10");
-      expect(reqCard).not.toHaveTextContent("72,445");
-      expect(tokCard).toHaveTextContent("72,445");
-    });
-
-    it("5. loadSoulsAndSessions hydrates composerEffort from active soul effort (max) instead of staying medium", async () => {
-      mockApi({
-        listSouls: [
-          { id: "soul", name: "Mono", instructions: "", is_default: true, model: "muse-ember-1.1", effort: "max" },
-        ],
-        listSessions: [
-          { place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 5000 },
-        ],
-        listMessages: [],
-      });
-
-      useStore.setState({ composerEffort: "medium", composerEffortTouched: false });
-      await useStore.getState().loadSoulsAndSessions();
-      expect(useStore.getState().composerEffort).toBe("max");
-    });
-
   });
 
   describe("Wave 2 #40 & #41: Attachment tiles, Share modal, and clean icon feedback toolbar", () => {
-    it("renders composer pending attachments as crisp square tiles for images and files with remove/retry controls", () => {
+    it("renders composer pending attachments as one tile per file with remove/retry controls", () => {
       const imgFile = new File(["img"], "preview.png", { type: "image/png" });
       const pdfFile = new File(["%PDF"], "spec.pdf", { type: "application/pdf" });
       useStore.setState({
         pendingAttachments: [
-          { file: imgFile, handle: "att:web:img1", uploading: false, previewUrl: "blob:preview-1" },
-          { file: pdfFile, uploading: false, error: "Upload failed" },
+          { id: "1", file: imgFile, handle: "att:web:img1", uploading: false, previewUrl: "blob:preview-1" },
+          { id: "2", file: pdfFile, uploading: false, error: "Upload failed" },
         ],
       });
 
@@ -693,9 +334,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const container = screen.getByTestId("pending-attachments");
       const tiles = within(container).getAllByTestId("pending-attachment-tile");
       expect(tiles).toHaveLength(2);
-      expect(tiles[0].className).toContain("w-24");
-      expect(tiles[0].className).toContain("h-24");
-      expect(within(tiles[0]).getByRole("img", { name: "preview.png" })).toHaveAttribute("src", "blob:preview-1");
+      expect(tiles[0].querySelector("img")).toHaveAttribute("src", "blob:preview-1");
+      expect(tiles[0]).toHaveTextContent("preview.png");
       expect(within(tiles[0]).getByRole("button", { name: "Remove attachment: preview.png" })).toBeInTheDocument();
 
       expect(tiles[1]).toHaveTextContent("spec.pdf");
@@ -748,15 +388,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       const standalone = renderWithStore(<Chat />);
-      expect(within(screen.getByTestId("user-message-actions")).queryByRole("button", { name: /share/i })).toBeNull();
-      expect(screen.queryByTestId("message-share-btn")).toBeNull();
+      fireEvent.click(within(screen.getAllByTestId("message-toolbar")[1]).getByRole("button", { name: "More actions" }));
+      expect(await screen.findByRole("menuitem", { name: "Start a new chat from here" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
       standalone.unmount();
 
       renderWithStore(<Chat onShare={onShare} />);
-      expect(within(screen.getByTestId("user-message-actions")).getByTestId("user-share-btn")).toBeInTheDocument();
-
-      const shareBtn = screen.getByTestId("message-share-btn");
-      fireEvent.click(shareBtn);
+      fireEvent.click(within(screen.getAllByTestId("message-toolbar")[1]).getByRole("button", { name: "More actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share up to here" }));
 
       const modal = await screen.findByTestId("share-chat-modal");
       expect(within(modal).getByTestId("share-privacy-caption")).toHaveTextContent(
@@ -801,80 +440,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       );
     });
 
-    it("renders icon-only Helpful / Not helpful buttons on assistant message toolbar without noisy A/B text", () => {
-      useStore.setState({
-        messages: [
-          { id: "u1", role: "user", text: "Summarize" },
-          { id: "a1", role: "assistant", text: "Done.", pending: false },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      const up = screen.getByTestId("feedback-a");
-      const down = screen.getByTestId("feedback-b");
-      expect(up).toHaveAttribute("aria-label", "Helpful");
-      expect(down).toHaveAttribute("aria-label", "Not helpful");
-      expect(up.textContent?.trim()).toBe("");
-      expect(down.textContent?.trim()).toBe("");
-    });
   });
 
   describe("Tahap 2 #43 & #44: Full-page Settings, Plugins|Skills directory, Space filters, Chat|Work, Pinned chats, Starter prompts, and Touch attach", () => {
-    it("renders Full-Page Categorized Settings overlay with Back to app, grouped nav rail, and hides Providers/Runtime in managed mode", () => {
-      useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", deploymentMode: "managed" });
-      renderWithStore(<ScopedSettings deploymentMode="managed" />);
-
-      const page = screen.getByTestId("fullpage-settings");
-      expect(page.className).toContain("fixed inset-0");
-      expect(within(page).getByRole("tab", { name: /^Appearance$/i })).toBeInTheDocument();
-      expect(within(page).getByRole("tab", { name: /^Connectors$/i })).toBeInTheDocument();
-      expect(within(page).queryByRole("tab", { name: /AI Providers/i })).toBeNull();
-      expect(within(page).queryByRole("tab", { name: /System & Status/i })).toBeNull();
-
-      fireEvent.click(within(page).getByRole("button", { name: /Back to app/i }));
-      expect(useStore.getState().settingsOpen).toBe(false);
-    });
-
-    it("renders Full-Page Plugins | Skills directory with search, tabs, Add dropdown, and 2-column grid actions", async () => {
-      const testPlugins = [
-        {
-          id: "plugin-workspace",
-          name: "Workspace",
-          status: "running" as const,
-          enabled: true,
-          capabilities: ["file_management", "artifact_preview"],
-        },
-      ];
-      mockApi({ listPlugins: testPlugins });
-      const installSpy = mockApi({ installPlugin: undefined }).installPlugin;
-      useStore.setState({
-        pluginsDirectoryOpen: true,
-        plugins: testPlugins,
-        marketplace: [
-          { id: "mono-telegram", name: "Telegram", description: "Telegram chat channel", repo: "AMQStudio/mono-telegram", installed: false },
-        ],
-      });
-
-      renderWithStore(<PluginsDirectoryPage />);
-      const dir = screen.getByTestId("plugins-directory-page");
-      expect(within(dir).getByTestId("directory-card-plugin-workspace")).toBeInTheDocument();
-      expect(within(dir).getByTestId("directory-card-mono-telegram")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("button", { name: /Install Telegram/i }));
-      await waitFor(() => expect(installSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "mono-telegram" })));
-
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Skills$/i }));
-      expect(within(dir).getByTestId("skill-card-plugin-workspace:file_management")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Plugins$/i }));
-      fireEvent.click(within(dir).getByTestId("plugins-add-menu-btn"));
-      expect(within(dir).getByTestId("plugins-add-menu")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("button", { name: /Back to app/i }));
-      expect(useStore.getState().pluginsDirectoryOpen).toBe(false);
-    });
-
-    it("ChatCanvas hides redundant Chat | Work switcher, keeps panel picker, and starter prompts fill composer draft without auto-sending", async () => {
+    it("ChatCanvas hides redundant Chat | Work switcher, always shows the panel button, and starter prompts fill composer draft without auto-sending", async () => {
       const sendSpy = vi.fn().mockResolvedValue(undefined);
       useStore.setState({
         messages: [],
@@ -883,71 +452,30 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       renderWithStore(<Chat />);
       expect(screen.queryByTestId("mode-switcher")).toBeNull();
-      expect(screen.getByTestId("panel-picker-button")).toBeInTheDocument();
+      expect(screen.getByTestId("side-panel-button")).toBeInTheDocument();
 
       const starters = screen.getByTestId("empty-starter-prompts");
       const buttons = within(starters).getAllByRole("button");
       expect(buttons).toHaveLength(4);
-      expect(buttons[0]).toHaveTextContent(/Create an interactive architecture diagram/i);
-      expect(buttons[1]).toHaveTextContent(/Remind me every weekday at 9am/i);
+      expect(buttons[0]).toHaveTextContent(/Help me plan my day/i);
+      expect(buttons[1]).toHaveTextContent(/Remind me every morning at 7/i);
 
       fireEvent.click(buttons[0]);
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-      await waitFor(() => expect(composer.value).toBe("Create an interactive architecture diagram in Workspace"));
+      await waitFor(() => expect(composer.value).toBe("Help me plan my day"));
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
-    it("Sidebar sorts each bot's sessions by priority (promise alert -> schedule -> pinned -> recent), clears fired alert on open, and persists pins", async () => {
-      mockApi({
-        listMessages: [],
-        listJobs: [],
-      });
-      useStore.setState({
-        pinnedPlaces: {},
-        souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        sessionsBySoul: {
-          soul: [
-            { place: "web:soul-normal", soul_id: "soul", title: "Normal Recent", last_activity_ms: 5000 },
-            { place: "web:soul-pin", soul_id: "soul", title: "Pinned Plan", last_activity_ms: 1000 },
-            { place: "web:soul-sched", soul_id: "soul", title: "Scheduled Sync", last_activity_ms: 2000, active_schedule_count: 1 },
-            { place: "web:soul-alert", soul_id: "soul", title: "Fired Alert", last_activity_ms: 500, has_promise_alert: true },
-          ],
-        },
-        promiseAlertsByPlace: { "web:soul-alert": true },
-        activeSoulId: "soul",
-        activePlace: "web:soul-normal",
-      });
-
-      renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Pin chat: Pinned Plan" }));
-
-      expect(JSON.parse(localStorage.getItem("mono_pinned_places") || "{}")).toEqual({
-        soul: ["web:soul-pin"],
-      });
-      const pinRow = await screen.findByTestId("session-row-web:soul-pin");
-      expect(within(pinRow).getByTestId("session-pin-badge")).toBeInTheDocument();
-
-      const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid^='session-row-']"));
-      expect(rows.map((r) => r.getAttribute("data-testid"))).toEqual([
-        "session-row-web:soul-alert",
-        "session-row-web:soul-sched",
-        "session-row-web:soul-pin",
-        "session-row-web:soul-normal",
-      ]);
-
-      // Opening fired-alert chat clears its has_promise_alert state
-      fireEvent.click(within(rows[0]).getByText("Fired Alert"));
-      await waitFor(() => {
-        const updated = (useStore.getState().sessionsBySoul.soul ?? []).find((s) => s.place === "web:soul-alert");
-        expect(updated?.has_promise_alert).toBe(false);
-      });
-      expect(within(rows[0]).queryByTestId("session-schedule-bell-solid")).toBeNull();
-
-      // Unpin persists clean localStorage
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Unpin chat: Pinned Plan" }));
-      expect(within(screen.getByTestId("session-row-web:soul-pin")).queryByTestId("session-pin-badge")).toBeNull();
+    it("greets a newcomer as one, and later by the time of day", () => {
+      const soul = { id: "s", name: "Mono", instructions: "" };
+      const at = { souls: [soul], activeSoulId: "s", activePlace: "web:s:1", messages: [], resolvedLocale: "en" as const };
+      useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "New chat" })] } as never);
+      const first = renderWithStore(<Chat />);
+      expect(screen.getByRole("heading", { name: "Hi, I’m Mono" })).toBeInTheDocument();
+      first.unmount();
+      useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "Trip", last_message: { text: "Hi", from: "s", timestamp_ms: 1 } })] } as never);
+      renderWithStore(<Chat />);
+      expect(screen.queryByRole("heading", { name: "Hi, I’m Mono" })).toBeNull();
     });
   });
 
@@ -1086,88 +614,27 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().workspaceMutationSeq).toBeGreaterThan(before);
       expect(useStore.getState().messages.at(-1)?.media?.[0]?.filename).toBe("deck.pptx");
 
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce([
+      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce({ messages: [
         { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
-      ]);
+      ] });
       useStore.setState({ activePlace: "web:other" });
-      await useStore.getState().selectSession("web:hist", "soul");
+      await useStore.getState().selectSession("web:hist");
     });
 
-    it("BUG-01: preserves full effort ladder (off..max) and hydrates composerEffort='max' from config without being blocked by auto-clamp", async () => {
-      mockApi({
-        listSouls: [
-          { id: "soul", name: "Mono", instructions: "", is_default: true },
-        ],
-        listSessions: [],
-        getConfig: {
-          model: { alias: "o3", reasoning_effort: "max" },
-        },
+    it("BUG-01: shows the full effort ladder with the level in force, also when it comes from the general settings", async () => {
+      mockApi({ getConfig: { model: { alias: "o3", reasoning_effort: "max" } }, listPlugins: [] });
+      renderWithStore(<Profile chat={chat()} />, {
+        models: [{ alias: "o3", display_name: "o3", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true }],
       });
-      useStore.setState({
-        composerEffort: "medium",
-        composerEffortTouched: false,
-        models: [
-          { alias: "o3", display_name: "o3", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
-        ],
-      });
-
-      await useStore.getState().loadSoulsAndSessions();
-      await waitFor(() => expect(useStore.getState().composerEffort).toBe("max"));
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
-      const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-      expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(7);
-      expect(within(menu).getByRole("menuitemradio", { name: /^Max/i })).toHaveAttribute("aria-checked", "true");
+      const effort = await screen.findByTestId("profile-effort");
+      await waitFor(() => expect(effort).toHaveTextContent("Max"));
+      fireEvent.click(within(effort).getByRole("button"));
+      const levels = within(effort).getAllByRole("radio");
+      expect(levels).toHaveLength(7);
+      expect(levels[6]).toHaveAttribute("aria-checked", "true");
     });
 
-    it("BUG-04: surfaces visible error toast when plugin enable/install fails with 500", async () => {
-      vi.spyOn(defaultApiClient, "pluginAction").mockRejectedValueOnce(new Error("Plugin error (500)"));
-      useStore.setState({
-        deploymentMode: "managed",
-        toasts: [],
-        plugins: [{ id: "plugin-web", name: "Web Search", status: "stopped", enabled: false }],
-      });
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
-      const pop = await screen.findByTestId("composer-plus-menu");
-      fireEvent.click(within(pop).getByRole("menuitemcheckbox", { name: /Web Search/i }));
-      await waitFor(() => expect(useStore.getState().toasts.some((x) => x.kind === "err" && x.text.includes("500"))).toBe(true));
-    });
-
-    it("BUG-05: inline chat rename is strictly ID-scoped per (soulId, place) and never edits sibling New chat rows", async () => {
-      const renameSpy = mockApi({ renameSession: undefined }).renameSession;
-      useStore.setState({
-        souls: [
-          { id: "s1", name: "Bot One", instructions: "", is_default: true },
-          { id: "s2", name: "Bot Two", instructions: "", is_default: false },
-        ],
-        sessionsBySoul: {
-          s1: [{ place: "web:shared", soul_id: "s1", title: "New chat", last_activity_ms: 2000 }],
-          s2: [{ place: "web:shared", soul_id: "s2", title: "New chat", last_activity_ms: 1000 }],
-        },
-        activeSoulId: "s1",
-        activePlace: "web:shared",
-      });
-
-      renderWithStore(<Sidebar />);
-      const actionButtons = screen.getAllByRole("button", { name: "More actions: Untitled" });
-      expect(actionButtons).toHaveLength(2);
-      fireEvent.click(actionButtons[0]);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename chat: Untitled" }));
-
-      const renameInputs = screen.getAllByLabelText("Rename chat");
-      expect(renameInputs).toHaveLength(1);
-      fireEvent.change(renameInputs[0], { target: { value: "Bot One Topic" } });
-      fireEvent.submit(renameInputs[0].closest("form") as HTMLFormElement);
-
-      await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("web:shared", "Bot One Topic", "s1"));
-      expect(useStore.getState().sessionsBySoul.s1[0].title).toBe("Bot One Topic");
-      expect(useStore.getState().sessionsBySoul.s2[0].title).toBe("New chat");
-    });
-
-    it("BUG-06 & BUG-07: live SSE updates sidebar promise bell and refreshes new bots without reload", async () => {
+    it("BUG-06 & BUG-07: live SSE marks the chat of a promise and refreshes new bots without reload", async () => {
       let emitGlobal: ((ev: Record<string, unknown>) => void) | null = null;
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobal = cb as (ev: Record<string, unknown>) => void;
@@ -1181,9 +648,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           { id: "riset", name: "RisetBot", instructions: "", is_default: false },
         ]);
       mockApi({
-        listSessions: [
-          { place: "web:soul-1", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
-        ],
+        listConversations: [chat({ kind: "other", place: "web:soul-1", title: "Morning Briefing", last_message: { text: "", from: "soul", timestamp_ms: 1000 } })],
         getAuthState: { registered: true, authenticated: true },
         getStatus: {
           version: "0.1",
@@ -1198,16 +663,18 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       await useStore.getState().init();
       renderWithStore(<Sidebar />);
 
-      expect(screen.queryByTestId("session-schedule-bell-solid")).toBeNull();
+      act(() => useStore.setState({ activePlace: null }));
+      expect(screen.queryByText("New reply")).toBeNull();
       act(() => {
         emitGlobal?.({ type: "promise_alert", place: "web:soul-1" });
       });
-      expect(await screen.findByTestId("session-schedule-bell-solid")).toBeInTheDocument();
+      expect(await screen.findByText("New reply")).toBeInTheDocument();
 
       act(() => {
+        mockApi({ listConversations: [chat({ kind: "other", place: "web:soul-1", title: "Morning Briefing" }), chat({ main: "riset" })] });
         emitGlobal?.({ type: "soul_created", soul_id: "riset" });
       });
-      expect(await screen.findByText("RisetBot")).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: /RisetBot/ })).toBeInTheDocument();
       expect(soulsSpy).toHaveBeenCalledTimes(2);
     });
 
@@ -1248,14 +715,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(evaluateFormulaExpression("=B2*2 + B3", getCell)).toBe(40);
     });
 
-    it("BUG-17 & Retry: + New chat stays lazy draft until first send, and Retry on error preserves attachments", async () => {
-      const createSpy = mockApi({
-        createSession: {
-          place: "web:soul-new",
-          soul_id: "soul",
-          title: "New chat",
-        },
-      }).createSession;
+    it("Retry on error preserves attachments", async () => {
       const streamSpy = vi
         .spyOn(defaultApiClient, "streamChat")
         .mockImplementationOnce(async function* () {
@@ -1265,13 +725,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           yield* completedTurn("turn-ok", [ev.speech("s", "Recovered answer")]);
         });
 
-      renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: /^New chat with this assistant/i }));
-      expect(createSpy).not.toHaveBeenCalled();
-
       useStore.setState({
         pendingAttachments: [
           {
+            id: "1",
             file: new File(["x"], "brief.txt", { type: "text/plain" }),
             handle: "att:web:brief",
             attachment: { handle: "att:web:brief", filename: "brief.txt", mime_type: "text/plain", size_bytes: 1, kind: "file" },
@@ -1279,173 +736,27 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
       await useStore.getState().sendMessage("Analyze brief");
-      expect(createSpy).toHaveBeenCalledTimes(1);
 
       renderWithStore(<Chat />);
-      const alert = await screen.findByTestId("chat-inline-error");
-      fireEvent.click(within(alert).getByRole("button", { name: /^Retry$/i }));
+      const alert = await screen.findByTestId("turn-failure");
+      fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(streamSpy).toHaveBeenCalledTimes(2));
       expect(streamSpy.mock.calls[1][1].attachments).toEqual(["att:web:brief"]);
     });
   });
 
   describe("Wave 3B #64: Unified Skills UI, Fork/Share, Saved/Auto Artifacts + BUG-12, Resizable Panel, Notifications & Polish", () => {
-    it("renders Custom SKILL.md CRUD + On/Off toggle and Learned SkillBook Promote to SKILL.md in Skills tab", async () => {
-      const listSkillsSpy = mockApi({
-        listSkills: {
-          custom_skills: [
-            {
-              slug: "weekly-digest",
-              name: "Weekly Digest",
-              description: "Summarize key weekly metrics",
-              tags: ["report"],
-              content: "# Weekly Digest\n- Step 1",
-              enabled: true,
-              source: "custom",
-            },
-          ],
-          plugin_skills: [
-            {
-              slug: "docx",
-              name: "docx",
-              description: "Build Word documents cleanly",
-              tags: ["office"],
-              content: "# DOCX Skill\nUse pandoc or python-docx.",
-              enabled: true,
-              source: "plugin",
-              plugin_id: "mono-workspace",
-            },
-          ],
-          learned_skills: [
-            {
-              id: "learned-fix-csv",
-              title: "Normalize CSV headers",
-              summary: "Trim whitespace before parsing columns",
-              source: "learned",
-              lifecycle: "Active",
-              success_count: 4,
-              success_rate: 0.9,
-            },
-          ],
-        },
-      }).listSkills;
-      const createSkillSpy = mockApi({
-        createSkill: {
-          slug: "code-audit",
-          name: "Code Audit",
-          description: "Check modularity",
-          tags: ["qa"],
-          content: "# Code Audit",
-          enabled: true,
-        },
-      }).createSkill;
-      const updateSkillSpy = mockApi({
-        updateSkill: {
-          slug: "weekly-digest",
-          name: "Weekly Digest",
-          description: "Summarize key weekly metrics",
-          tags: ["report"],
-          content: "# Weekly Digest\n- Step 1",
-          enabled: false,
-        },
-      }).updateSkill;
-      const deleteSkillSpy = mockApi({ deleteSkill: undefined }).deleteSkill;
-      const promoteSpy = mockApi({
-        promoteLearnedSkill: {
-          slug: "normalize-csv-headers",
-          name: "Normalize CSV headers",
-          description: "Trim whitespace before parsing columns",
-          tags: [],
-          content: "# Normalize CSV headers",
-          enabled: true,
-        },
-      }).promoteLearnedSkill;
-
-      useStore.setState({
-        pluginsDirectoryOpen: true,
-        plugins: [
-          {
-            id: "plugin-workspace",
-            name: "Workspace",
-            status: "running",
-            enabled: true,
-            capabilities: ["file_management"],
-          },
-        ],
-      });
-
-      renderWithStore(<PluginsDirectoryPage />);
-      const dir = screen.getByTestId("plugins-directory-page");
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Skills$/i }));
-
-      await waitFor(() => expect(listSkillsSpy).toHaveBeenCalled());
-      const customCard = await screen.findByTestId("custom-skill-weekly-digest");
-      expect(customCard).toBeInTheDocument();
-      const learnedCard = screen.getByTestId("learned-skill-learned-fix-csv");
-      expect(learnedCard).toBeInTheDocument();
-      expect(within(learnedCard).getByText("Active")).toBeInTheDocument();
-
-      // Verify Bundled / Plugin Skills source: plugin_id badge, View SKILL.md, toggle, and Duplicate & customize
-      const pluginCard = await screen.findByTestId("plugin-skill-docx");
-      expect(within(pluginCard).getByTestId("plugin-skill-badge")).toHaveTextContent("mono-workspace");
-      fireEvent.click(within(pluginCard).getByRole("button", { name: /View SKILL\.md: docx/i }));
-      const viewModal = await screen.findByTestId("skill-view-modal");
-      expect(viewModal).toHaveTextContent(/Use pandoc or python-docx/i);
-      fireEvent.click(within(viewModal).getByRole("button", { name: /Duplicate & customize/i }));
-      expect(screen.getByTestId("skill-editor-modal")).toBeInTheDocument();
-      expect((within(screen.getByTestId("skill-editor-modal")).getByLabelText(/Skill name/i) as HTMLInputElement).value).toBe("docx (Custom)");
-      fireEvent.click(within(screen.getByTestId("skill-editor-modal")).getByRole("button", { name: /^Cancel$/i }));
-      fireEvent.click(within(pluginCard).getByRole("switch", { name: "docx" }));
-      await waitFor(() => expect(updateSkillSpy).toHaveBeenCalledWith("docx", { enabled: false }));
-
-      // Toggle On/Off switch on Custom SKILL.md
-      fireEvent.click(within(customCard).getByRole("switch", { name: "Weekly Digest" }));
-      await waitFor(() => expect(updateSkillSpy).toHaveBeenCalledWith("weekly-digest", { enabled: false }));
-
-      // Create new SKILL.md via modal
-      fireEvent.click(screen.getByTestId("new-skill-btn"));
-      const modal = screen.getByTestId("skill-editor-modal");
-      fireEvent.change(within(modal).getByLabelText(/Skill name/i), { target: { value: "Code Audit" } });
-      fireEvent.change(within(modal).getByLabelText(/Description/i), { target: { value: "Check modularity" } });
-      fireEvent.change(within(modal).getByLabelText(/Tags/i), { target: { value: "qa" } });
-      fireEvent.change(within(modal).getByLabelText(/SOP \/ Instructions/i), { target: { value: "# Code Audit" } });
-      fireEvent.click(within(modal).getByRole("button", { name: /^Save$/i }));
-      await waitFor(() =>
-        expect(createSkillSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ name: "Code Audit", description: "Check modularity", tags: ["qa"] }),
-        ),
-      );
-
-      // Promote Learned Skill to SKILL.md
-      fireEvent.click(within(learnedCard).getByRole("button", { name: /Promote to SKILL\.md/i }));
-      await waitFor(() => expect(promoteSpy).toHaveBeenCalledWith("learned-fix-csv"));
-      expect(await screen.findByTestId("custom-skill-normalize-csv-headers")).toBeInTheDocument();
-
-      // Delete custom skill
-      fireEvent.click(within(customCard).getByRole("button", { name: "Remove: Weekly Digest" }));
-      await waitFor(() => expect(deleteSkillSpy).toHaveBeenCalledWith("weekly-digest"));
-    });
-
-    it("supports Fork chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
+    it("supports Duplicate chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
       const forkSpy = mockApi({
-        forkSession: {
-          place: "web:soul-fork-1",
-          soul_id: "soul",
-          title: "Main Plan (Fork)",
-          last_activity_ms: 9999,
-        },
+        forkSession: { place: "web:soul-fork-1" },
       }).forkSession;
-      mockApi({
-        listMessages: [],
-        listJobs: [],
-      });
+      const plan = chat({ kind: "other", place: "web:soul-1", title: "Main Plan" });
+      mockApi({ listMessages: { messages: [] }, listConversations: [plan] });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
 
       useStore.setState({
         souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        sessionsBySoul: {
-          soul: [{ place: "web:soul-1", soul_id: "soul", title: "Main Plan", last_activity_ms: 2000 }],
-        },
+        conversations: [plan],
         activeSoulId: "soul",
         activePlace: "web:soul-1",
         messages: [
@@ -1454,18 +765,19 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      // Sidebar without canShare hides Share chat, shows Fork chat
+      // Sidebar without canShare hides Share chat, shows Duplicate chat
       const firstSidebar = renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /Main Plan/ }));
+      await screen.findByRole("menu");
       expect(screen.queryByRole("menuitem", { name: /Share chat/i })).toBeNull();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Fork chat: Main Plan" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate chat" }));
       await waitFor(() => expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { soul_id: "soul" }));
       firstSidebar.unmount();
 
       // Sidebar with canShare shows Share chat and sets shareTarget
       const secondSidebar = renderWithStore(<Sidebar canShare />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: /share chat: Main Plan/i }));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /Main Plan/ }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /share chat/i }));
       expect(useStore.getState().shareTarget).toEqual({ place: "web:soul-1" });
       useStore.setState({
         shareTarget: null,
@@ -1477,12 +789,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
       secondSidebar.unmount();
 
-      // Desktop chat: user & assistant toolbars have inline Share + Fork
+      // Desktop chat: user & assistant toolbars have Share and Fork in one menu
       const desktopChat = renderWithStore(<Chat onShare={shareHandler} />);
-      fireEvent.click(screen.getByTestId("user-share-btn"));
+      const choose = async (message: number, action: string) => {
+        fireEvent.click(within(screen.getAllByTestId("message-toolbar")[message]).getByRole("button", { name: "More actions" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+      };
+      await choose(0, "Share up to here");
       expect(useStore.getState().shareTarget).toEqual({ messageId: "m-u1" });
-      useStore.setState({ shareTarget: null });
-      fireEvent.click(screen.getByTestId("message-fork-btn"));
+      act(() => useStore.setState({ shareTarget: null }));
+      await waitFor(() => expect(screen.queryByTestId("share-chat-modal")).toBeNull());
+      await choose(1, "Start a new chat from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-a1", soul_id: "soul" }),
       );
@@ -1495,7 +812,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ],
         });
       });
-      fireEvent.click(await screen.findByTestId("user-fork-btn"));
+      await choose(0, "Start a new chat from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-u1", soul_id: "soul" }),
       );
@@ -1509,52 +826,23 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         });
       });
       desktopChat.unmount();
-
-      // Mobile < 640px: secondary actions collapse into overflow menus
-      const origMatchMedia = window.matchMedia;
-      window.matchMedia = vi.fn().mockImplementation((q: string) => ({
-        matches: q === "(max-width: 639px)",
-        media: q,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      }));
-      try {
-        renderWithStore(<Chat onShare={shareHandler} />);
-        expect(screen.queryByTestId("user-fork-btn")).toBeNull();
-        expect(screen.queryByTestId("message-fork-btn")).toBeNull();
-        fireEvent.click(screen.getByTestId("user-toolbar-overflow"));
-        expect(screen.getByTestId("user-toolbar-overflow-menu")).toBeInTheDocument();
-        expect(screen.getByTestId("user-fork-btn")).toBeInTheDocument();
-        fireEvent.click(screen.getByTestId("message-toolbar-overflow"));
-        expect(screen.getByTestId("message-toolbar-overflow-menu")).toBeInTheDocument();
-        expect(screen.getByTestId("message-fork-btn")).toBeInTheDocument();
-      } finally {
-        window.matchMedia = origMatchMedia;
-      }
     });
 
     function setupBootstrapEventHarness(
-      sessions: Array<{ place: string; soul_id: string; title: string; manual_title?: boolean; last_activity_ms: number }>,
+      conversations: Conversation[],
     ) {
       let emitGlobalEvent: ((ev: { type: string; [k: string]: unknown }) => void) | null = null;
       mockApi({
         getAuthState: { registered: true, authenticated: true },
         getStatus: { ok: true, needs_setup: false } as never,
         listSouls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        listSessions: sessions,
+        listConversations: conversations,
         listApprovals: [],
-        listDelegations: [],
-        listJobs: [],
         listProviders: [],
         listModels: [],
         listPlugins: [],
         listPluginContributions: {
           sidebar_views: [],
-          right_panels: [],
           status_bar: [],
           settings_sections: [],
           chat_panels: [],
@@ -1563,7 +851,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           commands: [],
         },
         getActiveTurns: [],
-        listMessages: [],
+        listMessages: { messages: [] },
       });
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobalEvent = cb;
@@ -1572,7 +860,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       return () => emitGlobalEvent;
     }
 
-    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events, and renders subtle opt-in toggles", async () => {
+    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events", async () => {
       const notifInstances: Array<{ title: string; body?: string; onclick: null | (() => void); close: ReturnType<typeof vi.fn> }> = [];
       class MockNotification {
         static permission: NotificationPermission = "granted";
@@ -1594,12 +882,12 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       Object.defineProperty(document, "hidden", { value: true, configurable: true });
 
       const getEmitter = setupBootstrapEventHarness([
-        { place: "web:soul-1", soul_id: "soul", title: "Current", last_activity_ms: 2000 },
-        { place: "web:soul-2", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
+        chat({ kind: "other", place: "web:soul-1", title: "Current", last_message: { text: "", from: "soul", timestamp_ms: 2000 } }),
+        chat({ kind: "other", place: "web:soul-2", title: "Morning Briefing", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }),
       ]);
 
       try {
-        useStore.getState().setNotificationsEnabled(true);
+        useStore.getState().setNotification("scheduled", true);
         useStore.setState({ activePlace: "web:soul-1", activeSoulId: "soul" });
         await useStore.getState().init();
         const emit = getEmitter();
@@ -1621,26 +909,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           });
         });
 
+        await waitFor(() => expect(notifInstances.length).toBeGreaterThan(0));
+        await act(() => new Promise((done) => { setTimeout(done, 20); }));
         expect(notifInstances).toHaveLength(1);
         expect(notifInstances[0].body).toBe("Review PRs");
 
         notifInstances[0].onclick?.();
         expect(focusSpy).toHaveBeenCalled();
         expect(useStore.getState().activePlace).toBe("web:soul-2");
-
-        // SchedulesMenu shows Enable desktop alerts when permission is default & enabled is false
-        MockNotification.permission = "default";
-        useStore.getState().setNotificationsEnabled(false);
-        const schedMount = renderWithStore(<SchedulesButton place="web:soul-2" soulId="soul" scheduleCount={1} />);
-        fireEvent.click(screen.getByTestId("session-schedules-trigger"));
-        fireEvent.click(await screen.findByTestId("schedules-enable-notifications"));
-        await waitFor(() => expect(MockNotification.requestPermission).toHaveBeenCalled());
-        schedMount.unmount();
-
-        // ScopedSettings Appearance tab exposes settings-notifications-toggle
-        useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance" });
-        renderWithStore(<ScopedSettings deploymentMode="local" />);
-        expect(screen.getByTestId("settings-notifications-toggle")).toBeInTheDocument();
       } finally {
         focusSpy.mockRestore();
         if (origNotification) {
@@ -1652,11 +928,11 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }
     });
 
-    it("renders high-contrast session-unread-dot and preserves manual_title when live session_title SSE arrives", async () => {
+    it("marks an unread chat and shows the title the server sends for a chat", async () => {
       const getEmitter = setupBootstrapEventHarness([
-        { place: "web:soul-unread", soul_id: "soul", title: "Background Reply", last_activity_ms: 2000 },
-        { place: "web:soul-manual", soul_id: "soul", title: "Custom Title", manual_title: true, last_activity_ms: 3000 },
-        { place: "web:soul-auto", soul_id: "soul", title: "New chat", manual_title: false, last_activity_ms: 1000 },
+        chat({ kind: "other", place: "web:soul-unread", title: "Background Reply", last_message: { text: "", from: "soul", timestamp_ms: 2000 } }),
+        chat({ kind: "other", place: "web:soul-manual", title: "Custom Title", last_message: { text: "", from: "soul", timestamp_ms: 3000 } }),
+        chat({ kind: "other", place: "web:soul-auto", title: "New chat", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }),
       ]);
 
       await useStore.getState().init();
@@ -1669,16 +945,13 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       renderWithStore(<Sidebar />);
       const unreadRow = screen.getByTestId("session-row-web:soul-unread");
-      const dot = within(unreadRow).getByTestId("session-unread-dot");
-      expect(dot.className).toContain("bg-terra");
+      expect(within(unreadRow).getByTestId("chat-state-new")).toHaveTextContent("New reply");
 
       act(() => {
-        emit?.({ type: "session_title", place: "web:soul-manual", title: "LLM Override" });
         emit?.({ type: "session_title", place: "web:soul-auto", title: "Q3 Budget Summary" });
       });
-      expect(screen.getByText("Custom Title")).toBeInTheDocument();
-      expect(screen.queryByText("LLM Override")).toBeNull();
-      expect(screen.getByText("Q3 Budget Summary")).toBeInTheDocument();
+      expect(within(screen.getByTestId("sidebar")).getByText("Custom Title")).toBeInTheDocument();
+      expect(within(screen.getByTestId("sidebar")).getByText("Q3 Budget Summary")).toBeInTheDocument();
     });
   });
 });

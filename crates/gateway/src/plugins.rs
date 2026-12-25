@@ -1,12 +1,11 @@
 //! Plugin dependency resolution and spawn environment injection (`[plugins.<id>]`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use monoharness_reason::SecretString;
 
 use crate::config::PluginConfig;
-use crate::runtime::BodyConnectOutcome;
 
 /// Environment variable pointing a spawned plugin to its own self-managed TOML config file.
 pub const ENV_PLUGIN_CONFIG: &str = "MONOHARNESS_PLUGIN_CONFIG";
@@ -43,21 +42,124 @@ pub struct PluginEnvContext {
     pub plugin_env: BTreeMap<String, SecretString>,
 }
 
-impl PluginEnvContext {
-    /// Attaches `[env]` plugin secrets to this environment context.
+/// Extension shipped inside the host binary and started over Waist-2 like any plugin.
+#[derive(Debug, Clone)]
+pub struct BuiltinExtension {
+    pub id: String,
+    pub display_name: String,
+    pub kind: crate::config::PluginKind,
+    pub manifest_toml: &'static str,
+    pub metadata_json: &'static str,
+    pub ui_files: &'static [(&'static str, &'static str)],
+    pub skills: &'static [(&'static str, &'static str)],
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl BuiltinExtension {
+    /// Converts this built-in descriptor into a supervised [`PluginConfig`].
     #[must_use]
-    pub fn with_plugin_env(mut self, plugin_env: BTreeMap<String, SecretString>) -> Self {
-        self.plugin_env = plugin_env;
-        self
+    pub fn to_plugin_config(&self) -> PluginConfig {
+        PluginConfig {
+            id: self.id.clone(),
+            display_name: Some(self.display_name.clone()),
+            enabled: true,
+            kind: self.kind,
+            transport: crate::config::BodyTransportConfig::Stdio {
+                command: self.command.display().to_string(),
+                args: self.args.clone(),
+            },
+            dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            sandbox: false,
+            managed: true,
+            runtime_managed_lifecycle: true,
+            builtin: true,
+        }
+    }
+
+    /// Parses `[contributes]` from the embedded manifest TOML.
+    pub fn contributes(&self) -> Result<Option<PluginContributes>, String> {
+        let parsed = parse_plugin_contributes(self.manifest_toml)?;
+        Ok((!parsed.is_empty()).then_some(parsed))
+    }
+
+    /// Parses `[contributes.ui]` from the embedded manifest TOML.
+    #[must_use]
+    pub fn ui_contributions(&self) -> Option<PluginUiContributions> {
+        self.contributes()
+            .ok()
+            .flatten()
+            .and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
+    }
+
+    /// Parses visual/config metadata from the embedded `plugin-metadata.json`.
+    #[must_use]
+    pub fn visual_metadata(&self) -> Option<PluginVisualMetadata> {
+        parse_plugin_metadata_json(self.metadata_json)
+            .ok()
+            .map(|(_, visual)| visual)
+    }
+
+    /// Looks up a single embedded UI asset by normalized relative path.
+    #[must_use]
+    pub fn ui_asset(&self, path: &str) -> Option<&'static str> {
+        let rel = path.trim_start_matches('/');
+        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+            return None;
+        }
+        self.ui_files
+            .iter()
+            .find(|(name, _)| *name == rel)
+            .map(|(_, body)| *body)
     }
 }
 
-/// Summary of connecting all configured plugins in topological dependency order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PluginStartupReport {
-    pub connected: Vec<BodyConnectOutcome>,
-    pub failed: Vec<BodyConnectOutcome>,
-    pub skipped: Vec<SkippedPlugin>,
+/// Finds `[contributes.changes]` across enabled built-in and external plugins,
+/// returning `(plugin_id, changes)`.
+#[must_use]
+pub fn find_changes_provider(
+    plugins: &[PluginConfig],
+    builtins: &[BuiltinExtension],
+) -> Option<(String, PluginChangesContributes)> {
+    for plugin in plugins {
+        if !plugin.enabled {
+            continue;
+        }
+        let contrib = if let Some(ext) = builtins.iter().find(|b| b.id == plugin.id) {
+            ext.contributes().ok().flatten()
+        } else {
+            crate::supervisor::plugin_contributes_for_config(plugin)
+                .ok()
+                .flatten()
+        };
+        if let Some(changes) = contrib.and_then(|c| c.changes) {
+            return Some((plugin.id.clone(), changes));
+        }
+    }
+    None
+}
+
+/// Prepends built-in extensions to `configured`, returning ignored duplicate plugin IDs.
+#[must_use]
+pub fn merge_builtin_plugins(
+    builtins: &[BuiltinExtension],
+    configured: Vec<PluginConfig>,
+) -> (Vec<PluginConfig>, Vec<String>) {
+    let builtin_ids: BTreeSet<&str> = builtins.iter().map(|b| b.id.as_str()).collect();
+    let mut merged: Vec<PluginConfig> = builtins
+        .iter()
+        .map(BuiltinExtension::to_plugin_config)
+        .collect();
+    let mut ignored = Vec::new();
+    for cfg in configured {
+        if builtin_ids.contains(cfg.id.as_str()) {
+            ignored.push(cfg.id);
+        } else {
+            merged.push(cfg);
+        }
+    }
+    (merged, ignored)
 }
 
 /// Builds the environment variable pairs injected into a spawned stdio plugin `<id>`.
@@ -325,6 +427,8 @@ pub fn resolve_plugin_boot_order(
 // kind = "read"
 // spill = false
 // label = "Read"
+// subject = "path"
+// activity.en = { running = "Reading {subject}", done = "Read {subject}" }
 //
 // [contributes.channel]
 // place_prefixes = ["demo:"]
@@ -338,17 +442,43 @@ pub fn resolve_plugin_boot_order(
 // validated here so the web layer can confine serving to that root.
 
 /// Capability classification metadata declared in `[contributes.capabilities.<id>]`.
-pub use monoharness_protocol::CapabilityKind;
+pub use monoharness_protocol::{CapabilityKind, HookEvent};
 
 /// Metadata declared for one capability under `[contributes.capabilities.<id>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginCapabilityMeta {
-    #[serde(default)]
-    pub kind: CapabilityKind,
+    /// Left out, the capability counts as changing state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CapabilityKind>,
+    /// JSON pointer to what the capability works on in its payload, such as `/path`. Calls that
+    /// change the same resource run one after the other. Left out, it is the whole plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     #[serde(default)]
     pub spill: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The argument that says what the action works on, such as `path` or `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// Step sentences by language. `{subject}` stands for the value of the subject argument.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activity: BTreeMap<String, ActivityText>,
+}
+
+/// What a step says while it runs and after it ran.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActivityText {
+    pub running: String,
+    pub done: String,
+}
+
+/// How a plugin names the context of a conversation, under `[contributes.context]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginContextContributes {
+    /// Where the plugin works when nothing is chosen, by language: an approval says "In <label>".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_label: BTreeMap<String, String>,
 }
 
 /// Channel adapter metadata declared under `[contributes.channel]`.
@@ -361,13 +491,26 @@ pub struct PluginChannelContributes {
 }
 
 /// Time-bounded hook declaration under `[contributes.events.hooks]`.
-/// Hooks can only narrow Guardrails decisions, never widen them.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+/// A hook can stop an action Guardrails allowed, never allow one they refused.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginHookSpec {
-    pub event: String,
+    pub event: HookEvent,
     pub capability_id: String,
     #[serde(default = "default_hook_timeout_ms")]
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub on_failure: HookOnFailure,
+}
+
+/// What happens to the action when the plugin gives no answer in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookOnFailure {
+    /// The action continues, so one broken plugin never stops the assistant.
+    #[default]
+    Allow,
+    /// The action is refused, for a plugin whose purpose is protection.
+    Deny,
 }
 
 const fn default_hook_timeout_ms() -> u64 {
@@ -394,6 +537,9 @@ pub struct PluginUiContribution {
     /// Human-readable label; filled with `id` when the manifest omits it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The label in other languages, by language code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, String>,
     /// Asset path relative to the plugin `ui/` root (required for views,
     /// panels, message_parts, and settings sections; optional for status items/commands/composer_actions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,15 +547,18 @@ pub struct PluginUiContribution {
     /// Optional icon name (`[a-zA-Z0-9._-]` plus `:` for namespaced icons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Optional placement inside an existing side-panel tab (`"files"` only, for `chat_panels`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
 }
 
 /// All VS Code-style UI contribution points declared by one plugin under `[contributes.ui]`.
+/// An unknown surface is an error that names it and lists the supported ones.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginUiContributions {
     #[serde(default)]
     pub sidebar_views: Vec<PluginUiContribution>,
-    #[serde(default)]
-    pub right_panels: Vec<PluginUiContribution>,
     #[serde(default)]
     pub chat_panels: Vec<PluginUiContribution>,
     #[serde(default)]
@@ -425,6 +574,16 @@ pub struct PluginUiContributions {
 }
 
 /// Full `[contributes]` table parsed from a plugin manifest.
+/// Internal capability names declared by an extension that records reversible task changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginChangesContributes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<String>,
+    pub list: String,
+    pub restore: String,
+    pub reapply: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginContributes {
     #[serde(default)]
@@ -434,7 +593,11 @@ pub struct PluginContributes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<PluginChannelContributes>,
     #[serde(default)]
+    pub context: PluginContextContributes,
+    #[serde(default)]
     pub events: PluginEventsContributes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<PluginChangesContributes>,
     #[serde(default)]
     pub activation_events: Vec<String>,
 }
@@ -448,6 +611,7 @@ impl PluginContributes {
             && self.channel.is_none()
             && self.events.observe.is_empty()
             && self.events.hooks.is_empty()
+            && self.changes.is_none()
             && self.activation_events.is_empty()
     }
 
@@ -466,8 +630,8 @@ impl PluginContributes {
             }
         }
         for hook in &mut self.events.hooks {
-            if hook.event.trim().is_empty() || hook.capability_id.trim().is_empty() {
-                return Err("events.hooks requires non-empty event and capability_id".to_owned());
+            if hook.capability_id.trim().is_empty() {
+                return Err("events.hooks requires a non-empty capability_id".to_owned());
             }
             hook.timeout_ms = hook.timeout_ms.clamp(1, MAX_PLUGIN_HOOK_TIMEOUT_MS);
         }
@@ -502,7 +666,6 @@ impl PluginUiContributions {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sidebar_views.is_empty()
-            && self.right_panels.is_empty()
             && self.chat_panels.is_empty()
             && self.message_parts.is_empty()
             && self.composer_actions.is_empty()
@@ -564,11 +727,18 @@ impl PluginUiContributions {
                 {
                     return Err(format!("{label} '{}': invalid icon", item.id));
                 }
+                if let Some(under) = &item.under
+                    && (label != "chat_panels" || under != "files")
+                {
+                    return Err(format!(
+                        "{label} '{}': unsupported under '{under}' (only 'files' is supported on chat_panels)",
+                        item.id
+                    ));
+                }
             }
             Ok(())
         }
         check_list("sidebar_views", &mut self.sidebar_views, true)?;
-        check_list("right_panels", &mut self.right_panels, true)?;
         check_list("chat_panels", &mut self.chat_panels, true)?;
         check_list("message_parts", &mut self.message_parts, true)?;
         check_list("composer_actions", &mut self.composer_actions, false)?;
@@ -778,6 +948,10 @@ pub struct PluginConfigField {
     /// Whether the field holds a secret (API key, bot token) that must be masked in UIs.
     #[serde(default)]
     pub secret: bool,
+    /// Whether this field identifies the connected account for a link plugin
+    /// (enforced unique per assistant when connecting accounts).
+    #[serde(default)]
+    pub account: bool,
     /// Allowed choices when `field_type == "select"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
@@ -793,19 +967,10 @@ impl Default for PluginConfigField {
             default: None,
             required: false,
             secret: false,
+            account: false,
             options: None,
         }
     }
-}
-
-/// Localized UI activity labels for one capability declared in `plugin-metadata.json` / `body/discover`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct CapabilityUiMeta {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub activity_label_i18n: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub completed_label_i18n: BTreeMap<String, String>,
 }
 
 /// Visual, scoping, and declarative configuration metadata for a plugin (`schema: 2`).
@@ -821,9 +986,31 @@ pub struct PluginVisualMetadata {
     /// Declarative typed config fields representing the plugin's real configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_schema: Vec<PluginConfigField>,
-    /// Per-capability localized UI activity/completed labels keyed by capability id.
+    /// One sentence for the owner on what the plugin is for, by language.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub capability_meta: BTreeMap<String, CapabilityUiMeta>,
+    pub summary: BTreeMap<String, String>,
+}
+
+impl PluginVisualMetadata {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Takes over everything that `other` declares.
+    pub fn declare(&mut self, other: Self) {
+        if other.icon_svg.is_some() {
+            self.icon_svg = other.icon_svg;
+        }
+        if other.assistant_scope != AssistantScope::AllAssistants {
+            self.assistant_scope = other.assistant_scope;
+        }
+        if !other.config_schema.is_empty() {
+            self.config_schema = other.config_schema;
+        }
+        if !other.summary.is_empty() {
+            self.summary = other.summary;
+        }
+    }
 }
 
 /// Validates an inline `icon_svg` string for size, structure, and XSS safety.
@@ -895,6 +1082,7 @@ pub fn parse_plugin_metadata_json(
                 .and_then(serde_json::Value::as_str)
         })
         .and_then(|s| validate_plugin_display_name(s).ok().flatten());
+    let summary = summaries(&root);
     let mut visual: PluginVisualMetadata = serde_json::from_value(root)
         .map_err(|e| format!("invalid plugin-metadata.json visual fields: {e}"))?;
     if let Some(svg) = visual.icon_svg.take() {
@@ -904,7 +1092,25 @@ pub fn parse_plugin_metadata_json(
         }
     }
     visual.config_schema.retain(|f| !f.key.trim().is_empty());
+    if !summary.is_empty() {
+        visual.summary = summary;
+    }
     Ok((display_name, visual))
+}
+
+/// The `summary` of every language in `locales`.
+fn summaries(metadata: &serde_json::Value) -> BTreeMap<String, String> {
+    const MAX_CHARS: usize = 300;
+    let locales = metadata["locales"].as_object().into_iter().flatten();
+    locales
+        .filter_map(|(language, texts)| {
+            let summary = texts["summary"].as_str()?.trim();
+            (!summary.is_empty()).then(|| {
+                let summary = summary.chars().take(MAX_CHARS).collect();
+                (language.clone(), summary)
+            })
+        })
+        .collect()
 }
 
 /// Manifest filenames tried, in order, inside a plugin directory.
@@ -925,24 +1131,13 @@ pub struct PluginManifest {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon_svg: Option<String>,
-    #[serde(default)]
-    pub assistant_scope: AssistantScope,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub config_schema: Vec<PluginConfigField>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub capability_meta: BTreeMap<String, CapabilityUiMeta>,
+    #[serde(flatten)]
+    pub visual: PluginVisualMetadata,
 }
 
 impl PluginManifest {
     fn has_any_metadata(&self) -> bool {
-        self.display_name.is_some()
-            || self.icon.is_some()
-            || self.icon_svg.is_some()
-            || self.assistant_scope != AssistantScope::AllAssistants
-            || !self.config_schema.is_empty()
-            || !self.capability_meta.is_empty()
+        self.display_name.is_some() || self.icon.is_some() || !self.visual.is_empty()
     }
 }
 
@@ -1065,10 +1260,10 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
     Ok(PluginManifest {
         display_name,
         icon,
-        icon_svg: None,
-        assistant_scope,
-        config_schema: Vec::new(),
-        capability_meta: BTreeMap::new(),
+        visual: PluginVisualMetadata {
+            assistant_scope,
+            ..PluginVisualMetadata::default()
+        },
     })
 }
 
@@ -1090,7 +1285,10 @@ pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManife
                 break;
             }
             Ok(_) => continue,
-            Err(_) => return None,
+            Err(reason) => {
+                eprintln!("[WARN][plugins] {}: {reason}", path.display());
+                return None;
+            }
         }
     }
 
@@ -1101,18 +1299,7 @@ pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManife
         if merged.display_name.is_none() {
             merged.display_name = meta_display_name;
         }
-        if visual.icon_svg.is_some() {
-            merged.icon_svg = visual.icon_svg;
-        }
-        if visual.assistant_scope != AssistantScope::AllAssistants {
-            merged.assistant_scope = visual.assistant_scope;
-        }
-        if !visual.config_schema.is_empty() {
-            merged.config_schema = visual.config_schema;
-        }
-        if !visual.capability_meta.is_empty() {
-            merged.capability_meta = visual.capability_meta;
-        }
+        merged.visual.declare(visual);
     }
 
     merged.has_any_metadata().then_some(merged)
@@ -1166,10 +1353,10 @@ pub fn resolve_plugin_icon_in_dir(plugin_dir: &std::path::Path) -> PluginIconRes
     PluginIconResolution::NotFound
 }
 
-/// Default candidate directories for `plugin_id` under `plugin_install_root()`
-/// and `plugin_source_root()`.
+/// Directories that may hold the manifest of `plugin_id`: where plugins are installed, and the
+/// `plugins` folder of the data directory in use.
 #[must_use]
-pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
+pub fn default_plugin_candidate_dirs(data_dir: &Path, plugin_id: &str) -> Vec<PathBuf> {
     if plugin_id.is_empty()
         || plugin_id == ".."
         || !plugin_id
@@ -1179,7 +1366,87 @@ pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let install_root = crate::marketplace::plugin_install_root();
-    vec![install_root.join(plugin_id)]
+    let mut dirs = vec![install_root.join(plugin_id)];
+    let own = data_dir.join("plugins").join(plugin_id);
+    if !data_dir.as_os_str().is_empty() && !dirs.contains(&own) {
+        dirs.push(own);
+    }
+    dirs
+}
+
+/// Whether plugin `id` is on for an assistant. `own` is the assistant's own `plugins` setting: a
+/// list names all its plugins, a table changes single ones. `general` is the switch of the
+/// gateway. An `all_assistants` plugin is on where the general switch is, and an assistant can
+/// only switch it off for itself. A `per_assistant` plugin is on where an assistant switched it
+/// on; the general switch is that of the main one.
+#[must_use]
+pub fn plugin_on_for(
+    soul_id: &str,
+    own: Option<&serde_json::Value>,
+    id: &str,
+    scope: AssistantScope,
+    general: bool,
+) -> bool {
+    use serde_json::Value;
+    let main = soul_id == crate::souls::DEFAULT_SOUL_ID;
+    let chosen = match own {
+        Some(Value::Array(ids)) => Some(ids.iter().any(|v| v.as_str() == Some(id))),
+        Some(Value::Object(map)) => map
+            .get(id)
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool),
+        _ => None,
+    };
+    match scope {
+        AssistantScope::AllAssistants => general && chosen != Some(false),
+        AssistantScope::PerAssistant if main => general,
+        AssistantScope::PerAssistant => chosen == Some(true),
+    }
+}
+
+/// What a plugin declares about itself, from its manifest and from the running plugin, which
+/// `body_id` names when the supervisor started it.
+#[must_use]
+pub fn plugin_visual_metadata(
+    router: &crate::waist2::BodyRouter,
+    body_id: Option<&str>,
+    plugin_id: &str,
+    candidate_dirs: &[PathBuf],
+) -> PluginVisualMetadata {
+    use monoharness_protocol::BodyId;
+    let bodies = router.body_visual_metadata();
+    let prefix = format!("{plugin_id}@");
+    let live = body_id
+        .and_then(|bid| bodies.get(&BodyId::new(bid)))
+        .or_else(|| bodies.get(&BodyId::new(plugin_id)))
+        .or_else(|| {
+            bodies
+                .iter()
+                .find(|(bid, _)| bid.as_str().starts_with(&prefix))
+                .map(|(_, m)| m)
+        });
+    let mut merged = load_plugin_manifest_from_dirs(candidate_dirs)
+        .map(|m| m.visual)
+        .unwrap_or_default();
+    if let Some(look) = router.plugin_look(plugin_id) {
+        merged.declare(look.visual);
+    }
+    if let Some(live) = live {
+        merged.declare(live.clone());
+    }
+    merged
+}
+
+/// Scope of a plugin as the runtime sees it.
+#[must_use]
+pub fn plugin_scope(
+    router: &crate::waist2::BodyRouter,
+    data_dir: &Path,
+    body_id: Option<&str>,
+    plugin_id: &str,
+) -> AssistantScope {
+    let dirs = default_plugin_candidate_dirs(data_dir, plugin_id);
+    plugin_visual_metadata(router, body_id, plugin_id, &dirs).assistant_scope
 }
 
 /// Resolves the first manifest found across `candidate_dirs`.
@@ -1231,26 +1498,33 @@ pub fn resolve_plugin_display_name(
 }
 
 /// Loads validated `[contributes]` from the first manifest file found in `plugin_dir`.
-#[must_use]
-pub fn load_plugin_contributes(plugin_dir: &std::path::Path) -> Option<PluginContributes> {
+///
+/// # Errors
+/// Names the file and what is wrong with it when a manifest does not parse.
+pub fn load_plugin_contributes(
+    plugin_dir: &std::path::Path,
+) -> Result<Option<PluginContributes>, String> {
     for name in PLUGIN_UI_MANIFEST_FILES {
         let path = plugin_dir.join(name);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         match parse_plugin_contributes(&text) {
-            Ok(c) if !c.is_empty() => return Some(c),
+            Ok(c) if !c.is_empty() => return Ok(Some(c)),
             Ok(_) => continue,
-            Err(_) => return None,
+            Err(err) => return Err(format!("{name}: {err}")),
         }
     }
-    None
+    Ok(None)
 }
 
 /// Loads validated `[contributes.ui]` from the first manifest file found in `plugin_dir`.
 #[must_use]
 pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<PluginUiContributions> {
-    load_plugin_contributes(plugin_dir).and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
+    load_plugin_contributes(plugin_dir)
+        .ok()
+        .flatten()
+        .and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
 }
 
 /// True when a plugin config key looks like a credential/secret that must never
@@ -1264,6 +1538,22 @@ pub fn is_secret_like_plugin_key(key: &str) -> bool {
         || lower.contains("api_key")
         || lower.contains("private_key")
         || lower.ends_with("_key")
+}
+
+/// The first key in `settings`, however deep, that looks like a secret.
+pub fn secret_like_key(settings: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    settings.iter().find_map(|(key, value)| {
+        if is_secret_like_plugin_key(key) {
+            return Some(key.as_str());
+        }
+        match value {
+            serde_json::Value::Object(inner) => secret_like_key(inner),
+            serde_json::Value::Array(items) => {
+                (items.iter().filter_map(|item| item.as_object())).find_map(secret_like_key)
+            }
+            _ => None,
+        }
+    })
 }
 
 fn toml_item_to_redacted_json(item: &toml_edit::Item) -> serde_json::Value {
@@ -1480,6 +1770,8 @@ title = "Open demo"
 kind = "read"
 spill = true
 label = "Read"
+subject = "path"
+activity.en = { running = "Reading {subject}", done = "Read {subject}" }
 
 [contributes.channel]
 place_prefixes = ["demo:"]
@@ -1494,8 +1786,19 @@ observe = ["session.deleted"]
         assert_eq!(full.ui.message_parts.len(), 1);
         assert_eq!(full.ui.composer_actions.len(), 1);
         assert_eq!(full.ui.command_ids(), ["demo.open"]);
-        assert_eq!(full.capabilities["demo.read"].kind, CapabilityKind::Read);
+        assert_eq!(
+            full.capabilities["demo.read"].kind,
+            Some(CapabilityKind::Read)
+        );
         assert!(full.capabilities["demo.read"].spill);
+        assert_eq!(
+            full.capabilities["demo.read"].subject.as_deref(),
+            Some("path")
+        );
+        assert_eq!(
+            full.capabilities["demo.read"].activity["en"].done,
+            "Read {subject}"
+        );
         assert_eq!(full.channel.as_ref().unwrap().place_prefixes, vec!["demo:"]);
         assert_eq!(full.events.observe, vec!["session.deleted"]);
         assert!(full.matches_activation("on_startup"));
@@ -1509,14 +1812,23 @@ observe = ["session.deleted"]
 [package]
 name = "demo"
 [package.metadata.mono.contributes.ui]
-[[package.metadata.mono.contributes.ui.right_panels]]
+[[package.metadata.mono.contributes.ui.chat_panels]]
 id = "inspector"
 entry = "panels/inspector.html"
 icon = "lucide:bot"
 "#;
         let c = parse_plugin_ui_contributions(manifest).expect("parse");
-        assert_eq!(c.right_panels.len(), 1);
-        assert_eq!(c.right_panels[0].icon.as_deref(), Some("lucide:bot"));
+        assert_eq!(c.chat_panels.len(), 1);
+        assert_eq!(c.chat_panels[0].icon.as_deref(), Some("lucide:bot"));
+    }
+
+    #[test]
+    fn unknown_ui_surface_is_rejected_by_name() {
+        let manifest =
+            "[[contributes.ui.right_panels]]\nid = \"preview\"\nentry = \"preview.html\"\n";
+        let err = parse_plugin_ui_contributions(manifest).expect_err("unknown surface");
+        assert!(err.contains("right_panels"), "{err}");
+        assert!(err.contains("chat_panels"), "{err}");
     }
 
     #[test]
@@ -1555,6 +1867,15 @@ icon = "lucide:bot"
         assert!(parse_plugin_ui_contributions(no_entry).is_err());
         let ok = "[[contributes.ui.status_bar]]\nid = \"s\"\n[[contributes.ui.commands]]\nid = \"c\"\n[[contributes.ui.composer_actions]]\nid = \"a\"\n";
         assert!(parse_plugin_ui_contributions(ok).is_ok());
+        let ok_under = "[[contributes.ui.chat_panels]]\nid = \"dir\"\nentry = \"dir.html\"\nunder = \"files\"\n";
+        assert_eq!(
+            parse_plugin_ui_contributions(ok_under).unwrap().chat_panels[0]
+                .under
+                .as_deref(),
+            Some("files")
+        );
+        let bad_under = "[[contributes.ui.chat_panels]]\nid = \"dir\"\nentry = \"dir.html\"\nunder = \"other\"\n";
+        assert!(parse_plugin_ui_contributions(bad_under).is_err());
     }
 
     #[test]
@@ -1642,6 +1963,7 @@ icon = "lucide:bot"
             r#"{
                 "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>",
                 "assistant_scope": "per_assistant",
+                "locales": {"en": {"summary": "Answer on WhatsApp."}, "id": {"summary": "Menjawab di WhatsApp."}},
                 "config_schema": [
                     {
                         "key": "session_mode",
@@ -1666,28 +1988,33 @@ icon = "lucide:bot"
 
         let manifest = load_plugin_manifest(dir.path()).expect("load manifest");
         assert_eq!(manifest.display_name.as_deref(), Some("WhatsApp Bridge"));
-        assert_eq!(manifest.assistant_scope, AssistantScope::PerAssistant);
+        assert_eq!(
+            manifest.visual.assistant_scope,
+            AssistantScope::PerAssistant
+        );
         assert!(
             manifest
+                .visual
                 .icon_svg
                 .as_deref()
                 .is_some_and(|s| s.contains("<circle"))
         );
-        assert_eq!(manifest.config_schema.len(), 2);
-        assert_eq!(manifest.config_schema[0].key, "session_mode");
-        assert_eq!(manifest.config_schema[0].field_type, "select");
+        assert_eq!(manifest.visual.summary["id"], "Menjawab di WhatsApp.");
+        assert_eq!(manifest.visual.config_schema.len(), 2);
+        assert_eq!(manifest.visual.config_schema[0].key, "session_mode");
+        assert_eq!(manifest.visual.config_schema[0].field_type, "select");
         assert_eq!(
-            manifest.config_schema[0]
+            manifest.visual.config_schema[0]
                 .label
                 .get("id")
                 .map(String::as_str),
             Some("Mode Sesi")
         );
         assert_eq!(
-            manifest.config_schema[0].options,
+            manifest.visual.config_schema[0].options,
             Some(vec!["qr".to_owned(), "pairing_code".to_owned()])
         );
-        assert!(manifest.config_schema[1].secret);
+        assert!(manifest.visual.config_schema[1].secret);
 
         assert!(validate_icon_svg("<svg><script>alert(1)</script></svg>").is_err());
         assert!(validate_icon_svg("<svg onclick=\"alert(1)\"></svg>").is_err());

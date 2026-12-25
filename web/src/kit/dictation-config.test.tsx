@@ -1,5 +1,4 @@
 import { render, screen, waitFor } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { MonoClientProvider } from "./MonoClientProvider";
@@ -7,11 +6,11 @@ import { mockConfig } from "../api/mock";
 
 function mount() {
   return render(
-    <MotionConfig reducedMotion="user">
+    <>
       <MonoClientProvider>
         <Chat />
       </MonoClientProvider>
-    </MotionConfig>,
+    </>,
   );
 }
 

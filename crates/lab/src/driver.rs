@@ -805,7 +805,7 @@ fn dispatch_effects(
                 dispatch_action_over_waist2(&action, place_to_body, bodies, clock, rpc_seq)?;
             }
             // The scenario event that cancels an action also sends the cancel to its body.
-            Effect::Cancel { .. } => {}
+            Effect::Cancel { .. } | Effect::AskOutcome(_) => {}
         }
     }
     Ok(())

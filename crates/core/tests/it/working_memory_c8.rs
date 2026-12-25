@@ -4,8 +4,8 @@ use monoharness_core::{
 };
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, ConsolidateOutput, OpaquePayload, Percept, PlaceId, Receipt,
-    ReceiptOutcome, TerminationReason, ThoughtAct, Time,
+    CapabilityKind, CapabilitySchemaHash, ConsolidateOutput, OpaquePayload, Percept, PlaceId,
+    Receipt, ReceiptOutcome, TerminationReason, ThoughtAct, Time,
 };
 
 fn t(ms: u64) -> Time {
@@ -23,11 +23,13 @@ fn cap_entry(id: &str, communicative: bool, pin_static_core: bool) -> Capability
                 identity_changing: false,
                 irreversible: false,
                 pin_static_core,
+                kind: (!communicative).then_some(CapabilityKind::Exec),
                 ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
             sensed_effect: None,
+            parameters: None,
         },
         is_static_core: pin_static_core,
         owner_signed: true,
@@ -258,7 +260,9 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
                     capability_id: CapabilityId::new("chat.speak"),
                     places: vec![PlaceId::new("cli:terminal")],
                     people: Vec::new(),
-                    payload: OpaquePayload::from_bytes(b"Found E0308 on line 142; fixing now."),
+                    payload: OpaquePayload::from_bytes(
+                        br#"{"speech_role":"progress","text":"Found E0308 on line 142; fixing now."}"#,
+                    ),
                     motivation: 4,
                     confidence_0_20: 18,
                     used_ids: Vec::new(),
@@ -280,6 +284,7 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
     // Run 34 additional turns (past >32 turns, >16 place_tail limit, tight budget, and sleep compaction).
     for turn in 0..34u64 {
         let ts = 20_000 + turn * 20_000;
+        crate::logical_turn::finish_turns(&mut core, ts - 10)?;
         let msg = format!(
             "Follow-up iteration #{turn}: please verify status and edge cases {}",
             "x".repeat(80)
@@ -382,21 +387,21 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
         replay_full.state.working_memory,
         core.state().working_memory
     );
+    let cli_wm = replay_full
+        .state
+        .working_memory
+        .get(&PlaceId::new("cli:terminal"))
+        .expect("cli:terminal working memory");
     assert_eq!(
-        replay_full.state.working_memory.touched_artifacts[0].path,
+        cli_wm.touched_artifacts[0].path,
         "crates/core/src/turn/actions.rs"
     );
     assert!(
-        replay_full
-            .state
-            .working_memory
+        cli_wm
             .decisions
             .contains(&"Use EventKind::LearningChange with MGEV tag 43".to_owned())
     );
-    assert_eq!(
-        replay_full.state.working_memory.plan_steps[1].status,
-        PlanStepStatus::Blocked
-    );
+    assert_eq!(cli_wm.plan_steps[1].status, PlanStepStatus::Blocked);
 
     Ok(())
 }
@@ -454,6 +459,7 @@ fn working_memory_enforces_visible_scope_and_hard_forget() -> Result<(), CoreErr
         "guest must not receive owner's [WORKING_MEMORY]"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 2_900)?;
     // Owner wake still sees working memory.
     let eff_owner = core.step(
         Input::Percept(Box::new(owner_percept("Status?", 3_000))),
@@ -478,6 +484,228 @@ fn working_memory_enforces_visible_scope_and_hard_forget() -> Result<(), CoreErr
         t(4_000),
     )?;
     assert!(core.state().working_memory.is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_chats_keep_separate_working_memories_replay_and_forget_by_place() -> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(cap_entry("chat.speak", true, true));
+
+    let chat_a = PlaceId::new("web:chat-a");
+    let chat_b = PlaceId::new("web:chat-b");
+    let chat_c = PlaceId::new("room:group-c");
+    let owner_aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
+    let group_aud = Audience::new([
+        ActorId::new("owner"),
+        ActorId::new("alice"),
+        ActorId::new("soul"),
+    ]);
+
+    let mk = |actor: &str, place: &PlaceId, aud: &Audience, text: &str, ms: u64| {
+        let mut p = Percept::minimal(
+            ActorId::new(actor),
+            place.clone(),
+            aud.clone(),
+            t(ms),
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        p.addressees = vec![ActorId::new("soul")];
+        p
+    };
+
+    // Chat A sets goal "Refactor auth".
+    let ea = core.step(
+        Input::Percept(Box::new(mk(
+            "owner",
+            &chat_a,
+            &owner_aud,
+            "work on auth",
+            1_000,
+        ))),
+        t(1_000),
+        &mut doors,
+    )?;
+    let req_a = extract_reason_plan(&ea).unwrap().trigger_event_id.unwrap();
+    core.step(
+        Input::ModelResult {
+            request_id: req_a,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("working_memory.update"),
+                places: vec![chat_a.clone()],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(
+                    br#"{"active_goal":"Refactor auth","plan_steps":[{"step":"edit auth.rs","status":"in_progress"}]}"#,
+                ),
+                motivation: 3,
+                confidence_0_20: 15,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    crate::logical_turn::finish_turns(&mut core, 1_500)?;
+
+    // Chat B (same audience [owner, soul]!) sets goal "Plan trip".
+    let eb = core.step(
+        Input::Percept(Box::new(mk(
+            "owner",
+            &chat_b,
+            &owner_aud,
+            "plan trip",
+            2_000,
+        ))),
+        t(2_000),
+        &mut doors,
+    )?;
+    let req_b = extract_reason_plan(&eb).unwrap().trigger_event_id.unwrap();
+    // Chat B must NOT see Chat A's plan.
+    assert!(
+        extract_reason_plan(&eb)
+            .unwrap()
+            .sections
+            .working_memory
+            .is_none(),
+        "chat B must not see chat A's working memory"
+    );
+    core.step(
+        Input::ModelResult {
+            request_id: req_b,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("working_memory.update"),
+                places: vec![chat_b.clone()],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(
+                    br#"{"active_goal":"Plan trip","plan_steps":[{"step":"book flights","status":"in_progress"}]}"#,
+                ),
+                motivation: 3,
+                confidence_0_20: 15,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(2_100),
+        &mut doors,
+    )?;
+    crate::logical_turn::finish_turns(&mut core, 2_500)?;
+
+    // Chat C (owner, alice, soul) sets goal "Shared doc".
+    let ec = core.step(
+        Input::Percept(Box::new(mk(
+            "alice",
+            &chat_c,
+            &group_aud,
+            "draft doc",
+            3_000,
+        ))),
+        t(3_000),
+        &mut doors,
+    )?;
+    let req_c = extract_reason_plan(&ec).unwrap().trigger_event_id.unwrap();
+    core.step(
+        Input::ModelResult {
+            request_id: req_c,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("working_memory.update"),
+                places: vec![chat_c.clone()],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(br#"{"active_goal":"Shared doc"}"#),
+                motivation: 3,
+                confidence_0_20: 15,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(3_100),
+        &mut doors,
+    )?;
+    crate::logical_turn::finish_turns(&mut core, 3_500)?;
+
+    // Chat A still sees "Refactor auth"; Chat B still sees "Plan trip".
+    let ea2 = core.step(
+        Input::Percept(Box::new(mk("owner", &chat_a, &owner_aud, "status?", 4_000))),
+        t(4_000),
+        &mut doors,
+    )?;
+    assert_eq!(
+        extract_reason_plan(&ea2)
+            .unwrap()
+            .sections
+            .working_memory
+            .as_ref()
+            .and_then(|w| w.active_goal.as_deref()),
+        Some("Refactor auth")
+    );
+    crate::logical_turn::finish_turns(&mut core, 4_500)?;
+
+    let eb2 = core.step(
+        Input::Percept(Box::new(mk("owner", &chat_b, &owner_aud, "status?", 5_000))),
+        t(5_000),
+        &mut doors,
+    )?;
+    assert_eq!(
+        extract_reason_plan(&eb2)
+            .unwrap()
+            .sections
+            .working_memory
+            .as_ref()
+            .and_then(|w| w.active_goal.as_deref()),
+        Some("Plan trip")
+    );
+    crate::logical_turn::finish_turns(&mut core, 5_500)?;
+
+    // Replay equals live state.
+    let replay = monoharness_core::replay_log(core.store(), Default::default())?;
+    assert_eq!(replay.state.working_memory, core.state().working_memory);
+
+    // Forgetting alice clears ONLY chat C; chat A and chat B remain intact.
+    core.hard_forget(
+        Vec::new(),
+        vec![ActorId::new("alice")],
+        "forget alice",
+        t(6_000),
+    )?;
+    let ec2 = core.step(
+        Input::Percept(Box::new(mk("owner", &chat_c, &owner_aud, "status?", 6_500))),
+        t(6_500),
+        &mut doors,
+    )?;
+    assert!(
+        extract_reason_plan(&ec2)
+            .unwrap()
+            .sections
+            .working_memory
+            .is_none(),
+        "chat C must be cleared when alice is forgotten"
+    );
+    crate::logical_turn::finish_turns(&mut core, 6_800)?;
+
+    let ea3 = core.step(
+        Input::Percept(Box::new(mk(
+            "owner",
+            &chat_a,
+            &owner_aud,
+            "still there?",
+            7_000,
+        ))),
+        t(7_000),
+        &mut doors,
+    )?;
+    assert_eq!(
+        extract_reason_plan(&ea3)
+            .unwrap()
+            .sections
+            .working_memory
+            .as_ref()
+            .and_then(|w| w.active_goal.as_deref()),
+        Some("Refactor auth")
+    );
     Ok(())
 }
 

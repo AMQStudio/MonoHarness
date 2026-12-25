@@ -1,13 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
-import { MonoClientProvider } from "./MonoClientProvider";
-import { Sidebar } from "./MultiBotSidebar";
-import { ScopedSettings } from "./ScopedSettings";
+import { Sidebar } from "./Sidebar";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore, phoneMatchMedia } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
@@ -19,13 +16,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false },
     ],
-    sessionsBySoul: {
-      soul: [
-        { place: "web:old", soul_id: "soul", title: "Old thread", last_activity_ms: 1000 },
-        { place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 },
-      ],
-      sushi: [],
-    },
+    conversations: [chat({ kind: "other", place: "web:old", title: "Old thread", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }), chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -50,12 +41,8 @@ beforeEach(() => {
     sidebarCollapsed: false,
     mobileSidebarOpen: false,
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
     error: null,
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
@@ -68,13 +55,13 @@ afterEach(() => {
 
 describe("Wave 1 UX & Consumer Mode polish", () => {
   it("Item #1: selectSession on already-active chat avoids clearing messages or calling listMessages, while clearing unread/promise alerts", async () => {
-    const spy = mockApi({ listMessages: [] }).listMessages;
+    const spy = mockApi({ listMessages: { messages: [] } }).listMessages;
     useStore.setState({
       unreadPlaces: { "web:recent": 2 },
       promiseAlertsByPlace: { "web:recent": true },
     });
 
-    await useStore.getState().selectSession("web:recent", "soul");
+    await useStore.getState().selectSession("web:recent");
 
     expect(spy).not.toHaveBeenCalled();
     expect(useStore.getState().messages).toHaveLength(1);
@@ -83,59 +70,34 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(useStore.getState().promiseAlertsByPlace["web:recent"]).toBeUndefined();
 
     // Switching to another session still loads messages
-    await useStore.getState().selectSession("web:old", "soul");
+    await useStore.getState().selectSession("web:old");
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("Item #2: model picker and ModelTab list registry aliases with their display names", async () => {
-    const { unmount } = renderWithStore(<Chat />);
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    expect(within(listbox).getByText("Mono Fast")).toBeInTheDocument();
-    expect(within(listbox).getByText("mono-fast")).toBeInTheDocument();
-    expect(listbox.querySelector(".lucide-folder")).toBeNull();
-    unmount();
-
-    useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "model" });
-    renderWithStore(<ScopedSettings />);
-    const row = await screen.findByTestId("model-alias-mono-fast");
-    expect(row).toHaveAttribute("aria-checked", "true");
-    expect(row.querySelector(".lucide-folder")).toBeNull();
-  });
-
-  it("Item #4: mobile sidebar ignores desktop collapsed=true rail and hides cleanly when mobileOpen=false", () => {
+  it("on phones the closed chat list is not on the page, also when the desktop list was hidden; choosing a chat closes it", async () => {
     const originalMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query === "(max-width: 639px)",
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
+    window.matchMedia = phoneMatchMedia;
     try {
       useStore.setState({ sidebarCollapsed: true, mobileSidebarOpen: false });
-      const { rerender } = renderWithStore(<Sidebar />);
-      const aside = screen.getByTestId("sidebar");
-      expect(aside.style.width).toBe("min(85vw, 300px)");
-      expect(aside.className).toContain("-translate-x-full");
-      expect(aside.className).toContain("pointer-events-none");
-      expect(aside.className).toContain("invisible");
-      expect(aside).toHaveAttribute("aria-hidden", "true");
+      renderWithStore(<><Sidebar /><Chat /></>);
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
 
-      useStore.setState({ mobileSidebarOpen: true });
-      rerender(
-        <MotionConfig reducedMotion="user">
-          <MonoClientProvider>
-            <Sidebar />
-          </MonoClientProvider>
-        </MotionConfig>,
-      );
-      expect(screen.getByText(/New assistant/i)).toBeInTheDocument();
-      expect(aside).not.toHaveAttribute("aria-hidden");
+      const opener = screen.getAllByRole("button", { name: "Show chat list" })[0];
+      opener.focus();
+      fireEvent.click(opener);
+      const list = screen.getByTestId("sidebar");
+      expect(within(list).getByRole("button", { name: "Close" })).toHaveFocus();
+      expect(screen.getByRole("main", { hidden: true })).toHaveAttribute("inert");
+
+      fireEvent.keyDown(list, { key: "Escape" });
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+      await waitFor(() => expect(opener).toHaveFocus());
+      expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+
+      fireEvent.click(opener);
+      fireEvent.click(screen.getAllByTestId(/^session-row-/)[0].querySelector("button") as HTMLElement);
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
     }
@@ -186,52 +148,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(frame.style.height).toBe("560px");
   });
 
-  it("Item #11: ScopedSettings in managed mode uses Connectors/Active/Inactive, hides providers/runtime/daemon/Raw TOML/Git repo controls", async () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      settingsOpen: true,
-      settingsScope: "global",
-      settingsTab: "plugins",
-    });
-    mockApi({
-      getPluginConfig: {
-        config: { enabled: true },
-        config_schema: [{ key: "enabled", type: "boolean", label: { en: "Enabled" }, default: true }],
-      },
-    });
-
-    const { unmount } = renderWithStore(<ScopedSettings />);
-    const tablist = screen.getAllByRole("tablist")[1];
-    expect(within(tablist).getByRole("tab", { name: /^Connectors$/i })).toBeInTheDocument();
-    expect(within(tablist).queryByRole("tab", { name: /AI Providers/i })).not.toBeInTheDocument();
-    expect(within(tablist).queryByRole("tab", { name: /System & Status/i })).not.toBeInTheDocument();
-
-    const wsCard = await screen.findByTestId("plugin-card-plugin-workspace");
-    expect(within(wsCard).getByText("Active")).toBeInTheDocument();
-    expect(within(wsCard).queryByText("Running")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByText("plugin-workspace")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByText("v0.1.0")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByRole("button", { name: /Stop|Restart|Remove/i })).not.toBeInTheDocument();
-
-    const waCard = screen.getByTestId("plugin-card-plugin-whatsapp");
-    expect(within(waCard).getByText("Inactive")).toBeInTheDocument();
-    expect(within(waCard).queryByRole("button", { name: /Start|Restart|Remove/i })).not.toBeInTheDocument();
-
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Settings$/i }));
-    await screen.findByTestId("plugin-schema-form-plugin-workspace");
-    expect(within(wsCard).queryByText(/Advanced raw config/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Install from Git repository/i)).not.toBeInTheDocument();
-
-    // Indonesian labels in managed mode
-    act(() => {
-      useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
-    });
-    expect(await within(tablist).findByRole("tab", { name: /^Konektor$/i })).toBeInTheDocument();
-    expect(within(wsCard).getByText("Aktif")).toBeInTheDocument();
-    expect(within(waCard).getByText("Nonaktif")).toBeInTheDocument();
-    unmount();
-  });
-
   it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and Connectors in the + menu", async () => {
     const actionSpy = mockApi({ pluginAction: undefined }).pluginAction;
     useStore.setState({
@@ -251,15 +167,15 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     });
     renderWithStore(<Chat />);
 
-    const alert = await screen.findByTestId("chat-inline-error");
-    expect(alert).toHaveTextContent(/model is currently unavailable/i);
-    expect(alert).not.toHaveTextContent(/Technical details/i);
+    const alert = await screen.findByTestId("turn-failure");
+    expect(alert).toHaveTextContent(/This model is not available/);
+    expect(alert).not.toHaveTextContent(/Show details/i);
     expect(alert).not.toHaveTextContent(/raw upstream stack/i);
     expect(within(alert).queryByRole("button", { name: /Open AI Providers/i })).not.toBeInTheDocument();
-    expect(within(alert).getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
 
-    fireEvent.click(within(alert).getByRole("button", { name: /Switch Model/i }));
-    expect(await screen.findByRole("listbox", { name: /^Model/i })).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole("button", { name: "Change model" }));
+    expect(await screen.findByTestId("profile-model")).toBeInTheDocument();
 
     // Connectors live in the composer + menu (U11).
     fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
@@ -270,85 +186,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable"));
   });
 
-
-  it("ScopedSettings hides Approval mode preset cards in per-bot Valve settings when managed and shows them in local mode", () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      settingsOpen: true,
-      settingsScope: "mono",
-      settingsTab: "valve",
-    });
-    const managedRender = renderWithStore(<ScopedSettings />);
-    expect(screen.getByText("Quiet hours")).toBeInTheDocument();
-    expect(screen.queryByTestId("approval-mode-yolo")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("approval-mode-auto")).not.toBeInTheDocument();
-    expect(screen.queryByText("Approval mode")).not.toBeInTheDocument();
-    managedRender.unmount();
-
-    useStore.setState({
-      deploymentMode: "local",
-      settingsOpen: true,
-      settingsScope: "mono",
-      settingsTab: "valve",
-    });
-    const localRender = renderWithStore(<ScopedSettings />);
-    expect(screen.getByText("Approval mode")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-yolo")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-auto")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-request")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-strict")).toBeInTheDocument();
-    localRender.unmount();
-  });
-
-  it("ChatCanvas hides Thinking depth dropdown when selected model does not support reasoning and filters exact efforts", async () => {
-    useStore.setState({
-      models: [
-        { alias: "qwen-plain", display_name: "Qwen Plain", supports_reasoning: false, floating: false, retired: false, current: true },
-        { alias: "glm-5.3", display_name: "GLM 5.3", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: false },
-        { alias: "reasoning-default", display_name: "Reasoning Default", supports_reasoning: true, floating: false, retired: false, current: false },
-      ],
-      composerModel: "qwen-plain",
-      composerEffort: "medium",
-    });
-
-    const chatRender = renderWithStore(<Chat />);
-    expect(screen.queryByRole("button", { name: /^Thinking depth/i })).not.toBeInTheDocument();
-
-    act(() => {
-      useStore.setState({ composerModel: "glm-5.3" });
-    });
-    const effortBtn = await screen.findByRole("button", { name: /^Thinking depth/i });
-    fireEvent.click(effortBtn);
-    const effortMenu = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Low/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Medium/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /High/i })).toBeInTheDocument();
-    expect(within(effortMenu).queryByRole("menuitemradio", { name: /Off|Minimal|Extra high|Max/i })).not.toBeInTheDocument();
-
-    act(() => {
-      useStore.setState({ composerModel: "reasoning-default" });
-    });
-    const effortMenu2 = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu2).getByRole("menuitemradio", { name: /Medium/i })).toBeInTheDocument();
-    expect(within(effortMenu2).queryByRole("menuitemradio", { name: /Off|Minimal|Extra high|Max/i })).not.toBeInTheDocument();
-
-    // Managed mode hides local "Settings -> AI Model" emptyHint in composer ModelSelect
-    act(() => {
-      useStore.setState({
-        deploymentMode: "managed",
-        models: [],
-        composerModel: "",
-      });
-    });
-    const modelBtn = screen.getByRole("button", { name: /^Model/i });
-    fireEvent.click(modelBtn);
-    await waitFor(() => expect(screen.queryByText(/No models yet/i)).not.toBeInTheDocument());
-    act(() => {
-      useStore.setState({ deploymentMode: "local" });
-    });
-    expect(await screen.findByText(/No models yet/i)).toBeInTheDocument();
-    chatRender.unmount();
-  });
 
   it("ChatCanvas strips raw [attachment:...] markers from user bubbles, renders images, opens a lightbox, and falls back to a file pill on error", async () => {
     useStore.setState({
@@ -367,7 +204,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     fireEvent.click(imgs[0]);
     const lightbox = await screen.findByTestId("attachment-lightbox");
     expect(within(lightbox).getByRole("link", { name: /Download/i })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("attachment-lightbox")).not.toBeInTheDocument());
 
     fireEvent.error(imgs[1]);
@@ -391,16 +228,17 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     });
     const chatRender = renderWithStore(<Chat />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Copy message/i }));
+    fireEvent.click(within(screen.getAllByTestId("message-toolbar")[0]).getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Describe"));
 
-    const userActions = screen.getByTestId("user-message-actions");
+    const userActions = screen.getAllByTestId("message-toolbar")[0];
     expect(within(userActions).queryByRole("button", { name: /share/i })).toBeNull();
     expect(screen.queryByTestId("message-share-btn")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
+    fireEvent.click(within(userActions).getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Start a new chat from here" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
+    fireEvent.click(within(userActions).getByRole("button", { name: "More actions", hidden: true }));
 
     fireEvent.click(screen.getByRole("button", { name: /Edit message/i }));
     const box = await screen.findByTestId("user-edit-box");
@@ -417,26 +255,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
     expect(sendSpy.mock.calls[0][0]).toBe("Describe it in detail");
     expect(sendSpy.mock.calls[0][1].attachments.map((a: { handle: string }) => a.handle)).toEqual(["att:web:img1"]);
-    chatRender.unmount();
-  });
-
-  it("ChatCanvas managed mode never shows an unentitled/retired alias and falls back to the current alias", async () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      models: [
-        { alias: "qwen3-coder", display_name: "Qwen Coder", floating: false, retired: false, current: false },
-        { alias: "glm-5.3", display_name: "GLM 5.3", floating: false, retired: false, current: true },
-        { alias: "old-disabled-model", display_name: "Old Disabled Model", floating: false, retired: true, current: false },
-      ],
-      composerModel: "old-disabled-model",
-    });
-    const chatRender = renderWithStore(<Chat />);
-    await waitFor(() => expect(useStore.getState().composerModel).toBe("glm-5.3"));
-    const modelBtn = screen.getByRole("button", { name: /^Model/i });
-    fireEvent.click(modelBtn);
-    expect(screen.queryByText(/old-disabled-model/i)).not.toBeInTheDocument();
-    expect(screen.queryByText("Old Disabled Model")).not.toBeInTheDocument();
-    expect(modelBtn).toHaveTextContent(/GLM/i);
     chatRender.unmount();
   });
 });

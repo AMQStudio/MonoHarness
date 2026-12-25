@@ -8,23 +8,22 @@ use std::time::Duration;
 
 use monoharness_core::{Core, CoreConfig, DoorDecision, Input, MemStore, ModelPurpose, NoopDoors};
 use monoharness_protocol::{
-    ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, EmbeddingTag, EventId, ExpectKind, ModalitySlot, OpaquePayload, Percept,
-    PlaceId, ResolveOutcome, TaggedEmbedding, ThoughtAct, Time, VisibleScope,
+    ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ExpectKind, ModalitySlot,
+    OpaquePayload, Percept, PlaceId, ResolveOutcome, TaggedEmbedding, ThoughtAct, Time,
+    VisibleScope,
 };
 use monoharness_reason::{
-    AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
+    AttachmentAccessContext, AttachmentError, CallOutcome, ConfigSourceKind,
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError,
     EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, GenAiDialect,
     GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig, GenerateContentModelProvider,
     HUMAN_PROMPT_PAYLOAD_KEY, HashEmbedder, InMemoryAttachmentStore, MessagesModelConfig,
     MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest, MotivationLevel, ParseOptions,
-    ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedModelProvider,
-    ScriptedReply, SecretError, SecretString, TaskPrefix, ToolSelectionBudget, decode_rubric,
-    is_l2_normalized, parse_thought_output, parse_thought_output_with_options, partitioned_cosine,
-    resolve_authorized_attachment, search_asymmetric_q_to_d, search_partitioned, select_tools,
-    strict_classification_verdict_schema, strict_thought_batch_schema, validate_no_secrets_in_json,
-    validate_no_secrets_in_str,
+    ProviderFailureClass, ProviderSecrets, ScriptedModelProvider, ScriptedReply, SecretError,
+    SecretString, TaskPrefix, decode_rubric, is_l2_normalized, parse_thought_output,
+    parse_thought_output_with_options, partitioned_cosine, resolve_authorized_attachment,
+    search_asymmetric_q_to_d, search_partitioned, strict_classification_verdict_schema,
+    strict_thought_batch_schema, validate_no_secrets_in_json, validate_no_secrets_in_str,
 };
 use serde_json::{Value, json};
 
@@ -468,9 +467,14 @@ fn malformed_acts_produce_failed_wake_naming_the_wrong_field_and_rubric_decodes(
     })
     .to_string();
     assert!(parse_thought_output(&omitted_nullable).is_ok());
-    let strict_err =
-        parse_thought_output_with_options(&omitted_nullable, ParseOptions::strict_explicit_nulls())
-            .expect_err("strict_explicit_nulls rejects omitted optional keys");
+    let strict_err = parse_thought_output_with_options(
+        &omitted_nullable,
+        ParseOptions {
+            require_explicit_nulls: true,
+            supported_version: None,
+        },
+    )
+    .expect_err("strict_explicit_nulls rejects omitted optional keys");
     assert!(strict_err.field.contains("note") || strict_err.field.contains("domain"));
 
     // Rubric decoding.
@@ -1041,6 +1045,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &allow,
+            item_place: None,
             item_audience: &private_bob_audience,
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),
@@ -1062,6 +1067,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &hold,
+            item_place: None,
             item_audience: &Audience::new([alice.clone(), soul.clone()]),
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),
@@ -1079,6 +1085,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &allow,
+            item_place: None,
             item_audience: &Audience::new([alice, soul]),
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),
@@ -1135,85 +1142,12 @@ fn secrets_rejected_in_scenario_or_soul_files_and_loaded_from_env_or_secrets_fil
         "MONOHARNESS_MODEL_API_KEY=sk-file-secret-abcdef\nMONOHARNESS_MODEL_ENDPOINT=http://127.0.0.1:8080/v1\n",
     )
     .expect("write secrets file");
-    let loaded_file =
-        ProviderSecrets::from_secrets_file(secrets_file.path()).expect("load secrets file");
+    let raw_secrets = std::fs::read_to_string(secrets_file.path()).expect("read secrets file");
+    let loaded_file = ProviderSecrets::parse_secrets_str(&raw_secrets).expect("load secrets file");
     assert_eq!(
         loaded_file.model_api_key.as_ref().map(SecretString::expose),
         Some("sk-file-secret-abcdef")
     );
-}
-
-#[test]
-fn tool_selection_respects_static_core_budget_and_excludes_schema_drifted_procedures() {
-    let alice = ActorId::new("per_alice");
-    let soul = ActorId::new("soul");
-    let public_aud = Audience::new([alice, soul]);
-    let scope = VisibleScope::new(public_aud.clone(), Some(PlaceId::new("room:1")));
-
-    let mut caps = Vec::new();
-    for i in 0..60 {
-        caps.push(CapabilityCatalogItem {
-            descriptor: CapabilityDescriptor {
-                id: CapabilityId::new(format!("cap.{i:02}")),
-                description: if i == 42 {
-                    "send status email notification".to_owned()
-                } else {
-                    format!("generic tool {i}")
-                },
-                places: vec![PlaceId::new("room:1")],
-                flags: CapabilityFlags::default(),
-                typical_latency_ms: 50,
-                capability_schema_hash: CapabilitySchemaHash::new(format!("hash_{i:02}")),
-                sensed_effect: None,
-            },
-            is_static_core: i < 2,
-            owner_signed: i < 2,
-            active: true,
-            audience: public_aud.clone(),
-            embedding: None,
-        });
-    }
-
-    let procedures = vec![
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(100),
-            name: "valid_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("hash_42"),
-            audience: public_aud.clone(),
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-        ProcedureCatalogItem {
-            procedure_id: EventId::new(101),
-            name: "stale_status_proc".to_owned(),
-            steps: vec!["call cap.42".to_owned()],
-            required_cap_ids: vec![CapabilityId::new("cap.42")],
-            capability_schema_hash: CapabilitySchemaHash::new("stale_old_hash"),
-            audience: public_aud,
-            active: true,
-            retired: false,
-            embedding: None,
-        },
-    ];
-
-    let selected = select_tools(
-        "send status email",
-        None,
-        &caps,
-        &procedures,
-        &scope,
-        Time::from_millis(1000),
-        ToolSelectionBudget::default(),
-    );
-    assert_eq!(selected.static_core.len(), 2);
-    assert_eq!(selected.dynamic_caps.len(), 8);
-    assert_eq!(selected.dynamic_caps[0].id, CapabilityId::new("cap.42"));
-    assert_eq!(selected.procedures.len(), 1);
-    assert_eq!(selected.procedures[0].name, "valid_status_proc");
-    assert_eq!(selected.excluded_stale_procedures, 1);
 }
 
 /// Task 24.4: Configured usage paths are read; absent cached-token fields record `None` (`unknown`,
@@ -2232,9 +2166,14 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
     assert_eq!(parsed.acts.len(), 1);
     assert_eq!(parsed.rubrics, vec![None]);
 
-    let strict_parsed =
-        parse_thought_output_with_options(&raw_with_rubric, ParseOptions::strict_explicit_nulls())
-            .expect("strict_explicit_nulls also accepts harmless rubric fields on consolidate");
+    let strict_parsed = parse_thought_output_with_options(
+        &raw_with_rubric,
+        ParseOptions {
+            require_explicit_nulls: true,
+            supported_version: None,
+        },
+    )
+    .expect("strict_explicit_nulls also accepts harmless rubric fields on consolidate");
     assert_eq!(strict_parsed.acts, parsed.acts);
 
     // Round-trip through Core: persists the gist event and indexes its centroid vector.
@@ -2318,4 +2257,28 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
         vec_hits.iter().any(|(id, _)| *id == gist_entry.event_id),
         "gist vector must be indexed in store"
     );
+}
+
+#[test]
+fn an_answer_that_says_nothing_is_not_sent() {
+    let speaks = |payload: &str| {
+        let raw = serde_json::json!({"acts": [{
+            "act": "act", "capability_id": "chat.speak", "places": ["wa:group:1"], "people": [],
+            "payload": payload, "motivation": 4, "confidence_0_20": 15, "used_ids": []
+        }]});
+        let parsed = parse_thought_output(&raw.to_string()).expect("parsed");
+        assert_eq!(parsed.acts.len(), parsed.rubrics.len());
+        !parsed.acts.is_empty()
+    };
+    for silent in [
+        "NO_REPLY",
+        " NO_REPLY.\n",
+        "**NO_REPLY**",
+        "It is quiet hours now.\n\nNO_REPLY",
+        "NO_REPLY\nThey only said thanks.",
+    ] {
+        assert!(!speaks(silent), "{silent}");
+    }
+    assert!(speaks("The meeting is on Sunday."));
+    assert!(speaks("Our code NO_REPLY means nothing is sent."));
 }

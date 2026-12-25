@@ -1,5 +1,6 @@
 //! One model call end to end: preview streaming, timeouts, structured-output repair and failover across routes.
 use super::*;
+use crate::owner::{ConnectReason, completed, completion_reason};
 
 /// Publishes the per-call usage event to the place-scoped preview hub (no-op without a listener).
 pub(super) fn publish_model_call(
@@ -45,6 +46,30 @@ fn publish_retry_phase(
             detail: Some(detail),
         });
     }
+}
+
+/// How often a call to a busy account or a failing server is made again when there is no other account; with the
+/// growing pauses that is about two and a half minutes.
+const BUSY_RETRIES: u32 = 8;
+
+/// Waits, and says whether the call is still wanted. Waiting counts as activity of the stream.
+fn wait_unless_claimed(
+    delay: std::time::Duration,
+    call: &InFlightCall,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
+) -> bool {
+    let end = std::time::Instant::now() + delay;
+    while !call.is_claimed() {
+        if let Some(activity) = stream_activity {
+            activity.notify_one();
+        }
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(250)));
+    }
+    false
 }
 
 /// Which deadline actually fired for a model call, so the failure reason is accurate.
@@ -187,12 +212,22 @@ fn invoke_once_with_preview(
             };
             let activity_call = Arc::clone(call_for_worker);
             let activity_notify = stream_activity.cloned();
-            let mut activity_sink = || {
+            let mut activity_sink = |tool: Option<&str>| {
                 if activity_call.is_claimed() {
                     return;
                 }
                 if let Some(n) = &activity_notify {
                     n.notify_one();
+                }
+                let known = tool.and_then(|name| req.native_tools.iter().find(|t| t.name == name));
+                if let (Some(tool), Some(hub)) = (known, phase_hub) {
+                    hub.publish(&crate::preview::PreviewEvent::Phase {
+                        request_id: id,
+                        phase: "writing_call".to_owned(),
+                        tool_name: Some(tool.capability_id.clone()),
+                        attempt: None,
+                        detail: None,
+                    });
                 }
             };
             provider.invoke_streaming_with_activity(
@@ -204,6 +239,57 @@ fn invoke_once_with_preview(
         }
         None => provider.invoke(req),
     }
+}
+
+/// Calls the model, and once more without the pictures when it refuses the request with them.
+/// Models of one account differ in this, and few say so beforehand.
+#[allow(clippy::too_many_arguments)]
+fn invoke_as_the_model_sees(
+    circuit_breakers: &CircuitBreakerRegistry,
+    provider: &Arc<dyn ModelProvider>,
+    req: &monoharness_reason::ModelRequest,
+    preview: Option<&crate::preview::PreviewHub>,
+    phase_hub: Option<&crate::preview::PreviewHub>,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
+    preview_place: &str,
+    call_for_worker: &Arc<InFlightCall>,
+    wall_start: std::time::Instant,
+    timeout_ms: u64,
+    meter: &AttemptMeterCtx<'_>,
+    used: &UsedRoute,
+) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
+    let call = |req: &monoharness_reason::ModelRequest| {
+        invoke_target_with_repair(
+            provider,
+            req,
+            preview,
+            phase_hub,
+            stream_activity,
+            preview_place,
+            call_for_worker,
+            wall_start,
+            timeout_ms,
+            meter,
+            used,
+        )
+    };
+    let known = circuit_breakers.refused_pictures(&used.provider, &used.upstream_model);
+    let mut req = req.clone();
+    replace_pictures(&mut req, |handle| known.contains(handle));
+    let first = call(&req);
+    let refused = matches!(&first.1, Err(f) if f.class == ProviderFailureClass::InvalidRequest);
+    if !refused || call_for_worker.is_claimed() {
+        return first;
+    }
+    let pictures = replace_pictures(&mut req, |_| true);
+    if pictures.is_empty() {
+        return first;
+    }
+    let second = call(&req);
+    if second.1.is_ok() {
+        circuit_breakers.note_refused_pictures(&used.provider, &used.upstream_model, pictures);
+    }
+    second
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -251,62 +337,6 @@ pub(super) fn invoke_target_with_repair(
                 "retrying structured output format",
             )
         }
-        Ok(first_ok)
-            if purpose == ModelPurpose::Reason
-                && output_is_speak_only(&first_ok.output)
-                && speak_only_requires_action_continuation(
-                    req,
-                    &output_speak_texts(&first_ok.output),
-                )
-                && !call_for_worker.is_claimed() =>
-        {
-            // Speak-only continuation guard: a preamble-only step
-            // must not close a turn that still has untouched attachments/staged files
-            // or returned an unfinished holding/unbacked-claim preamble without
-            // calling a tool. Reprompt at most twice; suppress duplicate drafts on retry.
-            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-            return if remaining_ms > 500 {
-                let mut chosen: Option<ModelCallSuccess> = None;
-                for attempt in 2..=3u32 {
-                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-                    if remaining_ms <= 500 {
-                        break;
-                    }
-                    publish_retry_phase(
-                        phase_hub,
-                        call_for_worker,
-                        attempt,
-                        "continuing turn: tool work pending".to_owned(),
-                    );
-                    let continuation_req =
-                        build_speak_only_continuation_request(req, &first_ok, remaining_ms);
-                    match invoke_once_with_preview(
-                        provider,
-                        &continuation_req,
-                        preview,
-                        phase_hub,
-                        stream_activity,
-                        preview_place,
-                        call_for_worker,
-                        false,
-                    ) {
-                        Ok(second)
-                            if !output_is_speak_only(&second.output)
-                                && !matches!(&second.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text) =>
-                        {
-                            chosen = Some(second);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Ok(chosen.unwrap_or(first_ok)))
-            } else {
-                (None, Ok(first_ok))
-            };
-        }
         other => return (None, other),
     };
     let elapsed_ms = wall_start.elapsed().as_millis() as u64;
@@ -336,6 +366,39 @@ pub(super) fn invoke_target_with_repair(
     }
 }
 
+/// Stands in a request for a picture that the model cannot look at.
+const UNSEEN_PICTURE: &str = "[a picture is here, but the model you run on could not look at it. When the person asks about it now, say so in one sentence and ask them to write what is on it, or to choose a model that sees pictures in your profile. Never guess what it shows.]";
+
+/// Puts words in place of the pictures that `unseen` names and gives the handles it replaced.
+fn replace_pictures(
+    req: &mut monoharness_reason::ModelRequest,
+    unseen: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut replaced = Vec::new();
+    for part in req.messages.iter_mut().flat_map(|m| m.parts.iter_mut()) {
+        if let MessagePart::Attachment(picture) = part
+            && unseen(picture.handle_id())
+        {
+            replaced.push(picture.handle_id().to_owned());
+            *part = MessagePart::Text(UNSEEN_PICTURE.to_owned());
+        }
+    }
+    replaced
+}
+
+/// What a call says about the account. A refused request or a missing model is no account problem.
+pub(super) fn account_problem(
+    outcome: &Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>,
+) -> Option<ConnectReason> {
+    match outcome {
+        Err(failure) if !completed(outcome) => match completion_reason(failure).0 {
+            ConnectReason::NoModels => None,
+            reason => Some(reason),
+        },
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_with_failover(
     candidates: &[(Route, bool)],
@@ -351,6 +414,60 @@ pub(super) fn execute_with_failover(
     timeout_ms: u64,
     meter: &AttemptMeterCtx<'_>,
 ) -> WorkerOutcome {
+    // Without a fallback there is nothing to switch to: the provider's own retries apply, and an
+    // open circuit would only lock the user out.
+    if let [(route, _)] = candidates {
+        let provider = route.provider.0.0.as_ref();
+        let mut attempt = 0;
+        loop {
+            let (first_failure_reason, result) = invoke_as_the_model_sees(
+                circuit_breakers,
+                provider.expect("provider present before drop"),
+                req,
+                preview,
+                phase_hub,
+                stream_activity,
+                preview_place,
+                call_for_worker,
+                wall_start,
+                timeout_ms,
+                meter,
+                &route.used(),
+            );
+            let problem = account_problem(&result);
+            circuit_breakers.record_call(&route.label, problem);
+            // A busy account or a server in trouble answers a little later; giving up would lose the
+            // work of the turn. An address that does not answer at all is reported at once.
+            let passing = problem == Some(ConnectReason::RateLimited)
+                || matches!(&result, Err(f) if f.status_code.is_some_and(|code| code >= 500));
+            let delay =
+                std::time::Duration::from_millis(CircuitBreakerRegistry::deterministic_backoff_ms(
+                    policy.backoff_base_ms,
+                    attempt + 2,
+                    req.request_id,
+                    0,
+                ));
+            let in_time =
+                wall_start.elapsed() + delay < std::time::Duration::from_millis(timeout_ms);
+            if !passing
+                || policy.max_retries == 0
+                || attempt == BUSY_RETRIES
+                || !in_time
+                || !wait_unless_claimed(delay, call_for_worker, stream_activity)
+            {
+                return WorkerOutcome {
+                    used: route.used(),
+                    first_failure_reason,
+                    result,
+                    compaction: None,
+                };
+            }
+            attempt += 1;
+            let detail = format!("{} / {}", route.label, route.model);
+            publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
+        }
+    }
+
     let mut last_failure: Option<WorkerOutcome> = None;
 
     for (target_idx, (cand_route, is_primary)) in candidates.iter().enumerate() {
@@ -431,7 +548,8 @@ pub(super) fn execute_with_failover(
                 publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
             }
 
-            let (repair_reason, outcome) = invoke_target_with_repair(
+            let (repair_reason, outcome) = invoke_as_the_model_sees(
+                circuit_breakers,
                 &provider,
                 &cand_req,
                 use_preview,
@@ -449,6 +567,7 @@ pub(super) fn execute_with_failover(
                 &cand_route.used(),
             );
 
+            circuit_breakers.record_call(&cand_route.label, account_problem(&outcome));
             match outcome {
                 Ok(success) => {
                     if circuit_breakers.record_success(&cand_route.label, &cand_route.model) {
@@ -466,6 +585,7 @@ pub(super) fn execute_with_failover(
                         used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Ok(success),
+                        compaction: None,
                     };
                 }
                 Err(failure) => {
@@ -474,6 +594,7 @@ pub(super) fn execute_with_failover(
                             used: cand_route.used(),
                             first_failure_reason: repair_reason,
                             result: Err(failure),
+                            compaction: None,
                         };
                     }
                     let opened = circuit_breakers.record_transient_failure(
@@ -500,6 +621,7 @@ pub(super) fn execute_with_failover(
                         used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Err(failure),
+                        compaction: None,
                     });
                     if opened {
                         break;
@@ -547,6 +669,7 @@ pub(super) fn execute_with_failover(
                 record: Box::new(record),
                 raw_text: None,
             }),
+            compaction: None,
         }
     })
 }

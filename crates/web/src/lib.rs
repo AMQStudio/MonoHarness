@@ -12,9 +12,11 @@ use monoharness_gateway::{
 };
 use serde_json::Value;
 
+mod app_chat;
 pub mod artifacts;
 pub mod assets;
 pub mod auth;
+mod chat_log;
 pub mod hosted;
 pub mod plugin_ui;
 pub mod routes;
@@ -44,6 +46,8 @@ pub struct AppState {
     /// Resolved runtime source for WebUI SPA static assets.
     pub web_assets: assets::WebAssetSource,
     pub sessions: Arc<Mutex<artifacts::SessionsMeta>>,
+    /// What the list of chats shows, kept up to date from the logs.
+    pub(crate) chats: Arc<tokio::sync::Mutex<chat_log::ChatIndex>>,
     /// Hidden plugin UI contribution keys (`"<plugin>:<surface>:<id>"`)
     /// persisted to `web_plugin_ui.json`; applied at the contributions
     /// handler choke point so hidden menus never reach any surface.
@@ -54,8 +58,6 @@ pub struct AppState {
     pub(crate) attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
     /// Backend-owned active turn registry for disconnect resilience and SSE re-attach.
     pub turns: Arc<turn_registry::ActiveTurnRegistry>,
-    /// Open/recent structured user questions waiting on UI replies or dismissals.
-    pub questions: Arc<working_context::PendingQuestionRegistry>,
     /// Approvals observed as expired or settled/unknown by the runtime so they
     /// are never re-surfaced by `GET /api/approvals`.
     pub(crate) stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -65,6 +67,9 @@ pub struct AppState {
     /// Tenant-policy state (hot-reloaded). In standalone mode this stays
     /// permanently `Missing` and is never consulted for enforcement.
     pub tenant_policy: Arc<TenantPolicyState>,
+    /// Broadcasts `true` when the HTTP server begins shutting down so open SSE
+    /// streams terminate immediately instead of holding connections open.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl AppState {
@@ -114,12 +119,13 @@ impl AppState {
             dev_proxy,
             web_assets: assets::discover_asset_source(),
             sessions: Arc::new(Mutex::new(artifacts::SessionsMeta::open(&data_dir))),
+            chats: Arc::default(),
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
             turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
-            questions: Arc::new(working_context::PendingQuestionRegistry::new()),
             stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            shutdown: tokio::sync::watch::channel(false).0,
         }
     }
 }

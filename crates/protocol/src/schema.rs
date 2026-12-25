@@ -32,10 +32,10 @@ use crate::waist2::{
     ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams, ApprovalResolveResult,
     BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
     BodyDiscoverResult, BodyHeartbeatParams, BodyHeartbeatResult, BodyShutdownParams,
-    BodyShutdownResult, JSONRPC_VERSION, MetaValue, PerceptEmitParams, PerceptEmitResult,
-    QuestionAnswerParams, QuestionAnswerResult, RpcId, StateQueryParams, StateQueryResult,
-    StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2ErrorData, Waist2Headers,
-    Waist2Method, Waist2Request, Waist2Response,
+    BodyShutdownResult, HookDecideParams, HookDecideResult, JSONRPC_VERSION, MetaValue,
+    PerceptEmitParams, PerceptEmitResult, QuestionAnswerParams, QuestionAnswerResult, RpcId,
+    StateQueryParams, StateQueryResult, StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode,
+    Waist2ErrorData, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
 };
 
 /// Canonical JSON Schema Draft 2020-12 metaschema URI.
@@ -203,7 +203,7 @@ pub fn generate_all_json_schemas() -> BTreeMap<&'static str, Value> {
     insert_schema!(ThoughtAct, "ThoughtAct");
     insert_schema!(ThoughtBatch, "ThoughtBatch");
 
-    // Waist-2 envelopes & twelve methods
+    // Waist-2 envelopes & methods
     insert_schema!(ActionCancelParams, "ActionCancelParams");
     insert_schema!(ActionCancelResult, "ActionCancelResult");
     insert_schema!(ActionExecuteParams, "ActionExecuteParams");
@@ -222,6 +222,8 @@ pub fn generate_all_json_schemas() -> BTreeMap<&'static str, Value> {
     insert_schema!(BodyHeartbeatResult, "BodyHeartbeatResult");
     insert_schema!(BodyShutdownParams, "BodyShutdownParams");
     insert_schema!(BodyShutdownResult, "BodyShutdownResult");
+    insert_schema!(HookDecideParams, "HookDecideParams");
+    insert_schema!(HookDecideResult, "HookDecideResult");
     insert_schema!(MetaValue, "MetaValue");
     insert_schema!(PerceptEmitParams, "PerceptEmitParams");
     insert_schema!(PerceptEmitResult, "PerceptEmitResult");
@@ -256,7 +258,7 @@ struct MethodSpec {
     errors: &'static [Waist2ErrorCode],
 }
 
-const METHOD_SPECS: [MethodSpec; 12] = [
+const METHOD_SPECS: [MethodSpec; 13] = [
     MethodSpec {
         method: Waist2Method::BodyDiscover,
         summary: "Advertise deterministic body capabilities, places, and supported protocol version.",
@@ -370,6 +372,13 @@ const METHOD_SPECS: [MethodSpec; 12] = [
             Waist2ErrorCode::HashMismatch,
         ],
     },
+    MethodSpec {
+        method: Waist2Method::HookDecide,
+        summary: "Ask a plugin that declared the hook whether an action Guardrails allowed may be sent.",
+        params_schema_name: "HookDecideParams",
+        result_schema_name: "HookDecideResult",
+        errors: &[Waist2ErrorCode::UnsupportedVersion],
+    },
 ];
 
 const ALL_ERROR_CODES: [Waist2ErrorCode; 6] = [
@@ -445,7 +454,7 @@ pub fn generate_openrpc_document() -> Value {
     settings.definitions_path = "#/components/schemas".into();
     let mut generator = settings.into_generator();
 
-    // Register all twelve method parameter/result pairs and shared envelope types.
+    // Register every method parameter/result pairs and shared envelope types.
     let _ = generator.subschema_for::<BodyDiscoverParams>();
     let _ = generator.subschema_for::<BodyDiscoverResult>();
     let _ = generator.subschema_for::<BodyHeartbeatParams>();
@@ -470,6 +479,8 @@ pub fn generate_openrpc_document() -> Value {
     let _ = generator.subschema_for::<BlobPutResult>();
     let _ = generator.subschema_for::<BlobGetParams>();
     let _ = generator.subschema_for::<BlobGetResult>();
+    let _ = generator.subschema_for::<HookDecideParams>();
+    let _ = generator.subschema_for::<HookDecideResult>();
     let _ = generator.subschema_for::<Waist2Error>();
     let _ = generator.subschema_for::<Waist2Method>();
     let _ = generator.subschema_for::<Waist2Call>();

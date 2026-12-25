@@ -25,24 +25,6 @@ pub struct AttestedRoles {
     pub physically_present: bool,
 }
 
-impl AttestedRoles {
-    /// Returns Cedar `Role::"..."` parent identifiers derived from attested facts only.
-    #[must_use]
-    pub fn cedar_role_ids(self) -> Vec<&'static str> {
-        let mut roles = Vec::with_capacity(3);
-        if self.known_actor {
-            roles.push("known_actor");
-        }
-        if self.room_present {
-            roles.push("room_present");
-        }
-        if self.physically_present {
-            roles.push("physically_present");
-        }
-        roles
-    }
-}
-
 /// Compiles [`AttestedRoles`] strictly from verified presence facts within TTL and radius bounds.
 ///
 /// Never reads message text or payload bytes.
@@ -54,7 +36,7 @@ pub fn compile_attested_roles(
     config: &ValveConfig,
 ) -> AttestedRoles {
     let is_owner = snapshot.is_owner(actor);
-    let known_actor = is_owner || snapshot.known_actors.contains(actor) || config.guest_access;
+    let known_actor = is_owner || snapshot.known_actors.contains(actor) || config.answers_others();
 
     let guest = known_actor && !is_owner && !snapshot.known_actors.contains(actor);
 
@@ -84,15 +66,8 @@ pub fn compile_attested_roles(
             && snapshot.t_now.saturating_sub_ms(p.attested_at) <= room_ttl_ms
     });
 
-    let physically_present = snapshot.physical_presences.iter().any(|p| {
-        &p.actor == actor
-            && place.is_none_or(|req_place| &p.place == req_place)
-            && p.attested_at <= snapshot.t_now
-            && snapshot.t_now.saturating_sub_ms(p.attested_at) <= physical_ttl_ms
-            && p.distance_m.is_finite()
-            && p.distance_m >= 0.0
-            && p.distance_m <= max_radius
-    });
+    let physically_present = false;
+    let _ = (physical_ttl_ms, max_radius);
 
     AttestedRoles {
         is_owner,

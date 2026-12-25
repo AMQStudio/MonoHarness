@@ -1266,18 +1266,6 @@ pub fn execute_service_with_io<R: BufRead>(
     }
 }
 
-/// Core testable entry point for `monoharness service` (non-interactive stdin).
-pub fn execute_service_with(
-    args: ServiceArgs,
-    json_mode: bool,
-    ctx: &ServiceContext,
-    runner: &dyn ServiceRunner,
-    out: &mut dyn Write,
-) -> Result<u8, String> {
-    let mut empty = io::empty();
-    execute_service_with_io(args, json_mode, ctx, runner, &mut empty, out)
-}
-
 pub(crate) fn cmd_service(
     config_path: Option<&Path>,
     json_mode: bool,
@@ -1424,7 +1412,7 @@ mod tests {
 
         let runner = MockRunner::ok_all();
         let mut out = Vec::new();
-        let code = execute_service_with(
+        let code = execute_service_with_io(
             ServiceArgs {
                 name: "mono-test".to_owned(),
                 ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Print)
@@ -1432,6 +1420,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1447,7 +1436,7 @@ mod tests {
 
         // Install writes unit file and calls systemctl --user daemon-reload + enable --now.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 name: "mono-test".to_owned(),
                 ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install)
@@ -1455,6 +1444,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1471,7 +1461,7 @@ mod tests {
 
         // Status JSON
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 name: "mono-test".to_owned(),
                 ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Status)
@@ -1479,6 +1469,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1490,7 +1481,7 @@ mod tests {
 
         // Uninstall disables, removes file, and daemon-reloads.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 name: "mono-test".to_owned(),
                 ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Uninstall)
@@ -1498,6 +1489,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1516,7 +1508,7 @@ mod tests {
 
         let runner = MockRunner::ok_all();
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 dry_run: true,
                 ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Install)
@@ -1524,6 +1516,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1547,11 +1540,12 @@ mod tests {
 
         // Actual install writes executable script & runs rc-update + rc-service.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Install),
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1592,11 +1586,12 @@ mod tests {
 
         // Print emits PowerShell script with proper single-quote escaping.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             base_args(ServicePlatformArg::Windows, ServiceSubcommand::Print),
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1609,11 +1604,12 @@ mod tests {
 
         // Install invokes schtasks /Create.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             base_args(ServicePlatformArg::Windows, ServiceSubcommand::Install),
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1626,11 +1622,12 @@ mod tests {
 
         // Status when missing reports installed=false, active=false.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             base_args(ServicePlatformArg::Windows, ServiceSubcommand::Status),
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1641,7 +1638,7 @@ mod tests {
         // Uninstall dry-run emits schtasks /Delete without calling runner.
         let calls_before = runner.calls.borrow().len();
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 dry_run: true,
                 ..base_args(ServicePlatformArg::Windows, ServiceSubcommand::Uninstall)
@@ -1649,6 +1646,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1666,7 +1664,7 @@ mod tests {
 
         // Web-only print uses `<name>-web` and does not reference `<name>.service`.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Web),
                 port: 4199,
@@ -1676,6 +1674,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1688,7 +1687,7 @@ mod tests {
 
         // `both` print emits backend and web units with `After=<name>.service`.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 port: 3847,
@@ -1698,6 +1697,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1723,7 +1723,7 @@ mod tests {
 
         // `both` install writes both units and enables backend before web.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 port: 3847,
@@ -1733,6 +1733,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1751,7 +1752,7 @@ mod tests {
 
         // `both` status reports both units.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 name: "mono".to_owned(),
@@ -1760,6 +1761,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1773,7 +1775,7 @@ mod tests {
         // `both` uninstall disables web before backend and removes both files.
         runner.calls.borrow_mut().clear();
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 name: "mono".to_owned(),
@@ -1782,6 +1784,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1805,7 +1808,7 @@ mod tests {
 
         // Web-only script does NOT add `need monoharness`.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Web),
                 port: 3900,
@@ -1814,6 +1817,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1824,7 +1828,7 @@ mod tests {
 
         // `both` install writes both scripts with `need monoharness` on `<name>-web`.
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 port: 3847,
@@ -1833,6 +1837,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1854,7 +1859,7 @@ mod tests {
         // `both` uninstall stops web before backend.
         runner.calls.borrow_mut().clear();
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Uninstall)
@@ -1862,6 +1867,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1883,7 +1889,7 @@ mod tests {
         let runner = MockRunner::ok_all();
 
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Web),
                 port: 4444,
@@ -1892,6 +1898,7 @@ mod tests {
             false,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
@@ -1900,7 +1907,7 @@ mod tests {
         assert!(web_ps.contains("'web --no-open --port 4444'"));
 
         let mut out = Vec::new();
-        execute_service_with(
+        execute_service_with_io(
             ServiceArgs {
                 target: Some(ServiceTargetArg::Both),
                 port: 3847,
@@ -1909,6 +1916,7 @@ mod tests {
             true,
             &ctx,
             &runner,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();

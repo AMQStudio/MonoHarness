@@ -357,6 +357,13 @@ impl DraftExtractor {
     pub fn push(&mut self, delta: &str) -> Option<String> {
         self.buf.push_str(delta);
         let text = draft_text_in_either_form(&self.buf, &self.place, self.plain_text);
+        // It may still become the answer that is not sent.
+        let start = text.trim();
+        if start.starts_with(monoharness_reason::NO_REPLY)
+            || monoharness_reason::NO_REPLY.starts_with(start)
+        {
+            return None;
+        }
         // The draft only grows: a re-parse that yields something shorter or different is held back
         // until it catches up (a half-written escape, a payload still reordering).
         if text.len() > self.last.len() && text.starts_with(&self.last) {
@@ -447,6 +454,20 @@ pub enum PreviewEvent {
     },
 }
 
+impl PreviewEvent {
+    /// The model call that this is about, named by the event that woke the model.
+    #[must_use]
+    pub const fn request_id(&self) -> u64 {
+        match self {
+            Self::Draft { request_id, .. }
+            | Self::Reasoning { request_id, .. }
+            | Self::Phase { request_id, .. }
+            | Self::ModelCall { request_id, .. }
+            | Self::End { request_id, .. } => *request_id,
+        }
+    }
+}
+
 struct HubInner {
     place: String,
     next: AtomicU64,
@@ -494,6 +515,12 @@ impl PreviewSubscription {
     #[must_use]
     pub const fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Whether a notification is there already.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        !self.rx.is_empty()
     }
 
     /// Next notification; `None` once unsubscribed.
@@ -587,12 +614,6 @@ impl PreviewHub {
             .retain(|subscriber| subscriber.id != id);
     }
 
-    /// Marks a model request as allowed to stream at `place` (called when it is prepared
-    /// for the preview hub place or a `web:` place).
-    pub fn mark_eligible(&self, request_id: u64, place: &str) {
-        self.mark_eligible_for(request_id, None, place);
-    }
-
     pub(crate) fn mark_eligible_for(
         &self,
         request_id: u64,
@@ -604,12 +625,6 @@ impl PreviewHub {
             map.clear();
         }
         map.insert((request_id, conversation), place.to_owned());
-    }
-
-    /// Consumes the eligibility of `request_id`, returning its stored place.
-    #[must_use]
-    pub fn take_eligible(&self, request_id: u64) -> Option<String> {
-        self.take_eligible_for(request_id, None)
     }
 
     pub(crate) fn take_eligible_for(
@@ -795,9 +810,9 @@ mod tests {
                 text: "x".into()
             })
         );
-        hub.mark_eligible(5, PLACE);
-        assert_eq!(hub.take_eligible(5).as_deref(), Some(PLACE));
-        assert_eq!(hub.take_eligible(5), None);
+        hub.mark_eligible_for(5, None, PLACE);
+        assert_eq!(hub.take_eligible_for(5, None).as_deref(), Some(PLACE));
+        assert_eq!(hub.take_eligible_for(5, None), None);
         hub.publish(&PreviewEvent::Reasoning {
             request_id: 2,
             text: "deep".into(),

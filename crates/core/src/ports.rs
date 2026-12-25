@@ -3,15 +3,15 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    Action, ActorId, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, Time,
-    VisibleScope,
+    Action, ActionId, ActorId, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding,
+    Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::context::{
     ContextSections, DroppedContextItem, ValveSelfSnapshot, compute_static_prefix_digest,
 };
-use crate::event::{EventFormatError, EventRecord, LogSeq};
+use crate::event::{EventFormatError, EventKind, EventRecord, LogSeq};
 
 /// Errors returned by a [`Store`] implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +86,9 @@ pub struct ContextPlan {
     /// Optional opaque `ValveSelfSnapshot` attached by `Doors::context` (`7.6`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valve_self_snapshot: Option<ValveSelfSnapshot>,
+    /// The turn was addressed to the soul, so what it says needs no speaking bar.
+    #[serde(default)]
+    pub turn_allocated: bool,
 }
 
 impl ContextPlan {
@@ -125,6 +128,40 @@ pub trait Store {
         after: Option<LogSeq>,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StoreError>;
+
+    /// Reads up to `limit` events recorded at `place` with `kind` in `kinds` and
+    /// `seq < before` (or from the end if `None`), returned in ascending [`LogSeq`] order.
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut matches: Vec<EventRecord> = self
+            .read_after_seq(None, usize::MAX)?
+            .into_iter()
+            .filter(|rec| {
+                &rec.place == place
+                    && kinds.contains(&rec.kind)
+                    && before.is_none_or(|b| rec.seq < b)
+            })
+            .collect();
+        let start = matches.len().saturating_sub(limit);
+        matches.drain(0..start);
+        Ok(matches)
+    }
+
+    /// Returns the last assigned [`LogSeq`] in the store, or [`LogSeq::ZERO`] if empty.
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        Ok(self
+            .read_after_seq(None, usize::MAX)?
+            .last()
+            .map_or(LogSeq::ZERO, |r| r.seq))
+    }
 
     /// Fetches a single event record by id (upcasting older supported formats in memory).
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError>;
@@ -271,6 +308,16 @@ pub trait Store {
         Ok(Vec::new())
     }
 
+    /// Returns candidate message (`percept` and `action`) event ids matching `query_text`
+    /// ordered newest-first across hot storage and archived shards.
+    fn search_message_ids_by_text(
+        &self,
+        _query_text: &str,
+        _limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        Ok(Vec::new())
+    }
+
     /// Indexes a tagged embedding vector for `event_id` (e.g. consolidated gist centroids).
     fn index_vector(
         &mut self,
@@ -286,6 +333,129 @@ pub trait Store {
     /// Flushes and checkpoints any underlying write-ahead log on clean shutdown.
     fn checkpoint_wal(&mut self) -> Result<(), StoreError> {
         Ok(())
+    }
+}
+
+impl<T: Store + ?Sized> Store for Box<T> {
+    fn append(&mut self, record: EventRecord) -> Result<EventId, StoreError> {
+        (**self).append(record)
+    }
+    fn read_in_order(
+        &self,
+        after: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_in_order(after, limit)
+    }
+    fn read_after_seq(
+        &self,
+        after: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_after_seq(after, limit)
+    }
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_place_tail(place, kinds, before, limit)
+    }
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        (**self).last_seq()
+    }
+    fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {
+        (**self).get(id)
+    }
+    fn snapshot(&mut self, checkpoint: SnapshotCheckpoint) -> Result<(), StoreError> {
+        (**self).snapshot(checkpoint)
+    }
+    fn latest_checkpoint(&self) -> Result<Option<SnapshotCheckpoint>, StoreError> {
+        (**self).latest_checkpoint()
+    }
+    fn hard_forget_actors(
+        &mut self,
+        actors: &[ActorId],
+        reason: &str,
+        now: Time,
+    ) -> Result<HardForgetReport, StoreError> {
+        (**self).hard_forget_actors(actors, reason, now)
+    }
+    fn store_actors(&self) -> Result<Vec<ActorId>, StoreError> {
+        (**self).store_actors()
+    }
+    fn inventory_events(&self, actors: Option<&[ActorId]>) -> Result<u64, StoreError> {
+        (**self).inventory_events(actors)
+    }
+    fn candidates_by_vector(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        (**self).candidates_by_vector(tag, query_vector, limit)
+    }
+    fn candidates_by_vector_visible(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+        allowed_ids: Option<&[EventId]>,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        (**self).candidates_by_vector_visible(tag, query_vector, limit, allowed_ids)
+    }
+    fn candidates_by_text(
+        &self,
+        query_event_id: EventId,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).candidates_by_text(query_event_id, limit)
+    }
+    fn candidates_by_text_partitioned(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).candidates_by_text_partitioned(query_event_id, tag, limit)
+    }
+    fn candidates_by_text_partitioned_scored(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        (**self).candidates_by_text_partitioned_scored(query_event_id, tag, limit)
+    }
+    fn candidates_by_query_text(
+        &self,
+        query_text: &str,
+        exclude_event_id: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        (**self).candidates_by_query_text(query_text, exclude_event_id, limit)
+    }
+    fn search_message_ids_by_text(
+        &self,
+        query_text: &str,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).search_message_ids_by_text(query_text, limit)
+    }
+    fn index_vector(
+        &mut self,
+        event_id: EventId,
+        embedding: TaggedEmbedding,
+    ) -> Result<(), StoreError> {
+        (**self).index_vector(event_id, embedding)
+    }
+    fn release_vector(&mut self, event_id: EventId) -> Result<(), StoreError> {
+        (**self).release_vector(event_id)
+    }
+    fn checkpoint_wal(&mut self) -> Result<(), StoreError> {
+        (**self).checkpoint_wal()
     }
 }
 
@@ -317,6 +487,21 @@ pub trait Doors {
 
     /// Step 7: outbound action inspection before dispatch.
     fn action(&mut self, action: &mut Action) -> DoorDecision;
+
+    /// Tells the action door, right before it judges `action_id`, that the message leaves the
+    /// conversation it came from: `readers` are the people known to read the destination, `None`
+    /// when nobody knows who reads it. Not called for a reply in the same conversation.
+    /// Default: ignored.
+    fn observe_destination(&mut self, _action_id: &ActionId, _readers: Option<Audience>) {}
+
+    /// Tells the action door, right before it judges `action_id`, that this network action goes only
+    /// to addresses a person or an earlier result named, so its address carries nothing out.
+    /// Default: ignored.
+    fn observe_known_address(&mut self, _action_id: &ActionId) {}
+
+    /// Tells the action door, right before it judges `action_id`, which conversation the action
+    /// came from; `None` when that is unknown. Default: ignored.
+    fn observe_conversation(&mut self, _action_id: &ActionId, _place: Option<&PlaceId>) {}
 
     /// Feeds authoritative `(event id, audience)` facts for the items of a plan that is about to
     /// pass the context door. Events appended earlier in the same Core step (for example a tool

@@ -111,22 +111,18 @@ When Core records `Input::ModelFailure` for a non-zero `request_id`, it SHALL re
 - **THEN** the stored `EventKind::Failure` record has `place == "cli:terminal"` and includes `request_id` in `caused_by`
 
 ### Requirement: ConfigLoaded Reflects Configured Daily Token Budget
-`GatewayConfig::load_core_config` SHALL synchronize `CoreConfig::daily_budget_limit` with `[model].daily_token_budget` so `EventKind::ConfigLoaded` records the configured budget limit rather than the static `100_000.0` default.
+`GatewayConfig::load_core_config` SHALL synchronize `CoreConfig::daily_budget_limit` with `[model].daily_token_budget` (`Option<u64>`, where `None`/absent means unlimited with no default cap).
 
 #### Scenario: Custom daily_token_budget appears in ConfigLoaded event
 - **WHEN** `monoharness.toml` sets `[model].daily_token_budget = 2000000` and the Gateway boots
 - **THEN** the recorded `EventKind::ConfigLoaded` event detail has `daily_budget_limit == 2_000_000.0`
 
-### Requirement: Capability-Aware Action Routing and Strict TUI Capability Rejection
-`BodyRouter::dispatch_action` SHALL route an action to a body owning the target place only if that body declares `action.capability_id`, and otherwise route to a unique connected body declaring `action.capability_id` (rewriting `places` to that body's capability place) or settle as `Refused` (`ERR_CAPABILITY_NOT_SUPPORTED`). The TUI Waist-2 body (`handle_tui_waist2_line`) SHALL refuse any capability other than `chat.speak` and `approval.prompt` instead of returning `Done`.
+### Requirement: Capability-Aware Action Routing
+`BodyRouter::dispatch_action` SHALL route an action to a body owning the target place only if that body declares `action.capability_id`, and otherwise route to a unique connected body declaring `action.capability_id` (rewriting `places` to that body's capability place) or settle as `Refused` (`ERR_CAPABILITY_NOT_SUPPORTED`).
 
 #### Scenario: Tool capability invoked with conversation place routes to capability plugin
-- **WHEN** `body-tui` owns `cli:terminal` (`chat.speak`) and `plugin-web-search` owns `cap:web-search` (`web.search`), and an action invokes `web.search` with `places: ["cli:terminal"]`
-- **THEN** `BodyRouter::dispatch_action` routes `web.search` to `plugin-web-search` with `places: ["cap:web-search"]` rather than `body-tui`.
-
-#### Scenario: TUI body refuses unknown capability
-- **WHEN** `handle_tui_waist2_line` receives `action/execute` for `web.search`
-- **THEN** it returns `ReceiptOutcome::Refused` with `ERR_UNSUPPORTED_CAPABILITY` instead of `Done`.
+- **WHEN** `body-web` owns `web:soul` (`chat.speak`) and `plugin-web-search` owns `cap:web-search` (`web.search`), and an action invokes `web.search` with `places: ["web:soul"]`
+- **THEN** `BodyRouter::dispatch_action` routes `web.search` to `plugin-web-search` with `places: ["cap:web-search"]` rather than `body-web`.
 
 ### Requirement: Tool Descriptions Expose Input Payload Schemas and Receipts Preserve Detail
 Built-in capability plugins (`web-search`, `workspace`, `pdf-reader`, `soul-tuning`) and messaging bodies SHALL include compact JSON input payload schemas in their `CapabilityDescriptor.description`. Core SHALL persist `Receipt.reason_code` and `Receipt.detail` in `EventKind::Receipt` payloads and `recent_receipt_cues`, and SHALL wake follow-up reasoning on non-communicative tool receipts (bounded by chain brakes) so the model receives tool outputs or refusal reasons.

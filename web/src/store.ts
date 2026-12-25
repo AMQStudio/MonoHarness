@@ -1,3 +1,4 @@
+import { inQuietHours } from "./lib/quietHours";
 import { create } from "zustand";
 import { ApiRequestError } from "./api/http";
 import { getMonoApiClient, type MonoApiClient } from "./kit/client";
@@ -10,33 +11,38 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, ChatEvent, Session, TurnActivity, TurnError, TurnView, UiMessage } from "./api/types";
-import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortSessionsRecentFirst } from "./lib/utils";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import { detectLocale, DICTS, productName } from "./i18n";
+import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
+import { effortOf, modelInUse } from "./lib/models";
+import { requestsOf } from "./lib/requests";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
+import { onPageSleep, pageAsleep } from "./lib/pageSleep";
 import {
-  applyTheme, isSetupSkipped, persistActiveSelection, persistPinnedPlaces, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, storedActivePlace,
-  storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedSidebarWidth, storedTheme,
-} from "./store-persist";
-import type { PendingAttachment, State } from "./store-types";
+  applyTheme, isSetupSkipped, persistActivePlace, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
+  storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme, forgetInBrowser } from "./store-persist";
+import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, type DeploymentMode, type DrawerKind, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
+export { CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, SETTINGS_SECTIONS, TASKS_TAB, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
-function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
-  if (explicitSoulId && explicitSoulId !== soulId) return false;
-  if (!place.startsWith("web:")) return true;
-  return (
-    place === `web:${soulId}` ||
-    place.startsWith(`web:${soulId}:`) ||
-    place.startsWith(`web:${soulId}-`)
-  );
+export function chatAt(s: Pick<State, "conversations">, place: string | null): Conversation | undefined {
+  return s.conversations.find((c) => c.place === place);
 }
 
-let activeAbortController: AbortController | null = null;
-let userCancelledStream = false;
+function patchChat(s: State, place: string, patch: Partial<Conversation>): Pick<State, "conversations"> {
+  return { conversations: s.conversations.map((c) => (c.place === place ? { ...c, ...patch } : c)) };
+}
+
+/** The last thing said, as the list shows it. */
+function lineOf(messages: readonly UiMessage[]): string {
+  return (messages.findLast((m) => m.role === "assistant" && m.text)?.text ?? "").replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+const channelId = (place: string) => place.replace(/^web:ch-/, "");
+
 let msgSeq = 0;
 function nextMsgId(prefix: "user" | "assistant"): string {
   msgSeq += 1;
@@ -74,14 +80,74 @@ function patchPlaceMessagesState(
   };
 }
 
+function withOlder(s: State, place: string, older: string | undefined): Record<string, string> {
+  const next = { ...s.olderByPlace };
+  if (older) next[place] = older;
+  else delete next[place];
+  return next;
+}
+
+/** Puts the last page of a chat in place, behind the older messages that are already here. */
+function patchLastPage(s: State, place: string, page: MessagePage, messages = page.messages): Partial<State> {
+  const here = messagesForPlace(s, place);
+  const joins = page.older ? here.findIndex((m) => m.id === page.messages[0]?.id) : -1;
+  if (joins > 0) return patchPlaceMessagesState(s, place, () => [...here.slice(0, joins), ...messages]);
+  return { ...patchPlaceMessagesState(s, place, () => messages), olderByPlace: withOlder(s, place, page.older) };
+}
+
+/** `page` in front of the messages that are here, each of them once. */
+function putBefore(page: UiMessage[], here: UiMessage[]): UiMessage[] {
+  const known = new Set(here.map((m) => m.id));
+  return [...page.filter((m) => !known.has(m.id)), ...here];
+}
+
+/** How many messages may have come since a chat was read. */
+const NEWER_AT_MOST = 60;
+
+/** Reads the last page, and the ones before it as far back as the messages that are `shown`. The
+ * first of them may be gone, or never have reached the server. */
+async function readAsFarAs(shown: UiMessage[], place: string): Promise<MessagePage> {
+  let { messages, older } = await api.listMessages(place);
+  const isAllHere = () => messages.length >= shown.length + NEWER_AT_MOST || messages.some((m) => m.id === shown[0].id);
+  while (older && shown.length > 0 && !isAllHere()) {
+    const page = await api.listMessages(place, older);
+    messages = putBefore(page.messages, messages);
+    older = page.older;
+  }
+  return { messages, older };
+}
+const loadingOlder = new Map<string, Promise<boolean>>();
+
 type StreamingStateLike = {
   streamingByPlace?: Record<string, boolean>;
   isStreaming?: boolean;
   activePlace?: string | null;
 };
 
-/** Whether `place` (default: active place) is streaming. Legacy `isStreaming`
- * is honoured only while no per-place map is populated. */
+/** Files that go with the next message in the open chat. */
+export function pendingHere(s: Pick<State, "pendingAttachments" | "activePlace">): PendingAttachment[] {
+  return s.pendingAttachments.filter((p) => (p.place ?? s.activePlace) === s.activePlace);
+}
+
+function withoutPending(s: State, done: readonly PendingAttachment[]): Pick<State, "pendingAttachments"> {
+  for (const { previewUrl } of done) if (previewUrl) URL.revokeObjectURL(previewUrl);
+  return { pendingAttachments: s.pendingAttachments.filter((p) => !done.includes(p)) };
+}
+
+/** Ends what `init` listens to; it may run again in the same page. */
+let stopListening = () => {};
+
+function uploadsReady(pending: readonly PendingAttachment[]): boolean {
+  return pending.every((p) => p.handle && !p.uploading && !p.error);
+}
+
+/** The model and thinking level of the assistant; a hosted account always names one it may use. */
+function nextTurnModel(s: State): { model?: string; effort?: string } {
+  const { alias, model } = modelInUse(s);
+  const soul = s.souls.find((x) => x.id === s.activeSoulId);
+  return { model: s.deploymentMode === "managed" ? alias || undefined : undefined, effort: effortOf(model, soul?.effort) };
+}
+
 export function selectIsPlaceStreaming(s: StreamingStateLike, place?: string | null): boolean {
   const target = place ?? s.activePlace ?? null;
   const map = s.streamingByPlace ?? {};
@@ -102,26 +168,51 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
   };
 }
 
-function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string | number | undefined | null)[]): string | null {
-  if (!isUsageWindowExceeded(parts)) return null;
-  const dict = DICTS[locale];
-  const reset = extractUsageResetLabel(parts.map((p) => String(p ?? "")).join(" "));
-  return reset
-    ? dict.usageWindowExceeded.replace("{reset}", reset)
-    : dict.usageWindowExceededNoReset;
-}
+/** The last message of each chat, for the notification when its turn ends. */
+const lastReplyText = new Map<string, string>();
 const recentlyFinishedStreamAt = new Map<string, number>();
+/** Conversations whose messages changed on the server while an answer was being written. */
+const changedMeanwhile = new Set<string>();
+
+/** Reads the messages of `place` again, unless an answer is being written: then once it is done. */
+/** The app itself did not answer, whatever the model does. */
+const UNREACHABLE = "app_unreachable";
+
+/** What was sent while the app could not be reached, and is not on record there. */
+function unsent(shown: UiMessage[], onRecord: UiMessage[]): UiMessage[] {
+  const failed = shown.at(-1);
+  const sent = shown.at(-2);
+  if (failed?.error_code !== UNREACHABLE || !sent?.sent_at) return [];
+  const since = sent.sent_at - 120_000;
+  const arrived = onRecord.some((m) => m.role === "user" && m.text.trim() === sent.text.trim() && !(Date.parse(m.created_at ?? "") < since));
+  return arrived ? [] : [sent, failed];
+}
+
+function rereadMessages(place: string, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, get: () => State): void {
+  if (get().activePlace !== place) return;
+  if (selectIsPlaceStreaming(get(), place)) { changedMeanwhile.add(place); return; }
+  changedMeanwhile.delete(place);
+  // What changed can be an older message.
+  void readAsFarAs(messagesForPlace(get(), place), place).then((page) => {
+    if (selectIsPlaceStreaming(get(), place)) changedMeanwhile.add(place);
+    else set((s) => ({ ...patchPlaceMessagesState(s, place, (shown) => [...page.messages, ...unsent(shown, page.messages)]), olderByPlace: withOlder(s, place, page.older) }));
+  }).then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
+}
 const notifiedEventKeys = new Set<string>();
 
-function storedNotificationsEnabled(): boolean {
+const NOTIFICATIONS_KEY = "mono_notifications";
+
+function storedNotifications(): Record<NotificationKind, boolean> {
+  const all = { answer: true, done: true, scheduled: true };
   try {
-    return localStorage.getItem("mono_notifications_enabled") !== "0";
+    return { ...all, ...JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY) ?? "{}") };
   } catch {
-    return true;
+    return all;
   }
 }
 
-function maybeNotifyBrowser(opts: {
+async function maybeNotifyBrowser(opts: {
+  kind: NotificationKind;
   title: string;
   body: string;
   place: string;
@@ -129,23 +220,34 @@ function maybeNotifyBrowser(opts: {
   tag: string;
   dedupKey: string;
   get: () => State;
-}): void {
+}): Promise<void> {
   if (typeof window === "undefined" || typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted" || !opts.get().notificationsEnabled) return;
+  if (Notification.permission !== "granted" || !opts.get().notifications[opts.kind]) return;
   if (notifiedEventKeys.has(opts.dedupKey)) return;
   notifiedEventKeys.add(opts.dedupKey);
   if (notifiedEventKeys.size > 200) {
     const first = notifiedEventKeys.values().next().value;
     if (first) notifiedEventKeys.delete(first);
   }
+  // The server holds back what may wait; a message at a named time comes then.
+  if (opts.kind !== "scheduled" && inQuietHours(await api.getConfig().catch(() => ({})), new Date())) return;
   try {
     const n = new Notification(opts.title, { body: opts.body, tag: opts.tag });
     n.onclick = () => {
       window.focus?.();
-      void opts.get().selectSession(opts.place, opts.soulId);
+      void opts.get().selectSession(opts.place);
       n.close?.();
     };
   } catch { /* ignore notification errors in restricted contexts */ }
+}
+
+/** A chat waits for the person. One notification for each turn that waits. */
+function notifyWaiting(place: string, id: string, get: () => State): void {
+  const chat = chatAt(get(), place);
+  void maybeNotifyBrowser({
+    kind: "answer", title: chat?.title || productName(), body: DICTS[get().resolvedLocale].notifyAnswer,
+    place, soulId: chat?.main, tag: `mono-answer-${place}`, dedupKey: `${place}:answer:${id}`, get,
+  });
 }
 
 function getParkedStatus(get: () => State, place: string, assistantId: string): boolean {
@@ -159,27 +261,67 @@ const turnViews = new Map<string, TurnView>();
 const openTurnStreams = new Set<string>();
 const RECONNECT_DELAY_MS = 400;
 
+/** An open stream of a turn. `rest` lets it go; it is taken up again when somebody looks. */
+interface OpenStream { place: string; waits: () => boolean; rest: () => void }
+/** The oldest first. */
+const openStreams = new Set<OpenStream>();
+/** Chats with a turn that goes on without a stream of this page. */
+const restingPlaces = new Set<string>();
+/** With the stream of events this leaves room for requests, also with a second window open. */
+const MAX_TURN_STREAMS = 2;
+
+/** Lets streams go that nobody looks at: all while the page sleeps, else the ones over the limit. */
+function restStreams(get: () => State, newest?: OpenStream): void {
+  const open = [...openStreams].filter((s) => s !== newest || pageAsleep());
+  const away = (s: OpenStream) => s.place !== get().activePlace;
+  const order = pageAsleep() ? open : [...open.filter(away), ...open.filter((s) => !away(s) && s.waits())];
+  for (const stream of order) if (pageAsleep() || openStreams.size > MAX_TURN_STREAMS) stream.rest();
+}
+
 type StreamFactory = (signal: AbortSignal, after?: number) => AsyncGenerator<ChatEvent>;
 
-function friendlyTurnError(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
-  const dict = DICTS[get().resolvedLocale];
-  const isTimeout = err.code === "provider_timeout" || /timed? ?out/i.test(err.message);
-  const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [err.code, err.message, err.detail, err.upstream_status]);
+function turnErrorFields(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
   return {
-    error: usageFriendly ?? (isTimeout ? dict.errorTimedOut : (err.message || dict.errorGeneric)),
-    error_code: err.code || (usageFriendly ? "usage_window_exceeded" : undefined),
+    error: err.message || DICTS[get().resolvedLocale].errorGeneric,
+    error_code: err.code,
     ...(err.upstream_status !== undefined ? { error_upstream_status: err.upstream_status } : {}),
     ...(err.detail ? { error_detail: err.detail } : {}),
   };
+}
+
+/** Marks whether the chat's turn waits for the user (an approval or a question). */
+function waitingPatch(s: State, place: string, waiting: boolean): Partial<State> {
+  if (Boolean(s.waitingPlaces[place]) === waiting) return {};
+  const waitingPlaces = { ...s.waitingPlaces };
+  if (waiting) waitingPlaces[place] = true;
+  else delete waitingPlaces[place];
+  return { waitingPlaces };
+}
+
+function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolean {
+  return turn.status === "requires_action" && (turn.reason === "approval" || turn.reason === "question");
+}
+
+/** Full pages lie over the chat, so what opens beside it closes them. */
+const CLOSE_PAGES = { settingsOpen: false };
+
+/** What the panel shows apart from an opened file: there it goes back to when the file is closed. */
+function besideFiles(s: State): string | null {
+  return s.panel === PREVIEW_TAB || s.panel === CHANGES_TAB ? s.panelBefore : s.panel;
+}
+
+/** A file preview, a turn's changes and the contexts belong to the chat they were opened in. */
+function closePreview(s: State): Partial<State> {
+  return { pluginPreview: null, changes: null, contexts: [], panel: s.panel === PREVIEW_TAB || s.panel === CHANGES_TAB ? null : s.panel };
 }
 
 /** Side effects of a tool finishing (soul/workspace/schedule mutations); idempotent per call id. */
 function toolSettledEffects(get: () => State, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, name: string, isError: boolean) {
   if (isError) return;
   const lower = name.toLowerCase();
-  if (lower.includes("soul_manage") || lower.includes("soul.") || lower.includes("agent.create")) void get().loadSoulsAndSessions();
+  if (lower.includes("soul_manage") || lower.includes("soul.") || lower.includes("agent.create")) void get().loadAssistants();
   if (lower.includes("workspace.") || lower === "chat.send_media") set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
-  if (lower.includes("schedule") || lower.includes("promise") || lower.includes("reminder")) void get().loadJobs();
+  if (lower.includes("schedule") || lower.includes("promise") || lower.includes("reminder")) void get().loadSchedules();
 }
 
 async function consumeChatStream(
@@ -192,9 +334,7 @@ async function consumeChatStream(
   reattachAttempts = 2,
 ) {
   const controller = new AbortController();
-  activeAbortController = controller;
   abortControllersByPlace.set(place, controller);
-  userCancelledStream = false;
   cancelledPlaces.delete(place);
   // A parked turn (waiting on a card/job) keeps its stream open without locking the composer.
   const startsParked = getParkedStatus(get, place, assistantId);
@@ -236,6 +376,8 @@ async function consumeChatStream(
   let receivedErrorCode = "";
   let sawSoulMutation = false;
   let terminal = isTerminalStatus(view.status) && view.status !== "queued";
+  let routing = false;
+  let waited = view.status === "requires_action";
   let madeProgress = false;
   const seenTools = new Set<string>();
 
@@ -252,7 +394,7 @@ async function consumeChatStream(
     patchAssistant({
       ...fields,
       ...(turnId ? { turn_id: turnId } : {}),
-      ...(view.error ? friendlyTurnError(get, view.error) : {}),
+      ...(view.error ? turnErrorFields(get, view.error) : {}),
     });
   };
   const scheduleRender = () => {
@@ -261,6 +403,21 @@ async function consumeChatStream(
     const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden);
     if (canUseRaf) renderRaf = requestAnimationFrame(run);
     else renderTimer = setTimeout(run, 16);
+  };
+
+  // A message that joined the turn is a part of it; the bubble it was sent as goes.
+  const joined = new Set(view.parts.flatMap((p) => (p.kind === "message" ? [p.id] : [])));
+  const dropJoined = () => {
+    for (const part of view.parts) {
+      if (part.kind !== "message" || joined.has(part.id)) continue;
+      joined.add(part.id);
+      set((s) => patchPlaceMessagesState(s, place, (msgs) => {
+        // It can also have joined a turn that this page did not know of, such as that of a schedule.
+        const last = msgs.findLast((m) => m.role === "user");
+        const sent = msgs.find((m) => (m.joining || m === last) && m.text.trim() === part.text.trim());
+        return sent ? msgs.filter((m) => m !== sent) : msgs;
+      }));
+    }
   };
 
   const onDurable = (env: ChatEvent) => {
@@ -275,26 +432,49 @@ async function consumeChatStream(
     }
   };
 
+  let resting = false;
+  const stream: OpenStream = {
+    place,
+    waits: () => waitsForUser(view),
+    rest: () => {
+      // Without its turn it could not be taken up again.
+      if (!turnId) return;
+      resting = true;
+      openStreams.delete(stream);
+      restingPlaces.add(place);
+      controller.abort();
+    },
+  };
+  openStreams.add(stream);
+  restingPlaces.delete(place);
+  restStreams(get, stream);
+
   try {
     for await (const env of streamFactory(controller.signal, view.last_seq || undefined)) {
       madeProgress = true;
       if (env.ev.type === "session.title") {
         const { place: titlePlace, title } = env.ev;
         const targetPlace = titlePlace || place;
-        set((s) => {
-          const sessionsBySoul = { ...s.sessionsBySoul };
-          for (const k of Object.keys(sessionsBySoul)) {
-            sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === targetPlace && !x.manual_title ? { ...x, title } : x));
-          }
-          return { sessionsBySoul };
-        });
+        set((s) => patchChat(s, targetPlace, { title }));
         continue;
+      }
+      if (env.ev.type === "route_pending") {
+        const { message_id } = env.ev;
+        routing = true;
+        // The answer comes as a turn of its own; the place that was kept for it goes.
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => {
+          const asked = msgs.findLastIndex((m) => m.role === "user");
+          return msgs.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]));
+        }));
+        placeAssistantCache.delete(place);
+        break;
       }
       if (env.turn_id) {
         if (turnId && turnId !== env.turn_id) continue;
         if (!turnId) {
           turnId = env.turn_id;
           openTurnStreams.add(turnId);
+          if (pageAsleep()) restStreams(get);
         }
       }
       if (env.ev.type === "turn.activity") {
@@ -312,23 +492,28 @@ async function consumeChatStream(
         continue;
       }
       onDurable(env);
+      dropJoined();
       render();
+      waited ||= view.status === "requires_action";
+      if (waited && view.status !== "requires_action") set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn)));
+      set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
-        // Parked: the stream stays open; only the composer unlocks.
+        // Parked: the stream stays open; only the composer unlocks. A job in the background is still work.
         set((s) => {
           const nextProc = { ...s.processingPlaces };
-          delete nextProc[place];
+          if (view.reason === "background_job") nextProc[place] = true;
+          else delete nextProc[place];
           return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
         });
         if (view.reason === "approval") void get().loadApprovals();
+        if (waitsForUser(view) && document.hidden) notifyWaiting(place, turnId ?? assistantId, get);
       } else if (view.status === "running" || view.status === "queued") {
         set((s) => (selectIsPlaceStreaming(s, place) ? {} : { ...streamingPatchFor(s, place, true), processingPlaces: { ...s.processingPlaces, [place]: true } }));
       }
       if (isTerminalStatus(view.status)) {
         terminal = true;
         if (view.error) {
-          const friendly = friendlyTurnError(get, view.error);
-          receivedError = friendly.error ?? null;
+          receivedError = turnErrorFields(get, view.error).error ?? null;
           receivedErrorCode = [view.error.code, view.error.upstream_status !== undefined ? String(view.error.upstream_status) : ""].join(" ");
           if (receivedError) notifyTurnError(get, place, receivedError);
         }
@@ -336,30 +521,30 @@ async function consumeChatStream(
       }
     }
   } catch (e) {
-    const aborted = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
+    const aborted = controller.signal.aborted && !resting && cancelledPlaces.has(place);
     if (!aborted && !turnId) {
       const raw = e instanceof Error ? e.message : "Stream failed";
-      const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [raw]);
-      const friendly = usageFriendly ?? DICTS[get().resolvedLocale].errorGeneric;
+      const friendly = DICTS[get().resolvedLocale].errorGeneric;
       receivedError = friendly;
       receivedErrorCode = raw;
       patchAssistant({
         error: friendly,
         pending: false,
-        ...(usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
+        error_code: (e as { code?: string } | null)?.code || (e instanceof TypeError ? UNREACHABLE : "provider_connection_failed"),
         error_detail: raw,
       });
       notifyTurnError(get, place, friendly);
     }
   } finally {
+    openStreams.delete(stream);
     cancelScheduledRender();
-    const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
+    const cancelledByUser = controller.signal.aborted && !resting && cancelledPlaces.has(place);
     const parked = view.status === "requires_action";
     // A stream that ends without a terminal status (network drop, idle close) resumes from the cursor.
     const reconnecting = Boolean(turnId && !terminal && !cancelledByUser && !receivedError);
-    render();
+    if (!routing) render();
     const msg = getAssistantMsg();
-    if (!cancelledByUser && !receivedError && !turnId && !sawContent && msg && !msg.error) {
+    if (!routing && !cancelledByUser && !receivedError && !turnId && !sawContent && msg && !msg.error) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop.", pending: false });
       notifyTurnError(get, place, fallback);
@@ -371,8 +556,8 @@ async function consumeChatStream(
       });
     }
     const finishedMs = Date.now();
-    if (!reconnecting && !parked) recentlyFinishedStreamAt.set(place, finishedMs);
-    if (!reconnecting && !parked) {
+    if (!routing && !reconnecting && !parked) {
+      recentlyFinishedStreamAt.set(place, finishedMs);
       patchAssistant({ finished_at: new Date(finishedMs).toISOString(), duration_ms: Math.max(0, finishedMs - startedMs) });
     }
     if (turnId) {
@@ -380,16 +565,6 @@ async function consumeChatStream(
       if (terminal || cancelledByUser) turnViews.delete(turnId);
     }
     set((s) => {
-      const sessionsBySoul = { ...s.sessionsBySoul };
-      for (const k of Object.keys(sessionsBySoul)) {
-        if (!placeBelongsToSoul(place, k)) continue;
-        const list = sessionsBySoul[k];
-        if (list.some((x) => x.place === place)) {
-          sessionsBySoul[k] = sortSessionsRecentFirst(
-            list.map((x) => (x.place === place ? { ...x, last_activity_ms: finishedMs } : x)),
-          );
-        }
-      }
       const nextProcessing = { ...s.processingPlaces };
       if (!reconnecting) delete nextProcessing[place];
       const nextStreaming = { ...s.streamingByPlace };
@@ -398,7 +573,7 @@ async function consumeChatStream(
         streamingByPlace: nextStreaming,
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
-        sessionsBySoul,
+        ...patchChat(s, place, { last_message: { text: lineOf(messagesForPlace(s, place)), from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }),
         ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parked
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
@@ -406,11 +581,7 @@ async function consumeChatStream(
     });
     if (abortControllersByPlace.get(place) === controller) abortControllersByPlace.delete(place);
     cancelledPlaces.delete(place);
-    if (activeAbortController === controller) {
-      activeAbortController = null;
-      userCancelledStream = false;
-    }
-    if (reconnecting && turnId) {
+    if (reconnecting && turnId && !resting) {
       const resumeId = turnId;
       const cursor = view.last_seq;
       // Fresh budget while the stream made progress; otherwise give up after the attempts run out.
@@ -428,31 +599,110 @@ async function consumeChatStream(
             attemptsLeft,
           );
         }, RECONNECT_DELAY_MS);
-      } else {
+      } else if (get().activePlace === place) {
         void get().selectSession(place);
       }
     }
-    if (!cancelledByUser && sawSoulMutation) void get().loadSoulsAndSessions();
+    if (!cancelledByUser && sawSoulMutation) void get().loadAssistants();
+    // What the answer used is counted at the assistant.
+    else if (terminal) void Promise.resolve(api.listSouls?.()).then((souls) => { if (souls) set({ souls }); }).catch(() => undefined);
+    if (!reconnecting && changedMeanwhile.has(place)) rereadMessages(place, set, get);
+    if (terminal && get().activePlace === place && !document.hidden) seenLive.add(place);
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
-      const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
-      maybeNotifyBrowser({
-        title: ownerSoul?.name ?? "Mono",
+      const chat = chatAt(get(), place);
+      void maybeNotifyBrowser({
+        kind: "done",
+        title: chat?.title || productName(),
         body: msg.text.trim().slice(0, 140),
         place,
-        soulId: ownerSoul?.id,
+        soulId: chat?.main,
         tag: `mono-reply-${place}`,
         dedupKey: `${place}:reply:${finishedMs}`,
         get,
       });
     }
   }
-  return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
+  return { sawContent, turnId, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
+}
+
+/** When people wrote something else while its turn waited, an answer is news: it goes last of what was said and quotes the question. */
+export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean): UiMessage[] {
+  const at = messages.findIndex(isAnswer);
+  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && !m.joining)) return messages;
+  const question = messages.slice(0, at).findLast((m) => m.role === "user");
+  const answer = messages[at].reply_to || !question ? messages[at]
+    : { ...messages[at], reply_to: { id: question.id, from: "person", text: question.text.slice(0, 200) } };
+  const rest = [...messages.slice(0, at), ...messages.slice(at + 1)];
+  // An answer that has said nothing yet is newer than this one.
+  const place = rest.findLastIndex((m) => m.role !== "assistant" || Boolean(m.text)) + 1;
+  return [...rest.slice(0, place), answer, ...rest.slice(place)];
+}
+
+/**
+ * Sends while a turn is open. The server takes the message into that turn, whose stream then shows
+ * it, or lets it wait and starts a turn of its own.
+ */
+async function sendToOpenTurn(
+  place: string,
+  text: string,
+  attachments: AttachmentInfo[],
+  to: string[] | null,
+  replyTo: Quoted | null,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  const id = nextMsgId("user");
+  const controller = new AbortController();
+  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
+  const settle = (keep: boolean) => set((s) => patchPlaceMessagesState(s, place, (msgs) =>
+    msgs.flatMap((m) => (m.id !== id ? [m] : keep ? [{ ...m, joining: undefined }] : []))));
+  const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...(to ? { to } : {}), ...(replyTo ? { reply_to: replyTo.id } : {}), ...nextTurnModel(get()) }, controller.signal);
+  const waited: ChatEvent[] = [];
+  try {
+    // Frames without a turn id say that the message waits.
+    do {
+      const next = await stream.next();
+      if (next.done) throw new Error(DICTS[get().resolvedLocale].errorGeneric);
+      if (next.value.ev.type === "route_pending") {
+        // In a channel, it is first decided whom the message is for; the answers come by themselves.
+        const { message_id } = next.value.ev;
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))));
+        return;
+      }
+      waited.push(next.value);
+    } while (!waited.at(-1)?.turn_id);
+  } catch (e) {
+    settle(false);
+    get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
+    if (get().activePlace === place && !get().drafts[place]) {
+      get().setDraft(text);
+      set({ aim: to, replyTo });
+    }
+    return;
+  }
+  if (openTurnStreams.has(waited.at(-1)?.turn_id ?? "")) {
+    controller.abort();
+    return;
+  }
+  settle(true);
+  while (abortControllersByPlace.has(place)) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  const answer: UiMessage = { id: nextMsgId("assistant"), role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
+  placeAssistantCache.set(place, answer);
+  set((s) => ({
+    ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, answer]),
+    processingPlaces: { ...s.processingPlaces, [place]: true },
+  }));
+  await consumeChatStream(place, answer.id, async function* (signal) {
+    signal.addEventListener("abort", () => controller.abort());
+    yield* waited;
+    yield* stream;
+  }, set, get);
 }
 
 async function streamAssistantTurn(
   place: string,
   assistantId: string,
-  body: { text: string; attachments?: string[]; model?: string; effort?: string; replaces_turn?: string },
+  body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; reply_to?: string; replaces_turn?: string },
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
 ) {
@@ -463,37 +713,6 @@ async function streamAssistantTurn(
     set,
     get,
   );
-}
-
-async function hydrateEffortFromConfig(
-  soulId: string | null | undefined,
-  get: () => State,
-): Promise<void> {
-  if (get().composerEffortTouched || typeof api.getConfig !== "function") return;
-  const pickEff = (cfg: Record<string, unknown> | undefined): string => {
-    const model = cfg?.model && typeof cfg.model === "object" ? (cfg.model as Record<string, unknown>) : undefined;
-    const raw = typeof model?.reasoning_effort === "string"
-      ? model.reasoning_effort
-      : typeof cfg?.reasoning_effort === "string"
-        ? cfg.reasoning_effort
-        : "";
-    return raw.trim();
-  };
-  try {
-    if (soulId) {
-      const soulCfg = await api.getConfig(soulId);
-      const soulEff = pickEff(soulCfg);
-      if (soulEff && !get().composerEffortTouched) {
-        get().syncComposerEffort(soulEff);
-        return;
-      }
-    }
-    const globalCfg = await api.getConfig(undefined);
-    const globalEff = pickEff(globalCfg);
-    if (globalEff && !get().composerEffortTouched) {
-      get().syncComposerEffort(globalEff);
-    }
-  } catch { /* noop */ }
 }
 
 /** Turn errors render inline on the assistant message; only toast when that chat is not on screen. */
@@ -568,6 +787,21 @@ async function reattachActiveTurn(
   );
 }
 
+/** Attaches the open place to all its turns: the ones that wait, then the one that works. */
+function reattachActiveTurns(
+  turns: ActiveTurn[],
+  place: string | null,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  const active = turns.filter((t) => t.place === place && isActiveTurn(t));
+  const waits = (t: ActiveTurn) => t.status === "requires_action";
+  for (const turn of [...active.filter(waits), ...active.filter((t) => !waits(t))]) void reattachActiveTurn(turn, set, get);
+}
+
+/** Chats whose last reply was read while it streamed; the server does not know that yet. */
+const seenLive = new Set<string>();
+
 function isActiveTurn(turn: ActiveTurn): boolean {
   return !isTerminalStatus(turn.status);
 }
@@ -583,7 +817,7 @@ function attachFollowUpToTurn(
   get: () => State,
 ) {
   if (!place || get().activePlace !== place || typeof api.getActiveTurns !== "function") return;
-  if ((turnId && openTurnStreams.has(turnId)) || placeHasOpenStream(get, place)) return;
+  if (turnId ? openTurnStreams.has(turnId) : placeHasOpenStream(get, place)) return;
   void api.getActiveTurns().then((turns) => {
     const running = turns.find((t) => t.place === place && (turnId ? t.turn_id === turnId : isActiveTurn(t)));
     if (running && get().activePlace === place && !openTurnStreams.has(running.turn_id)) {
@@ -593,13 +827,14 @@ function attachFollowUpToTurn(
 }
 let toastCounter = 0;
 
+let pendingCount = 0;
+
 export const useStore = create<State>((set, get) => ({
   theme: storedTheme(),
   localeSetting: storedLocale(),
   resolvedLocale: detectLocale(storedLocale()),
   deploymentMode: "local",
   sidebarCollapsed: storedSidebarCollapsed(),
-  sidebarWidth: storedSidebarWidth(),
   mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
@@ -609,45 +844,50 @@ export const useStore = create<State>((set, get) => ({
   loadedSessionPlace: null,
   auth: null,
   authError: null,
-  setupWizardOpen: false,
+  connectModelOpen: false,
   contributions: null,
   allContributions: null,
   hiddenPluginUi: [],
-  activePluginPanel: null,
+  panel: null,
   pluginPreview: null,
-  settingsQuery: "",
+  changes: null,
+  panelBefore: null,
+  contexts: [],
+  paneWidths: storedPaneWidths(),
   souls: [],
-  sessionsBySoul: {},
-  activeSoulId: storedActiveSoulId(),
+  conversations: [],
+  activeSoulId: null,
   activePlace: storedActivePlace(),
   messagesByPlace: {},
+  olderByPlace: {},
   messages: [],
   isStreaming: false,
   streamingByPlace: {},
   processingPlaces: {},
+  waitingPlaces: {},
+  connectionLost: false,
   unreadPlaces: {},
   promiseAlertsByPlace: {},
   approvals: [],
-  delegations: [],
-  jobs: [],
+  schedules: [],
+  scheduledPage: null,
   providers: [],
   models: [],
   plugins: [],
   marketplace: [],
   settingsOpen: false,
-  settingsScope: "global",
-  settingsTab: "appearance",
-  pluginsDirectoryOpen: false,
+  settingsSection: "general",
+  settingsItem: null,
   pinnedPlaces: storedPinnedPlaces(),
-  notificationsEnabled: storedNotificationsEnabled(),
+  notifications: storedNotifications(),
   shareTarget: null,
-  drawer: null,
   quickSearchOpen: false,
-  newBotOpen: false,
+  assistantForm: null,
+  channelForm: false,
   pendingAttachments: [],
-  composerModel: "",
-  composerEffort: "medium",
-  composerEffortTouched: false,
+  aim: null,
+  replyTo: null,
+  drafts: storedDrafts(),
   workspaceMutationSeq: 0,
   toasts: [],
   error: null,
@@ -667,6 +907,8 @@ export const useStore = create<State>((set, get) => ({
   setLocale: (localeSetting) => {
     try { localStorage.setItem("mono_locale", localeSetting); } catch { /* noop */ }
     set({ localeSetting, resolvedLocale: detectLocale(localeSetting) });
+    // Plugins name their views in each language.
+    if (get().contributions) void get().loadContributions();
   },
   setDeploymentMode: (deploymentMode) => set({ deploymentMode }),
   toggleSidebar: () => set((s) => {
@@ -674,35 +916,46 @@ export const useStore = create<State>((set, get) => ({
     try { localStorage.setItem("mono_sidebar_collapsed", next ? "1" : "0"); } catch { /* noop */ }
     return { sidebarCollapsed: next };
   }),
-  setSidebarWidth: (width) => {
-    const clamped = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
-    try { localStorage.setItem("mono_sidebar_width", String(clamped)); } catch { /* noop */ }
-    set({ sidebarWidth: clamped });
-  },
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
-  setSetupWizardOpen: (setupWizardOpen) => set({ setupWizardOpen }),
-  setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
-  setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
-  setPluginPreview: (pluginPreview) => set({ pluginPreview }),
+  setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
+  closeTab: (tab) => set((s) => ({
+    ...(tab === PREVIEW_TAB ? { pluginPreview: null } : { changes: null }),
+    ...(s.panel === tab ? { panel: s.panelBefore } : {}),
+  })),
+  openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null, changes: null }),
+  openChanges: (changes) => set((s) => ({ changes, panel: CHANGES_TAB, panelBefore: besideFiles(s), ...CLOSE_PAGES })),
+  setPaneWidth: (pane, width) => {
+    const paneWidths = { ...get().paneWidths, [pane]: width };
+    storePaneWidths(paneWidths);
+    set({ paneWidths });
+  },
+  setPluginPreview: (pluginPreview) => set((s) => pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, panelBefore: besideFiles(s), ...CLOSE_PAGES } : { pluginPreview, panel: null }),
+  loadContexts: async () => {
+    const place = get().activePlace;
+    if (!place) return;
+    try {
+      const contexts = await api.listContexts(place);
+      if (get().activePlace === place) set({ contexts });
+    } catch { /* the chips are missing; the next change loads them again */ }
+  },
+  setContext: async (pluginId, context) => {
+    const place = get().activePlace;
+    if (!place) return false;
+    try {
+      await api.setContext(pluginId, place, context, DICTS[get().resolvedLocale].contextChangedNote);
+      await Promise.all([get().loadContexts(), get().loadApprovals()]);
+      return true;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
+      return false;
+    }
+  },
   loadContributions: async () => {
     try {
       const [raw, hidden] = await Promise.all([
-        api.listPluginContributions(true),
-        api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
-      ]);
-      set({
-        allContributions: raw,
-        hiddenPluginUi: hidden,
-        contributions: filterHiddenContributions(raw, hidden),
-      });
-    } catch { /* noop */ }
-  },
-  loadAllContributions: async () => {
-    try {
-      const [raw, hidden] = await Promise.all([
-        api.listPluginContributions(true),
+        api.listPluginContributions(true, get().resolvedLocale),
         api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
       ]);
       set({
@@ -768,9 +1021,22 @@ export const useStore = create<State>((set, get) => ({
       return false;
     }
   },
+  finishSetup: async () => {
+    try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
+    set((s) => ({ needsSetup: false, status: s.status && { ...s.status, needs_setup: false } }));
+    await get().init();
+  },
+  skipSetup: async () => {
+    try { localStorage.setItem("mono_setup_skipped", "1"); } catch { /* noop */ }
+    set({ needsSetup: false });
+    await get().init();
+  },
   logout: async () => {
     await api.logout().catch(() => undefined);
+    forgetInBrowser();
     set({ auth: { registered: get().auth?.registered ?? true, authenticated: false, username: get().auth?.username } });
+    // Whoever signs in next starts with an empty page: no chats, files or open answers of this account.
+    window.location.reload();
   },
 
   init: async () => {
@@ -804,12 +1070,11 @@ export const useStore = create<State>((set, get) => ({
       set({ status: null, needsSetup: false });
     }
     set({ bootReady: true, initialLoading: true });
-    await get().loadSoulsAndSessions();
+    await get().loadAssistants();
     set({ initialLoading: false });
-    const [, , , , , , , activeTurnsRes] = await Promise.allSettled([
+    const [, , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
-      get().loadDelegations(),
-      get().loadJobs(),
+      get().loadSchedules(),
       get().loadProviders(),
       get().loadModels(),
       get().loadPlugins(),
@@ -822,40 +1087,61 @@ export const useStore = create<State>((set, get) => ({
         set((s) => {
           const nextProc = { ...s.processingPlaces };
           for (const t of running) nextProc[t.place] = true;
-          return { processingPlaces: nextProc };
+          const waitingPlaces = Object.fromEntries(running.filter(waitsForUser).map((t) => [t.place, true]));
+          return { processingPlaces: nextProc, waitingPlaces };
         });
-        const activeTurn = running.find((t) => t.place === get().activePlace);
-        if (activeTurn) {
-          void reattachActiveTurn(activeTurn, set, get);
-        }
+        reattachActiveTurns(running, get().activePlace, set, get);
       }
     }
-    const unsubscribe = api.subscribeEvents((ev) => {
+    stopListening();
+    // What happened meanwhile was not heard here.
+    const catchUp = () => {
+      const { activePlace } = get();
+      if (activePlace) rereadMessages(activePlace, set, get);
+      void get().loadConversations();
+      void get().loadAssistants();
+      void get().loadApprovals();
+      void get().loadSchedules();
+    };
+    const stopSleep = onPageSleep((asleep) => {
+      if (asleep) restStreams(get);
+      else catchUp();
+    });
+    let heardBefore = false;
+    const stopEvents = api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
       if (evType.includes("soul") || evType.includes("agent_created") || evType.includes("agent_deleted")) {
-        void get().loadSoulsAndSessions();
+        void get().loadAssistants();
+      }
+      if (evType === "channels_changed") void get().loadConversations();
+      // An assistant changed for the person what this page keeps itself.
+      if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
+      if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
+      if (evType === "message_changed") {
+        rereadMessages(String(ev.place), set, get);
+        if (get().activePlace !== ev.place) void get().loadConversations();
       }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
-        void get().loadJobs();
+        void get().loadSchedules();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
       }
       const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
       if (evPlace) {
+        // Open requests come from the approvals list; their events can arrive after the answer.
+        const asks = evType === "question.created";
+        // A page that sleeps has no stream that would say it.
+        if (pageAsleep() && (asks || evType === "approval.created")) notifyWaiting(evPlace, String(ev.action_id ?? ev.id ?? ev.timestamp_ms ?? ""), get);
+        if (evType === "approval.resolved" && restingPlaces.has(evPlace) && !pageAsleep()) rereadMessages(evPlace, set, get);
+        if (asks || evType === "approval.resolved" || evType.startsWith("turn.")) set((s) => waitingPatch(s, evPlace, asks));
         if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
-          set((s) => {
-            const sessionsBySoul = { ...s.sessionsBySoul };
-            for (const k of Object.keys(sessionsBySoul)) {
-              if (!placeBelongsToSoul(evPlace, k)) continue;
-              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
-                x.place === evPlace && !x.manual_title ? { ...x, title: String(ev.title) } : x
-              ));
-            }
-            return { sessionsBySoul };
-          });
+          set((s) => patchChat(s, evPlace, { title: String(ev.title) }));
         }
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
-        const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
+        const isTurnDone = evType === "turn.completed" || evType === "chat.completed";
+        // A message; the turn may still go on after it.
+        const isReply = evType === "reply";
+        if (isTurnStart || isReply) lastReplyText.set(evPlace, isReply && typeof ev.text === "string" ? ev.text.trim() : "");
         const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
         if (isTurnStart) {
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
@@ -871,39 +1157,26 @@ export const useStore = create<State>((set, get) => ({
               }).catch(() => undefined);
             }
           }
-        } else if (isTurnDone || isPromise) {
+        } else if (isTurnDone || isReply || isPromise) {
           const nowMs = Date.now();
           set((s) => {
             const nextProc = { ...s.processingPlaces };
-            delete nextProc[evPlace];
-            const sessionsBySoul = { ...s.sessionsBySoul };
-            for (const k of Object.keys(sessionsBySoul)) {
-              if (!placeBelongsToSoul(evPlace, k)) continue;
-              if (sessionsBySoul[k].some((x) => x.place === evPlace)) {
-                sessionsBySoul[k] = sortSessionsRecentFirst(
-                  sessionsBySoul[k].map((x) => (
-                    x.place === evPlace
-                      ? { ...x, last_activity_ms: nowMs, ...(isPromise ? { has_promise_alert: true } : {}) }
-                      : x
-                  )),
-                );
-              }
-            }
+            if (isTurnDone) delete nextProc[evPlace];
             return {
               processingPlaces: nextProc,
-              sessionsBySoul,
-              ...(isPromise
+              ...(isPromise && s.activePlace !== evPlace
                 ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } }
-                : s.activePlace !== evPlace
+                : s.activePlace !== evPlace && (isReply || ev.ok === false)
                   ? { unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 } }
                   : {}),
             };
           });
+          void get().loadConversations();
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && nowMs - lastFinished > 2000) {
-            void api.listMessages(evPlace).then((msgs) => {
+            void api.listMessages(evPlace).then((page) => {
               if (!selectIsPlaceStreaming(get(), evPlace)) {
-                set((s) => patchPlaceMessagesState(s, evPlace, () => msgs));
+                set((s) => patchLastPage(s, evPlace, page));
               }
             }).catch(() => undefined);
           }
@@ -911,25 +1184,26 @@ export const useStore = create<State>((set, get) => ({
             get().toast("info", ev.text.slice(0, 120));
           }
           const hidden = typeof document !== "undefined" && Boolean(document.hidden);
-          const ownerSoul = get().souls.find((s) => placeBelongsToSoul(evPlace, s.id));
-          const evSess = ownerSoul ? (get().sessionsBySoul[ownerSoul.id] ?? []).find((x) => x.place === evPlace) : undefined;
+          const chat = chatAt(get(), evPlace);
           const evTs = typeof ev.updated_at_ms === "number" ? ev.updated_at_ms : Math.floor(nowMs / 1000);
           if (isPromise && (hidden || get().activePlace !== evPlace)) {
-            maybeNotifyBrowser({
-              title: evSess?.title || ownerSoul?.name || "Mono",
+            void maybeNotifyBrowser({
+              kind: "scheduled",
+              title: chat?.title || productName(),
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].promiseUpdate,
               place: evPlace,
-              soulId: ownerSoul?.id,
+              soulId: chat?.main,
               tag: `mono-promise-${evPlace}`,
               dedupKey: `${evPlace}:promise:${evTs}`,
               get,
             });
-          } else if (isTurnDone && hidden) {
-            maybeNotifyBrowser({
-              title: evSess?.title || ownerSoul?.name || "Mono",
-              body: (typeof ev.text === "string" && ev.text.trim()) || "Reply finished",
+          } else if (isTurnDone && hidden && (chat?.kind !== "app" || lastReplyText.get(evPlace))) {
+            void maybeNotifyBrowser({
+              kind: "done",
+              title: chat?.title || productName(),
+              body: lastReplyText.get(evPlace) || DICTS[get().resolvedLocale].notifyDone,
               place: evPlace,
-              soulId: ownerSoul?.id,
+              soulId: chat?.main,
               tag: `mono-done-${evPlace}`,
               dedupKey: `${evPlace}:done:${evTs}`,
               get,
@@ -937,104 +1211,67 @@ export const useStore = create<State>((set, get) => ({
           }
         }
       }
+    }, (lost) => {
+      set({ connectionLost: lost });
+      if (lost) return;
+      if (heardBefore) catchUp();
+      heardBefore = true;
     });
-    // Keep subscription alive for app lifetime; intentionally not unsubscribed.
-    void unsubscribe;
+    stopListening = () => { stopSleep(); stopEvents(); };
   },
 
-  loadSoulsAndSessions: async () => {
+  loadConversations: async () => {
     try {
-      const souls = await api.listSouls();
-      const sessionsBySoul: Record<string, Session[]> = {};
-      await Promise.all(
-        souls.map(async (soul) => {
-          try {
-            const list = await api.listSessions(soul.id);
-            sessionsBySoul[soul.id] = sortSessionsRecentFirst(
-              list.filter((s) => placeBelongsToSoul(s.place, soul.id, s.soul_id)),
-            );
-          } catch { sessionsBySoul[soul.id] = []; }
-        }),
-      );
-      const prevSoulId = get().activeSoulId;
-      const activeSoulId =
-        prevSoulId && souls.some((s) => s.id === prevSoulId)
-          ? prevSoulId
-          : (souls.find((s) => s.is_default)?.id ?? souls[0]?.id ?? null);
-      const soulSessions = activeSoulId ? (sessionsBySoul[activeSoulId] ?? []) : [];
-      const prevPlace = get().activePlace;
-      const targetSession =
-        (prevPlace ? soulSessions.find((s) => s.place === prevPlace) : undefined)
-        ?? soulSessions[0];
-      set((s) => {
-        const nextPromises = { ...s.promiseAlertsByPlace };
-        const nextUnread = { ...s.unreadPlaces };
-        for (const list of Object.values(sessionsBySoul)) {
-          for (const sess of list) {
-            if (sess.place === s.activePlace) continue;
-            if (sess.has_promise_alert) nextPromises[sess.place] = true;
-            else if (typeof sess.unread_count === "number" && sess.unread_count > 0) {
-              nextUnread[sess.place] = sess.unread_count;
-            }
-          }
-        }
-        const activeSoul = souls.find((x) => x.id === activeSoulId);
-        const soulEffort = activeSoul?.effort?.trim();
-        return {
-          souls,
-          sessionsBySoul,
-          activeSoulId,
-          promiseAlertsByPlace: nextPromises,
-          unreadPlaces: nextUnread,
-          ...(!s.composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
-          error: null,
-        };
-      });
-      if (!get().composerEffortTouched) {
-        const activeSoul = souls.find((x) => x.id === activeSoulId);
-        if (!activeSoul?.effort) {
-          void hydrateEffortFromConfig(activeSoulId, get);
-        }
-      }
-      if (targetSession) {
-        await get().selectSession(targetSession.place, activeSoulId ?? undefined);
-      } else if (activeSoulId) {
-        persistActiveSelection(activeSoulId, null);
-        set({ activeSoulId, activePlace: null });
-      }
+      const conversations = await api.listConversations();
+      // An app that was just connected brings its name and logo along; both were unknown before.
+      const known = new Set(get().conversations.map((c) => c.plugin));
+      if (conversations.some((c) => c.plugin && !known.has(c.plugin) && !get().plugins.find((p) => p.id === c.plugin)?.icon_svg)) void get().loadPlugins();
+      set((s) => ({
+        conversations,
+        unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),
+      }));
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "Failed to load souls" });
+      if (get().conversations.length === 0) set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
     }
   },
 
-  selectSoul: async (soulId) => {
-    const soul = get().souls.find((s) => s.id === soulId);
-    const soulEffort = soul?.effort?.trim();
-    set({
-      activeSoulId: soulId,
-      composerEffortTouched: false,
-      ...(soulEffort ? { composerEffort: soulEffort } : {}),
-    });
-    if (!soulEffort) {
-      void hydrateEffortFromConfig(soulId, get);
-    }
-    const sessions = sortSessionsRecentFirst(get().sessionsBySoul[soulId] ?? []);
-    const tabSaved = storedActivePlace(soulId);
-    const target = (tabSaved ? sessions.find((s) => s.place === tabSaved) : undefined) ?? sessions[0];
-    if (target) await get().selectSession(target.place, soulId);
-    else {
-      persistActiveSelection(soulId, null);
-      set({ activePlace: null, loadingSessionPlace: null, loadedSessionPlace: null, messages: [], error: null });
+  loadAssistants: async () => {
+    try {
+      const [souls] = await Promise.all([api.listSouls(), get().loadConversations()]);
+      set({ souls });
+      const { activePlace, conversations } = get();
+      const chat = conversations.find((c) => c.place === activePlace)
+        ?? conversations.find((c) => c.kind === "contact" && souls.some((x) => x.id === c.main && x.is_default))
+        ?? conversations[0];
+      if (chat) await get().selectSession(chat.place, true);
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
     }
   },
 
-  selectSession: async (place, soulId) => {
+  loadOlder: (place) => {
+    const running = loadingOlder.get(place);
+    if (running) return running;
+    const before = get().olderByPlace[place];
+    if (!before) return Promise.resolve(false);
+    const load = api.listMessages(place, before).then((page) => {
+      if (get().olderByPlace[place] !== before) return true;
+      set((s) => ({ ...patchPlaceMessagesState(s, place, (here) => putBefore(page.messages, here)), olderByPlace: withOlder(s, place, page.older) }));
+      return true;
+    }).catch(() => false).finally(() => loadingOlder.delete(place));
+    loadingOlder.set(place, load);
+    return load;
+  },
+
+  selectSession: async (place, keepPage) => {
+    if (!keepPage) set({ scheduledPage: null });
     const state = get();
-    const resolvedSoulId = soulId ?? state.activeSoulId;
+    // The main assistant of a channel stands for it where one is needed: its model, its plugins.
+    const soulId = chatAt(state, place)?.main ?? state.activeSoulId;
     const alreadyLoaded = state.messages.length > 0 || state.loadedSessionPlace === place;
     if (
       state.activePlace === place &&
-      state.activeSoulId === resolvedSoulId &&
+      state.activeSoulId === soulId &&
       !state.loadingSessionPlace &&
       !state.error &&
       alreadyLoaded
@@ -1045,15 +1282,7 @@ export const useStore = create<State>((set, get) => ({
           delete nextUnread[place];
           const nextPromises = { ...s.promiseAlertsByPlace };
           delete nextPromises[place];
-          const sessionsBySoul = { ...s.sessionsBySoul };
-          for (const k of Object.keys(sessionsBySoul)) {
-            if (sessionsBySoul[k].some((x) => x.place === place && x.has_promise_alert)) {
-              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
-                x.place === place ? { ...x, has_promise_alert: false } : x
-              ));
-            }
-          }
-          return { unreadPlaces: nextUnread, promiseAlertsByPlace: nextPromises, sessionsBySoul };
+          return { unreadPlaces: nextUnread, promiseAlertsByPlace: nextPromises };
         });
       }
       return;
@@ -1063,24 +1292,18 @@ export const useStore = create<State>((set, get) => ({
       const prevAssistant = [...prevMsgs].reverse().find((m) => m.role === "assistant");
       if (prevAssistant) placeAssistantCache.set(state.activePlace, prevAssistant);
     }
-    persistActiveSelection(resolvedSoulId, place);
+    persistActivePlace(place);
     set((s) => {
       const nextUnread = { ...s.unreadPlaces };
       delete nextUnread[place];
       const nextPromises = { ...s.promiseAlertsByPlace };
       delete nextPromises[place];
-      const sessionsBySoul = { ...s.sessionsBySoul };
-      for (const k of Object.keys(sessionsBySoul)) {
-        if (sessionsBySoul[k].some((x) => x.place === place && x.has_promise_alert)) {
-          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
-            x.place === place ? { ...x, has_promise_alert: false } : x
-          ));
-        }
-      }
       const cachedPlaceMsgs = s.messagesByPlace[place] ?? [];
       return {
         activePlace: place,
-        activeSoulId: soulId ?? s.activeSoulId,
+        activeSoulId: soulId,
+        aim: null,
+        replyTo: null,
         loadingSessionPlace: place,
         loadedSessionPlace: s.loadedSessionPlace === place ? s.loadedSessionPlace : null,
         messages: cachedPlaceMsgs,
@@ -1088,12 +1311,13 @@ export const useStore = create<State>((set, get) => ({
         isStreaming: selectIsPlaceStreaming(s, place),
         unreadPlaces: nextUnread,
         promiseAlertsByPlace: nextPromises,
-        sessionsBySoul,
+        ...(s.activePlace === place ? {} : closePreview(s)),
       };
     });
+    void get().loadContexts();
     try {
-      const messages = await api.listMessages(place);
-      const hydrated = messages;
+      const page = await api.listMessages(place);
+      const hydrated = page.messages;
       // A stream still running for THIS place keeps its live bubble (#7):
       // server history wins, the live pending turn for `place` re-attaches once.
       const livePlaceMsgs = messagesForPlace(get(), place);
@@ -1102,7 +1326,7 @@ export const useStore = create<State>((set, get) => ({
       const livePrecedingUser = livePendingIdx >= 0
         ? livePlaceMsgs[livePlaceMsgs.length - 2 - livePendingIdx]
         : undefined;
-      const liveMatch = livePending?.turn_id ? hydrated.find((m) => m.turn_id === livePending.turn_id) : undefined;
+      const liveMatch = livePending?.turn_id ? hydrated.find((m) => m.role === "assistant" && m.turn_id === livePending.turn_id) : undefined;
       let finalMessages = liveMatch && livePending && selectIsPlaceStreaming(get(), place)
         ? hydrated.map((m) => m === liveMatch ? livePending : m)
         : hydrated;
@@ -1122,10 +1346,9 @@ export const useStore = create<State>((set, get) => ({
         finalMessages = [...hydrated, ...prefix, livePending];
       }
       set((s) => ({
-        messagesByPlace: { ...s.messagesByPlace, [place]: finalMessages },
+        ...patchLastPage(s, place, page, finalMessages),
         ...(s.activePlace === place
           ? {
-              messages: finalMessages,
               loadingSessionPlace: null,
               loadedSessionPlace: place,
               isStreaming: selectIsPlaceStreaming(s, place),
@@ -1133,7 +1356,7 @@ export const useStore = create<State>((set, get) => ({
           : {}),
       }));
       if (get().activePlace === place) {
-        if (get().processingPlaces[place] && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
+        if ((get().processingPlaces[place] || restingPlaces.has(place)) && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => isActiveTurn(t) && t.place === place);
             if (!running) {
@@ -1146,7 +1369,7 @@ export const useStore = create<State>((set, get) => ({
               return;
             }
             if (get().activePlace === place && !selectIsPlaceStreaming(get(), place)) {
-              void reattachActiveTurn(running, set, get);
+              reattachActiveTurns(turns, place, set, get);
             }
           }).catch(() => undefined);
         }
@@ -1165,7 +1388,8 @@ export const useStore = create<State>((set, get) => ({
   createSoul: async (body) => {
     try {
       const soul = await api.createSoul(body);
-      set((s) => ({ souls: [...s.souls, soul], sessionsBySoul: { ...s.sessionsBySoul, [soul.id]: [] } }));
+      set((s) => ({ souls: [...s.souls, soul] }));
+      await get().loadConversations();
       return soul;
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Create failed");
@@ -1177,8 +1401,10 @@ export const useStore = create<State>((set, get) => ({
     try {
       const updated = await api.updateSoul(id, body);
       set((s) => ({ souls: s.souls.map((x) => (x.id === id ? { ...x, ...updated } : x)) }));
+      return true;
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Update failed");
+      return false;
     }
   },
 
@@ -1187,111 +1413,60 @@ export const useStore = create<State>((set, get) => ({
     if (!soul || soul.is_default) return; // default soul is undeletable
     try {
       await api.deleteSoul(id);
-      set((s) => {
-        const sessionsBySoul = { ...s.sessionsBySoul };
-        delete sessionsBySoul[id];
-        const souls = s.souls.filter((x) => x.id !== id);
-        const activeSoulId = s.activeSoulId === id ? (souls.find((x) => x.is_default)?.id ?? souls[0]?.id ?? null) : s.activeSoulId;
-        const activePlace = s.activeSoulId === id ? null : s.activePlace;
-        persistActiveSelection(activeSoulId, activePlace);
-        return { souls, sessionsBySoul, activeSoulId, activePlace, messages: s.activeSoulId === id ? [] : s.messages };
-      });
+      set((s) => ({ souls: s.souls.filter((x) => x.id !== id) }));
+      await get().loadAssistants();
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Delete failed");
     }
   },
 
-  startDraftSession: (soulId) => {
-    const target = soulId ?? get().activeSoulId;
-    if (!target) return;
-    persistActiveSelection(target, null, true);
-    // New chats preserve the hydrated effort (e.g. Max) — never reset (#7).
-    const soul = get().souls.find((x) => x.id === target);
-    const soulEffort = soul?.effort?.trim();
-    set({
-      activeSoulId: target,
-      activePlace: null,
-      loadingSessionPlace: null,
-      loadedSessionPlace: null,
-      messages: [],
-      error: null,
-      isStreaming: false,
-      mobileSidebarOpen: false,
-      ...(!get().composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
-    });
-    if (!get().composerEffortTouched && !soulEffort) {
-      void hydrateEffortFromConfig(target, get);
-    }
-  },
-
-  createSession: async (soulId) => {
-    const target = soulId ?? get().activeSoulId;
-    if (!target) return null;
+  patchMessage: (id, patch) => set((s) => {
+    const place = placeOfMessage(s, id);
+    return place ? patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, ...patch } : m))) : {};
+  }),
+  renameSession: async (place, title) => {
     try {
-      const created = await api.createSession(target);
-      const session: Session = { ...created, last_activity_ms: created.last_activity_ms ?? Date.now() };
-      persistActiveSelection(target, session.place);
-      set((s) => ({
-        sessionsBySoul: { ...s.sessionsBySoul, [target]: sortSessionsRecentFirst([session, ...(s.sessionsBySoul[target] ?? [])]) },
-        activeSoulId: target,
-        activePlace: session.place,
-        loadingSessionPlace: null,
-        loadedSessionPlace: session.place,
-        messagesByPlace: { ...s.messagesByPlace, [session.place]: [] },
-        messages: [],
-        isStreaming: selectIsPlaceStreaming(s, session.place),
-      }));
-      return session;
+      await (chatAt(get(), place)?.kind === "channel" ? api.updateChannel(channelId(place), { title }) : api.renameSession(place, title));
+      set((s) => patchChat(s, place, { title }));
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric); }
+  },
+  saveChannel: async (place, body) => {
+    try {
+      const saved = place ? await api.updateChannel(channelId(place), body) : await api.createChannel(body);
+      await get().loadConversations();
+      if (!place) await get().selectSession(saved.place);
+      return true;
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Create chat failed");
-      return null;
+      get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
+      return false;
     }
   },
-
-  renameSession: async (place, title, soulId) => {
+  channelFrom: async (place, messageId) => {
     try {
-      await api.renameSession(place, title, soulId);
-      set((s) => {
-        const sessionsBySoul = { ...s.sessionsBySoul };
-        for (const k of Object.keys(sessionsBySoul)) {
-          if (soulId && k !== soulId) continue;
-          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === place ? { ...x, title, manual_title: true } : x));
-        }
-        return { sessionsBySoul };
-      });
-    } catch { /* toast below */ get().toast("err", "Rename failed"); }
+      const made = await api.channelFromMessage(place, messageId);
+      await get().loadConversations();
+      await get().selectSession(made.place);
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric); }
   },
+
   forkSession: async (place, options) => {
     try {
       const forked = await api.forkSession(place, options);
-      const targetSoul = forked.soul_id || options?.soul_id || get().activeSoulId || "soul";
-      const normalized: Session = {
-        ...forked,
-        soul_id: targetSoul,
-        last_activity_ms: forked.last_activity_ms ?? Date.now(),
-      };
-      set((s) => ({
-        sessionsBySoul: {
-          ...s.sessionsBySoul,
-          [targetSoul]: sortSessionsRecentFirst([normalized, ...(s.sessionsBySoul[targetSoul] ?? []).filter((x) => x.place !== normalized.place)]),
-        },
-      }));
-      await get().selectSession(normalized.place, targetSoul);
-      return normalized;
-    } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Fork failed");
-      return null;
-    }
+      await get().loadConversations();
+      await get().selectSession(forked.place);
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric); }
   },
 
-  deleteSession: async (place, soulId, options) => {
+  deleteSession: async (place, options) => {
     try {
-      await api.deleteSession(place, options);
+      await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place)) : api.deleteSession(place, options));
+      const wasOpen = get().activePlace === place;
       set((s) => {
         const nextUnread = { ...s.unreadPlaces };
         delete nextUnread[place];
         const nextProc = { ...s.processingPlaces };
         delete nextProc[place];
+        const { waitingPlaces = s.waitingPlaces } = waitingPatch(s, place, false);
         const nextProm = { ...s.promiseAlertsByPlace };
         delete nextProm[place];
         const nextStreaming = { ...s.streamingByPlace };
@@ -1299,137 +1474,114 @@ export const useStore = create<State>((set, get) => ({
         const nextByPlace = { ...s.messagesByPlace };
         delete nextByPlace[place];
         placeAssistantCache.delete(place);
+        const drafts = { ...s.drafts };
+        delete drafts[place];
+        persistDrafts(drafts);
         const nextPlace = s.activePlace === place ? null : s.activePlace;
-        if (s.activePlace === place) persistActiveSelection(s.activeSoulId, null);
         return {
-          sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
+          conversations: s.conversations.filter((x) => x.place !== place),
           activePlace: nextPlace,
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
           loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
           messagesByPlace: nextByPlace,
+          drafts,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
+          waitingPlaces,
           promiseAlertsByPlace: nextProm,
           streamingByPlace: nextStreaming,
           isStreaming: nextPlace ? Boolean(nextStreaming[nextPlace]) : false,
         };
       });
-    } catch { get().toast("err", "Delete chat failed"); }
+      if (wasOpen) await get().loadAssistants();
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric); }
   },
 
   addPendingFiles: (files) => {
     const t = DICTS[get().resolvedLocale];
-    const items: PendingAttachment[] = files.map((file) => {
+    const items = files.map((file): PendingAttachment => {
       const tooLarge = file.size > MAX_ATTACHMENT_BYTES;
       return {
+        id: `file-${++pendingCount}`,
+        place: get().activePlace,
         file,
         previewUrl: !tooLarge && file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-        uploading: !tooLarge,
         ...(tooLarge ? { error: t.fileTooLarge } : {}),
       };
     });
     set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...items] }));
-    for (const item of items) {
-      if (item.error) {
-        get().toast("err", item.error);
-        continue;
-      }
-      void api.uploadAttachment(item.file).then(
-        (info) => {
-          set((s) => ({
-            pendingAttachments: s.pendingAttachments.map((x) =>
-              x === item ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
-            ),
-          }));
-        },
-        () => {
-          const message = DICTS[get().resolvedLocale].uploadFailed;
-          set((s) => ({
-            pendingAttachments: s.pendingAttachments.map((x) =>
-              x === item ? { ...x, error: message, uploading: false } : x,
-            ),
-          }));
-          get().toast("err", message);
-        },
-      );
-    }
+    for (const item of items) get().retryPending(item.id);
   },
-  retryPending: (index) => {
-    const item = get().pendingAttachments[index];
+  retryPending: (id) => {
+    const change = (now: Partial<PendingAttachment>) => set((s) => ({ pendingAttachments: s.pendingAttachments.map((x) => (x.id === id ? { ...x, ...now } : x)) }));
+    const failed = (error: string) => { change({ error, uploading: false }); get().toast("err", error); };
+    const item = get().pendingAttachments.find((x) => x.id === id);
     if (!item || item.uploading) return;
-    if (item.file.size > MAX_ATTACHMENT_BYTES) {
-      const msg = DICTS[get().resolvedLocale].fileTooLarge;
-      set((s) => ({
-        pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: msg, uploading: false } : x)),
-      }));
-      get().toast("err", msg);
-      return;
-    }
-    set((s) => ({
-      pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: undefined, uploading: true } : x)),
-    }));
+    if (item.file.size > MAX_ATTACHMENT_BYTES) { failed(DICTS[get().resolvedLocale].fileTooLarge); return; }
+    change({ error: undefined, uploading: true });
     void api.uploadAttachment(item.file).then(
-      (info) => {
-        set((s) => ({
-          pendingAttachments: s.pendingAttachments.map((x) =>
-            x.file === item.file ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
-          ),
-        }));
-      },
-      () => {
-        const message = DICTS[get().resolvedLocale].uploadFailed;
-        set((s) => ({
-          pendingAttachments: s.pendingAttachments.map((x) =>
-            x.file === item.file ? { ...x, error: message, uploading: false } : x,
-          ),
-        }));
-        get().toast("err", message);
-      },
+      (info) => change({ handle: info.handle, attachment: info, uploading: false }),
+      () => failed(DICTS[get().resolvedLocale].uploadFailed),
     );
   },
-  removePending: (index) =>
-    set((s) => {
-      const removed = s.pendingAttachments[index];
-      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
-      return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
-    }),
+  removePending: (id) =>
+    set((s) => withoutPending(s, s.pendingAttachments.filter((x) => x.id === id))),
 
+  setDraft: (text) => set((s) => {
+    const place = s.activePlace ?? "";
+    const drafts = { ...s.drafts, [place]: text };
+    if (!text) delete drafts[place];
+    persistDrafts(drafts);
+    return { drafts };
+  }),
+  submit: async (text) => {
+    const trimmed = text.trim();
+    const { activePlace: place, approvals, aim, replyTo } = get();
+    const pending = pendingHere(get());
+    if (!trimmed || !uploadsReady(pending)) return;
+    get().setDraft("");
+    const [request] = requestsOf(approvals, place);
+    if (request) {
+      await get().resolveApproval(request.id, "denied", trimmed);
+    } else if (place && abortControllersByPlace.has(place)) {
+      set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
+      await sendToOpenTurn(place, trimmed, pending.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
+    } else {
+      await get().sendMessage(trimmed);
+    }
+  },
   sendMessage: async (text, opts) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     // Attachments upload on add; never send while one is still uploading,
     // failed, or missing its handle (chips stay visible for retry/removal).
-    const pending = get().pendingAttachments;
-    if (pending.some((p) => p.uploading || p.error || !p.handle)) {
+    const pending = opts?.place ? [] : pendingHere(get());
+    if (!uploadsReady(pending)) {
       if (pending.some((p) => p.error)) {
         get().toast("err", DICTS[get().resolvedLocale].uploadFailed);
       }
       return;
     }
-    const targetSoulId = get().activeSoulId;
-    let place = get().activePlace;
-    if (place && targetSoulId && !placeBelongsToSoul(place, targetSoulId)) {
-      place = null;
-    }
-    if (!place) {
-      const session = await get().createSession(targetSoulId ?? undefined);
-      if (!session) return;
-      place = session.place;
-    }
+    const place = opts?.place ?? get().activePlace;
+    if (!place) return;
     // Per-session gate (#7): only this place's own stream blocks sending.
     if (selectIsPlaceStreaming(get(), place)) return;
     const uploadedFromPending = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
     const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
     const uploaded = [...reattached, ...uploadedFromPending];
-    set({ pendingAttachments: [] });
+    const to = opts?.place ? null : get().aim;
+    const replyTo = opts?.place ? null : get().replyTo;
+    if (!opts?.place) set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
       id: userId,
       role: "user",
       text: trimmed,
+      sent_at: Date.now(),
       attachments: uploaded.length ? uploaded : undefined,
+      ...(replyTo ? { reply_to: replyTo } : {}),
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
     placeAssistantCache.set(place, assistantMsg);
@@ -1443,8 +1595,9 @@ export const useStore = create<State>((set, get) => ({
     const turnBody = {
       text: trimmed,
       attachments: uploaded.map((a) => a.handle),
-      model: get().composerModel || undefined,
-      effort: get().composerEffort || undefined,
+      ...(to ? { to } : {}),
+      ...(replyTo ? { reply_to: replyTo.id } : {}),
+      ...nextTurnModel(get()),
     };
     const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
     // Transient 401 right after (re)start: before any content arrived, one
@@ -1469,7 +1622,9 @@ export const useStore = create<State>((set, get) => ({
       const { promise: retryDelay, resolve: resolveRetryDelay } = Promise.withResolvers<void>();
       setTimeout(resolveRetryDelay, 1500);
       await retryDelay;
-      await streamAssistantTurn(place, assistantId, turnBody, set, get);
+      // The failed turn is on record; the retry takes its place, so the message is there once.
+      const replaces = turnResult.turnId ? { replaces_turn: turnResult.turnId } : {};
+      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get);
     }
   },
 
@@ -1484,13 +1639,9 @@ export const useStore = create<State>((set, get) => ({
       await Promise.race([api.cancelChat(place).catch(() => undefined), pause(STOP_GRACE_MS)]);
       while (controller && abortControllersByPlace.get(place) === controller && Date.now() < deadline) await pause(20);
       if (controller && abortControllersByPlace.get(place) === controller) {
-        userCancelledStream = true;
         cancelledPlaces.add(place);
         controller.abort();
       }
-    } else {
-      userCancelledStream = true;
-      activeAbortController?.abort();
     }
     set((s) => {
       const nextProc = { ...s.processingPlaces };
@@ -1544,21 +1695,24 @@ export const useStore = create<State>((set, get) => ({
     await streamAssistantTurn(place, assistantId, {
       text: `${lastUser.text}${artifactSuffix}`,
       ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
-      model: get().composerModel || undefined,
-      effort: get().composerEffort || undefined,
+      ...nextTurnModel(get()),
       ...(replacesTurn ? { replaces_turn: replacesTurn } : {}),
     }, set, get);
   },
 
   loadApprovals: async () => {
-    try { const approvals = await api.listApprovals(); set({ approvals }); } catch { /* noop */ }
-  },
-  resolveApproval: async (id, decision) => {
-    const approval = get().approvals.find((a) => a.id === id);
-    const approvalPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
     try {
-      const resolution = await api.resolveApproval(id, decision);
-      const targetPlace = resolution?.place ?? approvalPlace ?? undefined;
+      const approvals = await api.listApprovals();
+      set({ approvals });
+      if (!document.hidden) return;
+      for (const a of approvals) if (a.chat && a.status === "pending" && a.chat !== get().activePlace) notifyWaiting(a.chat, a.id, get);
+    } catch { /* noop */ }
+  },
+  resolveApproval: async (id, decision, reason) => {
+    const chat = get().approvals.find((a) => a.id === id)?.chat ?? get().activePlace;
+    try {
+      const resolution = await api.resolveApproval(id, decision, reason);
+      const targetPlace = resolution?.place ?? chat ?? undefined;
       // The part flips to approved/denied through the turn stream (single source of truth).
       set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
       void get().loadApprovals();
@@ -1576,7 +1730,7 @@ export const useStore = create<State>((set, get) => ({
         msg.includes("approval_not_found")
       ) {
         set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }));
-        get().toast("info", "This approval request has already expired or been resolved.");
+        get().toast("info", DICTS[get().resolvedLocale].requestGone);
         void get().loadApprovals();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
         return;
@@ -1590,7 +1744,9 @@ export const useStore = create<State>((set, get) => ({
       const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
       if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
+      const t = DICTS[get().resolvedLocale];
+      const message = e instanceof Error ? e.message : t.errorGeneric;
+      get().toast("err", message.includes("secret_request_ended") ? t.questionSecretEnded : message);
     }
   },
   dismissQuestion: async (messageId, questionId) => {
@@ -1602,16 +1758,22 @@ export const useStore = create<State>((set, get) => ({
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }
   },
-  loadDelegations: async () => {
-    try { const delegations = await api.listDelegations(); set({ delegations }); } catch { /* noop */ }
-  },
-  loadJobs: async () => {
+  welcome: async () => {
+    const { activePlace: place, resolvedLocale } = get();
+    if (!place) return;
     try {
-      if (typeof api.listJobs !== "function") return;
-      const jobs = await api.listJobs();
-      set({ jobs });
-    } catch { /* noop */ }
+      const { welcomed } = await api.welcome(place, resolvedLocale, Intl.DateTimeFormat().resolvedOptions().timeZone);
+      if (!welcomed) return;
+      rereadMessages(place, set, get);
+      void get().loadConversations();
+    } catch { /* the empty chat says hello */ }
   },
+  loadSchedules: async () => {
+    try {
+      set({ schedules: await api.listSchedules() });
+    } catch { /* the list on screen stays */ }
+  },
+  openScheduled: (scheduledPage) => set({ scheduledPage, ...(scheduledPage ? { panel: null, settingsOpen: false, mobileSidebarOpen: false } : {}) }),
   loadProviders: async () => {
     try {
       const providers = await api.listProviders();
@@ -1625,44 +1787,31 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* noop */ }
   },
   loadPlugins: async (soulId?: string) => {
-    try {
-      const [plugins, marketplace] = await Promise.all([api.listPlugins(soulId), api.listMarketplace()]);
-      set({ plugins, marketplace });
-    } catch { /* noop */ }
+    // The catalog comes from the internet; what is installed is known without it.
+    await Promise.all([
+      api.listPlugins(soulId).then((plugins) => set({ plugins })).catch(() => {}),
+      api.listMarketplace().then((marketplace) => set({ marketplace })).catch(() => {}),
+    ]);
   },
-  setSettings: (open, scope, tab) =>
-    set((s) => ({
-      settingsOpen: open,
-      pluginsDirectoryOpen: open ? false : s.pluginsDirectoryOpen,
-      settingsScope: scope ?? s.settingsScope,
-      settingsTab: tab ?? s.settingsTab,
-      settingsQuery: open ? s.settingsQuery : "",
-    })),
-  setPluginsDirectoryOpen: (open) =>
-    set((s) => ({
-      pluginsDirectoryOpen: open,
-      settingsOpen: open ? false : s.settingsOpen,
-    })),
-  setNotificationsEnabled: (enabled) => {
-    try { localStorage.setItem("mono_notifications_enabled", enabled ? "1" : "0"); } catch { /* noop */ }
-    set({ notificationsEnabled: enabled });
+  setSettings: (open, section, item) =>
+    set((s) => ({ settingsOpen: open, settingsSection: section ?? s.settingsSection, settingsItem: section ? item ?? null : s.settingsItem })),
+  setNotification: (kind, on) => {
+    const notifications = { ...get().notifications, [kind]: on };
+    try { localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(notifications)); } catch { /* noop */ }
+    set({ notifications });
   },
   setShareTarget: (shareTarget) => set({ shareTarget }),
-  togglePinSession: (place, soulId) =>
+  togglePin: (place) =>
     set((s) => {
-      const current = s.pinnedPlaces[soulId] ?? [];
-      const exists = current.includes(place);
-      const nextForSoul = exists ? current.filter((p) => p !== place) : [place, ...current];
-      const next = { ...s.pinnedPlaces, [soulId]: nextForSoul };
-      persistPinnedPlaces(next);
-      return { pinnedPlaces: next };
+      const pinnedPlaces = s.pinnedPlaces.includes(place) ? s.pinnedPlaces.filter((p) => p !== place) : [place, ...s.pinnedPlaces];
+      persistPinnedPlaces(pinnedPlaces);
+      return { pinnedPlaces };
     }),
-  setDrawer: (drawer) => set({ drawer }),
+  setAim: (aim) => set({ aim }),
+  setReplyTo: (replyTo) => set({ replyTo }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
-  setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
-  setComposerModel: (composerModel) => set({ composerModel }),
-  setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
-  syncComposerEffort: (composerEffort) => set({ composerEffort }),
+  setChannelForm: (channelForm) => set({ channelForm }),
+  setAssistantForm: (assistantForm) => set({ assistantForm }),
 }));
 
 // Keep `messagesByPlace` synchronized whenever tests or external callers reset
@@ -1693,3 +1842,10 @@ useStore.setState = ((partial, replace) => {
   }
   return rawStoreSetState(partial, replace as never);
 }) as typeof useStore.setState;
+
+// Loading the history is what marks a chat as read on the server. The open chat loads it again
+// after a page reload, so only leaving a chat needs this.
+useStore.subscribe((s, before) => {
+  const left = before.activePlace;
+  if (left && left !== s.activePlace && seenLive.delete(left)) void api.listMessages(left).catch(() => undefined);
+});

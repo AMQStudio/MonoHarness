@@ -4,13 +4,12 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Mutex, RwLock};
 
 use monoharness_core::{
-    ActivationTrace, EventDetail, EventKind, EventRecord, HardForgetReport, LogSeq,
-    SnapshotCheckpoint, Store, StoreError,
+    EventKind, EventRecord, HardForgetReport, LogSeq, SnapshotCheckpoint, Store, StoreError,
 };
 use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint, Time,
@@ -41,9 +40,7 @@ pub use vectors::{
     select_faded_events,
 };
 
-use crate::schema::{
-    configure_hot_connection, init_hot_schema, map_io_err, map_sqlite_err, open_readonly_shard,
-};
+use crate::schema::{configure_hot_connection, init_hot_schema, map_io_err, map_sqlite_err};
 
 /// Durable segmented storage implementing [`monoharness_core::Store`] over WAL-mode `hot.db`,
 /// read-only sealed temporal shards, per-shard FTS5, pluggable [`VectorIndex`], and
@@ -201,19 +198,6 @@ impl SegmentedStore {
         })
     }
 
-    /// Evaluates Petrov base-level activation from stored event timestamps and `MemoryUsed`
-    /// references for all live indexed vectors, releasing any with `B < fade_threshold` while
-    /// keeping the events in the log.
-    pub fn fade_stale_vectors_by_log_age(
-        &mut self,
-        now_ms: Time,
-        decay_d: f64,
-        fade_threshold: f64,
-    ) -> Result<FadeReport, StoreError> {
-        let candidates = self.collect_live_vector_traces()?;
-        self.fade_vectors(&candidates, now_ms, decay_d, fade_threshold)
-    }
-
     /// Inserts raw pre-encoded event bytes verbatim into `hot.db` (for upcasting / future-version tests).
     #[allow(clippy::too_many_arguments)]
     pub fn insert_raw_record_bytes(
@@ -271,57 +255,6 @@ impl SegmentedStore {
     ) -> Result<T, StoreError> {
         let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
         f(&conn)
-    }
-
-    fn collect_live_vector_traces(&self) -> Result<Vec<FadeCandidate>, StoreError> {
-        let live_ids: BTreeSet<EventId> = {
-            let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
-            let mut stmt = conn
-                .prepare("SELECT DISTINCT event_id FROM event_vectors WHERE faded = 0 ORDER BY event_id ASC")
-                .map_err(map_sqlite_err)?;
-            let rows = stmt
-                .query_map([], |row| Ok(EventId::new(row.get::<_, i64>(0)? as u64)))
-                .map_err(map_sqlite_err)?;
-            let mut ids = BTreeSet::new();
-            for item in rows {
-                ids.insert(item.map_err(map_sqlite_err)?);
-            }
-            ids
-        };
-
-        if live_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut traces: BTreeMap<EventId, ActivationTrace> = BTreeMap::new();
-        let all_events = self.read_after_seq(None, usize::MAX)?;
-        for rec in &all_events {
-            if live_ids.contains(&rec.id) {
-                traces.entry(rec.id).or_default().record(rec.timestamp_ms);
-            }
-            if rec.kind == EventKind::MemoryUsed {
-                for &cause in &rec.caused_by {
-                    if live_ids.contains(&cause) {
-                        traces.entry(cause).or_default().record(rec.timestamp_ms);
-                    }
-                }
-                if let Some(EventDetail::Verdict {
-                    target_event_id, ..
-                }) = &rec.detail
-                    && live_ids.contains(target_event_id)
-                {
-                    traces
-                        .entry(*target_event_id)
-                        .or_default()
-                        .record(rec.timestamp_ms);
-                }
-            }
-        }
-
-        Ok(traces
-            .into_iter()
-            .map(|(event_id, trace)| FadeCandidate { event_id, trace })
-            .collect())
     }
 }
 
@@ -406,7 +339,7 @@ impl Store for SegmentedStore {
             }
             let take_limit = if remaining == 0 { limit } else { remaining };
             let mut shard_rows =
-                shards::read_shard_after_seq(&shard.path(&shards_dir), after, take_limit)?;
+                shards::read_shard_after_seq(shard, &shards_dir, after, take_limit)?;
             combined.append(&mut shard_rows);
         }
 
@@ -414,6 +347,65 @@ impl Store for SegmentedStore {
         combined.sort_by_key(|r| r.seq);
         combined.truncate(limit);
         Ok(combined)
+    }
+
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (existing_shards, hot_rows) = {
+            let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+            let existing_shards = shards::list_shards(&conn)?;
+            let hot_rows = log::read_hot_place_tail(&conn, place, kinds, before, limit)?;
+            (existing_shards, hot_rows)
+        };
+        if hot_rows.len() >= limit || existing_shards.is_empty() {
+            return Ok(hot_rows);
+        }
+        let shards_dir = self.config.shards_dir();
+        let mut remaining = limit.saturating_sub(hot_rows.len());
+        let mut shard_chunks: Vec<Vec<EventRecord>> = Vec::new();
+        for shard in existing_shards.iter().rev() {
+            if remaining == 0 {
+                break;
+            }
+            if before.is_some_and(|b| shard.min_seq >= b) {
+                continue;
+            }
+            let rows =
+                shards::read_shard_place_tail(shard, &shards_dir, place, kinds, before, remaining)?;
+            remaining = remaining.saturating_sub(rows.len());
+            if !rows.is_empty() {
+                shard_chunks.push(rows);
+            }
+        }
+        let mut combined = Vec::with_capacity(limit);
+        for mut chunk in shard_chunks.into_iter().rev() {
+            combined.append(&mut chunk);
+        }
+        combined.extend(hot_rows);
+        combined.sort_by_key(|r| r.seq);
+        let start = combined.len().saturating_sub(limit);
+        if start > 0 {
+            combined.drain(0..start);
+        }
+        Ok(combined)
+    }
+
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+        let hot = log::hot_last_seq(&conn)?;
+        if hot > LogSeq::ZERO {
+            return Ok(hot);
+        }
+        let existing_shards = shards::list_shards(&conn)?;
+        Ok(existing_shards.last().map_or(LogSeq::ZERO, |s| s.max_seq))
     }
 
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {
@@ -543,7 +535,7 @@ impl Store for SegmentedStore {
 
         let shards_dir = self.config.shards_dir();
         for shard in &existing_shards {
-            let shard_conn = open_readonly_shard(&shard.path(&shards_dir))?;
+            let shard_conn = shards::open_verified_readonly_shard(shard, &shards_dir)?;
             let shard_hits =
                 text::query_fts_table(&shard_conn, "shard_fts", &fts_query, exclude, limit)?;
             scored.extend(shard_hits);
@@ -565,6 +557,46 @@ impl Store for SegmentedStore {
         let mut ranked: Vec<(EventId, f64)> = best_by_id.into_iter().collect();
         ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         Ok(ranked.into_iter().take(limit).collect())
+    }
+
+    fn search_message_ids_by_text(
+        &self,
+        query_text: &str,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(fts_query) = text::build_fts5_match_query_str(query_text) else {
+            return Ok(Vec::new());
+        };
+        let (existing_shards, mut hits) = {
+            let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+            let existing_shards = shards::list_shards(&conn)?;
+            let hot_hits = text::query_fts_messages_newest(&conn, "hot_fts", &fts_query, limit)?;
+            (existing_shards, hot_hits)
+        };
+        let shards_dir = self.config.shards_dir();
+        for shard in &existing_shards {
+            let shard_conn = shards::open_verified_readonly_shard(shard, &shards_dir)?;
+            let shard_hits =
+                text::query_fts_messages_newest(&shard_conn, "shard_fts", &fts_query, limit)?;
+            hits.extend(shard_hits);
+        }
+        let mut best_by_id: BTreeMap<EventId, u64> = BTreeMap::new();
+        for (eid, ts) in hits {
+            best_by_id
+                .entry(eid)
+                .and_modify(|prev| {
+                    if ts > *prev {
+                        *prev = ts;
+                    }
+                })
+                .or_insert(ts);
+        }
+        let mut ranked: Vec<(EventId, u64)> = best_by_id.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        Ok(ranked.into_iter().take(limit).map(|(eid, _)| eid).collect())
     }
 
     fn index_vector(

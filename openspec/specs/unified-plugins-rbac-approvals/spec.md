@@ -7,7 +7,7 @@ Defines unified `[plugins.<id>]` configuration, RBAC narrowing in Valve, command
 ## Requirements
 
 ### Requirement: Generic Config-Driven RBAC Narrowing in Valve
-`monoharness-valve` SHALL provide a deterministic `RbacConfig` (`Guest < Member < Trusted < Admin < Owner`, named roles with `allow`/`deny` patterns, `ApprovalMode`, `role_settings`, per-place `allow`/`deny`, and permission base tiers) that strictly narrows capability and command authorization without weakening `cvc5`-verified Absolute Lines 1 & 2.
+`monoharness-valve` SHALL provide a deterministic `RbacConfig` (`Guest < Member < Trusted < Admin < Owner`, named roles with `allow`/`deny` patterns, three-mode `ApprovalMode` (`yolo` / `default` / `strict`), per-place `allow`/`deny`, and permission base tiers) that strictly narrows capability and command authorization without weakening Rust-enforced Absolute Lines 1 & 2.
 
 #### Scenario: Tiered role and place rules narrow non-owner capability access
 - **WHEN** `RbacConfig` assigns an actor to a `guest` role and a capability requires `member` or is explicitly denied on the target place
@@ -21,7 +21,7 @@ Gateway SHALL parse `[plugins.<id>]` (`kind = "adapter" | "capability"`, preserv
 - **THEN** plugin A is skipped with a diagnostic warning, plugin B connects cleanly with `MONOHARNESS_PLUGIN_CONFIG` pointing to `<config_dir>/plugins/<id>.toml` and `MONOHARNESS_PLUGIN_STATE_DIR` pointing to `<data_dir>/plugins/<id>`, and plugin B owns creating and reading its own config file.
 
 ### Requirement: Gateway Command Registry and RBAC-Filtered `/help`
-Gateway SHALL maintain a `CommandRegistry` indexing built-in commands (`/help`, `/whoami`, `/roles`, `/approve`, `/deny`) and plugin-declared commands from `discover._meta.commands`, answering `/help` and authorized slash commands without invoking the reasoning model while filtering visible and executable commands by the sender's RBAC tier.
+Gateway SHALL maintain a `CommandRegistry` indexing built-in commands (`/help`, `/whoami`, `/link`, `/roles`, `/status`, `/promises`, `/doctor`, `/usage`, `/plugins`, `/model`, `/context`) and plugin-declared commands from `discover._meta.commands`, answering `/help` and authorized slash commands without invoking the reasoning model while filtering visible and executable commands by the sender's RBAC tier.
 
 #### Scenario: `/help` indexes built-in and plugin commands filtered by caller role
 - **WHEN** a `guest` actor and an `owner` actor each invoke `/help`
@@ -46,7 +46,7 @@ When RBAC evaluates an action to `RbacDecision::Allow`, Valve SHALL execute it w
 - **THEN** Valve evaluates the second turn as `Trusted` rather than retaining stale `Untrusted` taint from the earlier turn
 
 #### Scenario: Security-sensitive owner config mutation still requires out-of-band PendingApproval
-- **WHEN** a `Trusted` owner with default RBAC `Allow` triggers a security-sensitive mutation (`valve.mode = "off"`, `valve.guest_access = true`, `system.rbac_manage`, or `system.people_manage`)
+- **WHEN** a `Trusted` owner with default RBAC `Allow` triggers a security-sensitive mutation (`valve.mode = "off"`, `valve.answer_everyone = true`, `system.rbac_manage`, or `system.people_manage`)
 - **THEN** Valve holds the action as `PendingApproval` bound to canonical `H_act` until attested out-of-band `approval/resolve` is received, while safe preference updates (such as `soul.language`) proceed without a hold
 
 ### Requirement: Held Actions Dispatch Approval Prompts and Never Cause Silent Batch Hangs
@@ -64,7 +64,7 @@ Plugin manifests (`plugin-metadata.json` `schema: 2`, backward-compatible with `
 - **THEN** Gateway validates `icon_svg` against XSS vectors and exposes all visual fields on `GET /api/plugins`
 
 ### Requirement: Managed plugin locks and per-assistant scoping (`?soul_id=`)
-`[plugins.<id>]` SHALL expose `managed` and `runtime_managed_lifecycle` on `GET /api/plugins`; `managed = true` SHALL block `stop`, `restart`, `disable`, `remove`, and `uninstall` with `403 { code: "plugin_managed" }` while allowing config updates. `GET /api/plugins`, `POST /api/plugins/{id}/{enable,disable}`, and `GET/PUT /api/plugins/{id}/config` SHALL support `?soul_id=`, rejecting global enable of `per_assistant` plugins with `400 { code: "plugin_scope_per_assistant_only" }`.
+`[plugins.<id>]` SHALL expose `managed`, `runtime_managed_lifecycle`, `kind` (`"tool" | "link"`), `assistants`, `assistants_scope`, and `per_assistant` (with `inherited` per field, plus `account` and `answering_assistant` for links) on `GET /api/plugins`; `managed = true` SHALL block `stop`, `restart`, `disable`, `remove`, and `uninstall` with `403 { code: "plugin_managed" }` while allowing config updates. `GET /api/plugins`, `POST /api/plugins/{id}/{enable,disable}`, and `GET/PUT /api/plugins/{id}/config` SHALL support `?soul_id=`, rejecting global enable of `per_assistant` plugins with `400 { code: "plugin_scope_per_assistant_only" }`.
 
 #### Scenario: Managed plugin blocks removal while per-assistant plugin enforces soul scoping
 - **WHEN** a client requests `DELETE /api/plugins/workspace` on a `managed = true` plugin, or `POST /api/plugins/telegram/enable` without `?soul_id=`

@@ -208,6 +208,59 @@ fn reason_request(model: &str) -> ModelRequest {
     req
 }
 
+/// A provider that misses a call of the model passes its markup on as words.
+#[test]
+fn a_call_written_as_text_runs_and_is_never_shown() {
+    let markup = [
+        "Sebentar.\n<｜DS",
+        "ML｜ invoke name=\"workspace_run\">\n<｜DSML｜ parameter name=\"payload\" string=\"true\">",
+        "{\"command\":\"ls\"}</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    ];
+    let mut lines: Vec<String> = (markup.iter())
+        .map(|text| json!({ "model": "m", "choices": [{ "delta": { "content": text } }] }))
+        .map(|chunk| format!("data: {chunk}"))
+        .collect();
+    let end = json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] });
+    lines.extend([format!("data: {end}"), "data: [DONE]".to_owned()]);
+    let (url, _) = spawn_mock_server(vec![MockReply::sse(&lines)]);
+    let config = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("{url}/v1"),
+        Some(SecretString::new("sk-oa")),
+    );
+    let provider = GenAiModelProvider::new(config).expect("provider");
+    let mut shown = String::new();
+    let answer = provider
+        .invoke_streaming_with_activity(
+            &reason_request("m"),
+            &mut |words| shown.push_str(words),
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .expect("an answer");
+    assert_eq!(shown, "Sebentar.\n");
+    let ModelOutput::ThoughtActs(acts) = answer.output else {
+        panic!("expected acts");
+    };
+    let done: Vec<_> = (acts.acts.iter())
+        .map(|act| match act {
+            ThoughtAct::Act {
+                capability_id,
+                payload,
+                ..
+            } => (
+                capability_id.as_str(),
+                String::from_utf8_lossy(&payload.0).into_owned(),
+            ),
+            other => panic!("expected an act, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(done[0], ("chat.speak", "Sebentar.".to_owned()));
+    assert_eq!(done[1].0, "workspace.run");
+    let command: Value = serde_json::from_str(&done[1].1).expect("arguments");
+    assert_eq!(command["command"], "ls");
+}
+
 #[test]
 fn genai_streaming_tool_call_reconstruction_across_all_three_dialects() {
     // 1. OpenAI SSE: reasoning + preamble chunk + split tool_call delta + usage
@@ -244,13 +297,20 @@ fn genai_streaming_tool_call_reconstruction_across_all_three_dialects() {
     let oa = GenAiModelProvider::new(oa_cfg).expect("oa provider");
     let mut oa_text = String::new();
     let mut oa_reasoning = String::new();
+    let mut oa_writes = Vec::new();
     let oa_res = oa
-        .invoke_streaming_with_reasoning(
+        .invoke_streaming_with_activity(
             &reason_request("gpt-4o"),
             &mut |d| oa_text.push_str(d),
             &mut |r| oa_reasoning.push_str(r),
+            &mut |tool| oa_writes.extend(tool.map(ToOwned::to_owned)),
         )
         .expect("oa stream succeeds");
+    assert_eq!(
+        oa_writes,
+        ["workspace_run"],
+        "said once, when the call begins"
+    );
     assert_eq!(oa_text, "Let me check.");
     assert_eq!(oa_reasoning, "Checking directory");
     let ModelOutput::ThoughtActs(oa_acts) = oa_res.output else {
@@ -826,6 +886,7 @@ fn genai_multimodal_extra_headers_and_openrouter_reasoning() {
         AttachmentAccessContext {
             visible_scope: &scope,
             door_decision: &DoorDecision::Allow,
+            item_place: None,
             item_audience: &Audience::new([owner, soul]),
             item_event_id: Some(EventId::new(1)),
             now: Time::from_millis(10_000),
@@ -871,6 +932,7 @@ fn genai_multimodal_extra_headers_and_openrouter_reasoning() {
         conversation_id: Some("conv-42".to_owned()),
         extra_headers: vec![("X-Req-Hdr".to_owned(), "req-val".to_owned())],
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     let res = provider.invoke(&req).expect("openrouter multimodal ok");
     assert_eq!(res.raw_text, r#"{"acts":[]}"#);
@@ -944,6 +1006,7 @@ fn genai_openrouter_reasoning_omits_small_output_limit() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     provider.invoke(&req).expect("reasoning call ok");
     let captured = seen.lock().expect("seen");
@@ -992,6 +1055,7 @@ fn genai_openrouter_reasoning_off_keeps_output_limit() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     req.max_output_tokens = Some(2_048);
     let _ = provider.invoke(&req);
@@ -1035,6 +1099,7 @@ fn genai_truncation_retries_once_with_higher_limit_and_reports_finish_reason() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     provider.invoke(&req).expect("escalated retry succeeds");
     let captured = seen.lock().expect("seen");
@@ -1077,6 +1142,7 @@ fn genai_truncation_error_includes_finish_reason_and_reasoning_tokens() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     let err = provider.invoke(&req).expect_err("truncation fails");
     assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
@@ -1162,6 +1228,7 @@ fn native_tool_request(request_id: u64) -> ModelRequest {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: vec![workspace_write_tool_def()],
+        on_demand_tools: Vec::new(),
     }
 }
 
@@ -1286,6 +1353,7 @@ fn plain_classify_request(effort: ReasoningEffort) -> ModelRequest {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     }
 }
 
@@ -1564,6 +1632,28 @@ fn long_reasoning_not_cancelled() {
     let ok = provider
         .invoke_streaming(&req, &mut |_| {})
         .expect("a quiet stream is not cancelled");
+    assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
+}
+
+#[test]
+fn a_call_later_in_a_turn_without_a_time_limit_is_answered() {
+    let reply = MockReply::sse(&[
+        format!(
+            "data: {}",
+            json!({"model":"m","choices":[{"delta":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]})
+        ),
+        "data: [DONE]".to_owned(),
+    ]);
+    let (url, _) = spawn_mock_server(vec![reply]);
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, format!("{url}/v1"), None);
+    cfg.default_timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let mut req = effort_request("m", ReasoningEffort::Off);
+    // What is left of "no limit" once the turn has run for a moment.
+    req.timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS - 100;
+    let ok = provider
+        .invoke_streaming(&req, &mut |_| {})
+        .expect("the remaining time is a valid budget");
     assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
 }
 

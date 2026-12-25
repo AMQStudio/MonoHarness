@@ -1,0 +1,349 @@
+{
+  "version": 2,
+  "name": "steering",
+  "source": "written by hand",
+  "soul": {
+    "id": "soul",
+    "name": "Mono"
+  },
+  "place": "web:soul:5teer1ng",
+  "title": "Open tasks",
+  "turnId": "turn-1797595847240-9",
+  "startedAtMs": 1797595847240,
+  "userText": "Summarise the open tasks in the notes.",
+  "messagesBefore": [],
+  "segments": [
+    {
+      "route": "chat",
+      "events": [
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 1,
+          "ts": 1797595847240,
+          "ev": {
+            "type": "turn.status",
+            "status": "running"
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 2,
+          "ts": 1797595847260,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "speech:a1",
+              "seq": 0,
+              "step": 3,
+              "status": "done",
+              "t0": 1797595847330,
+              "t1": 1797595847330,
+              "kind": "speech",
+              "role": "opening",
+              "text": "I will read the notes first."
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 3,
+          "ts": 1797595847270,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "tool:act-1",
+              "seq": 0,
+              "step": 1,
+              "status": "running",
+              "t0": 1797595847260,
+              "kind": "tool",
+              "call_id": "act-1",
+              "name": "workspace.read",
+              "state": "running",
+              "args": {
+                "path": "notes/production.md"
+              },
+              "plugin_id": "workspace",
+              "label_i18n": {
+                "en": "Reading file",
+                "id": "Membaca berkas"
+              },
+              "completed_label_i18n": {
+                "en": "Read file",
+                "id": "Membaca berkas"
+              }
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 4,
+          "ts": 1797595847280,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "message:31",
+              "seq": 0,
+              "step": 1,
+              "status": "done",
+              "t0": 1797595847290,
+              "t1": 1797595847290,
+              "kind": "message",
+              "text": "Use the staging notes, not production."
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 5,
+          "ts": 1797595847290,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "tool:act-1",
+              "seq": 0,
+              "step": 1,
+              "status": "done",
+              "t0": 1797595847260,
+              "kind": "tool",
+              "call_id": "act-1",
+              "name": "workspace.read",
+              "state": "completed",
+              "args": {
+                "path": "notes/production.md"
+              },
+              "plugin_id": "workspace",
+              "label_i18n": {
+                "en": "Reading file",
+                "id": "Membaca berkas"
+              },
+              "completed_label_i18n": {
+                "en": "Read file",
+                "id": "Membaca berkas"
+              },
+              "t1": 1797595847280,
+              "result": {
+                "content": "production"
+              }
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 6,
+          "ts": 1797595847300,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "tool:act-2",
+              "seq": 0,
+              "step": 2,
+              "status": "running",
+              "t0": 1797595847260,
+              "kind": "tool",
+              "call_id": "act-2",
+              "name": "workspace.read",
+              "state": "running",
+              "args": {
+                "path": "notes/staging.md"
+              },
+              "plugin_id": "workspace",
+              "label_i18n": {
+                "en": "Reading file",
+                "id": "Membaca berkas"
+              },
+              "completed_label_i18n": {
+                "en": "Read file",
+                "id": "Membaca berkas"
+              }
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 7,
+          "ts": 1797595847310,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "tool:act-2",
+              "seq": 0,
+              "step": 2,
+              "status": "done",
+              "t0": 1797595847260,
+              "kind": "tool",
+              "call_id": "act-2",
+              "name": "workspace.read",
+              "state": "completed",
+              "args": {
+                "path": "notes/staging.md"
+              },
+              "plugin_id": "workspace",
+              "label_i18n": {
+                "en": "Reading file",
+                "id": "Membaca berkas"
+              },
+              "completed_label_i18n": {
+                "en": "Read file",
+                "id": "Membaca berkas"
+              },
+              "t1": 1797595847280,
+              "result": {
+                "content": "staging"
+              }
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 8,
+          "ts": 1797595847320,
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "speech:a2",
+              "seq": 0,
+              "step": 3,
+              "status": "done",
+              "t0": 1797595847330,
+              "t1": 1797595847330,
+              "kind": "speech",
+              "role": "final",
+              "text": "The staging notes list two open tasks."
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "turn-1797595847240-9",
+          "seq": 9,
+          "ts": 1797595847330,
+          "ev": {
+            "type": "turn.status",
+            "status": "completed"
+          }
+        }
+      ]
+    }
+  ],
+  "messagesAfter": [
+    {
+      "id": "user-turn-1797595847240-9",
+      "role": "user",
+      "text": "Summarise the open tasks in the notes.",
+      "content": "Summarise the open tasks in the notes.",
+      "place": "web:soul:5teer1ng",
+      "timestamp_ms": 1797595847240
+    },
+    {
+      "id": "asst-turn-1797595847240-9",
+      "role": "assistant",
+      "place": "web:soul:5teer1ng",
+      "turn_id": "turn-1797595847240-9",
+      "text": "I will read the notes first.\n\nThe staging notes list two open tasks.",
+      "content": "I will read the notes first.\n\nThe staging notes list two open tasks.",
+      "status": "completed",
+      "parts": [
+        {
+          "id": "speech:a1",
+          "seq": 2,
+          "step": 3,
+          "status": "done",
+          "t0": 1797595847330,
+          "t1": 1797595847330,
+          "kind": "speech",
+          "role": "opening",
+          "text": "I will read the notes first."
+        },
+        {
+          "id": "tool:act-1",
+          "seq": 3,
+          "step": 1,
+          "status": "done",
+          "t0": 1797595847260,
+          "kind": "tool",
+          "call_id": "act-1",
+          "name": "workspace.read",
+          "state": "completed",
+          "args": {
+            "path": "notes/production.md"
+          },
+          "plugin_id": "workspace",
+          "label_i18n": {
+            "en": "Reading file",
+            "id": "Membaca berkas"
+          },
+          "completed_label_i18n": {
+            "en": "Read file",
+            "id": "Membaca berkas"
+          },
+          "t1": 1797595847280,
+          "result": {
+            "content": "production"
+          }
+        },
+        {
+          "id": "message:31",
+          "seq": 4,
+          "step": 1,
+          "status": "done",
+          "t0": 1797595847290,
+          "t1": 1797595847290,
+          "kind": "message",
+          "text": "Use the staging notes, not production."
+        },
+        {
+          "id": "tool:act-2",
+          "seq": 6,
+          "step": 2,
+          "status": "done",
+          "t0": 1797595847260,
+          "kind": "tool",
+          "call_id": "act-2",
+          "name": "workspace.read",
+          "state": "completed",
+          "args": {
+            "path": "notes/staging.md"
+          },
+          "plugin_id": "workspace",
+          "label_i18n": {
+            "en": "Reading file",
+            "id": "Membaca berkas"
+          },
+          "completed_label_i18n": {
+            "en": "Read file",
+            "id": "Membaca berkas"
+          },
+          "t1": 1797595847280,
+          "result": {
+            "content": "staging"
+          }
+        },
+        {
+          "id": "speech:a2",
+          "seq": 8,
+          "step": 3,
+          "status": "done",
+          "t0": 1797595847330,
+          "t1": 1797595847330,
+          "kind": "speech",
+          "role": "final",
+          "text": "The staging notes list two open tasks."
+        }
+      ],
+      "meta": {
+        "started_at": "2026-12-18T12:10:47.240Z",
+        "finished_at": "2026-12-18T12:10:47.330Z",
+        "duration_ms": 90
+      }
+    }
+  ]
+}

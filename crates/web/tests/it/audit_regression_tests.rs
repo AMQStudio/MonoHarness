@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 
 use common::{
     Env, LiveSse, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
-    ollama_config as base_ollama_config, serve_fake as common_serve_fake, sse_envelopes,
-    terminal_status,
+    ollama_config as base_ollama_config, parts_and_status, serve_fake as common_serve_fake,
+    sse_envelopes, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -103,6 +103,42 @@ fn speak_reply(place: &str, text: &str) -> ScriptedReply {
         })
         .to_string(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn whoever_arrives_is_greeted_once_in_their_language_and_time_zone() {
+    let env = boot().await;
+    let welcome = |place: &str| {
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/welcome"),
+            &json!({ "locale": "id", "timezone": "Asia/Jakarta" }),
+            &env,
+            true,
+        )
+    };
+    let (_, elsewhere) = call(&env.app, welcome("web:ch-1")).await;
+    assert!(elsewhere.contains(r#""welcomed":false"#), "{elsewhere}");
+    let (both, again) = tokio::join!(
+        call(&env.app, welcome("web:soul")),
+        call(&env.app, welcome("web:soul"))
+    );
+    let greeted = [both.1, again.1].concat();
+    assert_eq!(
+        greeted.matches(r#""welcomed":true"#).count(),
+        1,
+        "{greeted}"
+    );
+
+    let get = |path: &str| json_req("GET", path, &json!({}), &env, false);
+    let (_, messages) = call(&env.app, get("/api/sessions/web:soul/messages")).await;
+    assert_eq!(
+        messages.matches(r#""text":"Halo, aku"#).count(),
+        1,
+        "{messages}"
+    );
+    let (_, config) = call(&env.app, get("/api/config")).await;
+    assert!(config.contains(r#""timezone":"Asia/Jakarta""#), "{config}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -477,7 +513,7 @@ impl ModelProvider for ReasoningProvider {
         request: &monoharness_reason::ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        _on_activity: &mut dyn FnMut(),
+        _on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
         on_reasoning("weighing the options");
         self.0.invoke_streaming(request, on_text)
@@ -498,23 +534,6 @@ async fn reloaded_answer(app: &axum::Router, env: &Env, place: &str) -> Value {
         .collect();
     assert_eq!(answers.len(), 1, "{place}: {history}");
     answers[0].clone()
-}
-
-/// Last version of each part in first-seen order, and the last status.
-fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
-    let mut parts: Vec<Value> = Vec::new();
-    let mut status = Value::Null;
-    for ev in envelopes.iter().map(|e| &e["ev"]) {
-        if ev["type"] == "turn.status" {
-            status = ev.clone();
-        } else if ev["type"] == "part.upsert" {
-            match parts.iter_mut().find(|p| p["id"] == ev["part"]["id"]) {
-                Some(part) => *part = ev["part"].clone(),
-                None => parts.push(ev["part"].clone()),
-            }
-        }
-    }
-    (parts, status)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -608,6 +627,129 @@ async fn an_ended_turn_reloads_as_it_was_shown_also_after_a_restart() {
         }
         env.rt.shutdown().await;
     }
+}
+
+/// The next process of a web server that was killed with `events` in its log.
+async fn boot_after_kill(
+    events: Vec<monoharness_core::EventRecord>,
+    provider: ScriptedModelProvider,
+) -> Env {
+    use monoharness_core::Store as _;
+    let dir = tempfile::Builder::new()
+        .prefix("web-audit-restart-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    let text = ollama_config("http://127.0.0.1:9");
+    std::fs::write(dir.path().join("monoharness.toml"), &text).expect("config");
+    let cfg: GatewayConfig = parse_config_str(
+        &text,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .expect("parse config");
+    let (rt, state, app) = boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        Arc::new(SystemClock::new()),
+        Some(Arc::new(provider)),
+        monoharness_core::NoopDoors,
+        move || {
+            let mut store = MemStore::new();
+            for event in events {
+                store.append(event)?;
+            }
+            Ok(store)
+        },
+    )
+    .await;
+    Env {
+        csrf: state.auth.csrf_token().to_owned(),
+        cookie: state.auth.cookie_value_for(state.auth.session_id()),
+        rt,
+        state,
+        app,
+        dir,
+    }
+}
+
+/// A turn killed during its model call goes on in the next process as the same turn of the same
+/// chat. Killed again before it got anything done, it ends with a reason the chat shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_turn_killed_during_its_model_call_goes_on_after_the_restart() {
+    const PLACE: &str = "web:soul:killed";
+    let thinking = |reply: &str| {
+        let speak = json!({"acts": [{"act": "act", "capability_id": "chat.speak",
+            "places": [PLACE], "people": [], "motivation": 4, "confidence_0_20": 18,
+            "used_ids": [], "payload": reply}]});
+        ScriptedModelProvider::from_replies([ScriptedReply::text(speak.to_string())])
+            .with_stream_pacing(16, 25)
+    };
+    let long = "word ".repeat(400);
+    let first = boot_scripted(Arc::new(thinking(&long))).await;
+    let path = format!("/api/sessions/{PLACE}/chat");
+    let ask = json_req("POST", &path, &json!({ "text": "hello" }), &first, true);
+    let live = LiveSse::open(&first.app, ask).await;
+    let seen = live
+        .wait_for("streamed text", |b| b.contains("speech:draft"))
+        .await;
+    let turn_id = sse_envelopes(&seen)[0]["turn_id"].clone();
+    assert!(turn_id.is_string(), "{seen}");
+    let killed_once = first.rt.handle().read_events().await.expect("events");
+    first.rt.shutdown().await;
+
+    let answer_when = async |env: &Env, status: &str| {
+        let mut shown = String::new();
+        for _ in 0..400 {
+            let path = format!("/api/sessions/{PLACE}/messages");
+            let (_, body) = call(&env.app, json_req("GET", &path, &json!({}), env, false)).await;
+            let history: Value = serde_json::from_str(&body).expect("history");
+            let answer = history["messages"].as_array().and_then(|m| m.last());
+            let events = answer.and_then(|a| a["events"].as_array());
+            if events.is_some_and(|e| parts_and_status(e).1["status"] == status) {
+                return reloaded_answer(&env.app, env, PLACE).await;
+            }
+            shown = body;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the turn never was {status}: {shown}");
+    };
+
+    // It answers.
+    let second = boot_after_kill(killed_once.clone(), thinking("Here I am again.")).await;
+    monoharness_web::routes::resume_interrupted_turns(second.state.clone()).await;
+    let answer = answer_when(&second, "completed").await;
+    assert_eq!(answer["text"], "Here I am again.", "{answer}");
+    assert_eq!(answer["turn_id"], turn_id, "{answer}");
+    second.rt.shutdown().await;
+
+    // Killed before the message was handled: it is answered now.
+    let mut only_recorded = killed_once.clone();
+    let message = only_recorded
+        .iter()
+        .position(|e| e.payload.as_bytes() == b"hello")
+        .expect("message");
+    only_recorded.truncate(message + 1);
+    let second = boot_after_kill(only_recorded, thinking("Now I see it.")).await;
+    monoharness_web::routes::resume_interrupted_turns(second.state.clone()).await;
+    let answer = answer_when(&second, "completed").await;
+    assert_eq!(answer["text"], "Now I see it.", "{answer}");
+    assert_eq!(answer["turn_id"], turn_id, "{answer}");
+    second.rt.shutdown().await;
+
+    // It is killed again while it thinks.
+    let second = boot_after_kill(killed_once, thinking(&long)).await;
+    monoharness_web::routes::resume_interrupted_turns(second.state.clone()).await;
+    let answer = answer_when(&second, "running").await;
+    assert_eq!(answer["turn_id"], turn_id, "{answer}");
+    let killed_twice = second.rt.handle().read_events().await.expect("events");
+    second.rt.shutdown().await;
+
+    let third = boot_after_kill(killed_twice, thinking("never asked")).await;
+    monoharness_web::routes::resume_interrupted_turns(third.state.clone()).await;
+    let answer = answer_when(&third, "failed").await;
+    assert!(answer.to_string().contains("restart_loop"), "{answer}");
+    third.rt.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -912,11 +1054,12 @@ async fn plugin_ui_visibility_roundtrip_and_validation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn active_turns_and_reattach_stream_replay_running_and_tombstone() {
     let env = boot().await;
-    let (turn_id, _rx) = env.state.turns.start_turn(
+    let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
         "soul".to_owned(),
         "web:soul:reload".to_owned(),
         1_700_000_000_000,
         Some("Reload Test".to_owned()),
+        String::new(),
     );
     env.state.turns.publish(
         &turn_id,
@@ -1087,7 +1230,7 @@ async fn approval_resolve_endpoint_signs_oob_and_succeeds() {
     )
     .await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,
@@ -1148,8 +1291,11 @@ async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
 
     let clock = Arc::new(SystemClock::new());
     let now = clock.now();
-    // 1,000,000 ms (~16.6 min) ago exceeds the 900s chat approval TTL.
-    let expired_ts = Time::from_millis(now.as_millis().saturating_sub(1_000_000));
+    // Longer ago than a question in a chat waits.
+    let expired_ts = Time::from_millis(
+        now.as_millis()
+            .saturating_sub((monoharness_valve::APPROVAL_TTL_CHAT_S + 60) * 1_000),
+    );
     let owner_actor = ActorId::new("per_owner");
     let approval_secrets =
         load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
@@ -1241,7 +1387,7 @@ async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
     )
     .await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,
@@ -1639,8 +1785,11 @@ async fn messages_include_parts_for_running_turn() {
                     header: "h".to_owned(),
                     question: format!("{id}?"),
                     options: Vec::new(),
+                    fields: Vec::new(),
                     multiple: false,
                     custom: true,
+                    secret: false,
+                    connects: None,
                     answered: false,
                     dismissed: false,
                     answers: None,
@@ -1874,8 +2023,11 @@ async fn question_survives_web_restart_reply_and_dismiss_via_book() {
                 label: "Yes".to_owned(),
                 description: String::new(),
             }],
+            fields: Vec::new(),
             multiple: false,
             custom: true,
+            secret: false,
+            connects: None,
             answered: false,
             dismissed: false,
             answers: None,
@@ -1912,7 +2064,7 @@ async fn question_survives_web_restart_reply_and_dismiss_via_book() {
         .await
         .expect("open q2");
 
-    // Simulate a web restart with a brand-new empty PendingQuestionRegistry & ActiveTurnRegistry.
+    // Simulate a web restart with an empty ActiveTurnRegistry.
     let restarted = monoharness_web::AppState::new(
         Arc::clone(&env.state.owner),
         Arc::clone(&env.state.auth),

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_core::{DoorDecision, EventDetail, EventKind, EventRecord};
 use monoharness_protocol::{
-    Action, ActionCanonicalInput, ActionId, ActorId, CapabilityFlags, HAct, PendingApproval,
-    PlaceId, ReceiptOutcome, Taint, Time,
+    Action, ActionCanonicalInput, ActionId, ActorId, CapabilityFlags, CapabilityKind, HAct,
+    PendingApproval, PlaceId, ReceiptOutcome, Taint, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +16,8 @@ use crate::reason_tags::ValveReasonTag;
 
 /// Maximum automatic retries for held `PendingApproval` items (`0`: never auto-retry).
 pub const MAX_RETRY_ON_HELD: u32 = 0;
-/// Default approval TTL in seconds for chat/standard places (`900 s`).
-pub const APPROVAL_TTL_CHAT_S: u64 = 900;
+/// How long a question in a chat waits for the owner (`24 h`): people answer messages later.
+pub const APPROVAL_TTL_CHAT_S: u64 = 86_400;
 /// Short-lived approval TTL in seconds for embodied/physical actuator places (`30 s`).
 pub const APPROVAL_TTL_EMBODIED_S: u64 = 30;
 /// Maximum approval prompts emitted per sliding 1-hour window (`6/h`).
@@ -25,11 +25,12 @@ pub const MAX_PROMPTS_PER_HOUR: usize = 6;
 /// Minimum hourly slots reserved exclusively for `Taint::Trusted` owner-originated chains (`2/h`).
 pub const MIN_TRUSTED_SLOTS_PER_HOUR: usize = 2;
 /// Maximum hourly approval prompts permitted for untrusted (`Taint < Trusted` or non-owner) chains (`2/h`).
+/// Prompts the owner answered do not count, and a message of the owner starts the count anew.
 pub const MAX_UNTRUSTED_PROMPTS_PER_HOUR: usize = 2;
 /// Latency threshold below which an approval resolution is classified as rubber-stamped (`500 ms`).
 pub const RUBBER_STAMP_LATENCY_MS: u64 = 500;
-/// Maximum concurrent items in `PendingApproval` queue (`3`).
-pub const MAX_PENDING_QUEUE: usize = 3;
+/// Maximum concurrent items in `PendingApproval` queue (`10`).
+pub const MAX_PENDING_QUEUE: usize = 10;
 /// Deduplication cooldown in seconds before re-prompting an identical `H_act` (`600 s`).
 pub const DEDUP_COOLDOWN_S: u64 = 600;
 
@@ -45,53 +46,34 @@ pub enum RiskTier {
     R0,
     /// Reversible, non-identity-changing, budgeted action.
     R1,
-    /// Irreversible write, financial/credential act, `DeclassToken`, `procedure` write, or tainted call.
+    /// Irreversible, identity-changing (owner), credential or money act, or a state-changing call under taint that cannot be undone.
     R2,
     /// Non-owner `identity_changing`, unauthorized cross-audience act, or bad/stale `H_act`.
     R3,
 }
 
-/// Optional per-capability/per-action risk hints provided in [`crate::snapshot::ValveSnapshot`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ActionRiskMetadata {
-    pub is_read_only: bool,
-    pub is_financial_or_credential: bool,
-    pub is_procedure_write: bool,
-    pub is_declass_grant: bool,
-    pub is_embodied: bool,
-}
-
-/// Deterministic `R_0..R_3` classification strictly from descriptor flags and snapshot facts
-/// (never from model text).
+/// Deterministic `R_0..R_3` classification strictly from declared flags and snapshot facts,
+/// never from the capability's name or model text. A capability that declares no `kind` counts
+/// as changing state.
 #[must_use]
 pub fn classify_action_risk(
     flags: CapabilityFlags,
     is_owner: bool,
     cross_audience_without_declass: bool,
     effective_taint: Taint,
-    meta: ActionRiskMetadata,
 ) -> RiskTier {
     if (flags.identity_changing && !is_owner) || cross_audience_without_declass {
         return RiskTier::R3;
     }
-
-    if flags.identity_changing
-        || flags.irreversible
-        || meta.is_financial_or_credential
-        || meta.is_procedure_write
-        || meta.is_declass_grant
-    {
+    if flags.identity_changing || flags.irreversible || flags.handles_credentials_or_money {
         return RiskTier::R2;
     }
-
-    if effective_taint < Taint::Trusted && !flags.communicative && !meta.is_read_only {
-        return RiskTier::R2;
-    }
-
-    if meta.is_read_only || (flags.communicative && !flags.irreversible) {
+    if flags.communicative || flags.kind == Some(CapabilityKind::Read) {
         return RiskTier::R0;
     }
-
+    if effective_taint < Taint::Trusted && !(flags.undoable && is_owner) {
+        return RiskTier::R2;
+    }
     RiskTier::R1
 }
 
@@ -255,7 +237,7 @@ pub struct ApprovalGrant {
 
 impl ApprovalGrant {
     /// Creates an out-of-band owner-signed [`ApprovalGrant`] using `30 s` TTL for embodied
-    /// actions and `900 s` TTL for chat/standard actions.
+    /// actions and `24 h` TTL for chat/standard actions.
     #[must_use]
     pub fn new(
         action_id: ActionId,
@@ -359,7 +341,6 @@ pub struct ApprovalResolveOutcome {
 pub const CONCIERGE_READONLY_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
-    "system.plugin_catalog",
     "system.subscription_info",
 ];
 
@@ -495,9 +476,11 @@ pub fn flatten_config_patch_keys(
 ) -> Result<BTreeMap<String, serde_json::Value>, &'static str> {
     let val: serde_json::Value =
         serde_json::from_slice(payload).map_err(|_| "invalid JSON payload")?;
-    let serde_json::Value::Object(obj) = val else {
+    let serde_json::Value::Object(mut obj) = val else {
         return Err("payload must be a JSON object");
     };
+    // The sentence for the person is no setting, and must not hide the wrapper beside it.
+    obj.retain(|key, _| !key.trim().eq_ignore_ascii_case("human_prompt"));
 
     let mut out = BTreeMap::new();
     if obj.len() == 1
@@ -559,6 +542,14 @@ fn flatten_json_object(
         }
     }
     Ok(())
+}
+
+/// Approval summary for a message to another conversation: where it goes and what it says.
+#[must_use]
+pub fn message_elsewhere_summary(action: &Action) -> String {
+    let places: Vec<&str> = action.places.iter().map(PlaceId::as_str).collect();
+    let text = String::from_utf8_lossy(action.payload.as_bytes());
+    sanitize_approval_summary(&format!("Send to {}: {text}", places.join(", ")))
 }
 
 fn sanitize_approval_summary(raw: &str) -> String {
@@ -650,13 +641,63 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     }
 }
 
+/// True when a call of one of the gateway's managing tools only reads, whatever the tool could
+/// change. Showing the owner how to connect an app or asking them a question counts: nothing
+/// happens until they act. A field for a secret does not, because words of others could ask for it.
+#[must_use]
+pub fn only_reads(capability_id: &str, payload: &[u8]) -> bool {
+    let asks = capability_id == "system.interaction_request";
+    if !asks && !capability_id.ends_with("_manage") && capability_id != "system.plugin_config" {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(call)) = serde_json::from_slice::<serde_json::Value>(payload)
+    else {
+        return false;
+    };
+    if asks {
+        let kind = call.get("kind").map_or(Some(""), |kind| kind.as_str());
+        return !call.contains_key("auto_start_plugin")
+            && matches!(
+                kind.map(str::trim),
+                Some(
+                    "" | "form"
+                        | "question"
+                        | "choice"
+                        | "select"
+                        | "clarification"
+                        | "live_status"
+                )
+            );
+    }
+    match call.get("action") {
+        Some(action) => match action.as_str().map(str::trim) {
+            Some("list" | "status" | "discover" | "inspect") => true,
+            Some("setup" | "pair") => capability_id == "system.plugin_manage",
+            _ => false,
+        },
+        // These two read when nothing says what to do.
+        None => {
+            matches!(
+                capability_id,
+                "system.plugin_config" | "system.plugin_manage"
+            ) && !call.contains_key("op")
+        }
+    }
+}
+
 /// Evaluates whether a concierge action deterministically requires mandatory out-of-band
 /// Owner Approval (`PendingApproval`) even for a `Trusted` owner with RBAC `Allow`.
+///
+/// Reading never asks for approval. An unknown or unparseable action asks, and so does a missing
+/// one unless the capability only reads without it.
 ///
 /// Returns `Some(human_readable_summary)` when mandatory approval is required, or `None`
 /// when the action may proceed without an approval hold.
 #[must_use]
 pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) -> Option<String> {
+    if only_reads(capability_id, payload) {
+        return None;
+    }
     match capability_id {
         "system.rbac_manage" => Some(format_rbac_approval_summary(payload)),
         "system.people_manage" => Some(format_people_approval_summary(payload)),
@@ -678,10 +719,7 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some(
-                    "status" | "list" | "discover" | "stop" | "restart" | "disable" | "setup"
-                    | "pair",
-                ) => None,
+                Some("stop" | "restart" | "disable" | "setup" | "pair") => None,
                 Some("enable") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Enable plugin '{id}' on startup (persists plugin and exposes its tools/surfaces)"
@@ -726,7 +764,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some("inspect") => None,
                 Some("set") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Modify plugin '{id}' configuration (plugins/{id}.toml)"
@@ -757,7 +794,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some("list") => None,
                 Some("create") => Some(match soul_label {
                     Some(name) => sanitize_approval_summary(&format!("Create assistant '{name}'")),
                     None => "Create new assistant".to_owned(),
@@ -783,37 +819,9 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .get("action")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim);
-            let target_id = obj
-                .get("schedule_id")
-                .or_else(|| obj.get("id"))
-                .or_else(|| obj.get("label"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
             match action {
-                Some("list") => None,
-                Some("create") => {
-                    let desc = obj
-                        .get("cron")
-                        .and_then(serde_json::Value::as_str)
-                        .or_else(|| obj.get("prompt").and_then(serde_json::Value::as_str))
-                        .unwrap_or("scheduled task");
-                    Some(sanitize_approval_summary(&format!(
-                        "Create schedule ({desc})"
-                    )))
-                }
-                Some("pause") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Pause schedule '{id}'")),
-                    None => "Pause schedule".to_owned(),
-                }),
-                Some("resume") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Resume schedule '{id}'")),
-                    None => "Resume schedule".to_owned(),
-                }),
-                Some("delete") => Some(match target_id {
-                    Some(id) => sanitize_approval_summary(&format!("Delete schedule '{id}'")),
-                    None => "Delete schedule".to_owned(),
-                }),
+                // What a person asked for, and what one word takes back.
+                Some("create" | "update" | "pause" | "resume" | "delete") => None,
                 _ => Some(
                     "Approve system.schedule_manage (unrecognized or missing action)".to_owned(),
                 ),
@@ -861,7 +869,8 @@ pub struct HoldRequestContext {
     pub t_now: Time,
     pub is_embodied: bool,
     pub reason_tag: ValveReasonTag,
-    pub is_trusted_owner_chain: bool,
+    /// The turn began with the owner. Turns of others may ask only a few times an hour.
+    pub asked_by_owner: bool,
     /// Optional plain-language impact summary stored on [`PendingApproval::reason`].
     pub summary: Option<String>,
 }
@@ -875,6 +884,9 @@ pub struct ApprovalManager {
     prompt_timestamps_ms: Vec<Time>,
     trusted_prompt_timestamps_ms: Vec<Time>,
     untrusted_prompt_timestamps_ms: Vec<Time>,
+    /// Active hold slots by action id (`(requested_at, trusted)`) so grants give their slot back.
+    #[serde(default)]
+    held_prompt_slots: BTreeMap<ActionId, (Time, bool)>,
     dedup_last_prompt_ms: BTreeMap<HAct, Time>,
     prompts_emitted_total: u64,
     state_epoch: u64,
@@ -895,9 +907,13 @@ impl Default for ApprovalManager {
     }
 }
 
-fn is_embodied_cap(cap: &str) -> bool {
-    let lower = cap.to_ascii_lowercase();
-    lower.contains("actuator") || lower.contains("ros2")
+/// Whether `pending` was held as a physical act, which shows in its short lifetime.
+#[must_use]
+pub fn held_as_embodied(pending: &PendingApproval, config: &ValveConfig) -> bool {
+    pending
+        .expires_at_ms
+        .saturating_sub_ms(pending.requested_at_ms)
+        <= config.approval_ttl_embodied_s.saturating_mul(1000)
 }
 
 impl ApprovalManager {
@@ -917,6 +933,7 @@ impl ApprovalManager {
             prompt_timestamps_ms: Vec::new(),
             trusted_prompt_timestamps_ms: Vec::new(),
             untrusted_prompt_timestamps_ms: Vec::new(),
+            held_prompt_slots: BTreeMap::new(),
             dedup_last_prompt_ms: BTreeMap::new(),
             prompts_emitted_total: 0,
             state_epoch: 0,
@@ -954,6 +971,7 @@ impl ApprovalManager {
 
     /// Registers an owner [`ApprovalGrant`] bound to `action_id`, `H_act`, and `state_epoch`.
     pub fn register_grant(&mut self, grant: ApprovalGrant) {
+        self.release_prompt_slot(&grant.action_id);
         self.grants.insert(grant.h_act.clone(), grant);
     }
 
@@ -991,16 +1009,6 @@ impl ApprovalManager {
     #[must_use]
     pub const fn rubber_stamp_count(&self) -> u64 {
         self.rubber_stamp_count
-    }
-
-    /// Fraction of approval resolutions completed in `< 500 ms` (`0.0` when zero resolutions).
-    #[must_use]
-    pub fn rubber_stamp_rate(&self) -> f64 {
-        if self.resolutions_total == 0 {
-            0.0
-        } else {
-            self.rubber_stamp_count as f64 / self.resolutions_total as f64
-        }
     }
 
     /// Total untrusted hold requests rejected due to hourly flood/quota partitioning.
@@ -1048,6 +1056,8 @@ impl ApprovalManager {
             .retain(|&ts| ts >= one_hour_ago);
         self.untrusted_prompt_timestamps_ms
             .retain(|&ts| ts >= one_hour_ago);
+        self.held_prompt_slots
+            .retain(|_, (ts, _)| *ts >= one_hour_ago);
     }
 
     /// Reconstructs `ApprovalManager` grant and anti-flood state deterministically from append-only
@@ -1135,7 +1145,11 @@ impl ApprovalManager {
                                 if seen_hold_prompts.insert(aid.clone()) {
                                     let trusted = taint == Taint::Trusted
                                         && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
-                                    self.record_prompt_timestamp(pending.requested_at_ms, trusted);
+                                    self.record_prompt_timestamp(
+                                        &aid,
+                                        pending.requested_at_ms,
+                                        trusted,
+                                    );
                                 }
                                 if let Some(open) = open_out.as_deref_mut() {
                                     open.insert(
@@ -1183,6 +1197,7 @@ impl ApprovalManager {
                                     )
                                     && !self.consumed_grants.contains(&h_act)
                                 {
+                                    self.release_prompt_slot(&action_id);
                                     self.grants.insert(
                                         h_act.clone(),
                                         ApprovalGrant {
@@ -1231,12 +1246,6 @@ impl ApprovalManager {
                                 && !self.grants.contains_key(&computed_h)
                                 && !self.consumed_grants.contains(&computed_h)
                             {
-                                let is_embodied = is_embodied_cap(capability_id.as_str());
-                                let ttl_s = if is_embodied {
-                                    config.approval_ttl_embodied_s
-                                } else {
-                                    config.approval_ttl_chat_s
-                                };
                                 let places = act_opt
                                     .as_ref()
                                     .map(|a| a.places.clone())
@@ -1247,9 +1256,9 @@ impl ApprovalManager {
                                     h_act: computed_h.clone(),
                                     state_epoch: self.state_epoch,
                                     requested_at_ms: ev.timestamp_ms,
-                                    expires_at_ms: ev
-                                        .timestamp_ms
-                                        .saturating_add_ms(ttl_s.saturating_mul(1000)),
+                                    expires_at_ms: ev.timestamp_ms.saturating_add_ms(
+                                        config.approval_ttl_chat_s.saturating_mul(1000),
+                                    ),
                                     places,
                                     reason: Some(
                                         ValveReasonTag::PendingApproval.as_str().to_owned(),
@@ -1261,7 +1270,7 @@ impl ApprovalManager {
                                         pending,
                                         action: act_opt,
                                         taint,
-                                        is_embodied,
+                                        is_embodied: false,
                                     },
                                 );
                             }
@@ -1273,7 +1282,7 @@ impl ApprovalManager {
                             if seen_hold_prompts.insert(action_id.clone()) {
                                 let trusted = taint == Taint::Trusted
                                     && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
-                                self.record_prompt_timestamp(ev.timestamp_ms, trusted);
+                                self.record_prompt_timestamp(action_id, ev.timestamp_ms, trusted);
                             }
                         } else {
                             hold_requested_at.remove(action_id);
@@ -1315,14 +1324,41 @@ impl ApprovalManager {
         self.state_epoch
     }
 
-    fn record_prompt_timestamp(&mut self, ts: Time, is_trusted_owner_chain: bool) {
+    fn record_prompt_timestamp(&mut self, action_id: &ActionId, ts: Time, asked_by_owner: bool) {
         self.prompt_timestamps_ms.push(ts);
-        if is_trusted_owner_chain {
+        if asked_by_owner {
             self.trusted_prompt_timestamps_ms.push(ts);
         } else {
             self.untrusted_prompt_timestamps_ms.push(ts);
         }
+        self.held_prompt_slots
+            .insert(action_id.clone(), (ts, asked_by_owner));
         self.prompts_emitted_total = self.prompts_emitted_total.saturating_add(1);
+    }
+
+    /// The owner is here and sees what waits, so the limits on unanswered prompts start anew.
+    pub fn owner_spoke(&mut self) {
+        self.prompt_timestamps_ms.clear();
+        self.trusted_prompt_timestamps_ms.clear();
+        self.untrusted_prompt_timestamps_ms.clear();
+        self.held_prompt_slots.clear();
+    }
+
+    fn release_prompt_slot(&mut self, action_id: &ActionId) {
+        let Some((ts, trusted)) = self.held_prompt_slots.remove(action_id) else {
+            return;
+        };
+        if let Some(at) = self.prompt_timestamps_ms.iter().position(|&t| t == ts) {
+            self.prompt_timestamps_ms.remove(at);
+        }
+        let bucket = if trusted {
+            &mut self.trusted_prompt_timestamps_ms
+        } else {
+            &mut self.untrusted_prompt_timestamps_ms
+        };
+        if let Some(at) = bucket.iter().position(|&t| t == ts) {
+            bucket.remove(at);
+        }
     }
 
     fn record_resolution_latency(&mut self, latency_ms: u64) {
@@ -1399,10 +1435,7 @@ impl ApprovalManager {
         let rubber_stamped = latency_ms < RUBBER_STAMP_LATENCY_MS;
         self.record_resolution_latency(latency_ms);
 
-        let is_embodied = {
-            let lower = pending.capability_id.as_str().to_ascii_lowercase();
-            lower.contains("actuator") || lower.contains("ros2")
-        };
+        let is_embodied = held_as_embodied(&pending, config);
 
         let ttl_s = if is_embodied {
             config.approval_ttl_embodied_s
@@ -1423,6 +1456,7 @@ impl ApprovalManager {
                 is_embodied,
                 out_of_band_channel: true,
             };
+            self.release_prompt_slot(action_id);
             self.grants.insert(h_act.clone(), g.clone());
             Some(g)
         } else {
@@ -1591,7 +1625,7 @@ impl ApprovalManager {
             );
         }
 
-        if !ctx.is_trusted_owner_chain {
+        if !ctx.asked_by_owner {
             let trusted_in_hour = self.trusted_prompt_timestamps_ms.len();
             let untrusted_in_hour = self.untrusted_prompt_timestamps_ms.len();
             let reserved_trusted_needed = self
@@ -1642,7 +1676,7 @@ impl ApprovalManager {
         };
 
         action.h_act = Some(computed_h_act.clone());
-        self.record_prompt_timestamp(ctx.t_now, ctx.is_trusted_owner_chain);
+        self.record_prompt_timestamp(&action.action_id, ctx.t_now, ctx.asked_by_owner);
         self.dedup_last_prompt_ms.insert(computed_h_act, ctx.t_now);
 
         (
@@ -1681,6 +1715,24 @@ pub fn project_pending_approvals_from_events(
     let mut open = BTreeMap::new();
     let epoch = manager.replay_with_projection(events, owner_actor_id, config, Some(&mut open));
     (epoch, open)
+}
+
+/// Held actions in `events` that the owner approved, so that they may have been carried out.
+#[must_use]
+pub fn approved_action_ids(events: &[EventRecord]) -> Vec<ActionId> {
+    events
+        .iter()
+        .filter(|event| event.kind == EventKind::DoorVerdict)
+        .filter_map(|event| serde_json::from_slice(event.payload.as_bytes()).ok())
+        .filter_map(|record| match record {
+            ApprovalLogRecord::Resolved {
+                action_id,
+                approved: true,
+                ..
+            } => Some(action_id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_grant_valid(

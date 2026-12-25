@@ -1,16 +1,16 @@
 # context-chronological-recall-and-hygiene Specification
 
 ## Purpose
-Defines chronological context assembly, Memory v4 hybrid recall (bounded Petrov recency, competition-rank RRF, language-agnostic ranked BM25 IDF, and `[YYYY-MM-DD] {actor}: {text}` indexing), purpose-scoped consolidation with gated vector fade, lossless technical compaction, out-of-the-box capability-triggered `[CAPABILITY_DISCIPLINE]`, and pinned event-sourced `[WORKING_MEMORY]`.
+Defines chronological context assembly, hybrid recall (bounded Petrov recency, competition-rank RRF, language-agnostic ranked BM25 IDF, and `[YYYY-MM-DD] {actor}: {text}` indexing), purpose-scoped consolidation with gated vector fade, lossless technical compaction, out-of-the-box capability-triggered `[CAPABILITY_DISCIPLINE]`, and pinned per-place event-sourced `[WORKING_MEMORY]`.
 
 ## Requirements
 
-### Requirement: Chronological `[RECALLED]` rendering and `[PLACE_TAIL]` deduplication
-`monoharness_reason::render::render_recalled` (used by `render_context_plan_with`) SHALL skip any recalled segment whose `event_id` already appears in `sections.place_tail` and SHALL emit the remaining `[RECALLED]` segments sorted chronologically ascending by `(timestamp_ms, event_id.as_u64())`, while Core recall selection continues ranking top-K candidates under unchanged `VisibleScope` isolation.
+### Requirement: Chronological `[RECALLED]` rendering and transcript deduplication
+`monoharness_reason::render::render_recalled` (used by `render_context_plan_with`) SHALL skip any recalled segment whose `event_id` already appears in the visible append-only conversation transcript and SHALL emit the remaining `[RECALLED]` segments sorted chronologically ascending by `(timestamp_ms, event_id.as_u64())`, while Core recall selection continues ranking top-K candidates under unchanged `VisibleScope` isolation.
 
-#### Scenario: Out-of-order and overlapping recalled items render chronologically without duplicating place_tail
-- **WHEN** `render_context_plan_with` renders a `ContextPlan` whose `recalled` segments are out of chronological order and include an `event_id` also present in `place_tail`
-- **THEN** the overlapping `event_id` is omitted from `[RECALLED]` (remaining in `[PLACE_TAIL]`) and the remaining `[RECALLED]` segments appear in ascending `(timestamp_ms, event_id)` order
+#### Scenario: Out-of-order and overlapping recalled items render chronologically without duplicating the transcript
+- **WHEN** `render_context_plan_with` renders a `ContextPlan` whose `recalled` segments are out of chronological order and include an `event_id` also present in the visible transcript
+- **THEN** the overlapping `event_id` is omitted from `[RECALLED]` (remaining in the transcript) and the remaining `[RECALLED]` segments appear in ascending `(timestamp_ms, event_id)` order
 
 ### Requirement: `act.people` strips exact `places` entries while preserving legitimate actor IDs
 `monoharness_reason::render::render_slot_0_anchor` SHALL clarify in `output_contract` that `places` takes room/place IDs and `people` takes actor IDs (`[]` for the whole room, never a place ID). Both `monoharness_reason::parse::parse_single_act` and `monoharness_core::turn::step::execute_turn` SHALL strip any `act.people` entry matching an `act.places` entry (case-sensitive), keeping all other actor IDs and `VisibleScope`/`Valve` enforcement intact.
@@ -74,7 +74,7 @@ When a single `Thought` batch contains both one or more non-communicative tool a
 - **THEN** Core dispatches `workspace.read`, withholds the premature `chat.speak` with a recorded audit event, and wakes follow-up reasoning once the `workspace.read` receipt arrives
 
 ### Requirement: Context Segments Carry Origin Place Provenance
-Every rendered context segment in `[RECALLED]`, `[WORKING_SET]`, `[PLACE_TAIL]`, and `[TRIGGER]` SHALL include its origin `place` identifier (and an optional data-driven channel label when provided by the caller), preventing cross-channel memories from being misattributed to the active channel.
+Every rendered context segment in `[RECALLED]`, the append-only conversation transcript, and `[TRIGGER]` SHALL include its origin `place` identifier (and an optional data-driven channel label when provided by the caller), preventing cross-channel memories from being misattributed to the active channel.
 
 #### Scenario: WhatsApp memory recalled during a Telegram turn retains WhatsApp place provenance
 - **WHEN** an event originally recorded at `wa:dm:123` is recalled during a turn triggered at `tg:dm:456`
@@ -91,12 +91,8 @@ Chat JSON envelopes SHALL be unwrapped before FTS5 indexing, querying, and docum
 - **WHEN** an event from `Caroline` on `2023-05-08` with payload `"I went to the support group"` is indexed and queried with `"What did Caroline say tentang sunrise on 2023-05-08?"`
 - **THEN** `build_fts5_match_query_str` preserves valid Unicode tokens across languages without hardcoded wordlists and `candidates_by_query_text` returns `(event_id, bm25_score)` matching `"caroline"` and `"2023"` / `"05"` / `"08"` via BM25 IDF ranking
 
-### Requirement: Language-Agnostic Anaphoric Recall Blending and Model-Authored Recall Queries
-For short triggers (`<= 64` bytes), passive recall SHALL blend decayed recent visible thread embeddings ONLY within a 1-hour (`3_600_000 ms`) gap, strictly post-`VisibleScope` (`Δ_NI = 0`). Reasoning wakes SHALL disclose `memory.recall` in `[STATIC_CORE_CAPABILITIES]` with empty `places` to keep `static_prefix` cache-identical across places. Explicit `memory.recall` acts SHALL honor model-authored parameters within `VisibleScope`.
-
-#### Scenario: Model-authored `memory.recall` query retrieves an older fact across channels within `VisibleScope`
-- **WHEN** the model emits `memory.recall` with payload `{"query":"kopi tubruk"}` for an owner turn on `tg:dm:456`
-- **THEN** Core executes recall using the query text strictly filtered by `VisibleScope`, returns matching earlier events (including `cli:terminal` records for the same linked owner), and never returns events belonging to other audiences
+### Requirement: Language-Agnostic Anaphoric Recall Blending (No `memory.recall` Tool)
+For short triggers (`<= 64` bytes), passive recall SHALL blend decayed recent visible thread embeddings ONLY within a 1-hour (`3_600_000 ms`) gap, strictly post-`VisibleScope` (`Δ_NI = 0`). Reasoning wakes SHALL NOT expose a `memory.recall` tool; automatic recall runs on head turn start, thread task start, and new thread messages, while `memory.search` lets an assistant search its own earlier conversations when asked.
 
 #### Scenario: Short follow-up trigger blends recent thread embeddings without keyword lists
 - **WHEN** a short trigger arrives in an active thread whose preceding turn (within 1 hour) carries an embedding for an earlier topic
@@ -105,10 +101,6 @@ For short triggers (`<= 64` bytes), passive recall SHALL blend decayed recent vi
 #### Scenario: Short trigger across a greater-than-1h session gap does not blend prior session embeddings
 - **WHEN** a short trigger (`<= 64` bytes) arrives more than 1 hour after the latest `place_history` turn
 - **THEN** `blend_short_trigger_thread_embeddings` leaves `query_embeddings` unblended with the stale session's vectors
-
-#### Scenario: Reasoning wakes expose `memory.recall` in `[STATIC_CORE_CAPABILITIES]` while keeping `static_prefix` cache-safe
-- **WHEN** two reasoning wakes run on different places (`wa:dm:1` vs `tg:dm:2`)
-- **THEN** both render `memory.recall` inside `[STATIC_CORE_CAPABILITIES]` with identical `static_prefix` and `static_prefix_digest`
 
 ### Requirement: Cache-Safe Static Prefix and Dynamic Runtime Block
 The cacheable system prefix (`static_prefix`) SHALL remain immutable across turns, place switches, and token usage. Volatile per-wake state (active scope/place, valve runtime flags, model/effort, context budget/evictions, and RBAC-scoped telemetry) SHALL render in a dynamic `[RUNTIME]` block before `[TEMPORAL]`, and `static_prefix_digest` SHALL match the rendered static prefix byte-for-byte.
@@ -154,7 +146,7 @@ The dynamic `[RUNTIME]` block SHALL emit `degraded_capabilities` strictly from l
 - **THEN** the wake-place item ranks first, and both items keep full `source_ids` and origin `place` provenance
 
 #### Scenario: No wake place preserves baseline ordering exactly
-- **WHEN** `run_recall` executes with `wake_place` absent (explicit `memory.recall` without wake context)
+- **WHEN** `run_recall` executes with `wake_place` absent
 - **THEN** ordering equals the bounded-recency + RRF baseline (`0.08*sigmoid(B) + 0.50*cos + 0.35*rrf_norm + 0.12*importance`) under (`is_current` DESC, `total_score` DESC, `event_id` ASC)
 
 #### Scenario: Wake context never admits an invisible audience
@@ -210,23 +202,30 @@ In `monoharness-lab`, benchmark answer-format instructions (`LOCOMO_ANSWER_FORMA
 - **THEN** the probe percept stored in `Core` and passed to the embedder contains only the raw question, while the rendered `[TRIGGER]` sent to the model includes the answer-format instruction
 
 ### Requirement: Event-Sourced Structured Working Memory
-`monoharness-core` SHALL maintain a per-soul, event-sourced `WorkingMemoryState` (`active_goal`, `constraints`, `plan_steps`, `touched_artifacts`, `verification_state`, `decisions`) updated via `EventKind::LearningChange` (`EventDetail::WorkingMemoryUpdated`) from `working_memory.update` acts and automatic tool-receipt extraction, persisted across snapshots and replay, and cleared on matching `HardForget`.
+`monoharness-core` SHALL maintain a per-place, event-sourced `WorkingMemoryState` (`BTreeMap<PlaceId, WorkingMemoryState>` with `active_goal`, `constraints`, `plan_steps`, `touched_artifacts`, `verification_state`, `decisions`) updated from `working_memory.update` acts and tool receipts and persisted across snapshots and replay. Long-term memory stays shared by the assistant.
 
 #### Scenario: Multi-step coding session retains exact paths, error traces, and plan steps across >32 turns, compaction, and store reopen
 - **WHEN** a coding session runs across more than 32 turns involving `working_memory.update` and workspace/shell tool receipts (file edits and a failing test/lint command with error trace), undergoes sleep consolidation and snapshot/store reopen, and faces tight `max_context_bytes` eviction
 - **THEN** `[WORKING_MEMORY]` survives tail eviction and store reopen intact and preserves `active_goal`, `plan_steps` (`pending | in_progress | done | blocked`), `touched_artifacts` paths/symbols, `verification_state` command and error trace, and `decisions`
 
+### Requirement: Working memory ends with its work
+`monoharness-core` SHALL drop the working memory of a place from state when it is empty or all its plan steps are `Done`, and SHALL clear it on a matching `HardForget` only in places whose audience or `last_event_id` matches.
+
+#### Scenario: A finished plan leaves no working memory
+- **WHEN** the last open plan step of a place becomes `Done`
+- **THEN** the next prompt of that place has no `[WORKING_MEMORY]` section and the working memory of other places is unchanged
+
 ### Requirement: Pinned `[WORKING_MEMORY]` Context Slot
-When non-empty and allowed by `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render_context_plan_with` SHALL emit `[WORKING_MEMORY]` ahead of rolling history (`[WORKING_SET]`, `[RECALLED]`, `[PLACE_TAIL]`), immune to `enforce_context_budget` tail eviction, and SHALL omit `[WORKING_MEMORY]` when empty or out of scope.
+When non-empty and allowed by `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render_context_plan_with` SHALL emit `[WORKING_MEMORY]` inside the trailing current-turn block after the append-only conversation transcript, immune to `enforce_context_budget` tail eviction, and SHALL omit `[WORKING_MEMORY]` when empty or out of scope.
 
 #### Scenario: Empty or out-of-scope working memory is omitted while non-empty working memory stays pinned
 - **WHEN** `WorkingMemoryState` is empty or belongs to a different `Audience` outside the active wake's `VisibleScope`
 - **THEN** `[WORKING_MEMORY]` is omitted from `ContextPlan` and rendered prompts (`Δ_NI = 0`)
 - **WHEN** `WorkingMemoryState` is non-empty and within `VisibleScope` under a tight context byte budget
-- **THEN** `[WORKING_MEMORY]` is rendered before `[WORKING_SET]`, `[RECALLED]`, and `[PLACE_TAIL]` and is never evicted
+- **THEN** `[WORKING_MEMORY]` is rendered in the trailing current-turn block and is never evicted
 
 ### Requirement: Out-of-the-Box Capability-Triggered Prompt Discipline
-`render_context_plan_for_purpose` (`ModelPurpose::Reason`) SHALL inject compact capability discipline in `[CAPABILITY_DISCIPLINE]` strictly from active capabilities in `SelectedTools` without manual role presets, while keeping `[ANCHOR]` balanced (encouraging `memory.recall` before refusing) and `[SELF_GUIDE]` within `SELF_GUIDE_MAX_TOKENS`.
+`render_context_plan_for_purpose` (`ModelPurpose::Reason`) SHALL inject compact capability discipline in `[CAPABILITY_DISCIPLINE]` strictly from active capabilities in `SelectedTools` without manual role presets, while keeping `[ANCHOR]` concise and `[SELF_GUIDE]` within `SELF_GUIDE_MAX_TOKENS`.
 
 #### Scenario: Capability-triggered guidance appears only when matching capabilities are disclosed
 - **WHEN** `SelectedTools` includes workspace/file/shell capabilities (`workspace.*`, `fs.*`, `file.*`, `shell.*`, `exec.*`, `terminal.*`, `bash`) or web/search/MCP capabilities (`web.*`, `web_search.*`, `search.*`, `mcp.*`, `fetch.*`)

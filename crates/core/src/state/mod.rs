@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, ChannelId,
-    DeclassToken, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OwnerSigned, PlaceId,
-    Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
+    DeclassToken, DomainId, EventId, ExpectKind, HAct, HistoryStart, OpaquePayload, OriginActor,
+    OwnerSigned, PlaceId, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,8 @@ use crate::consolidation::{
     RecordSimAttemptParams, SimAttemptOutcome, SimModelCondition, SkillBook, TrackedProcedure,
 };
 use crate::context::{
-    CapabilityCatalogEntry, CoreSelfCard, IdentityAnchor, PrincipleDescriptor, ProcedureEntry,
+    BeforeEnd, CapabilityCatalogEntry, CoreSelfCard, FailingCapability, IdentityAnchor,
+    PrincipleDescriptor, ProcedureEntry,
 };
 use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq,
@@ -54,9 +55,9 @@ pub const MAX_RECEIPT_ARTIFACTS: usize = 64;
 /// Maximum stored bytes per [`ReceiptArtifact`] (256 KiB).
 pub const MAX_RECEIPT_ARTIFACT_BYTES: usize = 256 * 1024;
 /// Threshold above which tool receipt text spills over into [`CoreState::receipt_artifacts`].
-pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 4_096;
+pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 16_384;
 /// Maximum bytes returned by a single internal `receipt.read` slice.
-pub const ARTIFACT_READ_MAX_BYTES: usize = 4_096;
+pub const ARTIFACT_READ_MAX_BYTES: usize = 32_768;
 /// Maximum recent tool-call fingerprints retained per place for loop detection.
 pub const MAX_RECENT_TOOL_FINGERPRINTS: usize = 16;
 
@@ -74,6 +75,19 @@ pub struct ReceiptArtifact {
     pub created_at_ms: Time,
     #[serde(default)]
     pub source_event_ids: Vec<EventId>,
+}
+
+impl ReceiptArtifact {
+    /// Whether a reader in `scope` may open this artifact.
+    #[must_use]
+    pub fn visible_in(&self, scope: &VisibleScope, now: Time) -> bool {
+        let predates_link = self
+            .source_event_ids
+            .iter()
+            .max()
+            .is_some_and(|event| scope.predates_link(*event, None));
+        !predates_link && scope.allows(&self.audience, None, now)
+    }
 }
 
 /// Compact fingerprint `(capability_id, blake3(args))` for per-place tool-loop detection.
@@ -109,6 +123,7 @@ pub struct PendingApprovalEntry {
     pub capability_id: CapabilityId,
     pub h_act: Option<HAct>,
     pub held_at_ms: Time,
+    pub event_id: EventId,
 }
 
 /// Per-actor reliability prior and teacher weight supplied by Gateway.
@@ -133,6 +148,147 @@ pub struct WakeSnapshotRecord {
     pub anchor_check_due: bool,
 }
 
+/// Folded progress of one logical turn, updated as each `turn.*` marker is applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnProgress {
+    pub terminal: bool,
+    pub question: Option<String>,
+    pub opening: bool,
+    pub speech: BTreeSet<String>,
+    pub plan_pending: bool,
+    pub final_action: Option<String>,
+    pub actions: BTreeMap<String, EventId>,
+    /// Non-tool speech actions (opening/progress/final), tracked so a speech-only
+    /// receipt can wake the turn to continue instead of stalling.
+    pub speech_actions: BTreeSet<String>,
+    pub settled: BTreeSet<String>,
+    /// Those of `actions` that started a task. The turn can go on before they report.
+    pub tasks: BTreeSet<String>,
+    /// For the turn of a task: all it may use. `None` for every other turn.
+    pub task_tools: Option<BTreeSet<CapabilityId>>,
+    /// The marker since which the task can only report: its share of the budget is used.
+    pub report_now: Option<EventId>,
+    /// The task waits until fewer others run.
+    pub queued: bool,
+    /// Something untrusted is part of the turn.
+    pub untrusted: bool,
+    /// The marker that closed the turn.
+    pub ended: Option<EventId>,
+    pub jobs: BTreeMap<String, String>,
+    pub completed_jobs: BTreeSet<String>,
+    pub evidence: Vec<EventId>,
+    pub stalled: usize,
+    pub recoveries: usize,
+    /// Restarts since the turn last got something done.
+    pub restarts: usize,
+    /// The process stopped at least once during this turn.
+    pub restarted: bool,
+    /// Messages and job results that no prompt of the turn has shown yet. The turn does not
+    /// complete while there are any.
+    pub pending_input: Vec<EventId>,
+    /// Messages that joined the turn and were shown.
+    pub messages: Vec<EventId>,
+    /// The turn works on a message while a background job of it still runs.
+    pub attending: bool,
+    /// The answer of the model that the last actions came from.
+    pub step: Option<EventId>,
+    /// Those actions only spoke to someone, and none of them failed.
+    pub step_only_spoke: bool,
+    /// Failures per capability since it last succeeded.
+    pub failing: BTreeMap<String, FailingCapability>,
+    /// The last failure on each capability and target that nothing has succeeded on since.
+    pub unresolved: BTreeMap<String, FailingCapability>,
+    /// Hash of the last result of each call, and how often it came in a row.
+    pub results: BTreeMap<String, (String, u32)>,
+    pub empty_answers: u32,
+    /// The one extra step before the end was used.
+    pub checked: bool,
+    /// The marker of that step and what it shows, until the model acts on it.
+    pub before_end: Option<(EventId, BeforeEnd)>,
+    /// Door refusals in this turn as `(capability|rule, explanation)`.
+    pub refusals: Vec<(String, String)>,
+}
+
+/// Recorded `context.compacted` transcript summary or cut marker tracked for visibility and hard-forget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactedSummaryEntry {
+    pub event_id: EventId,
+    pub place: PlaceId,
+    pub through_seq: LogSeq,
+    pub audience: Audience,
+    pub source_event_ids: Vec<EventId>,
+    /// Events with `seq <= through_seq` kept visible verbatim directly after this marker
+    /// (for example, the running turn's request during in-turn compaction).
+    #[serde(default)]
+    pub kept_event_ids: Vec<EventId>,
+    #[serde(default)]
+    pub truncated: bool,
+    pub erased: bool,
+}
+
+/// Why a logical turn started, recorded on `turn.started` and folded into [`TurnEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnCause {
+    /// A person's message.
+    #[default]
+    Person,
+    /// A message from an automated peer.
+    AutomatedPeer,
+    /// Something a person asked for (reminder, single-shot promise, approval, goal/effect).
+    Requested,
+    /// A monitor or anything nobody directly asked for.
+    Proactive,
+    /// A scheduled digest delivering already-held proactive items.
+    Digest,
+}
+
+impl TurnCause {
+    /// Canonical lowercase marker string stored on `turn.started`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::AutomatedPeer => "automated_peer",
+            Self::Requested => "requested",
+            Self::Proactive => "proactive",
+            Self::Digest => "digest",
+        }
+    }
+
+    /// Parses the canonical marker string back into [`TurnCause`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "person" => Some(Self::Person),
+            "automated_peer" => Some(Self::AutomatedPeer),
+            "requested" => Some(Self::Requested),
+            "proactive" => Some(Self::Proactive),
+            "digest" => Some(Self::Digest),
+            _ => None,
+        }
+    }
+}
+
+/// Where a logical turn starts in the log, whether it is open, and its folded progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnEntry {
+    /// The marker that started the turn.
+    pub started: EventId,
+    /// The percept that initiated the turn.
+    pub root: EventId,
+    pub place: PlaceId,
+    pub audience: Audience,
+    pub origin_actor: OriginActor,
+    #[serde(default)]
+    pub cause: TurnCause,
+    /// Held `digest:` expectation ids delivered by this turn when `cause == TurnCause::Digest`.
+    #[serde(default)]
+    pub digest_ids: Vec<EventId>,
+    pub open: bool,
+    pub progress: TurnProgress,
+}
+
 /// Complete deterministic projection state rebuilt from snapshot + event tail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreState {
@@ -145,6 +301,9 @@ pub struct CoreState {
     pub actor_facts: BTreeMap<ActorId, ActorFactsEntry>,
     pub in_flight_actions: BTreeMap<ActionId, InFlightAction>,
     pub pending_approvals: BTreeMap<ActionId, PendingApprovalEntry>,
+    /// Every logical turn by its id, so that finding one needs no walk through the log.
+    #[serde(default)]
+    pub turns: BTreeMap<String, TurnEntry>,
     pub terminal_receipts: BTreeMap<ActionId, Receipt>,
     pub unconsumed_inputs: BTreeMap<EventId, EventRecord>,
 
@@ -156,6 +315,8 @@ pub struct CoreState {
     pub actor_exchanges: BTreeMap<ActorId, ActivationTrace>,
     pub place_history: BTreeMap<PlaceId, Vec<PlaceHistoryEntry>>,
     pub place_participants: BTreeMap<PlaceId, BTreeSet<ActorId>>,
+    /// Places whose latest sender is an account linked without sharing earlier history.
+    pub place_history_start: BTreeMap<PlaceId, HistoryStart>,
     pub talk_turns: BTreeMap<PlaceId, Vec<(Time, bool)>>,
 
     pub memory_candidates: Vec<CandidateMemory>,
@@ -216,7 +377,7 @@ pub struct CoreState {
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     /// Event-sourced, per-soul structured Working Memory state.
     #[serde(default)]
-    pub working_memory: WorkingMemoryState,
+    pub working_memory: BTreeMap<PlaceId, WorkingMemoryState>,
     /// Bounded content-addressed spillover store for oversized tool receipts.
     #[serde(default)]
     pub receipt_artifacts: BTreeMap<String, ReceiptArtifact>,
@@ -226,11 +387,12 @@ pub struct CoreState {
     /// Per-place bounded list of consecutive identical tool errors (`>= 3` trips doom loop).
     #[serde(skip)]
     pub recent_tool_errors: BTreeMap<PlaceId, Vec<ToolErrorStreak>>,
-    /// Per-place consecutive non-logical model steps that emitted only a
-    /// `working_memory.update` (bounded follow-up wake so scheduled/adapter wakes
-    /// continue to a visible reply instead of stopping silently).
+    /// Compacted transcript summaries keyed by their `Verdict` event id.
     #[serde(default)]
-    pub working_memory_wake_streak: BTreeMap<PlaceId, u32>,
+    pub compacted_summaries: BTreeMap<EventId, CompactedSummaryEntry>,
+    /// Event ids explicitly erased by `HardForget` (also hides records still present in `MemStore`).
+    #[serde(default)]
+    pub erased_event_ids: BTreeSet<EventId>,
 }
 
 impl Default for CoreState {
@@ -253,6 +415,7 @@ impl CoreState {
             actor_facts: BTreeMap::new(),
             in_flight_actions: BTreeMap::new(),
             pending_approvals: BTreeMap::new(),
+            turns: BTreeMap::new(),
             terminal_receipts: BTreeMap::new(),
             unconsumed_inputs: BTreeMap::new(),
             soul_actor_id: ActorId::new(DEFAULT_SOUL_ACTOR_ID),
@@ -262,6 +425,7 @@ impl CoreState {
             actor_exchanges: BTreeMap::new(),
             place_history: BTreeMap::new(),
             place_participants: BTreeMap::new(),
+            place_history_start: BTreeMap::new(),
             talk_turns: BTreeMap::new(),
             memory_candidates: Vec::new(),
             open_promises: BTreeMap::new(),
@@ -310,11 +474,12 @@ impl CoreState {
             recorded_config: None,
             config_loaded_count: 0,
             consecutive_automated_turns_by_place: BTreeMap::new(),
-            working_memory: WorkingMemoryState::default(),
+            working_memory: BTreeMap::new(),
             receipt_artifacts: BTreeMap::new(),
             recent_tool_fingerprints: BTreeMap::new(),
             recent_tool_errors: BTreeMap::new(),
-            working_memory_wake_streak: BTreeMap::new(),
+            compacted_summaries: BTreeMap::new(),
+            erased_event_ids: BTreeSet::new(),
         }
     }
 
@@ -458,9 +623,7 @@ impl CoreState {
                 .find(|(k, _)| k.starts_with(&stripped))
                 .map(|(_, v)| v)
         })?;
-        scope
-            .allows(&candidate.audience, None, now_ms)
-            .then_some(candidate)
+        candidate.visible_in(scope, now_ms).then_some(candidate)
     }
 
     /// Number of identical prior fingerprints for `fp` in `place`'s recent ring.
@@ -593,14 +756,15 @@ impl CoreState {
         }
     }
 
-    /// Returns `true` when `actor` is an `automated_peer` and the place has already seen
+    /// Returns `true` when `actor` is an `automated_peer` of somebody else (assistants of the same
+    /// owner have a trusted origin, and the host limits what they say to each other) and the place has already seen
     /// `consecutive_automated_turns >= 2`, suppressing unconditional `turn_allocated` bypass.
     #[must_use]
     pub fn is_peer_turn_allocation_suppressed(&self, actor: &ActorId, place: &PlaceId) -> bool {
         let is_peer = self
             .actor_facts
             .get(actor)
-            .is_some_and(|entry| entry.automated_peer);
+            .is_some_and(|entry| entry.automated_peer && !entry.trusted_origin);
         if !is_peer {
             return false;
         }
@@ -671,7 +835,7 @@ impl CoreState {
         }
         if self.ledger.daily_budget_limit == 0.0 && self.daily_budget_limit > 0.0 {
             card.budget_headroom_ratio =
-                (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0);
+                Some((1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0));
         }
         if self.ledger.principle_alpha <= 1.0
             && self.ledger.principle_beta <= 1.0
@@ -723,13 +887,19 @@ impl CoreState {
         now_ms: Time,
     ) -> VisibleScope {
         let expected_owner = self.identity.as_ref().map(|id| &id.signer);
-        build_visible_scope(
+        let history_start = target_place
+            .as_ref()
+            .and_then(|place| self.place_history_start.get(place))
+            .copied();
+        let mut scope = build_visible_scope(
             audience,
             target_place,
             &self.logged_declass_tokens,
             expected_owner,
             now_ms,
-        )
+        );
+        scope.history_start = history_start;
+        scope
     }
 
     /// Inserts or updates a provenance-bearing [`MemoryEntry`] in Core's memory projection.
@@ -777,6 +947,77 @@ impl CoreState {
         if matches!(&record.detail, Some(EventDetail::Verdict { label, .. })
             if record.kind == EventKind::Verdict && label.starts_with("turn."))
         {
+            crate::turn::logical::index_marker(&mut self.turns, record);
+            return;
+        }
+        if matches!(&record.detail, Some(EventDetail::Verdict { label, .. })
+            if record.kind == EventKind::Verdict
+                && label == crate::context::CONTEXT_COMPACTED_LABEL)
+        {
+            if let Some(data) =
+                crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes()))
+            {
+                let through_seq = data
+                    .get("through_seq")
+                    .and_then(crate::mini_json::Value::as_u64)
+                    .map_or(LogSeq::ZERO, LogSeq::new);
+                let source_event_ids = data
+                    .get("source_event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(crate::mini_json::Value::as_u64)
+                            .map(EventId::new)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let kept_event_ids = data
+                    .get("kept_event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(crate::mini_json::Value::as_u64)
+                            .map(EventId::new)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let truncated = data
+                    .get("truncated")
+                    .and_then(crate::mini_json::Value::as_bool)
+                    .unwrap_or(false);
+                self.compacted_summaries.insert(
+                    record.id,
+                    CompactedSummaryEntry {
+                        event_id: record.id,
+                        place: record.place.clone(),
+                        through_seq,
+                        audience: record.audience.clone(),
+                        source_event_ids,
+                        kept_event_ids,
+                        truncated,
+                        erased: false,
+                    },
+                );
+            }
+            return;
+        }
+
+        if matches!(
+            &record.detail,
+            Some(EventDetail::Verdict { label, .. }) if label == "message.retracted"
+        ) {
+            if let Some(data) =
+                crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes()))
+                && let Some(arr) = data
+                    .get("event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
+            {
+                for item in arr {
+                    if let Some(id) = item.as_u64() {
+                        self.erased_event_ids.insert(EventId::new(id));
+                    }
+                }
+            }
             return;
         }
 
@@ -883,6 +1124,8 @@ pub(crate) fn format_receipt_text(
     reason_code: Option<&str>,
     detail: Option<&str>,
 ) -> Option<String> {
+    let detail = detail.map(|text| without_member(text, "display"));
+    let detail = detail.as_deref();
     match (
         reason_code.map(str::trim).filter(|s| !s.is_empty()),
         detail.map(str::trim).filter(|s| !s.is_empty()),
@@ -892,6 +1135,53 @@ pub(crate) fn format_receipt_text(
         (None, Some(det)) => Some(det.to_owned()),
         (None, None) => None,
     }
+}
+
+/// The JSON object `detail` without `member`, which the model does not read.
+#[must_use]
+pub fn without_member<'a>(detail: &'a str, member: &str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let wanted = format!("\"{member}\"");
+    if !detail.trim_start().starts_with('{') || !detail.contains(&wanted) {
+        return Cow::Borrowed(detail);
+    }
+    let bytes = detail.as_bytes();
+    let (mut depth, mut i, mut found) = (0usize, 0usize, None);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                let name = detail.get(start..=i);
+                let rest = detail.get(i + 1..).unwrap_or_default().trim_start();
+                if depth == 1 && name == Some(wanted.as_str()) && rest.starts_with(':') {
+                    found = Some(start);
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth > 1 => depth -= 1,
+            end @ (b',' | b'}') if depth == 1 => {
+                if let Some(start) = found {
+                    let (before, after) = (&detail[..start], &detail[i..]);
+                    let text = if end == b',' {
+                        format!("{before}{}", &after[1..])
+                    } else {
+                        format!("{}{after}", before.trim_end().trim_end_matches(','))
+                    };
+                    return Cow::Owned(text);
+                }
+                if end == b'}' {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Cow::Borrowed(detail)
 }
 
 /// Spillover computation result for oversized tool receipt outputs.
@@ -941,7 +1231,7 @@ pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult
         let tail = &stored_content[tail_start..];
         let truncated = total_bytes.saturating_sub(head.len() + tail.len());
         let pointer = format!(
-            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call receipt.read(hash=\"{short_hash}\", offset_bytes=0, limit_bytes=4000) or receipt.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect; use query to grep]"
+            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call receipt.read(hash=\"{short_hash}\") to read up to 32 KB (pass offset_bytes/limit_bytes for more, or query to grep)]"
         );
         summary = format!("{head}\n...\n{pointer}\n...\n{tail}");
         if summary.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES {
@@ -970,14 +1260,6 @@ pub(crate) fn encode_actor_facts_from_msg(facts: &monoharness_protocol::ActorFac
     snapshot::encode_actor_facts_from_msg(facts)
 }
 
-/// Decodes a canonical `EventKind::ActorFacts` payload into [`ActorFactsEntry`],
-/// defaulting `automated_peer` to `false` for payloads written without it.
-pub fn decode_actor_facts_entry(
-    bytes: &[u8],
-) -> Result<ActorFactsEntry, crate::event::EventFormatError> {
-    snapshot::decode_actor_facts(bytes)
-}
-
 pub(crate) fn encode_identity_payload(signed: &OwnerSigned<OpaquePayload>) -> Vec<u8> {
     snapshot::encode_identity_payload(signed)
 }
@@ -993,11 +1275,7 @@ fn merge_capability_descriptor(
     existing.places.extend(incoming.places.iter().cloned());
     existing.places.sort();
     existing.places.dedup();
-    existing.flags.communicative |= incoming.flags.communicative;
-    existing.flags.identity_changing |= incoming.flags.identity_changing;
-    existing.flags.irreversible |= incoming.flags.irreversible;
-    existing.flags.pin_static_core |= incoming.flags.pin_static_core;
-    existing.flags.gateway_internal |= incoming.flags.gateway_internal;
+    existing.flags = existing.flags.combined_with(incoming.flags);
     if !incoming.description.trim().is_empty() {
         existing.description = incoming.description.clone();
     }
@@ -1007,6 +1285,34 @@ fn merge_capability_descriptor(
     existing.typical_latency_ms = incoming.typical_latency_ms;
     if incoming.sensed_effect.is_some() {
         existing.sensed_effect = incoming.sensed_effect.clone();
+    }
+}
+
+#[cfg(test)]
+mod display_text {
+    use super::{format_receipt_text, without_member};
+
+    #[test]
+    fn the_model_does_not_read_what_is_shown_to_people() {
+        for (detail, read) in [
+            (r#"{"a":1.5,"display":[{"x":"],}\""}]}"#, r#"{"a":1.5}"#),
+            (
+                r#"{"display":[{"type":"diff"}],"b":"display"}"#,
+                r#"{"b":"display"}"#,
+            ),
+            (
+                r#"{ "a": 1, "display" : [], "b": 2 }"#,
+                r#"{ "a": 1,  "b": 2 }"#,
+            ),
+            (r#"{"display":[]}"#, "{}"),
+            (r#"{"a":{"display":1}}"#, r#"{"a":{"display":1}}"#),
+            (r#"{"display":["#, r#"{"display":["#),
+            (r#"the "display" is on"#, r#"the "display" is on"#),
+        ] {
+            assert_eq!(without_member(detail, "display"), read);
+        }
+        let read = format_receipt_text(Some("CODE"), Some(r#"{"a":1,"display":[]}"#));
+        assert_eq!(read.as_deref(), Some(r#"CODE: {"a":1}"#));
     }
 }
 

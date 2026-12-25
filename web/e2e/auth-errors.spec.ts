@@ -28,11 +28,10 @@ test("auth gate maps boot_link_required and invalid_credentials distinctly", asy
   await expect(page.getByTestId("auth-gate")).toBeVisible();
   await page.getByTestId("auth-username").fill("owner");
   await page.getByTestId("auth-password").fill("password123");
-  await page.getByTestId("auth-confirm").fill("password123");
   await page.getByTestId("auth-submit").click();
 
   const regAlert = page.getByRole("alert");
-  await expect(regAlert).toContainText(/link printed in the terminal/i);
+  await expect(regAlert).toContainText(/link shown in the window/i);
   await expect(regAlert).not.toContainText(/Invalid username or password/i);
 
   registered = true;

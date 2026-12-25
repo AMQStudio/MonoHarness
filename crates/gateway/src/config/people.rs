@@ -24,6 +24,8 @@ pub(super) struct RawPerson {
     accounts: Option<Vec<RawAccount>>,
     name: Option<String>,
     roles: Option<Vec<String>>,
+    may: Option<String>,
+    sees: Option<Vec<monoharness_valve::Share>>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +113,10 @@ pub(super) fn validate_identity_and_people(
             is_owner,
             accounts,
             roles: person.roles.unwrap_or_default(),
+            limits: person.may.map(|may| super::PersonLimits {
+                may,
+                sees: person.sees.unwrap_or_default(),
+            }),
         });
     }
     Ok(())

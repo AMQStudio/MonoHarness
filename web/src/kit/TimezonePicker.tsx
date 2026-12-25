@@ -55,7 +55,8 @@ function getAllTimezones(): string[] {
 export function detectBrowserTimezone(): string | null {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return tz && tz.trim() ? tz.trim() : null;
+    // A browser that does not know its zone reports a name that it cannot use itself.
+    return formatTimezoneTime(tz, 0).offset ? tz : null;
   } catch {
     return null;
   }
@@ -104,7 +105,6 @@ export function TimezonePicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [autoDetectedTz, setAutoDetectedTz] = useState<string | null>(null);
   const listboxId = useId();
   const autoDetectedRef = useRef(false);
 
@@ -127,7 +127,6 @@ export function TimezonePicker({
     autoDetectedRef.current = true;
     if (detected && detected !== value) {
       try { localStorage.setItem("mono_tz_autodetected", "1"); } catch { /* noop */ }
-      setAutoDetectedTz(detected);
       onChange(detected);
     }
   }, [autoDetect, value, onChange]);
@@ -165,31 +164,26 @@ export function TimezonePicker({
         align="start"
         sideOffset={4}
         role={undefined}
-        className="mono-pop-in z-50 w-[var(--radix-popover-trigger-width)] min-w-[280px] rounded-xl border border-border bg-surface p-2 shadow-xl"
+        className="w-[var(--radix-popover-trigger-width)] min-w-[280px]"
         trigger={
       <button
         type="button"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-controls={listboxId}
-        aria-label={ariaLabel ?? t.timezone}
         data-testid="timezone-picker-trigger"
         className={cn(
-          "flex h-9 w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-left text-sm text-fg transition-colors hover:border-borderstrong disabled:cursor-not-allowed disabled:opacity-60",
+          "flex h-9 w-full items-center gap-2 rounded-md border border-control bg-surface px-3 text-left text-sm text-fg transition-colors hover:border-fg2 disabled:cursor-not-allowed disabled:opacity-60",
           focusRing,
         )}
       >
         <Clock className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{value || activeTz}</span>
-        {autoDetectedTz && autoDetectedTz === value ? (
-          <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">
-            {t.timezoneDetected}
-          </span>
-        ) : null}
-        <span className="shrink-0 font-mono text-xs tabular-nums text-mutedfg" data-testid="timezone-live-preview">
+        <span className="sr-only">{ariaLabel ?? t.timezone}</span>
+        <span className="min-w-0 flex-1 truncate">{value || activeTz}</span>
+        <span className="shrink-0 text-xs tabular-nums text-mutedfg" data-testid="timezone-live-preview">
           {activePreview.time}{activePreview.offset ? ` · ${activePreview.offset}` : ""}
         </span>
-        <ChevronDown className={cn("size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+        <ChevronDown className={cn("size-4 shrink-0 text-mutedfg transition-transform", open && "rotate-180")} aria-hidden="true" />
       </button>
         }
       >
@@ -222,23 +216,22 @@ export function TimezonePicker({
                     <button
                       type="button"
                       onClick={() => {
-                        setAutoDetectedTz(null);
                         onChange(tz);
                         setOpen(false);
                         setQuery("");
                       }}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                        "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover",
                         selected && "bg-sidebar/70 font-medium",
                       )}
                     >
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{tz}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-fg">{tz}</span>
                       {offset ? (
-                        <span className="shrink-0 rounded border border-border bg-surface2 px-1 py-px font-mono text-[10px] text-mutedfg">
+                        <span className="shrink-0 rounded border border-border bg-surface2 px-1 py-px text-2xs text-mutedfg">
                           {offset}
                         </span>
                       ) : null}
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-fg2">{time}</span>
+                      <span className="shrink-0 text-2xs tabular-nums text-fg2">{time}</span>
                       {selected ? <Check className="size-3.5 shrink-0 text-fg" aria-hidden="true" /> : null}
                     </button>
                   </li>

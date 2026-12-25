@@ -85,33 +85,20 @@ test("3.3: provider folder expands discovered models and toggles a model on", as
     );
   });
 
-  // Open Settings -> AI Providers via the owner profile menu (opening the sidebar drawer on mobile).
-  const profileBtn = page.getByRole("button", { name: /Owner profile/i });
-  if (!(await profileBtn.isVisible())) {
-    await page.getByRole("button", { name: "Menu" }).click();
-  }
-  await profileBtn.click();
-  await page.getByRole("menuitem", { name: "Settings" }).or(page.getByRole("button", { name: "Settings" })).click();
-  await page.getByRole("button", { name: "AI Providers" }).or(page.getByRole("tab", { name: "AI Providers" })).click();
+  // Settings opens from the chat list, which is a layer of its own on phones.
+  const showList = page.getByRole("button", { name: "Show chat list" });
+  if (await showList.isVisible()) await showList.click();
+  await page.getByTestId("sidebar").getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-models").click();
+  await expect(page.getByTestId("account-deepseek")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("account-deepseek-row").getByRole("button", { name: /^Manage/ }).click();
 
-  const folder = page.getByTestId("provider-folder-deepseek");
-  await expect(folder).toBeVisible();
-  await expect(folder).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByTestId("provider-toggle-deepseek")).toHaveAttribute("aria-checked", "true");
-
-  // Expand the provider folder and enable the discovered model.
-  await folder.click();
-  await expect(folder).toHaveAttribute("aria-expanded", "true");
-  const modelRow = page.getByTestId("provider-model-row-deepseek-deepseek-reasoner");
-  await expect(modelRow).toContainText("DeepSeek Reasoner");
-  await expect(modelRow).toContainText("off · low · high · max");
-
-  const modelToggle = page.getByTestId("provider-model-toggle-deepseek-deepseek-reasoner");
+  const modelToggle = page.getByTestId("model-deepseek-reasoner");
+  await expect(page.getByTestId("model-deepseek-reasoner-row")).toContainText("DeepSeek Reasoner");
   await expect(modelToggle).toHaveAttribute("aria-checked", "false");
   await modelToggle.click();
 
   await expect.poll(() => modelWrites.length).toBe(1);
   expect(modelWrites[0]).toEqual({ model_id: "deepseek-reasoner", enabled: true });
   await expect(modelToggle).toHaveAttribute("aria-checked", "true");
-  await expect(modelRow).toContainText("deepseek.deepseek-reasoner");
 });

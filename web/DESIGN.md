@@ -1,172 +1,183 @@
-# MonoHarness WebUI — Design System
+# MonoHarness interface
 
-> Reference ergonomics: Claude.ai-grade density and accessibility rigor.
-> Visual identity: the official **Mono Brand Kit** (Paper / Ivory / Silver /
-> Graphite / Carbon, bundled Figtree, official MonoHarness SVGs). We borrow
-> Claude.ai's proportions and keyboard discipline — never its brand, fonts,
-> or off-palette color.
+A messenger for assistants: each one is a contact, a channel is a group, and what somebody needs to
+decide stands where they write. Soft shapes, one quiet background, and colour that says who is
+speaking. This file holds the rules and the values. Behaviour is specified in `openspec/specs/`.
 
-## 1. Context & Goals
+MonoHarness is the application; Mono is the name of the first assistant. The two are never mixed up.
 
-- **Product**: local-first, single-owner WebUI for MonoHarness (multi-bot
-  chat, Valve approvals, scoped settings, plugin UI). Serif-free, calm,
-  editorial. Every surface must feel instant: typing never re-renders the
-  sidebar or thread; heavy overlays load lazily.
-- **Audience**: one technical-but-not-necessarily-technical owner. Settings
-  explain themselves in plain language (Lightbulb guides, EN/ID).
-- **Goals**: (a) 100% TUI feature parity, (b) WCAG 2.2 AA on every
-  interactive surface, (c) zero visual slop — warm monochrome only, no
-  neon/purple gradients, no raw hex in components.
+## 1. Principles
 
-## 2. Design Tokens & Foundations
+1. **The answer is the page.** Work collapses to one muted line. Raw output is two clicks away.
+2. **Say only what is known.** Labels come from action kind, arguments, exit code and counts. The
+   shell never guesses what a command means. The model's words are marked as the model's.
+3. **Show what needs the person first.** "Needs you" stands above the list, whichever chat it comes from.
+4. **No control that leads nowhere.** Absent beats disabled; disabled always says why.
+5. **Every failure has a next step.** One cause, one main action, details on request.
+6. **Extensions are equal.** The shell renders surfaces and types, and names no plugin.
+7. **The harness steers itself.** Who answers, when to stop and what to forget is not a control. A
+   person decides about results, money and risk.
+8. **Everything a button does, an assistant can do too.** It suggests the change on a card, from → to; the
+   person applies it and can undo it.
+9. **One conversation for each assistant.** There is no "new chat"; the harness keeps the context tidy.
 
-Tokens live in `src/index.css` (`:root` / `.dark` + `@theme inline`) and are
-mirrored for TS consumers in `src/kit/tokens.ts` (`BRAND`, `GOLDEN`).
-Components use **semantic token classes only** (`bg-canvas`, `text-fg`,
-`border-border`, `bg-terra`); raw hex in components is a review failure.
+Words that never reach the page: soul, place, valve, waist, taint, runtime, capability ids, configuration
+keys, wire format names. Advanced settings are the only exception.
 
-| Token | Light | Dark | Use |
+## 2. Tokens
+
+Values live in `src/index.css`. Components use semantic classes, never raw hex.
+
+| Role | Light | Dark | Use |
 |---|---|---|---|
-| `--paper` / canvas | `#FAF9F6` | `#111111` | app background |
-| `--ivory` / sidebar | `#E7E5DD` | `#1A1A19` | sidebar, selection |
-| `--silver` / border-strong | `#BBB8B0` | `#41413E` | strong borders, dividers |
-| `--graphite` / fg-2 | `#41413E` | `#D8D5CC` | secondary text |
-| `--carbon` / fg | `#111111` | `#FAF9F6` | primary text, scrims (`bg-carbon/40`) |
-| `--surface` / `--surface-2` | `#FFFFFF` / `#F1EFE8` | `#1A1A19` / `#222220` | cards, pills, hovers |
-| `--muted-fg` | `#6F6D66` | `#A8A59C` | tertiary text (≥4.5:1 on canvas) |
-| `--ok` / `--warn` / `--err` | `#2F6B4F` / `#8A6D1D` / `#9B3A32` | lightened equivalents | status only |
-| `--terra` | `#B06A4A` | same | Continuum loader accent dot only |
+| sidebar | `#efeeea` | `#000000` | the window behind everything |
+| canvas | `#ffffff` | `#1c1c1f` | the chat, the panel, pages: rounded sheets on the window |
+| surface | `#ffffff` | `#29292d` | menus, dialogs |
+| surface-2 | `#f1f0ec` | `#29292d` | bubbles, groups of rows, the message field, code |
+| hover, selected | `#e6e5df` | `#36363b` | rows and quiet buttons |
+| fg | `#161616` | `#f7f6f3` | text, focus |
+| fg-2 | `#3b3b39` | `#d8d7d4` | secondary text, icons |
+| muted-fg | `#64635f` | `#a6a5ac` | finished work, hints (4.5:1 on every surface) |
+| border, border-strong | `#e6e5df` `#b9b8b0` | `#333338` `#55555c` | dividers, outlined buttons |
+| control | `#85837b` | `#85858d` | inputs, switch off (3:1) |
+| accent | `#232322` | `#f0efeb` | the main button |
+| ok, warn, err | `#14703a` `#7d5300` `#b8341d` | `#4cc97d` `#ffb020` `#ff8b7a` | meaning only |
+| diff add, remove | `#e0f1e5` `#fae5e0` | `#17301f` `#3b201c` | diff lines, always with + or − |
 
-- **Typography**: Figtree (bundled variable font, `font-display: swap`).
-  Scale — xs 13px, sm 14px/20px (base UI), base 15px (chat prose), lg 16px,
-  xl 20px (headings). Body default is 14/20. Reading column: `max-w-3xl`
-  (768px ≈ sidebar 288px × φ²); markdown line-height 1.618.
-- **Radius**: controls 6px (`rounded-sm`) / 7px (`rounded-md`) / 8px
-  (`rounded-lg`); cards 12px; sheets/modals 16px+; pills fully round.
-- **Hairlines**: 1px `border-border` rings everywhere; `border-strong` for
-  emphasized edges. No drop-shadow soup — one soft shadow on the composer.
-- **Motion**: springs via `motion/react` (`springSoft`/`springSnappy` in
-  `kit/motion.ts`); animations animate **transform/opacity only** (GPU).
-  Press feedback is 60ms (`--duration-press`, `.btn-press`). Scrims are
-  flat semi-opaque Carbon (`bg-carbon/40`) — never `backdrop-blur`.
-  `prefers-reduced-motion` disables loops (global CSS + `motion-reduce:`).
-- **Brand assets**: official SVGs in `public/brand/` only. Flat symbol
-  below 32px, gradient lockup ≥96px wide. Never retype the wordmark with
-  text next to the lockup.
-- **Layout**: golden-ratio spacing scale 4·8·13·21·34·55 (see `GOLDEN`).
+**The colour of an assistant** (`--who`, set by `lib/look.ts`) is on its picture, its chosen row, the
+person's messages to it and the send button. Nothing else is coloured. A channel has no colour of its
+own. White text on each of the eight colours has at least 4.5:1.
 
-## 3. Component Rules
+**Type** (Figtree 400, 500, 600; JetBrains Mono for code only, both bundled):
 
-All reusable components live in `src/kit/` and talk to the backend only
-through the injected `MonoApiClient`. Each component defines anatomy,
-variants, and all states: default / hover / focus-visible / active /
-disabled / loading / error / empty.
+| Size/line | Use |
+|---|---|
+| 28/36, 500 | first screen, empty chat |
+| 22/28, 600 | settings page title |
+| 15/25 | conversation |
+| 15/22, 600 | card title |
+| 14/20 | interface |
+| 13/18–20 | help text, code |
+| 12/16, 500 | list group labels; the smallest size |
 
-### Buttons & controls (`kit/ui/*`)
-- Variants: `default` (Carbon), `secondary`, `outline`, `ghost`,
-  `destructive`; sizes `xs`–`icon`. Every button is reachable by keyboard,
-  shows the 2px focus ring, and gives 60ms press feedback.
-- Inputs/selects: 1px border, `focus-visible:border-ring` + global ring,
-  visible label (never placeholder-only), helper text under the field.
-- Toggles/switches expose `role="switch"` + `aria-checked`; segmented
-  controls use `radiogroup`/`aria-pressed`.
+Reading width is 68 characters; the conversation column is 752 px. Sentence case everywhere.
+Times and counts use tabular figures.
 
-### Navigation & sidebar (`MultiBotSidebar`)
-- Anatomy: header (toggle + lockup) → airy nav stack (New, Search,
-  Artifacts, Plugins + contributed views, Approvals, Delegations) → bot
-  tree (avatar, name, `...` overflow on hover/focus) → owner profile bar.
-- Overflow menus appear on hover **and** keyboard focus-within; destructive
-  actions (Delete bot/chat) require an inline confirm step.
-- Collapsed rail (64px): icon-only buttons with `aria-label` + `title`.
+**Space**: 4, 8, 12, 16, 24, 32, 48. **Radius**: 12 for controls and rows, 18 for menus and bubbles, 20 for
+groups, 26 for the message field and the sheets of the window. A picture is a square with a radius of
+32%; only dots, switches and the send button are round.
 
-### Chat (`ChatCanvas`, `ThinkingTimeline`)
-- Ultra-minimal top bar: session title + `...` menu left; side-panel
-  toggle right. User messages: right-aligned soft pills. Assistant prose:
-  full-width editorial column (`max-w-3xl`).
-- Live thinking: one-line status with ticking elapsed + Continuum 3-node
-  loader; click expands reasoning/tool calls; completion collapses to a
-  quiet `Thought for Ns ›` disclosure. Source domains render as quiet
-  pills; message toolbar is Copy / Regenerate / relative time.
-- Composer: `+` popover (Upload `Ctrl+U`, Your artifacts, Plugins with
-  attention badge + per-plugin toggles); model/effort selectors sit quietly
-  under the pill. Drag/paste attach with visible pending chips.
+**Elevation**: things in the page are told apart by their surface, without a border; things above
+the page have a shadow. Cards are never nested.
 
-### Modals & drawers (`Modal`, `Drawers`)
-- **All modals portal to `document.body`** (`ReactDOM.createPortal`) —
-  never rendered inside the 288px sidebar. `Esc` closes; scrim click
-  closes; focus moves into the dialog and returns on close.
-- Drawers slide from the right (approvals, delegations) with the same
-  scrim + `role="dialog"` contract.
+**Motion**: calm, and it answers at once. Three springs, as CSS variables in `index.css`; no component has
+a duration of its own.
 
-### Settings (`ScopedSettings`, `kit/settings/*`)
-- Exact TUI scopes/tabs: Global (Appearance, Model, Providers, Plugins,
-  Runtime), per-bot (Soul & Brain, Model, Valve, RBAC, Plugins).
-- Every tab opens with a **Lightbulb** plain-language guide (EN/ID) plus a
-  1-line hint per field. Live search filters schema rows; advanced rows
-  hide behind **Show advanced**.
-- `SchemaForm` renders every `GET /api/config/schema` descriptor (bool,
-  enum, number, text, path, list, map, secret) with description, tier,
-  Live/Restart badge, Default/Inherited badges, and a dirty Save/Discard
-  bar. `RbacMatrix`, `RuntimeHub`, `ResetModal` follow the same rules.
+| Spring | For |
+|---|---|
+| `--snappy` | press, switch, tabs, colour, icons that change |
+| `--smooth` | menus, disclosures, cards, status, a sent message |
+| `--sheet` | panels, dialogs, sheets, things that change their place |
 
-### Plugin surfaces (`PluginWebviewHost`, contributions)
-- Plugin webviews: `<iframe sandbox="allow-scripts">` (opaque origin),
-  theme pushed via `postMessage`, `mono:invoke` bridged to the gateway.
-  Never `allow-same-origin`. Host chrome (title, close) is Mono-owned.
+- Five kinds of movement, the same everywhere: something **changes** in place, **arrives** (a message, a
+  row), **opens** (a menu, a disclosure), comes **from the side** (a panel), or two things **swap** (a
+  conversation, a tab). A conversation changes as one piece: list, header, messages and panel together.
+- What comes with a movement also leaves with it.
+- Things come from their source: a menu from its button, a request out of the message field, a panel from
+  its edge. A scale starts at 0.96 or more.
+- What opens has a `mono-*` class and stays with `useStay` until it has left. Both ways are transitions, so
+  a second press turns the movement round. Focus goes back at once; what leaves is `inert`.
+- Move with `translate`, `scale` and `opacity`. Only disclosures change their height (`Reveal`, `details`).
+- On a phone a dialog is a sheet: drag it down to close it. The chat list opens with a swipe from beside
+  the left edge. Both follow the finger and go on with its speed.
+- The working symbol is the only loop. A placeholder shows only after 200 ms.
+- With reduced motion nothing moves; what opens and closes fades shortly.
 
-### Responsive & overflow
-- `<sm`: sidebar becomes an overlay drawer; modal becomes a bottom sheet.
-- Long titles truncate with `title` attr; lists scroll internally
-  (`thin-scroll`); empty states are one calm sentence + one action.
+**Icons**: Lucide, 16 px, 1.75 stroke. An icon stands alone only for add, send, stop, close, copy,
+menu, panel, dictate, retry, rating and more; each has an accessible name and tooltip.
 
-## 4. WCAG 2.2 AA Accessibility Acceptance Criteria
+## 3. Layout
 
-- **Perceivable**: text contrast ≥ 4.5:1 (large ≥ 3:1) in both themes;
-  status never conveyed by color alone (dot + text label).
-- **Operable**: full keyboard paths (Tab order matches visual order,
-  `Ctrl+K` palette, `Ctrl+Shift+,` settings, `Ctrl+U` upload, arrows +
-  Enter in the palette); visible 2px `:focus-visible` ring on every
-  interactive element; targets ≥ 24×24px (AA), icon buttons 32px+.
-- **Understandable**: every control has an accessible name (`aria-label`
-  on icon buttons, `<label>` on fields); errors are text, linked to the
-  field (`aria-describedby`); language toggles announce `EN`/`ID`.
-- **Robust**: semantic landmarks (`nav`, `main`, `aside`), `role="dialog"`,
-  `aria-modal`, `aria-expanded`, `aria-selected`, `role="tablist"` where
-  applicable; live regions for streaming status and toasts.
-- **Motion**: `prefers-reduced-motion` honored globally; no content
-  flashes faster than 3×/second; auto-advancing tour pauses on focus.
+| Width | Chat list | Side panel |
+|---|---|---|
+| < 768 | full-screen layer | full-screen layer |
+| 768–1199 | 312 px, can be dragged | covers the chat |
+| ≥ 1200 | 312 px, can be dragged or hidden | beside the chat, can be dragged |
 
-## 5. Content & Tone Standards
+- **Chat list**: search and +, what was finished meanwhile, Needs you, Pinned, Assistants, Channels,
+  Between assistants, Other chats. A row has a picture, a name, the last message and the time; one state
+  in place of the message: waiting, writing, or cannot answer.
+- **Below the list**: Scheduled, Plugins, what plugins bring, Settings.
+- **Side panel**: Tasks, Files and Profile of the open conversation, then the panels of plugins. The
+  profile holds the character, the model, thinking, approvals, use and plugins of an assistant, or the
+  members of a channel and when they speak.
+- **Pages**: chat, Scheduled, Settings. Everything else is a panel, a popover or a step.
+- **Dialogs** are for creating, deleting and sharing. Nothing else interrupts.
 
-- English first, Indonesian second — **every** string ships in both
-  `i18n/en.ts` and `i18n/id.ts` (default English). No language/scenario
-  hardcoding in logic.
-- Plain words over jargon; when jargon is unavoidable, the Lightbulb
-  guide explains it in one sentence. Sentence case. Numbers say what
-  they mean ("Thought for 7s", "just now").
-- Errors state the problem and the next step. Confirmations name the
-  irreversible part (hard forget).
+### Where extensions appear
 
-## 6. Anti-Patterns
+| Surface | Place |
+|---|---|
+| `sidebar_views` | below the list, at most four, then More |
+| `chat_panels` | tabs in the side panel; with `under = "files"` inside the File tab |
+| `message_parts` | inside a turn, at their position |
+| `composer_actions` | the add menu; a context it sets is a chip in the composer |
+| `commands` | Search |
+| `status_bar` | chat header, short text |
+| `settings_sections` | the plugin's page in Settings |
 
-- Raw hex / one-off colors in components; purple/neon AI gradients;
-  `backdrop-blur` scrims; `allow-same-origin` plugin frames.
-- Icon-only buttons without `aria-label`; placeholder-only labels.
-- Whole-store subscriptions in hot components (use granular selectors +
-  `React.memo` rows); animating width/height/layout properties.
-- Modals rendered inside layout containers (always portal to `body`).
-- Always-visible destructive icon clusters (use hover/focus `...` menus
-  with confirm).
-- Headless settings without explanations; schema rows silently dropped.
+## 4. Components
 
-## 7. QA Checklist
+**Message.** The person's stands right in the colour of the assistant, an answer left on a quiet surface.
+In a channel the name and picture stand above the first of several messages in a row. What an answer shows
+(a file, a page, a diagram) has the full width. Actions appear on hover, and always under the last one.
 
-- [ ] Keyboard-only pass: sidebar → chat → composer → palette → settings;
-  focus ring visible at every stop; Esc closes every overlay.
-- [ ] Contrast spot-checks: muted text, badges, focus ring in light+dark.
-- [ ] Reduced-motion: tour, loader, and springs calm down; nothing jumps.
-- [ ] 200% zoom / 320px width: no clipped controls, modal becomes sheet.
-- [ ] Screen-reader names: every icon button labeled; dialogs announce.
-- [ ] Performance: typing shows zero sidebar/thread re-renders (memoized
-  rows); initial chunk has no >500 kB app chunk (`npm run build`).
-- [ ] `npm run typecheck && npm run lint && npm run test` green.
+**Notes under a message.** Whom it was for and why, with other names to choose while it is not clear; what
+an assistant asked another one and what that cost; what was remembered, with Forget.
+
+**Suggested change.** A card with one line for each thing: name, old value, arrow, new value. Apply and
+Cancel, then Undo. What cannot be undone says so before.
+
+**Turn.** Narration is normal prose. A finished segment reads "Read 3 files, 1 search". The active
+line is symbol, activity, seconds. The end of the turn is the answer, then changed files, then
+actions. A recovered failure is muted; red belongs to an opened failed step and a failed turn.
+
+**Approval.** Joined to the top of the composer. Host-written title, exact subject in a code block and
+never cut, the model's reason as a quote, then **Allow once** and **Don't allow**. No automatic focus.
+Typing an answer instead denies the request and passes the text on.
+
+**Composer.** One line that grows: add, text, emoji, dictate or send. The model and approvals are not here,
+they belong to the assistant. `@` names an assistant or a plugin, `/` a command, `:` an emoji. The plan,
+queued messages, requests, use close to its limit and an assistant in trouble attach to its top edge. Stop
+replaces send in place.
+
+**Failure card.** Bordered, neutral surface, small red icon, one title, one sentence, one main action.
+Stopping is not a failure and has no card.
+
+**Settings row.** Name and one line of help on the left, control on the right; stacked on phones.
+Switches save at once and return to the value in force when saving fails.
+
+**Buttons.** Primary (ink), secondary (border), quiet (hover only). One primary per view. Verbs name the
+result: "Update key", not "Submit".
+
+## 5. Writing
+
+- Plain words, short sentences, no exclamation marks, no apology. Say what happened and what to do.
+- "Didn't work", not "Failed". "Stopped", not "Cancelled". "Key", not "credentials".
+- English and Indonesian ship together, and layouts are checked in both.
+- Dates, numbers and lists use `Intl`.
+
+## 6. Accessibility
+
+WCAG 2.2 AA is the minimum. Text 4.5:1; controls, focus and state marks 3:1. State always has text or
+shape besides colour. Targets are at least 24 px, and 40 px on touch. The first focus stop is a skip
+link to the message field. Layers trap focus, close with Escape and return focus. One polite live region
+announces activity, requests and finished answers, never seconds or single tokens.
+
+## 7. Before merging
+
+- [ ] 390, 1024 and 1440 px; light and dark; English and Indonesian
+- [ ] Keyboard only, 200 % zoom, reduced motion, axe with menus open
+- [ ] Live view equals the view after a reload
+- [ ] Long names, empty lists, 500 chats, slow and failed requests
+- [ ] No internal word, id or raw error on the page

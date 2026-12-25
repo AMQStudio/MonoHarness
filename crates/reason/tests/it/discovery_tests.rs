@@ -3,7 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use monoharness_reason::{DiscoveryCache, normalize_efforts};
+use monoharness_reason::model::registry::{ProviderDef, Registry};
+use monoharness_reason::{DiscoveryCache, normalize_efforts, parse_models_response};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -48,6 +49,102 @@ async fn spawn_fake_models_server(
     (format!("http://{addr}/v1"), hits, last_auth)
 }
 
+fn provider(id: &str, base_url: &str, dialect: &str) -> ProviderDef {
+    let toml = format!(
+        r#"schema = 1
+[providers.{id}]
+dialect = "{dialect}"
+base_url = "{base_url}"
+keyless = true
+nested_reasoning = false
+response_format = false
+named_tool_choice = false
+parallel_tool_calls = false
+retry = {{ max_retries = 0, backoff_base_ms = 1, honor_x_should_retry = false, honor_retry_after = false }}
+"#
+    );
+    let registry = Registry::parse(&toml).expect("registry");
+    registry.provider(id).expect("provider").clone()
+}
+
+#[tokio::test]
+async fn a_listing_is_read_again_after_a_while_and_survives_a_failure() {
+    let (base_url, hits, _) = spawn_fake_models_server(200, r#"{"data":[{"id":"m"}]}"#).await;
+    let cache = DiscoveryCache::new();
+    assert!(
+        cache
+            .get_or_fetch(&provider("p", &base_url, "openai_chat"), None)
+            .await
+            .contains_key("m")
+    );
+    let gone = provider("p", "http://127.0.0.1:1/v1", "openai_chat");
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::resume();
+    // The provider cannot be reached now: what it listed before still counts.
+    assert!(cache.get_or_fetch(&gone, None).await.contains_key("m"));
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    cache
+        .get_or_fetch(&provider("p", &base_url, "openai_chat"), None)
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn accounts_of_the_other_dialects_list_their_models_too() {
+    let (messages, _, _) = spawn_fake_models_server(200, r#"{"data":[{"id":"claude-x","max_tokens":64000,"capabilities":{
+        "effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"xhigh":null,"max":{"supported":false}},
+        "thinking":{"supported":true,"types":{"disabled":{"supported":true}}}}}]}"#).await;
+    let (generate, _, _) = spawn_fake_models_server(200, r#"{"models":[
+        {"name":"models/gemini-x","outputTokenLimit":65536,"thinking":true,"supportedGenerationMethods":["generateContent"]},
+        {"name":"models/embed-x","supportedGenerationMethods":["embedContent"]}]}"#).await;
+    let cache = DiscoveryCache::new();
+    let a = cache
+        .get_or_fetch(&provider("a", &messages, "messages_api"), None)
+        .await;
+    assert_eq!(
+        a["claude-x"].efforts.as_deref(),
+        Some(&["off", "low", "medium", "high"].map(str::to_owned)[..])
+    );
+    assert_eq!(
+        (
+            a["claude-x"].supports_reasoning,
+            a["claude-x"].max_output_tokens
+        ),
+        (Some(true), Some(64_000))
+    );
+    let g = cache
+        .get_or_fetch(&provider("g", &generate, "generate_content_api"), None)
+        .await;
+    assert_eq!(g.keys().collect::<Vec<_>>(), ["gemini-x"]);
+    assert_eq!(
+        (
+            g["gemini-x"].supports_reasoning,
+            g["gemini-x"].max_output_tokens
+        ),
+        (Some(true), Some(65_536))
+    );
+}
+
+#[test]
+fn a_listing_says_how_much_fits_and_what_it_costs() {
+    let models = parse_models_response(
+        r#"{"data":[
+        {"id":"text","context_window":1048576,"pricing":{"input_per_1m_usd":"0.5","cached_input_per_1m_usd":"0.05","output_per_1m_usd":"2"}},
+        {"id":"token","context_length":128000,"pricing":{"prompt":"0.000001","completion":"0.000003"}},
+        {"id":"odd","pricing":{"prompt":"-1","completion":"-1"}}]}"#,
+    );
+    let text = models["text"].price.expect("price");
+    assert_eq!(models["text"].context_window, Some(1_048_576));
+    assert!((text.cost(1_000_000, 800_000, 100_000) - 0.34).abs() < 1e-9);
+    let token = models["token"].price.expect("price");
+    assert_eq!(models["token"].context_window, Some(128_000));
+    assert!((token.cost(1_000_000, 500_000, 1_000_000) - 4.0).abs() < 1e-9);
+    assert_eq!(models["odd"].price, None);
+}
+
 #[tokio::test]
 async fn discovery_reads_efforts() {
     const BODY: &str = r#"{
@@ -76,7 +173,10 @@ async fn discovery_reads_efforts() {
     let cache = DiscoveryCache::new();
 
     let first = cache
-        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .get_or_fetch(
+            &provider("demo", &base_url, "openai_chat"),
+            Some("sk-test-token"),
+        )
         .await;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -108,7 +208,10 @@ async fn discovery_reads_efforts() {
 
     // Cached: second call does not hit HTTP again.
     let second = cache
-        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .get_or_fetch(
+            &provider("demo", &base_url, "openai_chat"),
+            Some("sk-test-token"),
+        )
         .await;
     assert_eq!(second, first);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -116,7 +219,10 @@ async fn discovery_reads_efforts() {
     // Cleared on reload: next call re-fetches.
     cache.clear().await;
     let third = cache
-        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .get_or_fetch(
+            &provider("demo", &base_url, "openai_chat"),
+            Some("sk-test-token"),
+        )
         .await;
     assert_eq!(third, first);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
@@ -127,12 +233,16 @@ async fn discovery_unknown_shape_falls_back_to_empty() {
     let (base_url, hits, _) =
         spawn_fake_models_server(200, r#"{"choices":[{"message":{"content":"hi"}}]}"#).await;
     let cache = DiscoveryCache::new();
-    let res = cache.get_or_fetch("weird", &base_url, None).await;
+    let res = cache
+        .get_or_fetch(&provider("weird", &base_url, "openai_chat"), None)
+        .await;
     assert!(res.is_empty());
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-    // Empty result is still cached until clear().
-    let res2 = cache.get_or_fetch("weird", &base_url, None).await;
+    // It is not asked again at once.
+    let res2 = cache
+        .get_or_fetch(&provider("weird", &base_url, "openai_chat"), None)
+        .await;
     assert!(res2.is_empty());
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
@@ -168,7 +278,9 @@ async fn discovery_reads_output_limits_and_caches_sync_lookup() {
     let cache = DiscoveryCache::new();
     assert!(cache.get_cached("p", "model-default-and-max").is_none());
 
-    let _ = cache.get_or_fetch("p", &base_url, None).await;
+    let _ = cache
+        .get_or_fetch(&provider("p", &base_url, "openai_chat"), None)
+        .await;
 
     let both = cache
         .get_cached("p", "model-default-and-max")

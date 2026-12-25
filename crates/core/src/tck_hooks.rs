@@ -124,6 +124,7 @@ impl TckHarness {
                 typical_latency_ms: 200,
                 capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: Time::from_millis(now_ms),
         };

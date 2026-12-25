@@ -9,8 +9,6 @@ use monoharness_protocol::{
     TaggedEmbedding, Taint, Time,
 };
 
-use crate::gate::DecisionTrace;
-
 const MAGIC: &[u8; 4] = b"MGEV";
 const HEADER_LEN: usize = 6;
 /// Current `MGEV` wire format version (`[magic: 4][version: u16 LE][rmp_serde(EventRecord)]`).
@@ -133,81 +131,10 @@ impl EventRecord {
         }
     }
 
-    /// Constructs a derived event from multiple causing events, preserving the primary cause's
-    /// `origin_actor` and taking `min(taint)` across all causes.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn derived_from_chain(
-        causes: &[&Self],
-        fallback_origin: OriginActor,
-        kind: EventKind,
-        timestamp_ms: Time,
-        actor: ActorId,
-        place: PlaceId,
-        audience: Audience,
-        extra_taint: Option<Taint>,
-        numeric_features: NumericFeatures,
-        payload: OpaquePayload,
-        attachments: Vec<AttachmentHandle>,
-        detail: Option<EventDetail>,
-    ) -> Self {
-        let origin_actor = causes
-            .first()
-            .map_or(fallback_origin, |c| c.origin_actor.clone());
-        let mut taint = if causes.is_empty() {
-            Taint::Untrusted
-        } else {
-            Taint::join_min(causes.iter().map(|c| c.taint))
-        };
-        if let Some(extra) = extra_taint {
-            taint = taint.combine(extra);
-        }
-        let mut chain = Vec::new();
-        for cause in causes {
-            if cause.id.as_u64() != 0 && !chain.contains(&cause.id) {
-                chain.push(cause.id);
-            }
-            for &ancestor in &cause.caused_by {
-                if !chain.contains(&ancestor) {
-                    chain.push(ancestor);
-                }
-            }
-        }
-        Self {
-            id: EventId::new(0),
-            seq: LogSeq::ZERO,
-            kind,
-            format_version: kind.current_version(),
-            timestamp_ms,
-            actor,
-            place,
-            audience,
-            origin_actor,
-            taint,
-            caused_by: chain,
-            numeric_features,
-            payload,
-            attachments,
-            detail,
-        }
-    }
-
     /// Returns this event's [`EventFormat`].
     #[must_use]
     pub const fn format(&self) -> EventFormat {
         EventFormat::new(self.kind, self.format_version)
-    }
-
-    /// Returns the recorded [`DecisionTrace`] attached to this `Decision` event, if any.
-    #[must_use]
-    pub fn decision_trace(&self) -> Option<&DecisionTrace> {
-        let Some(EventDetail::Decision {
-            trace: Some(trace), ..
-        }) = &self.detail
-        else {
-            return None;
-        };
-        Some(trace)
     }
 
     /// Returns any memory embeddings attached directly to this event record.
@@ -251,28 +178,6 @@ impl EventRecord {
             Ok(None)
         } else {
             Ok(Some((rec.id, embeddings.to_vec())))
-        }
-    }
-
-    /// Converts an older [`EventRecordV1`] into the current in-memory representation.
-    #[must_use]
-    pub fn from_v1(v1: EventRecordV1) -> Self {
-        Self {
-            id: v1.id,
-            seq: LogSeq::ZERO,
-            kind: v1.kind,
-            format_version: v1.kind.current_version(),
-            timestamp_ms: v1.timestamp_ms,
-            actor: v1.actor,
-            place: v1.place,
-            audience: v1.audience,
-            origin_actor: v1.origin_actor,
-            taint: v1.taint,
-            caused_by: v1.caused_by.into_iter().collect(),
-            numeric_features: NumericFeatures::default(),
-            payload: v1.payload,
-            attachments: Vec::new(),
-            detail: None,
         }
     }
 
@@ -598,6 +503,7 @@ mod tests {
                 answered: 0.0,
                 channel: None,
                 peer_expertise_margin: Some(0.25),
+                history_start: None,
             },
             EventDetail::Withheld {
                 target_event_id: EventId::new(2),

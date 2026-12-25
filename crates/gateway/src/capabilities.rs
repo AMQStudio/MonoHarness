@@ -5,8 +5,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use monoharness_protocol::{CapabilityDescriptor, sort_capabilities};
+use monoharness_protocol::{CapabilityDescriptor, CapabilityKind, sort_capabilities};
 use serde::{Deserialize, Serialize};
+
+use crate::plugins::{ActivityText, PluginCapabilityMeta};
 
 /// File name of the capability descriptor cache inside `<data_dir>`.
 pub const CAPABILITY_CACHE_FILENAME: &str = "capability_cache.json";
@@ -35,6 +37,324 @@ pub fn friendly_capability_label(id: &str) -> String {
     friendly_capability_label_with_declared(id, None)
 }
 
+/// How to describe an action of one capability to a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityText {
+    pub kind: Option<CapabilityKind>,
+    pub label: String,
+    /// Name of the argument that says what the action works on.
+    pub subject: Option<String>,
+    pub activity: BTreeMap<String, ActivityText>,
+    /// Where the plugin works when the conversation has no context, by language.
+    pub context_default: BTreeMap<String, String>,
+}
+
+impl CapabilityText {
+    pub(crate) fn new(
+        id: &str,
+        kind: Option<CapabilityKind>,
+        advertised_label: Option<&str>,
+        manifest: PluginCapabilityMeta,
+        context_default: BTreeMap<String, String>,
+    ) -> Self {
+        let reads = matches!(
+            id,
+            "skill.read"
+                | "memory.search"
+                | "chats.read"
+                | "receipt.read"
+                | "tool.describe"
+                | "task.start"
+                | "task.report"
+        );
+        Self {
+            context_default,
+            // Its card is the consent, so only the words call it a change.
+            kind: if id == "harness.change" {
+                Some(CapabilityKind::Write)
+            } else {
+                kind.or(reads.then_some(CapabilityKind::Read))
+            },
+            label: friendly_capability_label_with_declared(
+                id,
+                advertised_label.or(manifest.label.as_deref()),
+            ),
+            subject: manifest.subject.or_else(|| match id {
+                "task.start" => Some("title".to_owned()),
+                "system.plugin_manage" | "system.plugin_config" => Some("plugin_id".to_owned()),
+                _ => None,
+            }),
+            activity: if manifest.activity.is_empty() {
+                builtin_activity(id).unwrap_or_default()
+            } else {
+                manifest.activity
+            },
+        }
+    }
+
+    /// The same words, made exact by what this call asks for.
+    #[must_use]
+    pub fn for_call(mut self, id: &str, arguments: Option<&serde_json::Value>) -> Self {
+        let action = arguments.and_then(|a| a.get("action").or_else(|| a.get("op"))?.as_str());
+        let exact = match id {
+            "system.plugin_manage" => action.and_then(plugin_activity),
+            "system.schedule_manage" => action.and_then(schedule_activity),
+            "system.plugin_config" => Some(activity(if action == Some("set") {
+                [
+                    "Changing how {subject} is set up",
+                    "Changed how {subject} is set up",
+                    "Mengubah setelan {subject}",
+                    "Setelan {subject} diubah",
+                ]
+            } else {
+                [
+                    "Looking at the settings of {subject}",
+                    "Looked at the settings of {subject}",
+                    "Melihat setelan {subject}",
+                    "Setelan {subject} dilihat",
+                ]
+            })),
+            _ => None,
+        };
+        if let Some(exact) = exact {
+            self.activity = exact;
+        }
+        // Looking something up with a tool that can also change it is no change.
+        let looks = matches!(action, Some("list" | "status" | "discover" | "inspect"));
+        if looks && self.kind.is_some() && id.starts_with("system.") {
+            self.kind = Some(CapabilityKind::Read);
+        }
+        self
+    }
+}
+
+/// What exactly a call of `system.schedule_manage` does, by its `action`.
+fn schedule_activity(action: &str) -> Option<BTreeMap<String, ActivityText>> {
+    Some(activity(match action {
+        "list" => [
+            "Looking at the schedules",
+            "Looked at the schedules",
+            "Melihat jadwal",
+            "Jadwal dilihat",
+        ],
+        "create" => [
+            "Making a schedule",
+            "Made a schedule",
+            "Membuat jadwal",
+            "Jadwal dibuat",
+        ],
+        "update" => [
+            "Changing a schedule",
+            "Changed a schedule",
+            "Mengubah jadwal",
+            "Jadwal diubah",
+        ],
+        "pause" => [
+            "Pausing a schedule",
+            "Paused a schedule",
+            "Menghentikan jadwal sementara",
+            "Jadwal dihentikan sementara",
+        ],
+        "resume" => [
+            "Resuming a schedule",
+            "Resumed a schedule",
+            "Menjalankan lagi jadwal",
+            "Jadwal berjalan lagi",
+        ],
+        "delete" => [
+            "Deleting a schedule",
+            "Deleted a schedule",
+            "Menghapus jadwal",
+            "Jadwal dihapus",
+        ],
+        _ => return None,
+    }))
+}
+
+/// What exactly a call of `system.plugin_manage` does, by its `action`.
+fn plugin_activity(action: &str) -> Option<BTreeMap<String, ActivityText>> {
+    Some(activity(match action {
+        "install" | "register" => [
+            "Installing {subject}",
+            "Installed {subject}",
+            "Memasang {subject}",
+            "{subject} dipasang",
+        ],
+        "uninstall" | "unregister" | "remove" => [
+            "Removing {subject}",
+            "Removed {subject}",
+            "Menghapus {subject}",
+            "{subject} dihapus",
+        ],
+        "setup" | "pair" => [
+            "Connecting {subject}",
+            "Connected {subject}",
+            "Menghubungkan {subject}",
+            "{subject} dihubungkan",
+        ],
+        "enable" | "start" => [
+            "Switching {subject} on",
+            "Switched {subject} on",
+            "Menyalakan {subject}",
+            "{subject} dinyalakan",
+        ],
+        "disable" | "stop" => [
+            "Switching {subject} off",
+            "Switched {subject} off",
+            "Mematikan {subject}",
+            "{subject} dimatikan",
+        ],
+        "restart" => [
+            "Restarting {subject}",
+            "Restarted {subject}",
+            "Memulai ulang {subject}",
+            "{subject} dimulai ulang",
+        ],
+        _ => return None,
+    }))
+}
+
+/// Sentences for a running and a finished step, in English and Indonesian.
+fn activity(
+    [en_running, en_done, id_running, id_done]: [&str; 4],
+) -> BTreeMap<String, ActivityText> {
+    let text = |running: &str, done: &str| ActivityText {
+        running: running.to_owned(),
+        done: done.to_owned(),
+    };
+    BTreeMap::from([
+        ("en".to_owned(), text(en_running, en_done)),
+        ("id".to_owned(), text(id_running, id_done)),
+    ])
+}
+
+/// Step sentences of the Gateway and Core capabilities.
+fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
+    Some(activity(match id {
+        "skill.read" => [
+            "Reading a guide",
+            "Read a guide",
+            "Membaca panduan",
+            "Panduan dibaca",
+        ],
+        "receipt.read" => [
+            "Reading an earlier result",
+            "Read an earlier result",
+            "Membaca hasil sebelumnya",
+            "Hasil sebelumnya dibaca",
+        ],
+        "tool.describe" => [
+            "Looking up how a tool works",
+            "Looked up how a tool works",
+            "Mencari cara kerja alat",
+            "Cara kerja alat ditemukan",
+        ],
+        "task.start" => [
+            "Working on {subject}",
+            "Finished {subject}",
+            "Mengerjakan {subject}",
+            "Selesai {subject}",
+        ],
+        "task.report" => [
+            "Reporting the task result",
+            "Reported the task result",
+            "Melaporkan hasil tugas",
+            "Hasil tugas dilaporkan",
+        ],
+        "system.interaction_request" => [
+            "Asking you a question",
+            "Asked you a question",
+            "Mengajukan pertanyaan",
+            "Pertanyaan diajukan",
+        ],
+        "system.soul_manage" => [
+            "Changing assistants",
+            "Changed assistants",
+            "Mengubah asisten",
+            "Asisten diubah",
+        ],
+        "system.schedule_manage" => [
+            "Working on schedules",
+            "Worked on schedules",
+            "Mengurus jadwal",
+            "Jadwal diurus",
+        ],
+        "system.status_diagnose" => [
+            "Checking the system",
+            "Checked the system",
+            "Memeriksa sistem",
+            "Sistem diperiksa",
+        ],
+        "system.config_inspect" | "harness.state" => [
+            "Looking at settings",
+            "Looked at settings",
+            "Melihat pengaturan",
+            "Pengaturan dilihat",
+        ],
+        "memory.search" => [
+            "Looking in earlier chats",
+            "Looked in earlier chats",
+            "Mencari di obrolan lama",
+            "Obrolan lama dicari",
+        ],
+        "chats.read" => [
+            "Reading chats",
+            "Read chats",
+            "Membaca obrolan",
+            "Obrolan dibaca",
+        ],
+        "owner.tell" => [
+            "Telling the owner",
+            "Told the owner",
+            "Memberi tahu pemilik",
+            "Pemilik diberi tahu",
+        ],
+        "system.config_set" | "system.plugin_config" | "harness.change" => [
+            "Changing settings",
+            "Changed settings",
+            "Mengubah pengaturan",
+            "Pengaturan diubah",
+        ],
+        "system.plugin_manage" => [
+            "Looking at the connected apps",
+            "Looked at the connected apps",
+            "Mengecek aplikasi yang tersambung",
+            "Mengecek aplikasi yang tersambung",
+        ],
+        "system.people_manage" => [
+            "Managing people",
+            "Managed people",
+            "Mengurus orang",
+            "Orang diurus",
+        ],
+        "system.rbac_manage" => [
+            "Managing permissions",
+            "Managed permissions",
+            "Mengurus izin",
+            "Izin diurus",
+        ],
+        "system.subscription_info" => [
+            "Looking at the usage",
+            "Looked at the usage",
+            "Melihat pemakaian",
+            "Pemakaian dilihat",
+        ],
+        "assistant.ask" => [
+            "Asking another assistant",
+            "Asked another assistant",
+            "Bertanya ke asisten lain",
+            "Asisten lain ditanya",
+        ],
+        "assistant.hand_over" => [
+            "Handing over a task",
+            "Handed over a task",
+            "Menyerahkan tugas",
+            "Tugas diserahkan",
+        ],
+        _ => return None,
+    }))
+}
+
 /// Returns a human-friendly display label for a plugin, preferring plugin-declared
 /// `display_name` metadata and falling back to generic `humanize_words(id)`.
 #[must_use]
@@ -56,7 +376,6 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.config_inspect" => "Inspect Settings",
         "system.status_diagnose" => "Diagnose Status",
         "system.config_set" => "Change Settings",
-        "system.plugin_catalog" => "Browse Plugin Catalog",
         "system.plugin_manage" => "Manage Plugins",
         "system.plugin_config" => "Configure Plugin Settings",
         "system.interaction_request" => "Interactive User Prompt",
@@ -66,6 +385,8 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.schedule_manage" => "Manage Schedules",
         "system.subscription_info" => "View Plan & Usage",
         "skill.read" => "Read Skill SOP",
+        "task.start" => "Start Task",
+        "task.report" => "Report Task",
         _ => return None,
     })
 }
@@ -186,6 +507,27 @@ mod tests {
     use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId};
 
     #[test]
+    fn every_step_of_the_app_itself_has_words_for_a_person() {
+        for capability in crate::concierge::concierge_capabilities() {
+            let id = capability.id.as_str();
+            assert!(builtin_activity(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn looking_up_what_a_tool_could_change_is_reading() {
+        let id = "system.plugin_manage";
+        let kind = |action: &str| {
+            let (none, meta) = (BTreeMap::new(), PluginCapabilityMeta::default());
+            let text = CapabilityText::new(id, Some(CapabilityKind::Write), None, meta, none);
+            let call = serde_json::json!({ "action": action });
+            text.for_call(id, Some(&call)).kind
+        };
+        assert_eq!(kind("discover"), Some(CapabilityKind::Read));
+        assert_eq!(kind("install"), Some(CapabilityKind::Write));
+    }
+
+    #[test]
     fn curated_and_fallback_capability_labels() {
         assert_eq!(
             friendly_capability_label("agent.converse"),
@@ -278,6 +620,7 @@ mod tests {
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
             sensed_effect: None,
+            parameters: None,
         };
         assert!(cache.update_plugin("telegram", vec![cap.clone()]));
         assert!(!cache.update_plugin("telegram", vec![cap.clone()]));

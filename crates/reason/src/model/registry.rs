@@ -230,6 +230,8 @@ pub enum Dialect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDef {
     pub id: String,
+    /// Name the owner gave this account.
+    pub display_name: Option<String>,
     pub dialect: Dialect,
     pub base_url: String,
     /// Env var name holding the key; `None` for keyless providers.
@@ -242,8 +244,31 @@ pub struct ProviderDef {
     pub enabled: bool,
 }
 
+/// What a model costs, in dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    /// Input that the provider had in its cache; the full input price when it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input: Option<f64>,
+    pub output: f64,
+}
+
+impl Price {
+    /// Dollars for one call. `cached` tokens are part of `input`.
+    #[must_use]
+    pub fn cost(&self, input: u64, cached: u64, output: u64) -> f64 {
+        let cached = cached.min(input);
+        ((input - cached) as f64 * self.input
+            + cached as f64 * self.cached_input.unwrap_or(self.input)
+            + output as f64 * self.output)
+            / 1e6
+    }
+}
+
 /// Overrides allowed on a model or a route.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Overrides {
     nested_reasoning: Option<bool>,
     response_format: Option<bool>,
@@ -252,12 +277,13 @@ struct Overrides {
     output_limit_param: Option<String>,
     max_output: Option<u32>,
     context_window: Option<u64>,
+    price: Option<Price>,
     efforts: Option<Vec<String>>,
     capabilities: Capabilities,
 }
 
 /// One route of an alias.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RouteDef {
     pub provider: String,
     pub model: String,
@@ -265,7 +291,7 @@ pub struct RouteDef {
 }
 
 /// Immutable model alias.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModelDef {
     pub alias: String,
     pub display_name: String,
@@ -286,7 +312,7 @@ impl ModelDef {
 }
 
 /// Fully resolved route: provider settings with model and route overrides applied.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResolvedRoute {
     pub alias: String,
     pub route_index: usize,
@@ -301,13 +327,14 @@ pub struct ResolvedRoute {
     pub omit_output_limit_for_reasoning: bool,
     pub max_output: Option<u32>,
     pub context_window: Option<u64>,
+    pub price: Option<Price>,
     pub efforts: Option<Vec<String>>,
     pub capabilities: Capabilities,
     pub display_name: String,
 }
 
 /// Validated registry.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Registry {
     providers: BTreeMap<String, ProviderDef>,
     models: BTreeMap<String, ModelDef>,
@@ -327,6 +354,7 @@ struct RawRetry {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawProvider {
+    display_name: Option<String>,
     dialect: Option<Dialect>,
     base_url: Option<String>,
     api_key_env: Option<String>,
@@ -353,6 +381,7 @@ struct RawOverrides {
     output_limit_param: Option<String>,
     max_output: Option<u32>,
     context_window: Option<u64>,
+    price: Option<Price>,
     efforts: Option<Vec<String>>,
     capabilities: Option<Capabilities>,
     dialect: Option<Value>,
@@ -447,6 +476,7 @@ fn to_overrides(over: RawOverrides) -> Overrides {
         output_limit_param: over.output_limit_param,
         max_output: over.max_output,
         context_window: over.context_window,
+        price: over.price,
         efforts: over.efforts,
         capabilities: over.capabilities.unwrap_or_default(),
     }
@@ -540,6 +570,7 @@ fn build_provider(
     };
     Ok(ProviderDef {
         id: id.to_owned(),
+        display_name: raw.display_name.filter(|n| !n.trim().is_empty()),
         dialect,
         base_url,
         api_key_env,
@@ -831,6 +862,7 @@ impl Registry {
             omit_output_limit_for_reasoning: p.omit_output_limit_for_reasoning,
             max_output: r.max_output.or(m.max_output),
             context_window: r.context_window.or(m.context_window),
+            price: r.price.or(m.price),
             efforts: r.efforts.clone().or_else(|| m.efforts.clone()),
             capabilities: r.capabilities.over(m.capabilities),
             display_name: model.display_name.clone(),

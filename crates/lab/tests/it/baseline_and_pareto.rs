@@ -373,7 +373,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
 
     // 3. Tool RAG scaling (N_caps=50..200) and Arm-T restart parity check
     let cfg = CoreConfig::default();
-    let scaling = run_tool_rag_scaling_eval(&cfg);
+    let scaling = run_tool_rag_scaling_eval();
     assert_eq!(scaling.len(), 4);
     assert!(scaling.last().unwrap().schema_token_savings_ratio > 0.80);
     assert!(run_arm_t_restart_parity_check(&cfg).expect("Arm-T restart parity"));

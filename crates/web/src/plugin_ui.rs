@@ -9,7 +9,7 @@
 //! gateway command registry (`GatewayOwner::command_run_soul`) — the same
 //! governed path slash commands take.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -17,6 +17,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use monoharness_gateway::BodyTransportConfig;
 use monoharness_gateway::marketplace::plugin_install_root;
 use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
@@ -35,9 +36,8 @@ const PLUGIN_UI_CSP: &str =
 
 /// Contribution surfaces a user can hide/show independently (hide ≠ disable:
 /// the plugin's tools keep running; only its menus disappear).
-const UI_SURFACES: [&str; 8] = [
+const UI_SURFACES: [&str; 7] = [
     "sidebar_views",
-    "right_panels",
     "chat_panels",
     "message_parts",
     "composer_actions",
@@ -157,7 +157,7 @@ pub async fn ui_visibility_put_handler(
 fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id != ".."
+        && !id.starts_with('.')
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -170,7 +170,7 @@ pub fn default_plugin_roots() -> Vec<PathBuf> {
     vec![plugin_install_root()]
 }
 
-/// Candidate dirs for one plugin under the state's configured roots.
+/// Folders that may hold the manifest and views of one plugin.
 #[must_use]
 pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> {
     if !valid_plugin_id(plugin_id) {
@@ -181,7 +181,19 @@ pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> 
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    roots.iter().map(|root| root.join(plugin_id)).collect()
+    // First where its program is, as for its capabilities: a plugin can run from any folder.
+    let program_dir = state.owner.effective_plugins().into_iter().find_map(|p| {
+        match (p.id == plugin_id).then_some(p.transport)? {
+            BodyTransportConfig::Stdio { command, .. } => Path::new(&command)
+                .is_absolute()
+                .then(|| Path::new(&command).parent().map(Path::to_path_buf))?,
+            BodyTransportConfig::UnixSocket { .. } => None,
+        }
+    });
+    program_dir
+        .into_iter()
+        .chain(roots.iter().map(|root| root.join(plugin_id)))
+        .collect()
 }
 
 /// Resolves declared manifest metadata (`display_name`, `icon`, `icon_svg`,
@@ -204,23 +216,10 @@ pub fn resolve_plugin_visual_in_state(
     plugin_id: &str,
 ) -> monoharness_gateway::PluginVisualMetadata {
     let extra_dirs = plugin_candidate_dirs(state, plugin_id);
-    let mut merged = state.owner.plugin_visual_metadata(plugin_id, &extra_dirs);
-    if let Some(manifest) = resolve_plugin_manifest_in_state(state, plugin_id) {
-        if merged.icon_svg.is_none() {
-            merged.icon_svg = manifest.icon_svg;
-        }
-        if merged.assistant_scope == monoharness_gateway::AssistantScope::AllAssistants
-            && manifest.assistant_scope != monoharness_gateway::AssistantScope::AllAssistants
-        {
-            merged.assistant_scope = manifest.assistant_scope;
-        }
-        if merged.config_schema.is_empty() && !manifest.config_schema.is_empty() {
-            merged.config_schema = manifest.config_schema;
-        }
-        if merged.capability_meta.is_empty() && !manifest.capability_meta.is_empty() {
-            merged.capability_meta = manifest.capability_meta;
-        }
-    }
+    let mut merged = resolve_plugin_manifest_in_state(state, plugin_id)
+        .map(|manifest| manifest.visual)
+        .unwrap_or_default();
+    merged.declare(state.owner.plugin_visual_metadata(plugin_id, &extra_dirs));
     merged
 }
 
@@ -328,17 +327,20 @@ pub async fn contributions_handler(
     };
     let mut contributions = Vec::new();
     for (plugin_id, plugin_name) in enabled_plugins(&state) {
-        let Some(dir) = resolve_plugin_dir(&state, &plugin_id) else {
-            continue;
+        let c = if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+            ext.ui_contributions()
+        } else if let Some(dir) = resolve_plugin_dir(&state, &plugin_id) {
+            load_plugin_ui_contributions(&dir)
+        } else {
+            None
         };
-        let Some(c) = load_plugin_ui_contributions(&dir) else {
+        let Some(c) = c else {
             continue;
         };
         let mut grouped = json!({
             "plugin_id": plugin_id,
             "plugin_name": plugin_name,
             "sidebar_views": c.sidebar_views,
-            "right_panels": c.right_panels,
             "chat_panels": c.chat_panels,
             "message_parts": c.message_parts,
             "composer_actions": c.composer_actions,
@@ -361,6 +363,26 @@ pub async fn ui_asset_handler(
     if !valid_plugin_id(&plugin_id) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
     }
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_ui_path");
+    }
+    if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+        let Some(body) = ext.ui_asset(&path) else {
+            return err_json(StatusCode::NOT_FOUND, "ui_asset_not_found");
+        };
+        let bytes = body.as_bytes();
+        let mime = mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .to_string();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header("x-content-type-options", "nosniff")
+            .header(header::CONTENT_SECURITY_POLICY, PLUGIN_UI_CSP)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string())
+            .body(axum::body::Body::from(Bytes::from_static(bytes)))
+            .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
     if plugin_known(&state, &plugin_id).is_none()
         && resolve_plugin_dir(&state, &plugin_id).is_none()
     {
@@ -369,9 +391,6 @@ pub async fn ui_asset_handler(
     let Some(dir) = resolve_plugin_dir(&state, &plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_ui_not_found");
     };
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
-        return err_json(StatusCode::BAD_REQUEST, "invalid_ui_path");
-    }
     let ui_root = dir.join("ui");
     let canonical_root = match ui_root.canonicalize() {
         Ok(p) => p,
@@ -557,7 +576,17 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    if let Some(info) = state.owner.supervisor().info(&plugin_id) {
+    if let Some(mut info) = state.owner.supervisor().info(&plugin_id) {
+        if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
+            state
+                .owner
+                .supervisor()
+                .activate_for(&[format!("on_ui:{plugin_id}")])
+                .await;
+            if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+                info = updated;
+            }
+        }
         if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
             return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
         }
@@ -566,9 +595,13 @@ pub async fn ui_invoke_handler(
     }
     // The capability must be declared by the plugin's [ui] commands or
     // exposed live for this plugin — arbitrary capabilities refuse.
-    let declared = resolve_plugin_dir(&state, &plugin_id)
-        .and_then(|dir| load_plugin_ui_contributions(&dir))
-        .is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
+    let ui_contribs = if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+        ext.ui_contributions()
+    } else {
+        resolve_plugin_dir(&state, &plugin_id).and_then(|dir| load_plugin_ui_contributions(&dir))
+    };
+    let declared =
+        ui_contribs.is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
     let live_owned = live_capability_for_plugin(&state, &plugin_id, capability, soul_id.as_deref());
     if !declared && !live_owned {
         return err_json(StatusCode::BAD_REQUEST, "unknown_capability");
@@ -643,7 +676,12 @@ pub async fn ui_invoke_handler(
             };
             return match state
                 .owner
-                .invoke_body_capability(capability, cap_payload, soul_id.as_deref())
+                .invoke_body_capability(
+                    capability,
+                    cap_payload,
+                    soul_id.as_deref(),
+                    body.get("place").and_then(Value::as_str),
+                )
                 .await
             {
                 Ok(receipt) => {
@@ -775,9 +813,19 @@ pub async fn plugin_blob_handler(
     if !validate_blob_handle(&handle) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
     }
-    let Some(info) = state.owner.supervisor().info(&plugin_id) else {
+    let Some(mut info) = state.owner.supervisor().info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
+    if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
+        state
+            .owner
+            .supervisor()
+            .activate_for(&[format!("on_ui:{plugin_id}")])
+            .await;
+        if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+            info = updated;
+        }
+    }
     if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
     }
@@ -865,15 +913,6 @@ pub async fn plugin_blob_handler(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// Canonical plugin UI root for `plugin_id` (diagnostic helper).
-#[must_use]
-pub fn canonical_ui_root(state: &AppState, plugin_id: &str) -> Option<PathBuf> {
-    if !valid_plugin_id(plugin_id) {
-        return None;
-    }
-    resolve_plugin_dir(state, plugin_id).and_then(|dir| dir.join("ui").canonicalize().ok())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,7 +922,7 @@ mod tests {
         let mut grouped = json!({
             "plugin_id": "plugin-workspace",
             "sidebar_views": [{"id": "ws-explorer"}, {"id": "ws-other"}],
-            "right_panels": [{"id": "ws-preview"}],
+            "chat_panels": [{"id": "ws-preview"}],
             "status_bar": [],
             "settings_sections": [],
             "commands": [{"id": "ws-search"}],
@@ -892,7 +931,7 @@ mod tests {
             visibility_key("plugin-workspace", "sidebar_views", "ws-explorer"),
             visibility_key("plugin-workspace", "commands", "ws-search"),
             // A different plugin's key must not affect this plugin's rows.
-            visibility_key("other", "right_panels", "ws-preview"),
+            visibility_key("other", "chat_panels", "ws-preview"),
         ]
         .into_iter()
         .collect();
@@ -903,7 +942,7 @@ mod tests {
             "{grouped}"
         );
         assert_eq!(
-            grouped["right_panels"],
+            grouped["chat_panels"],
             json!([{"id": "ws-preview"}]),
             "{grouped}"
         );

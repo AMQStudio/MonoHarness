@@ -7,7 +7,7 @@ use monoharness_gateway::{
     AdminServer, LockError, PluginConfig, PluginEnvContext, PluginKind, PluginState,
     acquire_data_dir_lock, load_plugin_env_secrets, resolve_plugin_boot_order,
 };
-use monoharness_protocol::{ActorId, BodyId};
+use monoharness_protocol::BodyId;
 use monoharness_reason::ModelProvider;
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -107,13 +107,6 @@ pub fn run_serve_with_provider(
         );
     }
 
-    let known_actors: Vec<ActorId> = loaded
-        .config
-        .persons
-        .iter()
-        .map(|p| p.actor_id.clone())
-        .collect();
-
     // One gateway per data dir: hold `<data_dir>/gateway.lock` for the life of this process.
     let lock_dir = args
         .data_dir
@@ -169,7 +162,6 @@ pub fn run_serve_with_provider(
             &loaded,
             BootGatewayParams {
                 data_dir: args.data_dir,
-                known_actors,
                 provider_override,
                 json_mode,
             },
@@ -205,6 +197,8 @@ pub fn run_serve_with_provider(
         // Dependency order, stderr capture, crash backoff and per-plugin locks live in the
         // supervisor; the report below is read from its state.
         supervisor.start_enabled().await;
+        owner.start_assistant_plugins();
+        owner.resume_turns().await;
 
         let kind_by_id: BTreeMap<String, PluginKind> = selected_plugins
             .iter()

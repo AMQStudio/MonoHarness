@@ -6,6 +6,6 @@ Each `*.json` is `{ "envelopes": [...], "expected_view": {...} }`:
   `part.delta` / `turn.activity` frames are included and must not change the folded view.
 - `expected_view` is `fold(envelopes)` (`status`, `reason`, `error`, `parts`, `last_seq`).
 
-Both folds must reproduce `expected_view` with sorted keys (canonical JSON): the Rust test
-`turn_fold_golden` (`crates/web/src/turn_fold.rs`) and the vitest `web/src/lib/turnParts.test.ts`.
-To regenerate after an intentional contract change: `MONO_UPDATE_GOLDEN=1 cargo test -p monoharness-web turn_fold_golden`.
+The page's fold must reproduce `expected_view` with sorted keys (canonical JSON), which the vitest
+`web/src/lib/turnParts.test.ts` checks. The Rust test `turn_fold_fixtures_parse` checks that the
+server can read and write every frame.

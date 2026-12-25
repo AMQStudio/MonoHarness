@@ -67,12 +67,6 @@ pub fn is_newer_version(latest_tag: &str, current: &str) -> bool {
     }
 }
 
-/// Single-quotes `value` for a POSIX shell pipeline (`bash -c "... | bash"`).
-#[cfg(test)]
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// PowerShell single-quoted string literal (embedded quotes are doubled).
 #[cfg(any(windows, test))]
 fn ps_quote(value: &str) -> String {
@@ -312,10 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_and_ps_quoting_escape_embedded_quotes() {
-        assert_eq!(shell_quote("v1.2.3"), "'v1.2.3'");
-        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
-        assert_eq!(shell_quote(""), "''");
+    fn ps_quoting_escapes_embedded_quotes() {
         assert_eq!(
             ps_quote("https://example.invalid/i.ps1"),
             "'https://example.invalid/i.ps1'"

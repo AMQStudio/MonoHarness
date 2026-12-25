@@ -7,8 +7,7 @@ use crate::approvals::{
     MAX_PROMPTS_PER_HOUR,
 };
 use crate::quiet_hours::{
-    DIGEST_HOURS_LOCAL, EMERGENCY_URGENCY_CUTOFF, IMMEDIATE_URGENCY_CUTOFF, PROACTIVE_DAILY_CAP,
-    QUIET_END_HOUR, QUIET_START_HOUR,
+    DIGEST_HOURS_LOCAL, PROACTIVE_DAILY_CAP, QUIET_END_HOUR, QUIET_START_HOUR,
 };
 use crate::rbac::RbacConfig;
 use crate::roles::{PHYSICAL_PRESENCE_TTL_S, PHYSICAL_ROOM_RADIUS_M, ROOM_PRESENCE_TTL_S};
@@ -101,7 +100,7 @@ pub struct ValveConfig {
     pub physical_presence_ttl_s: u64,
     pub physical_room_radius_m: f64,
 
-    pub daily_token_budget: u64,
+    pub daily_token_budget: Option<u64>,
     pub max_chain_wakes: u32,
     pub proactive_daily_cap: u32,
     pub max_consecutive_automated_turns: u32,
@@ -117,8 +116,6 @@ pub struct ValveConfig {
     // Quiet hours & digests
     pub quiet_start_hour: u8,
     pub quiet_end_hour: u8,
-    pub emergency_urgency_cutoff: f64,
-    pub immediate_urgency_cutoff: f64,
     pub digest_hours_local: [u8; 3],
 
     // Generic RBAC narrowing
@@ -127,11 +124,18 @@ pub struct ValveConfig {
     #[serde(default)]
     pub rbac: Option<RbacConfig>,
 
-    /// Admits unregistered senders as guests (attested role from the RBAC fallback) instead of
-    /// refusing them as `unknown_audience`. Whether a guest may wake the agent is the RBAC
-    /// permission `agent.converse`.
+    /// Whether people who are not registered are answered too. Off, their messages are kept and
+    /// wake nobody.
     #[serde(default)]
-    pub guest_access: bool,
+    pub answer_everyone: bool,
+    /// People and chats that are never answered: a phone number, an id, or the name they write
+    /// under. Their messages are kept.
+    #[serde(default)]
+    pub never_answer: Vec<String>,
+    /// People and chats that are answered though not everybody is, named the same way.
+    /// `never_answer` comes first.
+    #[serde(default)]
+    pub always_answer: Vec<String>,
 }
 
 impl Default for ValveConfig {
@@ -152,7 +156,7 @@ impl Default for ValveConfig {
             room_presence_ttl_s: ROOM_PRESENCE_TTL_S,
             physical_presence_ttl_s: PHYSICAL_PRESENCE_TTL_S,
             physical_room_radius_m: PHYSICAL_ROOM_RADIUS_M,
-            daily_token_budget: 100_000,
+            daily_token_budget: None,
             max_chain_wakes: 8,
             proactive_daily_cap: PROACTIVE_DAILY_CAP,
             max_consecutive_automated_turns: DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS,
@@ -164,17 +168,23 @@ impl Default for ValveConfig {
             dedup_cooldown_s: DEDUP_COOLDOWN_S,
             quiet_start_hour: QUIET_START_HOUR,
             quiet_end_hour: QUIET_END_HOUR,
-            emergency_urgency_cutoff: EMERGENCY_URGENCY_CUTOFF,
-            immediate_urgency_cutoff: IMMEDIATE_URGENCY_CUTOFF,
             digest_hours_local: DIGEST_HOURS_LOCAL,
             rbac_enabled: true,
             rbac: None,
-            guest_access: false,
+            answer_everyone: false,
+            never_answer: Vec::new(),
+            always_answer: Vec::new(),
         }
     }
 }
 
 impl ValveConfig {
+    /// Whether anybody is answered whom the owner did not add as a person.
+    #[must_use]
+    pub fn answers_others(&self) -> bool {
+        self.answer_everyone || !self.always_answer.is_empty()
+    }
+
     /// Returns a configuration with `ValveMode::Off` and all rule toggles disabled.
     #[must_use]
     pub fn off() -> Self {

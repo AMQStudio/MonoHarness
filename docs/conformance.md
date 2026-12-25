@@ -1,6 +1,6 @@
 # Waist-1 & Waist-2 Conformance (`monoharness-conformance`)
 
-> Source of truth: the `monoharness-conformance` crate (library and binary) and its `body_tck` and `core_tck` tests. (`15/15` tests passing in `monoharness-conformance`: `11` in `body_tck`, `2` in `conformance_runner`, `2` in `core_tck`.)
+> Source of truth: the `monoharness-conformance` crate (library and binary) and its `body_tck` and `core_tck` tests.
 
 `monoharness-conformance` is a black-box conformance runner that spawns a compiled Body or Core harness as a subprocess over real NDJSON `stdio` JSON-RPC 2.0 (with zero in-memory shortcuts), passes an isolated `MONOHARNESS_BODY_STATE_DIR` or `MONOHARNESS_CORE_STATE_DIR` temporary directory, and writes a deterministic `CompatibilityReport` JSON file.
 
@@ -38,6 +38,8 @@ monoharness-conformance core --target <cmd> [--target-arg <arg>...] [--level mus
 | `B-SHOULD-02` | `should` | Honest delivery timing enforces `d_art = 0 ms` and `1s` `working_cue` / `10s` `progress_note` contract |
 | `B-SHOULD-03` | `should` | `percept/emit` and `action/execute` reject omitted/empty audience with `-32006 ERR_UNDECLARED_AUDIENCE` |
 | `B-MAY-01` | `may` | Optional extended body hints (currently emits `skip`, non-failing at `--level may`) |
+| `B-MAY-02` | `may` | `hook/decide` answers `allow` or `deny` within 5000 ms (`skip` when the body does not implement it) |
+| `B-MAY-03` | `may` | Actions sent without waiting for replies are answered once each; a body that does not declare `_meta.concurrent` answers them in order |
 
 ### Core TCK (`monoharness-conformance core`)
 
@@ -83,7 +85,7 @@ Repeated runs against a conforming body produce byte-identical JSON output (`bod
 
 ## 4. Negative Fixtures & Anti-Regression Tests
 
-The `mock_body` test fixture provides `good` plus 10 deliberately broken modes, verified by the `body_tck` tests:
+The `mock_body` test fixture provides `good` plus 12 deliberately broken modes, verified by the `body_tck` tests:
 - `unsorted_discover` -> fails `B-MUST-01`
 - `duplicate_execution` -> fails `B-MUST-02`
 - `silent_crash` -> fails `B-MUST-03`
@@ -94,12 +96,14 @@ The `mock_body` test fixture provides `good` plus 10 deliberately broken modes, 
 - `bad_heartbeat` -> fails `B-SHOULD-01`
 - `bad_delivery_delay` -> fails `B-SHOULD-02`
 - `accept_undeclared_audience` -> fails `B-SHOULD-03`
+- `bad_hook_answer` -> fails `B-MAY-02`
+- `out_of_order` -> fails `B-MAY-03`
 
 ---
 
 ## 5. Clean-Room External Adapter Proof (`examples/cleanroom-body`)
 
-The `cleanroom-body` example implements a minimal external Waist-2 body (`181` LOC) using **only** `monoharness-body-sdk` (from [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)), `serde`, and `serde_json` (without depending on internal workspace crates).
+The `cleanroom-body` example implements a minimal external Waist-2 body (`331` lines) using **only** `monoharness-body-sdk` (from [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)), `serde`, and `serde_json` (without depending on internal workspace crates).
 
 Build and verify:
 
@@ -112,7 +116,7 @@ cargo build -p cleanroom-body -p monoharness-conformance
   --json-report /tmp/cleanroom.json
 ```
 
-Observed output (`181` LOC, exit `0`, `--level must`):
+Observed output (`331` lines, exit `0`, `--level must`):
 
 ```json
 {

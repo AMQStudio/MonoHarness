@@ -1,24 +1,34 @@
 mod attachment_tests;
+mod audience_tests;
 mod concierge_tests;
+mod connect_tests;
 mod fixtures;
 mod gateway_tests;
+mod give_up_tests;
 mod golden_config;
 mod governance_tests;
 mod guest_tests;
+mod hook_tests;
 mod identity_tests;
+mod long_work_tests;
 mod mcp_integration_tests;
 mod model_registry_tests;
 mod multi_body_tests;
 mod ownership_tests;
+mod parallel_tools_tests;
 mod plugins_and_commands_tests;
 mod prequeue_tool_rag_tests;
 mod preview_tests;
+mod proactive_delivery_tests;
 mod receipt_tests;
 mod registry_admin_tests;
+mod restart_tests;
 mod runtime_hardening_tests;
 mod soul_isolation_tests;
 mod stop_tests;
+mod tool_disclosure_tests;
 mod webui_first_tests;
+mod worker_tests;
 
 /// Locates the `fake_plugin` example binary across both the default workspace
 /// `target/` directory and a custom Cargo `build.build-dir` location.
@@ -53,13 +63,36 @@ async fn settled_events(
     handle: &monoharness_gateway::GatewayHandle,
 ) -> Vec<monoharness_core::EventRecord> {
     let mut prev = handle.read_events().await.expect("read events");
-    for _ in 0..200 {
+    let mut quiet = 0;
+    for _ in 0..400 {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         let next = handle.read_events().await.expect("read events");
-        if next.len() == prev.len() {
+        quiet = if next.len() == prev.len() {
+            quiet + 1
+        } else {
+            0
+        };
+        // An open turn may still wait for a slow model call, or for a person.
+        if quiet > 0 && (open_turns(&next) == 0 || quiet >= 20) {
             return next;
         }
         prev = next;
     }
     panic!("event log kept growing after boot: {} events", prev.len());
+}
+
+/// Turns that have started and not ended yet.
+fn open_turns(events: &[monoharness_core::EventRecord]) -> usize {
+    let count = |wanted: &[&str]| {
+        events
+            .iter()
+            .filter(|event| match &event.detail {
+                Some(monoharness_core::EventDetail::Verdict { label, .. }) => {
+                    wanted.contains(&label.as_str())
+                }
+                _ => false,
+            })
+            .count()
+    };
+    count(&["turn.started"]) - count(&["turn.completed", "turn.failed", "turn.cancelled"])
 }

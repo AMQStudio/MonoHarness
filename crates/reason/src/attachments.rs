@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use monoharness_core::DoorDecision;
-use monoharness_protocol::{AttachmentHandle, Audience, EventId, ModalitySlot, Time, VisibleScope};
+use monoharness_protocol::{
+    AttachmentHandle, Audience, EventId, ModalitySlot, PlaceId, Time, VisibleScope,
+};
 
 /// Typed errors produced during blind [`AttachmentHandle`] resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +191,7 @@ impl fmt::Debug for ResolvedAttachment {
 pub struct AttachmentAccessContext<'a> {
     pub visible_scope: &'a VisibleScope,
     pub door_decision: &'a DoorDecision,
+    pub item_place: Option<&'a PlaceId>,
     pub item_audience: &'a Audience,
     pub item_event_id: Option<EventId>,
     pub now: Time,
@@ -220,10 +223,12 @@ pub fn resolve_authorized_attachment(
         });
     }
 
-    if !access
-        .visible_scope
-        .allows(access.item_audience, access.item_event_id, access.now)
-    {
+    if !access.visible_scope.allows_in(
+        access.item_place,
+        access.item_audience,
+        access.item_event_id,
+        access.now,
+    ) {
         return Err(AttachmentError::ScopeDenied {
             handle_id: handle.handle_id.clone(),
         });

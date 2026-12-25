@@ -30,11 +30,19 @@ use tower::ServiceExt as _;
 pub const MODELS_REPLY: &str = r#"{"data":[{"id":"alpha"}]}"#;
 
 pub fn serve_fake(chat_reply: &'static str) -> String {
+    serve_fake_seen(chat_reply).0
+}
+
+/// Like [`serve_fake`], and also hands back the body of every chat request it receives.
+pub fn serve_fake_seen(chat_reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider");
     let addr = listener.local_addr().expect("addr");
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
+            let log = log.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut line = String::new();
@@ -62,6 +70,9 @@ pub fn serve_fake(chat_reply: &'static str) -> String {
                 let reply = if line.contains("/models") {
                     MODELS_REPLY
                 } else {
+                    log.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
                     chat_reply
                 };
                 let resp = format!(
@@ -72,7 +83,7 @@ pub fn serve_fake(chat_reply: &'static str) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), seen)
 }
 
 pub struct Env {
@@ -125,7 +136,7 @@ pub fn keyed_config() -> String {
 pub fn ollama_config(base: &str, extra_config: &str) -> String {
     let registry = write_registry(base);
     format!(
-        "version = 1\n[registry]\npath = \"{}\"\n[model]\nalias = \"alpha\"\n{extra_config}",
+        "version = 1\n[registry]\npath = \"{}\"\n[registry.fallback]\nmax_retries = 0\n[model]\nalias = \"alpha\"\n{extra_config}",
         registry.display()
     )
 }
@@ -233,7 +244,7 @@ pub async fn finish_boot(
 ) -> Env {
     let (rt, state, app) = boot_on_dir(dir.path(), cfg, 4173, provider).await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     Env {
         rt,
         state,
@@ -257,6 +268,75 @@ pub async fn boot_from_toml(
     let cfg: GatewayConfig = parse_config_str(&text, Path::new("monoharness.toml"), Path::new("."))
         .expect("parse config");
     finish_boot(cfg, dir, provider).await
+}
+
+#[allow(dead_code)]
+pub fn test_dir(prefix: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target")
+}
+
+/// A server whose guardrails hold actions for the owner, over a log that starts with `events`.
+#[allow(dead_code)]
+pub async fn boot_with_approvals(
+    dir: TempDir,
+    events: Vec<monoharness_core::EventRecord>,
+    provider: Arc<dyn ModelProvider>,
+) -> Env {
+    use monoharness_core::Store as _;
+    use monoharness_gateway::governance::{build_valve_config, build_valve_snapshot};
+    let text = format!(
+        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\n",
+        ollama_config("http://127.0.0.1:9", "")
+    );
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &text).unwrap();
+    std::fs::write(&secrets_path, "approval_attestation_key = \"test-mac\"\n").unwrap();
+    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
+    let clock = Arc::new(SystemClock::new());
+    let secrets = monoharness_gateway::load_approval_secrets(Some(&secrets_path), |_| None)
+        .expect("approval secrets");
+    let mut snapshot = build_valve_snapshot(
+        cfg.policy_sections(),
+        &ActorId::new("per_owner"),
+        clock.now(),
+    );
+    snapshot.known_actors.insert(ActorId::new("soul"));
+    let config = build_valve_config(cfg.policy_sections());
+    let mut valve = tokio::task::block_in_place(|| {
+        monoharness_valve::Valve::with_default_policies(config, snapshot)
+    })
+    .expect("build valve");
+    valve.set_approval_attestation_key(monoharness_gateway::resolve_approval_mac_key(&secrets));
+    let (rt, state, app) = boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        clock,
+        Some(provider),
+        monoharness_gateway::ValveDoorController::new(valve),
+        move || {
+            let mut store = MemStore::new();
+            for event in events {
+                store.append(event)?;
+            }
+            Ok(store)
+        },
+    )
+    .await;
+    let csrf = state.auth.csrf_token().to_owned();
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
+    Env {
+        rt,
+        state,
+        app,
+        dir,
+        cookie,
+        csrf,
+    }
 }
 
 pub fn json_req(
@@ -312,6 +392,7 @@ pub fn register_fake_workspace_body(owner: Arc<GatewayOwner>, cap_ids: &[&str]) 
             "0000000000000000000000000000000000000000000000000000000000000001",
         ),
         sensed_effect: None,
+        parameters: None,
     };
     let discover = BodyDiscoverResult {
         body_id: BodyId::new("plugin-workspace"),
@@ -667,6 +748,7 @@ pub struct LiveSse {
     pub status: StatusCode,
     buf: Arc<std::sync::Mutex<String>>,
     done: Arc<std::sync::atomic::AtomicBool>,
+    reader: tokio::task::JoinHandle<()>,
 }
 
 #[allow(dead_code)]
@@ -678,7 +760,7 @@ impl LiveSse {
         let buf = Arc::new(std::sync::Mutex::new(String::new()));
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (buf_t, done_t) = (Arc::clone(&buf), Arc::clone(&done));
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut stream = resp.into_body().into_data_stream();
             while let Some(Ok(chunk)) = stream.next().await {
                 buf_t
@@ -688,7 +770,17 @@ impl LiveSse {
             }
             done_t.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        Self { status, buf, done }
+        Self {
+            status,
+            buf,
+            done,
+            reader,
+        }
+    }
+
+    /// Goes away like a browser that closes the page.
+    pub fn close(&self) {
+        self.reader.abort();
     }
 
     pub fn body(&self) -> String {
@@ -710,4 +802,24 @@ impl LiveSse {
         }
         panic!("timed out waiting for {what}: {}", self.body());
     }
+}
+
+/// Last version of each part in first-seen order, and the last status.
+pub fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut status = Value::Null;
+    for ev in envelopes.iter().map(|e| &e["ev"]) {
+        if ev["type"] == "turn.status" {
+            status = ev.clone();
+        } else if ev["type"] == "resync" {
+            status = json!({ "status": ev["status"] });
+            parts = ev["parts"].as_array().cloned().unwrap_or_default();
+        } else if ev["type"] == "part.upsert" {
+            match parts.iter_mut().find(|p| p["id"] == ev["part"]["id"]) {
+                Some(part) => *part = ev["part"].clone(),
+                None => parts.push(ev["part"].clone()),
+            }
+        }
+    }
+    (parts, status)
 }

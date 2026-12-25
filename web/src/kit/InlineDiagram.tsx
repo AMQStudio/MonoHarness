@@ -230,8 +230,8 @@ export const InlineDiagram = memo(function InlineDiagram({
             aria-selected={mode === "preview"}
             onClick={() => setMode("preview")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
-              mode === "preview" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+              mode === "preview" ? "bg-surface text-fg" : "text-mutedfg hover:text-fg",
             )}
           >
             <Eye className="size-3" aria-hidden="true" />
@@ -243,32 +243,32 @@ export const InlineDiagram = memo(function InlineDiagram({
             aria-selected={mode === "code"}
             onClick={() => setMode("code")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
-              mode === "code" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+              mode === "code" ? "bg-surface text-fg" : "text-mutedfg hover:text-fg",
             )}
           >
             <Code2 className="size-3" aria-hidden="true" />
             {t.diagramCode}
           </button>
           {!compactHeader ? (
-            <span className="ml-1.5 hidden truncate font-mono text-[11px] text-mutedfg sm:inline">{kind}</span>
+            <span className="ml-1.5 hidden truncate font-mono text-2xs text-mutedfg sm:inline">{kind}</span>
           ) : null}
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => copyToClipboard(code)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-fg2 transition-colors hover:bg-surface hover:text-fg"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs text-fg2 transition-colors hover:bg-surface hover:text-fg"
             aria-label={isCopied ? t.copied : t.copy}
           >
-            {isCopied ? <Check className="size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+            {isCopied ? <Check className="mono-swap size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
             <span>{isCopied ? t.copied : t.copy}</span>
           </button>
         </div>
       </div>
 
       {mode === "code" ? (
-        <pre className="m-0 overflow-x-auto bg-carbon p-4 font-mono text-[13px] leading-relaxed text-paper">
+        <pre className="m-0 overflow-x-auto bg-surface2 p-4 font-mono text-xs leading-relaxed text-fg">
           <code>{cleanCode}</code>
         </pre>
       ) : kind === "mermaid" ? (
@@ -282,7 +282,7 @@ export const InlineDiagram = memo(function InlineDiagram({
           ) : (
             <div className="space-y-2" data-testid="mermaid-fallback">
               {mermaidErr ? <p className="text-xs text-mutedfg">{t.diagramRenderError}</p> : null}
-              <pre className="m-0 overflow-x-auto rounded-lg bg-carbon p-3 font-mono text-[12px] leading-relaxed text-paper">
+              <pre className="m-0 overflow-x-auto rounded-lg bg-surface2 p-3 font-mono text-2xs leading-relaxed text-fg">
                 <code>{cleanCode}</code>
               </pre>
             </div>
@@ -297,7 +297,7 @@ export const InlineDiagram = memo(function InlineDiagram({
           <button
             type="button"
             onClick={() => setActivated(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface2"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:bg-hover"
           >
             <Eye className="size-3.5" aria-hidden="true" />
             {t.clickToActivatePreview}

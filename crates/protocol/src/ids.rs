@@ -174,3 +174,23 @@ impl fmt::Display for Time {
         write!(f, "{}ms", self.0)
     }
 }
+
+/// Prefix of the private place in which a side task of an assistant runs.
+const TASK_PLACE_PREFIX: &str = "task:";
+
+impl PlaceId {
+    /// The place of the task that `action` started.
+    #[must_use]
+    pub fn of_task(action: &ActionId) -> Self {
+        Self::new(format!("{TASK_PLACE_PREFIX}{}", action.as_str()))
+    }
+
+    /// The action that started the task running here; `None` for every other place. People and
+    /// channels never have such a place.
+    #[must_use]
+    pub fn task(&self) -> Option<ActionId> {
+        self.as_str()
+            .strip_prefix(TASK_PLACE_PREFIX)
+            .map(ActionId::new)
+    }
+}

@@ -168,29 +168,50 @@ fn default_invoke_streaming_falls_back_to_blocking() {
 }
 
 #[test]
-fn a_server_that_ignores_stream_true_is_read_as_a_plain_body() {
+fn a_server_that_ignores_stream_true_is_asked_once() {
+    fn provider(srv: &FakeServer) -> GenAiModelProvider {
+        GenAiModelProvider::new(GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{}/v1/chat/completions", srv.url()),
+            None,
+        ))
+        .expect("provider")
+    }
     // The fake always answers a blocking JSON body, whatever the request asked for.
-    let srv = FakeServer::start(|_| {
-        Reply::json(
-            200,
-            &json!({"model":"m","choices":[{"message":{"content":OUTPUT},"finish_reason":"stop"}],
-                "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})
-            .to_string(),
-        )
-    });
-    let provider = GenAiModelProvider::new(GenAiModelConfig::new(
-        GenAiDialect::OpenAiChat,
-        format!("{}/v1/chat/completions", srv.url()),
-        None,
-    ))
-    .expect("provider");
+    fn plain_server(filler: usize) -> FakeServer {
+        FakeServer::start(move |_| {
+            Reply::json(
+                200,
+                &json!({"model":"m","filler":"x".repeat(filler),
+                    "choices":[{"message":{"content":OUTPUT},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})
+                .to_string(),
+            )
+        })
+    }
+    let srv = plain_server(0);
+    let blocking = provider(&srv).invoke(&request()).expect("blocking");
+    let streaming = provider(&srv);
     let mut seen = String::new();
-    let out = provider
+    let out = streaming
         .invoke_streaming(&request(), &mut |t| seen.push_str(t))
         .expect("call");
     assert_eq!(out.raw_text, OUTPUT);
+    assert_eq!(out.output, blocking.output);
+    assert_eq!(out.record.usage, blocking.record.usage);
     assert!(seen.is_empty(), "no deltas without an event stream");
-    assert_eq!(out.record.usage.expect("usage").total_tokens, 10);
+    assert_eq!(srv.captured().len(), 2, "one request per call");
+
+    // An answer too long to be kept is asked for again, but only the first time.
+    let srv = plain_server(8_192);
+    let streaming = provider(&srv);
+    for requests in [2, 3] {
+        let out = streaming
+            .invoke_streaming(&request(), &mut |_| {})
+            .expect("call");
+        assert_eq!(out.raw_text, OUTPUT);
+        assert_eq!(srv.captured().len(), requests);
+    }
 }
 
 fn gemini_events() -> Vec<String> {
@@ -265,4 +286,42 @@ fn gemini_streamed_call_equals_blocking_call() {
         reqs[1].target,
         "/v1beta/models/test-model:streamGenerateContent?alt=sse"
     );
+}
+
+/// A provider can keep a connection alive for hours without ever answering.
+#[test]
+fn a_stream_of_only_signs_of_life_is_asked_again() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for answers in [false, true] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0_u8; 65_536]).unwrap();
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            if answers {
+                for event in chat_events() {
+                    stream
+                        .write_all(format!("data: {event}\n\n").as_bytes())
+                        .unwrap();
+                }
+            } else {
+                while stream.write_all(b": ping\n\n").is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    });
+    let mut config = GenAiModelConfig::new(GenAiDialect::OpenAiChat, url, None);
+    config.silent_stream_ms = 60;
+    config.max_retries = 1;
+    let provider = GenAiModelProvider::new(config).unwrap();
+    let mut text = String::new();
+    provider
+        .invoke_streaming(&request(), &mut |delta| text.push_str(delta))
+        .expect("the second try answers");
+    assert_eq!(text, OUTPUT);
+    server.join().unwrap();
 }

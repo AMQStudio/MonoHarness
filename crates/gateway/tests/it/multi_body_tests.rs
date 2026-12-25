@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use monoharness_core::{EventDetail, EventKind, NoopDoors};
 use monoharness_gateway::{
-    BodyPluginConfig, BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle,
-    GatewayOptions, LogLevel, VirtualClock,
+    BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle, GatewayOptions, LogLevel,
+    VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
@@ -138,6 +138,7 @@ where
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                                 places: initial_places.clone(),
                             };
@@ -285,7 +286,10 @@ async fn dynamic_place_routing_registers_on_percept_emit_and_dispatches_action()
     );
 
     let action = make_action("act-dyn-1", "wa.send", dynamic_place, 1_000_020);
-    handle.router().dispatch_action(action.clone()).await;
+    handle
+        .router()
+        .dispatch_action_for_soul(action.clone(), None)
+        .await;
 
     let executed = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -360,6 +364,7 @@ async fn shutdown_all_completes_when_body_never_answers_and_clock_frozen() {
                     typical_latency_ms: 10,
                     capability_schema_hash: CapabilitySchemaHash::new("h-silent"),
                     sensed_effect: None,
+                    parameters: None,
                 }],
             };
             let resp = Waist2Response::ok(
@@ -467,6 +472,26 @@ async fn dynamic_place_anti_hijack_guard_refuses_cross_body_claim() {
 }
 
 #[tokio::test]
+async fn words_for_a_chat_whose_app_is_away_are_not_taken_by_another_app() {
+    let (rt, _clock, _diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let at_home = vec![PlaceId::new("web:main")];
+    let (_, mut web) = connect_duplex_body(&handle, "body-web", at_home, "chat.speak").await;
+
+    let router = handle.router();
+    for (id, place) in [("to-app", "wa:dm:628570001"), ("at-home", "web:soul")] {
+        let said = make_action(id, "chat.speak", place, 1_000_010);
+        router.dispatch_action_for_soul(said, None).await;
+    }
+    // Only what was said in the app's own chat arrives there.
+    let first = web.executed_rx.recv().await.expect("executed at home");
+    assert_eq!(first.action_id, ActionId::new("at-home"));
+
+    rt.shutdown().await;
+    let _ = web.task.await;
+}
+
+#[tokio::test]
 async fn dynamic_place_cleaned_up_on_disconnect_and_reclaimable() {
     let (rt, _clock, _diag) = start_test_gateway().await;
     let handle = rt.handle();
@@ -515,7 +540,10 @@ async fn dynamic_place_cleaned_up_on_disconnect_and_reclaimable() {
     );
 
     let action = make_action("act-reclaim-1", "wa.send", place, 1_000_030);
-    handle.router().dispatch_action(action.clone()).await;
+    handle
+        .router()
+        .dispatch_action_for_soul(action.clone(), None)
+        .await;
     let executed = ep_b.executed_rx.recv().await.expect("executed on body_b");
     assert_eq!(executed.action_id, action.action_id);
 
@@ -546,28 +574,61 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
         let _ = ep_tx.send(ep);
     });
 
-    let bodies = vec![
-        BodyPluginConfig {
-            id: "broken-wa".to_owned(),
-            transport: BodyTransportConfig::Stdio {
-                command: "/nonexistent/monoharness-body-bin".to_owned(),
-                args: Vec::new(),
+    let runlog = monoharness_gateway::RunLog::new(
+        Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+        diag.clone(),
+        None,
+    );
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        monoharness_gateway::PluginEnvContext::default(),
+        Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![
+            monoharness_gateway::PluginConfig {
+                id: "broken-wa".to_owned(),
+                display_name: None,
+                enabled: true,
+                kind: monoharness_gateway::PluginKind::Adapter,
+                transport: BodyTransportConfig::Stdio {
+                    command: "/nonexistent/monoharness-body-bin".to_owned(),
+                    args: Vec::new(),
+                },
+                dependencies: Vec::new(),
+                optional_dependencies: Vec::new(),
+                sandbox: false,
+                managed: false,
+                runtime_managed_lifecycle: false,
+                builtin: false,
             },
-        },
-        BodyPluginConfig {
-            id: "valid-tg".to_owned(),
-            transport: BodyTransportConfig::UnixSocket {
-                path: sock_path.clone(),
+            monoharness_gateway::PluginConfig {
+                id: "valid-tg".to_owned(),
+                display_name: None,
+                enabled: true,
+                kind: monoharness_gateway::PluginKind::Adapter,
+                transport: BodyTransportConfig::UnixSocket {
+                    path: sock_path.clone(),
+                },
+                dependencies: Vec::new(),
+                optional_dependencies: Vec::new(),
+                sandbox: false,
+                managed: false,
+                runtime_managed_lifecycle: false,
+                builtin: false,
             },
-        },
-    ];
-
-    let outcomes = handle.connect_configured_bodies(&bodies).await;
-    assert_eq!(outcomes.len(), 2);
-    assert_eq!(outcomes[0].config_id, "broken-wa");
-    assert!(outcomes[0].result.is_err(), "invalid binary should fail");
-    assert_eq!(outcomes[1].config_id, "valid-tg");
-    assert_eq!(outcomes[1].result, Ok(BodyId::new("tg-body")));
+        ],
+    );
+    sup.start_enabled().await;
+    let broken_info = sup.info("broken-wa").expect("broken-wa slot");
+    assert_eq!(
+        broken_info.state,
+        monoharness_gateway::PluginState::Failed,
+        "invalid binary should fail"
+    );
+    let valid_info = sup.info("valid-tg").expect("valid-tg slot");
+    assert_eq!(valid_info.state, monoharness_gateway::PluginState::Running);
+    assert_eq!(valid_info.body_id.as_deref(), Some("tg-body"));
 
     accept_task.await.expect("accept task");
     let mut ep = ep_rx.await.expect("mock endpoint");
@@ -576,11 +637,6 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
         handle.router().connected_bodies(),
         vec![BodyId::new("tg-body")]
     );
-    assert!(diag.records().iter().any(|r| {
-        r.level == LogLevel::Warn
-            && r.component == "gateway.body"
-            && r.message.contains("broken-wa")
-    }));
 
     // Verify the valid sibling is fully operational for both percepts and actions.
     send_percept_req(
@@ -592,10 +648,14 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
     assert!(resp.error.is_none());
 
     let action = make_action("act-tg-1", "tg.send", "tg:chat:42", 1_000_020);
-    handle.router().dispatch_action(action.clone()).await;
+    handle
+        .router()
+        .dispatch_action_for_soul(action.clone(), None)
+        .await;
     let executed = ep.executed_rx.recv().await.expect("action on tg-body");
     assert_eq!(executed.action_id, action.action_id);
 
+    sup.shutdown().await;
     rt.shutdown().await;
     let _ = ep.task.await;
 }

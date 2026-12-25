@@ -28,6 +28,9 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// Maximum inline media payload size (`256 KiB`) on `percept/emit` (`D4`).
 pub const MAX_INLINE_ATTACHMENT_BYTES: usize = 256 * 1024;
 
+/// Shared maximum file size for uploads and workspace reads/writes (50 MiB).
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
 /// JSON value subset for reverse-DNS `_meta` extensions without tying `protocol` to `serde_json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -82,7 +85,7 @@ impl Waist2Headers {
     }
 }
 
-/// The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).
+/// The stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Waist2Method {
@@ -110,6 +113,8 @@ pub enum Waist2Method {
     BlobPut,
     #[serde(rename = "blob/get")]
     BlobGet,
+    #[serde(rename = "hook/decide")]
+    HookDecide,
 }
 
 impl Waist2Method {
@@ -129,6 +134,7 @@ impl Waist2Method {
             Self::StateQuery => "state/query",
             Self::BlobPut => "blob/put",
             Self::BlobGet => "blob/get",
+            Self::HookDecide => "hook/decide",
         }
     }
 }
@@ -610,6 +616,7 @@ impl PerceptEmitParams {
             attachments: self.attachments,
             dialogue_act_gap: self.dialogue_act_gap,
             peer_expertise_margin: self.peer_expertise_margin,
+            linked_since: None,
         };
         percept.validate(supported_version)?;
         Ok(percept)
@@ -701,6 +708,9 @@ pub struct ApprovalResolveParams {
     pub signature: Option<String>,
     #[serde(default)]
     pub out_of_band_channel: bool,
+    /// What the owner wants instead, in their own words. Read only with a denial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Result for `approval/resolve`.
@@ -806,7 +816,46 @@ pub struct BlobGetResult {
     pub bytes: Option<OpaquePayload>,
 }
 
-/// Adjacently-tagged dispatch representation covering all twelve Waist 2 methods.
+/// A moment at which a plugin's hook is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum HookEvent {
+    /// Guardrails allowed an action and it is about to be sent.
+    #[serde(rename = "guardrails.before_action")]
+    BeforeAction,
+}
+
+/// What a hook answers. It can stop the action, never change it or allow more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HookDecision {
+    Allow,
+    Deny,
+}
+
+/// Parameters for `hook/decide`, sent to a plugin that declared the hook.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HookDecideParams {
+    pub headers: Waist2Headers,
+    pub event: HookEvent,
+    pub capability_id: CapabilityId,
+    pub action_id: ActionId,
+    pub payload: OpaquePayload,
+}
+
+/// Result for `hook/decide`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HookDecideResult {
+    pub decision: HookDecision,
+    /// Why, in words the assistant can pass on. Used with `deny`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Adjacently-tagged dispatch representation covering every Waist 2 method.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "method", content = "params")]
@@ -835,6 +884,8 @@ pub enum Waist2Call {
     BlobPut(BlobPutParams),
     #[serde(rename = "blob/get")]
     BlobGet(BlobGetParams),
+    #[serde(rename = "hook/decide")]
+    HookDecide(HookDecideParams),
 }
 
 impl Waist2Call {
@@ -854,6 +905,7 @@ impl Waist2Call {
             Self::StateQuery(p) => &p.headers,
             Self::BlobPut(p) => &p.headers,
             Self::BlobGet(p) => &p.headers,
+            Self::HookDecide(p) => &p.headers,
         }
     }
 
@@ -873,6 +925,7 @@ impl Waist2Call {
             Self::StateQuery(_) => Waist2Method::StateQuery,
             Self::BlobPut(_) => Waist2Method::BlobPut,
             Self::BlobGet(_) => Waist2Method::BlobGet,
+            Self::HookDecide(_) => Waist2Method::HookDecide,
         }
     }
 }

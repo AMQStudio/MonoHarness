@@ -2,7 +2,7 @@
 //! and `[registry]`/`[model]` shapes, the test `GatewayConfig` and how a test gateway starts,
 //! so a schema or startup change touches this file only.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use monoharness_core::{CoreConfig, MemStore, NoopDoors};
 use monoharness_gateway::{
@@ -10,7 +10,10 @@ use monoharness_gateway::{
     GatewayOptions, GatewayRuntime, GatewaySeams, VirtualClock,
 };
 use monoharness_protocol::Time;
-use monoharness_reason::{ModelProvider, ProviderSecrets, ScriptedModelProvider};
+use monoharness_reason::{
+    ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
+    ScriptedModelProvider, ScriptedReply,
+};
 
 /// `[providers.<id>]` with every required flag and a no-retry policy.
 /// `api_key_env = None` makes the provider keyless.
@@ -124,4 +127,70 @@ pub async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, Diagnos
     )
     .await;
     (rt, clock, diagnostics)
+}
+
+/// Scripted provider that keeps every request it was asked, so a test can check what the model
+/// was shown. Answers with no acts once the queued replies are used up.
+#[derive(Debug)]
+pub struct RecordingProvider {
+    inner: ScriptedModelProvider,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl RecordingProvider {
+    pub fn new() -> Self {
+        let mut inner = ScriptedModelProvider::new();
+        inner.set_fallback(ScriptedReply::text(r#"{"acts":[]}"#));
+        Self {
+            inner,
+            requests: Mutex::default(),
+        }
+    }
+
+    pub fn push(&self, reply: ScriptedReply) {
+        self.inner.push(reply);
+    }
+
+    /// Requests since the last call, as text.
+    pub fn take_prompts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.requests.lock().expect("requests lock"))
+            .iter()
+            .map(|request| format!("{request:?}"))
+            .collect()
+    }
+}
+
+impl ModelProvider for RecordingProvider {
+    fn provider_name(&self) -> &str {
+        "recording"
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        self.requests
+            .lock()
+            .expect("requests lock")
+            .push(request.clone());
+        self.inner.invoke(request)
+    }
+}
+
+/// A model reply with one `act` that calls `capability` at `place`.
+pub fn act_reply(capability: &str, place: &str, payload: &str) -> ScriptedReply {
+    ScriptedReply::text(
+        serde_json::json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": capability,
+                "places": [place],
+                "people": [],
+                "payload": payload.as_bytes(),
+                "motivation": 5,
+                "confidence_0_20": 20,
+                "used_ids": [],
+                "expected": null,
+                "domain": null
+            }]
+        })
+        .to_string(),
+    )
 }

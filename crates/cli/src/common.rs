@@ -178,7 +178,6 @@ pub(crate) fn load_ready_gateway_env(
 
 pub(crate) struct BootGatewayParams {
     pub data_dir: Option<PathBuf>,
-    pub known_actors: Vec<ActorId>,
     pub provider_override: Option<Arc<dyn ModelProvider>>,
     pub json_mode: bool,
 }
@@ -206,22 +205,11 @@ where
 {
     let owner_actor = owner_actor_from_cfg(Some(loaded.config.policy_sections()));
     let valve_cfg = build_valve_config(loaded.config.policy_sections());
-    let mut snapshot = build_valve_snapshot(
+    let snapshot = build_valve_snapshot(
         loaded.config.policy_sections(),
         &owner_actor,
         SystemClock::new().now(),
     );
-    let tz = loaded.config.soul.timezone.trim();
-    for actor in params.known_actors {
-        if !tz.is_empty() {
-            snapshot
-                .recipient_timezones
-                .entry(actor.clone())
-                .or_insert_with(|| tz.to_owned());
-        }
-        snapshot.known_actors.insert(actor);
-    }
-
     let approval_secrets =
         load_approval_secrets(Some(&loaded.paths.secrets_path), |k| std::env::var(k).ok())
             .map_err(|e| e.to_string())?;
@@ -293,6 +281,30 @@ where
     })
 }
 
+/// Returns `true` when `id` matches a built-in extension compiled into this binary.
+pub(crate) fn is_builtin_extension(id: &str) -> bool {
+    let trimmed = id.trim();
+    builtin_extensions().iter().any(|b| b.id == trimmed)
+}
+
+/// Built-in extensions compiled into this binary and started over Waist-2 like any plugin.
+pub(crate) fn builtin_extensions() -> Vec<monoharness_gateway::BuiltinExtension> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    vec![monoharness_gateway::BuiltinExtension {
+        id: "workspace".to_owned(),
+        display_name: "Workspace".to_owned(),
+        kind: monoharness_gateway::PluginKind::Capability,
+        manifest_toml: monoharness_workspace::MANIFEST_TOML,
+        metadata_json: monoharness_workspace::METADATA_JSON,
+        ui_files: monoharness_workspace::BUILTIN_UI_FILES,
+        skills: monoharness_workspace::BUILTIN_SKILLS,
+        command: exe,
+        args: vec!["__builtin-workspace".to_owned()],
+    }]
+}
+
 /// Starts the run log, the plugin supervisor for `plugins` and the gateway owner over a
 /// booted runtime.
 #[allow(clippy::too_many_arguments)]
@@ -320,6 +332,7 @@ pub(crate) fn start_owner(
         RestartPolicy::default(),
         plugins,
     );
+    supervisor.set_builtins(builtin_extensions());
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle: handle.clone(),
         supervisor: supervisor.clone(),
@@ -331,6 +344,8 @@ pub(crate) fn start_owner(
         data_dir: store_dir.to_path_buf(),
         owner_actor,
     }));
+    owner.prepare_embedder();
+    owner.look_at_catalog();
     (supervisor, owner)
 }
 

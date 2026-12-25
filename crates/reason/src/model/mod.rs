@@ -1,6 +1,7 @@
 //! Unified language-model provider trait, request/response envelopes, usage records,
 //! and secret-free failure classification.
 
+use crate::disclosure::unwrap_tool_call;
 use core::fmt;
 
 use monoharness_core::{Input, ModelPurpose};
@@ -23,6 +24,7 @@ pub mod reasoning_params;
 pub mod registry;
 pub mod scripted;
 pub(crate) mod sse;
+mod written_calls;
 
 pub use common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, ExtraHeaderValue,
@@ -31,7 +33,8 @@ pub use common::{
     validate_extra_header_name,
 };
 pub use discovery::{
-    DEFAULT_DISCOVERY_TIMEOUT, DiscoveredModel, DiscoveryCache, parse_models_response,
+    DEFAULT_DISCOVERY_TIMEOUT, DiscoveredModel, DiscoveryCache, ModelListError, list_models,
+    parse_models_response,
 };
 pub use genai_adapter::{
     GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenAiTelemetrySnapshot, KeyLookup,
@@ -75,11 +78,32 @@ pub enum MessagePart {
     Attachment(ResolvedAttachment),
 }
 
+/// Non-wire metadata carried alongside a rendered transcript [`ModelMessage`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptMessageMeta {
+    /// Event ids represented by this message (for compaction lineage and audience intersection).
+    pub event_ids: Vec<EventId>,
+    /// True only for the root event that started a logical turn (never for joined messages).
+    pub is_turn_start: bool,
+    /// True when this message belongs to the running turn's kept person messages (root + joined).
+    pub is_turn_message: bool,
+    /// True when this message is a non-communicative tool call record.
+    pub is_tool_call: bool,
+    /// True when this message is a tool result record.
+    pub is_tool_result: bool,
+    /// Action/call reference pairing a tool call with its result so cuts never separate them.
+    pub call_ref: Option<String>,
+    /// When this message is a prior compacted summary, the source ids it covered.
+    pub prior_source_ids: Vec<EventId>,
+}
+
 /// One ordered message in a stateless [`ModelRequest`].
 #[derive(Debug, Clone)]
 pub struct ModelMessage {
     pub role: MessageRole,
     pub parts: Vec<MessagePart>,
+    /// Local-only metadata used by compaction; never serialized to providers.
+    pub meta: Option<TranscriptMessageMeta>,
 }
 
 impl ModelMessage {
@@ -89,6 +113,21 @@ impl ModelMessage {
         Self {
             role,
             parts: vec![MessagePart::Text(content.into())],
+            meta: None,
+        }
+    }
+
+    /// Builds a text-only message carrying local compaction metadata.
+    #[must_use]
+    pub fn with_meta(
+        role: MessageRole,
+        content: impl Into<String>,
+        meta: TranscriptMessageMeta,
+    ) -> Self {
+        Self {
+            role,
+            parts: vec![MessagePart::Text(content.into())],
+            meta: Some(meta),
         }
     }
 
@@ -104,7 +143,11 @@ impl ModelMessage {
         for att in attachments {
             parts.push(MessagePart::Attachment(att));
         }
-        Self { role, parts }
+        Self {
+            role,
+            parts,
+            meta: None,
+        }
     }
 }
 
@@ -157,41 +200,14 @@ pub fn native_tool_name(capability_id: &str) -> String {
     }
 }
 
-/// Generic JSON Schema shared by every native tool: the Mono turn contract
-/// (`payload` plus routing/meta fields) expressed as function arguments.
-/// Tool-specific argument JSON (e.g. `workspace.run`'s `{command, ...}`) is
-/// carried inside the string `payload`, exactly as in a legacy ThoughtBatch act.
+/// Arguments schema of a tool whose capability declares none: the capability's own arguments as a
+/// string. Everything else an act needs, the runtime fills in.
 #[must_use]
 pub fn native_tool_parameters() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "additionalProperties": true,
         "properties": {
-            "payload": {
-                "type": "string",
-                "description": "Capability payload as a string. For chat.speak this is the reply text shown to the user. For JSON-payload tools (workspace.run, workspace.write, skill.read, ...) this is the JSON-encoded arguments object as a string, e.g. {\"command\": \"ls\", \"cwd\": \".\"}."
-            },
-            "places": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Place ids this act targets: the triggering place for chat.speak/chat.send_media, or the capability's own declared place(s) for tool calls. Never empty."
-            },
-            "people": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Actor ids the act addresses (never place ids). Empty to address the whole room."
-            },
-            "human_prompt": {
-                "type": ["string", "null"],
-                "description": "One short, polite permission question in the user's language describing what you are about to do (e.g. 'May I save these notes to notes.md?'). Null only when there is genuinely nothing to ask."
-            },
-            "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
-            "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
-            "used_ids": {
-                "type": "array",
-                "items": { "type": "integer" },
-                "description": "Event ids this act is based on; usually empty."
-            }
+            "payload": { "type": "string", "description": "Arguments as a JSON object string." }
         },
         "required": []
     })
@@ -229,6 +245,9 @@ pub struct ModelRequest {
     /// Empty keeps the legacy ThoughtBatch contract (scripted/mock providers and
     /// models without native tool support).
     pub native_tools: Vec<NativeToolDef>,
+    /// Definitions of the capabilities listed by name. Never sent to the provider; a reply that
+    /// calls one is read with them.
+    pub on_demand_tools: Vec<NativeToolDef>,
 }
 
 impl ModelRequest {
@@ -264,6 +283,7 @@ impl ModelRequest {
             conversation_id: None,
             extra_headers: Vec::new(),
             native_tools: Vec::new(),
+            on_demand_tools: Vec::new(),
         }
     }
 }
@@ -357,20 +377,6 @@ pub struct ModelCallSuccess {
     pub record: ModelCallRecord,
     pub output: ModelOutput,
     pub raw_text: String,
-}
-
-impl ModelCallSuccess {
-    /// Converts a reasoning/consolidation result into Core's [`Input::ModelResult`].
-    #[must_use]
-    pub fn into_core_input(self) -> Option<Input> {
-        match self.output {
-            ModelOutput::ThoughtActs(parsed) => Some(Input::ModelResult {
-                request_id: self.record.request_id,
-                acts: parsed.acts,
-            }),
-            ModelOutput::Verdict(_) => None,
-        }
-    }
 }
 
 /// Secret-free recoverable failure returned by a [`ModelProvider`].
@@ -476,14 +482,15 @@ pub trait ModelProvider: Send + Sync {
 
     /// Like [`ModelProvider::invoke_streaming_with_reasoning`], plus an observer for raw
     /// upstream activity (including SSE keep-alive comment frames) so long reasoning
-    /// calls are not killed by an idle deadline while the provider is still alive.
+    /// calls are not killed by an idle deadline while the provider is still alive. It gets the wire
+    /// name of a tool when the model begins to write a call to it.
     /// The default delegates to [`ModelProvider::invoke_streaming_with_reasoning`].
     fn invoke_streaming_with_activity(
         &self,
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        on_activity: &mut dyn FnMut(),
+        on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let _ = on_activity;
         self.invoke_streaming_with_reasoning(request, on_text, on_reasoning)
@@ -501,6 +508,16 @@ pub(crate) const fn classify_http_status(code: u16) -> ProviderFailureClass {
         500..=599 => ProviderFailureClass::Server,
         _ => ProviderFailureClass::InvalidOutput,
     }
+}
+
+/// The HTTP status that an error text names. A number inside a longer word is none: the reference
+/// `…-5ca66f95b401` says nothing about a key.
+#[must_use]
+pub fn http_status_in(text: &str) -> Option<u16> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse().ok())
+        .find(|status| (400..=599).contains(status))
 }
 
 /// Base delay (ms) for exponential backoff on transient HTTP failures.
@@ -907,7 +924,36 @@ pub(crate) fn tool_call_arguments_valid(args: &Value) -> bool {
     }
 }
 
-fn native_act_payload(args: &Value, capability_id: &str) -> String {
+/// Splits the arguments of a call into those for the runtime and those of the tool. A name that
+/// the tool declares itself, such as `domain`, belongs to the tool.
+fn split_native_args(
+    args: &Value,
+    def: Option<&NativeToolDef>,
+    capability_id: &str,
+) -> (Value, serde_json::Map<String, Value>) {
+    let declares = |key: &str| {
+        let declared = def.map(|d| &d.parameters["properties"][key]);
+        capability_id != "chat.speak"
+            && key != "human_prompt"
+            && declared
+                .is_some_and(|p| !p.is_null() && *p != native_tool_parameters()["properties"][key])
+    };
+    let (own, runtime) = args
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .partition::<serde_json::Map<_, _>, _>(|(key, _)| {
+            declares(key) || (key != "payload" && !NATIVE_ACT_META_KEYS.contains(&key.as_str()))
+        });
+    (Value::Object(runtime), own)
+}
+
+fn native_act_payload(
+    args: &Value,
+    own: serde_json::Map<String, Value>,
+    capability_id: &str,
+) -> String {
     // Only `chat.speak` carries plain text; every other capability expects a JSON
     // object payload, so a no-argument tool call must send `"{}"` (never `""`).
     let plain_text = capability_id == "chat.speak";
@@ -938,20 +984,62 @@ fn native_act_payload(args: &Value, capability_id: &str) -> String {
             other => other.to_string(),
         };
     }
-    let remaining: serde_json::Map<String, Value> = args
-        .as_object()
-        .map(|obj| {
-            obj.iter()
-                .filter(|(k, _)| !NATIVE_ACT_META_KEYS.contains(&k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if remaining.is_empty() {
+    if own.is_empty() {
         empty_payload()
     } else {
-        Value::Object(remaining).to_string()
+        Value::Object(own).to_string()
     }
+}
+
+/// The arguments of a message under the names that models take from other tools: `text` for the
+/// words and `chat` for where they go. Words for somebody else must not appear in this chat.
+fn message_arguments(capability_id: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    if capability_id != "chat.speak" {
+        return args;
+    }
+    if let Some(named) = args.as_object_mut() {
+        if !named.contains_key("payload") {
+            let words = ["text", "message", "content"];
+            if let Some(words) = words.iter().find_map(|key| named.remove(*key)) {
+                named.insert("payload".to_owned(), words);
+            }
+        }
+        if !named.contains_key("places") {
+            let chats = ["chat", "place", "to"];
+            match chats.iter().find_map(|key| named.remove(*key)) {
+                Some(Value::Array(chats)) => named.insert("places".to_owned(), chats.into()),
+                Some(chat) => named.insert("places".to_owned(), json!([chat])),
+                None => None,
+            };
+        }
+    }
+    args
+}
+
+/// The arguments of a message that a model put inside its text, as an object or written out.
+/// Without this, words for somebody else would appear in the present chat.
+fn spoken_arguments(capability_id: &str, args: &Value) -> Option<Value> {
+    if capability_id != "chat.speak" {
+        return None;
+    }
+    let payload = args.get("payload")?;
+    let written = payload
+        .as_str()
+        .map(|text| serde_json::from_str(text.trim()));
+    let inner = written.map_or_else(|| Some(payload.clone()), Result::ok)?;
+    let mut inner = message_arguments(capability_id, &inner);
+    let keys = inner.as_object_mut()?;
+    // An answer may be a piece of JSON; one that asks for permission or is an object is not.
+    let is_meant = payload.is_object() || !args["human_prompt"].is_null() || keys.len() > 1;
+    let known = |key: &String| key == "payload" || NATIVE_ACT_META_KEYS.contains(&key.as_str());
+    if !is_meant || !keys.get("payload")?.is_string() || !keys.keys().all(known) {
+        return None;
+    }
+    for (key, value) in args.as_object()? {
+        keys.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    Some(inner)
 }
 
 fn native_act_json(
@@ -960,7 +1048,10 @@ fn native_act_json(
     def: Option<&NativeToolDef>,
     communicative_fallback: bool,
 ) -> Value {
-    let places = native_act_places(args, def, communicative_fallback);
+    let named = message_arguments(capability_id, args);
+    let args = &spoken_arguments(capability_id, &named).unwrap_or(named);
+    let (args, own) = split_native_args(args, def, capability_id);
+    let places = native_act_places(&args, def, communicative_fallback);
     let people: Vec<String> = args
         .get("people")
         .and_then(Value::as_array)
@@ -997,7 +1088,7 @@ fn native_act_json(
         "capability_id": capability_id,
         "places": places,
         "people": people,
-        "payload": native_act_payload(args, capability_id),
+        "payload": native_act_payload(&args, own, capability_id),
         "motivation": motivation,
         "confidence_0_20": confidence,
         "used_ids": used_ids,
@@ -1046,18 +1137,21 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
     content: &str,
     tool_calls: &[NativeToolCallInput<'_>],
     defs: &[NativeToolDef],
+    on_demand: &[NativeToolDef],
 ) -> String {
     let mut acts: Vec<Value> = Vec::new();
     let mut has_speak_call = false;
     let mut converted: Vec<Value> = Vec::new();
+    let find = |wanted: &str| {
+        defs.iter()
+            .chain(on_demand)
+            .find(|d| d.name == wanted || d.capability_id == wanted)
+    };
     for call in tool_calls {
-        let def = defs.iter().find(|d| d.name == call.name);
-        let capability_id = def
+        let mut def = find(call.name);
+        let mut capability_id = def
             .map(|d| d.capability_id.clone())
             .unwrap_or_else(|| call.name.to_owned());
-        if capability_id == "chat.speak" {
-            has_speak_call = true;
-        }
         let args_owned: Value = match call.arguments {
             Some(Value::String(s)) => {
                 serde_json::from_str(s).unwrap_or_else(|_| json!({ "payload": s }))
@@ -1065,11 +1159,22 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
             Some(other) => other.clone(),
             None => json!({}),
         };
-        let args_value: Value = if args_owned.is_object() {
+        let mut args_value: Value = if args_owned.is_object() {
             args_owned
         } else {
             json!({ "payload": args_owned })
         };
+        if let Some((target, args)) = unwrap_tool_call(&capability_id, &args_value) {
+            // A target nobody listed keeps the wrapper's definition, so the act still names the
+            // trigger place and is refused by its own name.
+            let listed = find(&target);
+            capability_id = listed.map_or(target, |d| d.capability_id.clone());
+            def = listed.or(def);
+            args_value = args;
+        }
+        if capability_id == "chat.speak" {
+            has_speak_call = true;
+        }
         let communicative = capability_id == "chat.speak" || capability_id == "chat.send_media";
         converted.push(native_act_json(
             &capability_id,
@@ -1095,11 +1200,17 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
 }
 
 pub(crate) fn synthesize_single_speak_acts(content: &str, defs: &[NativeToolDef]) -> String {
-    let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak") else {
+    let offered = |id: &str| defs.iter().find(|d| d.capability_id == id);
+    let act = if let Some(speak) = offered("chat.speak") {
+        let args = json!({ "payload": content });
+        native_act_json("chat.speak", &args, Some(speak), true)
+    } else if let Some(report) = offered("task.report") {
+        // A side task speaks to nobody: its final words are its report.
+        let args = json!({ "status": "completed", "result": content });
+        native_act_json("task.report", &args, Some(report), false)
+    } else {
         return content.to_owned();
     };
-    let args = json!({ "payload": content });
-    let act = native_act_json("chat.speak", &args, Some(speak_def), true);
     json!({ "acts": [act] }).to_string()
 }
 
@@ -1299,6 +1410,16 @@ pub(crate) fn decode_model_response(
     }
 
     let output = match request.purpose {
+        // Schema-free consolidation callers (transcript compaction summary) ask for plain text
+        // via `ResponseSchemaMode::None`; surface the raw reply without parsing ThoughtActs.
+        ModelPurpose::Consolidate if request.response_schema == ResponseSchemaMode::None => {
+            ModelOutput::ThoughtActs(ParsedModelActs {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                acts: Vec::new(),
+                rubrics: Vec::new(),
+                fallback_plain_text: false,
+            })
+        }
         ModelPurpose::Reason | ModelPurpose::Consolidate => {
             match parse_thought_output_with_options(&parse_source, request.parse_options) {
                 Ok(parsed) => ModelOutput::ThoughtActs(parsed),
@@ -1361,6 +1482,39 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn names_that_a_tool_declares_reach_the_tool() {
+        let def = |parameters| NativeToolDef {
+            name: "mail_find".to_owned(),
+            capability_id: "mail.find".to_owned(),
+            description: String::new(),
+            parameters,
+            places: vec!["cap:mail".to_owned()],
+            default_place: None,
+        };
+        let args =
+            json!({ "domain": "example.org", "places": ["inbox"], "n": 2, "human_prompt": "ok?" });
+        let own = json!({ "type": "object", "properties": {
+            "domain": { "type": "string" }, "places": { "type": "array" }, "n": { "type": "integer" } } });
+        let act = native_act_json("mail.find", &args, Some(&def(own)), false);
+        assert_eq!(act["places"], json!(["cap:mail"]));
+        assert_eq!(act["human_prompt"], "ok?");
+        assert_eq!(
+            act["payload"],
+            r#"{"domain":"example.org","places":["inbox"],"n":2}"#
+        );
+        let act = native_act_json(
+            "mail.find",
+            &args,
+            Some(&def(native_tool_parameters())),
+            false,
+        );
+        assert_eq!(
+            (&act["places"], &act["payload"]),
+            (&json!(["inbox"]), &json!(r#"{"n":2}"#))
+        );
+    }
 
     #[test]
     fn classify_without_schema_accepts_plain_text_reply() {
@@ -1497,6 +1651,38 @@ mod tests {
     }
 
     #[test]
+    fn words_for_another_chat_written_as_text_go_there_and_are_not_shown() {
+        let req = ModelRequest::text(
+            EventId::new(1),
+            ModelPurpose::Reason,
+            "m",
+            "- chat.speak schema_hash=h1 places=[web:soul] comm=true",
+            "tell Hendra",
+        );
+        let raw = r#"{"places":["wa:dm:62857"],"text":"Maaf Mas Hendra","human_prompt":"Boleh aku kirim?"}"#;
+        let ok = decode_model_response("p", &req, "m".to_owned(), raw.to_owned(), None, 1)
+            .expect("salvaged");
+        let ModelOutput::ThoughtActs(parsed) = ok.output else {
+            panic!("expected acts");
+        };
+        let [
+            monoharness_protocol::ThoughtAct::Act {
+                capability_id,
+                places,
+                payload,
+                ..
+            },
+        ] = parsed.acts.as_slice()
+        else {
+            panic!("expected one act: {:?}", parsed.acts);
+        };
+        assert_eq!(capability_id.as_str(), "chat.speak");
+        assert_eq!(places[0].as_str(), "wa:dm:62857");
+        let said: serde_json::Value = serde_json::from_slice(&payload.0).expect("payload");
+        assert_eq!(said["text"], "Maaf Mas Hendra");
+    }
+
+    #[test]
     fn decode_model_response_salvages_bracket_acts_and_trailing_json_after_preamble() {
         let mut req = ModelRequest::text(
             EventId::new(1),
@@ -1583,6 +1769,79 @@ mod tests {
     }
 
     #[test]
+    fn tool_call_without_envelope_takes_defaults_and_keeps_sent_values() {
+        let speak = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("room:main".to_owned()),
+        };
+        let tool = NativeToolDef {
+            capability_id: "notes.write".to_owned(),
+            name: "notes_write".to_owned(),
+            description: "Write a note".to_owned(),
+            places: vec!["saas:notes".to_owned()],
+            ..speak.clone()
+        };
+        let defs = [speak, tool];
+        let act = |name: &str, args: Value| -> Value {
+            let calls = [NativeToolCallInput {
+                name,
+                arguments: Some(&args),
+            }];
+            let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs, &[]);
+            serde_json::from_str::<Value>(&envelope).expect("acts envelope")["acts"][0].clone()
+        };
+
+        // Speech goes to the triggering place, a tool to its own place.
+        let said = act("chat_speak", json!({ "payload": "hi" }));
+        assert_eq!(said["places"], json!(["room:main"]));
+        assert_eq!(said["people"], json!([]));
+        assert_eq!(said["motivation"], 4);
+        assert_eq!(said["confidence_0_20"], 16);
+        assert_eq!(said["used_ids"], json!([]));
+        let noted = act("notes_write", json!({ "payload": "milk" }));
+        assert_eq!(noted["places"], json!(["saas:notes"]));
+
+        let sent = act(
+            "chat_speak",
+            json!({
+                "payload": "hi",
+                "places": ["room:other"],
+                "people": ["alice"],
+                "motivation": 2,
+                "confidence_0_20": 3,
+                "used_ids": [7]
+            }),
+        );
+        assert_eq!(sent["places"], json!(["room:other"]));
+        assert_eq!(sent["people"], json!(["alice"]));
+        assert_eq!(sent["motivation"], 2);
+        assert_eq!(sent["confidence_0_20"], 3);
+        assert_eq!(sent["used_ids"], json!([7]));
+
+        // The names of other tools, as arguments or written out as the words.
+        let named = json!({ "chat": "wa:dm:1", "text": "hi" });
+        for args in [named.clone(), json!({ "payload": named.to_string() })] {
+            let sent = act("chat_speak", args);
+            assert_eq!(sent["places"], json!(["wa:dm:1"]), "{sent}");
+            assert_eq!(sent["payload"], "hi");
+        }
+        // Only the words are inside; where they go stays.
+        for words in [json!({ "message": "hi" }), json!(r#"{"message":"hi"}"#)] {
+            let args = json!({ "places": ["wa:dm:1"], "payload": words, "human_prompt": "May I?" });
+            let sent = act("chat_speak", args);
+            assert_eq!(sent["places"], json!(["wa:dm:1"]), "{sent}");
+            assert_eq!(sent["payload"], "hi", "{sent}");
+        }
+        let answer = r#"{"message":"hi"}"#;
+        let sent = act("chat_speak", json!({ "payload": answer }));
+        assert_eq!(sent["payload"], answer, "an answer in JSON stays one");
+    }
+
+    #[test]
     fn native_double_encoded_payload_is_unwrapped_for_json_tools() {
         let def = NativeToolDef {
             capability_id: "workspace.write".to_owned(),
@@ -1599,7 +1858,7 @@ mod tests {
             name: "workspace_write",
             arguments: Some(&args),
         }];
-        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &[def]);
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &[def], &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         let payload: Value = serde_json::from_str(
             parsed["acts"][0]["payload"]
@@ -1641,7 +1900,7 @@ mod tests {
                 arguments: Some(&json!({ "payload": "Halo" })),
             },
         ];
-        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs);
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs, &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         assert_eq!(parsed["acts"][0]["capability_id"], "artifact.list");
         assert_eq!(parsed["acts"][0]["payload"], "{}");
@@ -1653,8 +1912,69 @@ mod tests {
             name: "chat_speak",
             arguments: Some(&json!({})),
         }];
-        let envelope = synthesize_acts_from_native_tool_calls("", &speak_only, &defs);
+        let envelope = synthesize_acts_from_native_tool_calls("", &speak_only, &defs, &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         assert_eq!(parsed["acts"][0]["payload"], "");
+    }
+
+    #[test]
+    fn plain_words_become_task_report_when_only_report_is_offered() {
+        let report_def = NativeToolDef {
+            capability_id: "task.report".to_owned(),
+            name: "task_report".to_owned(),
+            description: "Report".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["task:act-1".to_owned()],
+            default_place: Some("task:act-1".to_owned()),
+        };
+        let speak_def = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("web:soul".to_owned()),
+        };
+
+        let envelope = synthesize_single_speak_acts("Trains leave at noon.", &[report_def]);
+        let parsed: Value = serde_json::from_str(&envelope).expect("report envelope");
+        assert_eq!(parsed["acts"][0]["capability_id"], "task.report");
+        let payload: Value =
+            serde_json::from_str(parsed["acts"][0]["payload"].as_str().expect("payload"))
+                .expect("json payload");
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(payload["result"], "Trains leave at noon.");
+
+        let speak_env = synthesize_single_speak_acts("Hello!", &[speak_def]);
+        let parsed_speak: Value = serde_json::from_str(&speak_env).expect("speak envelope");
+        assert_eq!(parsed_speak["acts"][0]["capability_id"], "chat.speak");
+
+        assert_eq!(synthesize_single_speak_acts("Raw text", &[]), "Raw text");
+    }
+
+    #[test]
+    fn a_message_written_out_as_arguments_goes_to_its_chat() {
+        let speak = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("web:soul".to_owned()),
+        };
+        let said = |text: &str| -> Value {
+            let acts = synthesize_single_speak_acts(text, std::slice::from_ref(&speak));
+            serde_json::from_str::<Value>(&acts).expect("acts")["acts"][0].clone()
+        };
+        let act = said(r#"{"places":["wa:dm:628"],"payload":"Jam 10 bisa, Bu"}"#);
+        assert_eq!(act["places"], json!(["wa:dm:628"]));
+        assert_eq!(act["payload"], "Jam 10 bisa, Bu");
+        // The same inside the call itself, under the name of another tool's argument.
+        let inside = json!({ "text": r#"{"text":"","human_prompt":"Boleh aku cek?"}"# });
+        let act = native_act_json("chat.speak", &inside, Some(&speak), true);
+        assert_eq!(act["payload"], "");
+        let example = r#"{"payload":"x","color":"red"}"#;
+        assert_eq!(said(example)["payload"], example);
+        assert_eq!(said(example)["places"], json!(["web:soul"]));
     }
 }

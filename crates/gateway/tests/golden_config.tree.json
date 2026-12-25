@@ -24,7 +24,9 @@
   "valve": {
     "mode": "partial",
     "max_chain_wakes": 6,
-    "guest_access": true,
+    "answer_everyone": true,
+    "never_answer": [],
+    "always_answer": [],
     "cedar_abac": true,
     "line2_scope": true,
     "taint_blocking": false,
@@ -59,6 +61,12 @@
   },
   "web": {
     "dictation": true
+  },
+  "channels": {
+    "director": "auto",
+    "exchange_max_answers": 12,
+    "exchange_cost_share": 0.25,
+    "timing_pause_ms": 20000
   },
   "roles": {
     "fallback": "visitor"

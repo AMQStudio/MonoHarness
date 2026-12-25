@@ -14,8 +14,8 @@ use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_event,
-    wake_reasoning_for_expectation,
+    append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_expectation,
+    wake_reasoning_for_expectations,
 };
 use super::sleep_and_beliefs::maybe_run_sleep_consolidation;
 
@@ -26,6 +26,7 @@ pub(super) fn handle_model_failure_input<S: Store>(
     request_id: EventId,
     reason: String,
     now: Time,
+    doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
     let causing = if request_id.as_u64() != 0 {
         core.store().get(request_id)?
@@ -101,6 +102,10 @@ pub(super) fn handle_model_failure_input<S: Store>(
     {
         let cancelled = matches!(&rec.detail, Some(EventDetail::Failure {detail, ..})
             if matches!(detail.as_str(), "cancelled" | "canceled" | "cancelled_by_owner"));
+        // The failed call did not show these messages to the model: they get their own attempt.
+        if !cancelled && !turn.read(core)?.pending_input.is_empty() {
+            return turn.wake(core, &rec, now, doors);
+        }
         let phase = if cancelled {
             super::logical::CANCELLED
         } else {
@@ -127,15 +132,14 @@ pub(super) fn handle_tick_input<S: Store>(
 ) -> Result<Vec<Effect>, CoreError> {
     // Spec: "A tick that changes state SHALL be recorded; a tick that changes nothing SHALL leave no event."
     let needs_recovery = core.state().startup_recovery_pending;
-    let has_pending_sleep = core.state().pending_sleep_run.is_some();
-    if !needs_recovery && !has_pending_sleep && core.next_due().is_none_or(|due| now < due) {
+    if !needs_recovery && core.next_due().is_none_or(|due| now < due) {
         return Ok(Vec::new());
     }
     let mut effects = Vec::new();
     if needs_recovery {
         let mut rec_effects = run_startup_recovery(core, now, doors)?;
         effects.append(&mut rec_effects);
-        if !has_pending_sleep && core.next_due().is_none_or(|due| now < due) {
+        if core.next_due().is_none_or(|due| now < due) {
             return Ok(effects);
         }
     }
@@ -214,7 +218,7 @@ pub(super) fn handle_tick_input<S: Store>(
         append_and_apply(core, reached_rec)?;
 
         if let Some(target_rec) = core.store().get(wait.target_event_id)? {
-            let mut wake_effects = wake_reasoning_for_event(core, &target_rec, now, doors)?;
+            let mut wake_effects = super::logical::start(core, &target_rec, now, doors)?;
             effects.append(&mut wake_effects);
         }
     }
@@ -257,6 +261,7 @@ pub(super) fn flush_deferred_dependents<S: Store>(
                 Some(def.expectation_id),
                 &def.act_embeddings,
                 &def.expected_reply_embeddings,
+                &thought,
                 now,
                 doors,
             )?;
@@ -286,7 +291,31 @@ fn handle_due_expectations<S: Store>(
         .cloned()
         .collect();
 
+    let mut digest_groups: std::collections::BTreeMap<
+        (PlaceId, Vec<String>),
+        Vec<ExpectationRecord>,
+    > = std::collections::BTreeMap::new();
     for exp in due_items {
+        if exp
+            .condition
+            .starts_with(crate::expectations::DIGEST_CONDITION_PREFIX)
+            && !exp.due_woken
+            && exp.due_ms <= now
+        {
+            let place = exp
+                .places
+                .first()
+                .cloned()
+                .unwrap_or_else(|| tick_rec.place.clone());
+            let aud_key: Vec<String> = exp
+                .audience
+                .members
+                .iter()
+                .map(|a| a.as_str().to_owned())
+                .collect();
+            digest_groups.entry((place, aud_key)).or_default().push(exp);
+            continue;
+        }
         let place = exp
             .places
             .first()
@@ -309,6 +338,8 @@ fn handle_due_expectations<S: Store>(
                     if let Some(mut retry_act) = exp.retry_action.clone() {
                         retry_act.action_id = core.state().next_action_id();
                         retry_act.timestamp_ms = now;
+                        // The retried message keeps the audience of the thought that promised it.
+                        let promised_in = core.store().get(exp.target_event_id)?;
                         let mut dispatched = dispatch_action_and_open_predictions(
                             core,
                             tick_rec,
@@ -318,6 +349,7 @@ fn handle_due_expectations<S: Store>(
                             Some(exp.expectation_id),
                             &[],
                             &[],
+                            promised_in.as_ref().unwrap_or(tick_rec),
                             now,
                             doors,
                         )?;
@@ -442,6 +474,7 @@ fn handle_due_expectations<S: Store>(
                     effects.append(&mut wake_effects);
                 }
             }
+            // Nobody answered yet. A promise it belongs to wakes the assistant at its own time.
             ExpectKind::Response => {
                 if let Some(rs) = &exp.response_spec
                     && rs.is_judged_silence
@@ -507,19 +540,6 @@ fn handle_due_expectations<S: Store>(
                         }),
                     );
                     append_and_apply(core, tr)?;
-                    if let Some(parent_id) = exp.linked_expectation_id
-                        && let Some(parent) = core
-                            .state()
-                            .expectation_book
-                            .expectations
-                            .get(&parent_id)
-                            .cloned()
-                        && parent.is_active()
-                    {
-                        let mut wake_effects =
-                            wake_reasoning_for_expectation(core, &parent, now, doors)?;
-                        effects.append(&mut wake_effects);
-                    }
                 }
             }
             ExpectKind::Goal => {
@@ -546,6 +566,48 @@ fn handle_due_expectations<S: Store>(
             }
             ExpectKind::Wait | ExpectKind::PendingApproval => {}
         }
+    }
+
+    // Deliver each (place, audience) digest group as ONE wake and defer due_ms to the next
+    // digest slot. Items stay held until the digest's reply receipt succeeds (receipts.rs);
+    // a failed call, door refusal, or crash before the receipt retries at the next slot.
+    let next_slot_ms = crate::expectations::next_cron_due_ms_with_tz(
+        "0 8,13,19 * * *",
+        now,
+        &core.state().soul_timezone,
+        core.state().local_cron_mapper,
+    )
+    .unwrap_or_else(|_| Time::from_millis(now.as_millis().saturating_add(5 * 3_600_000)));
+    for ((place, _aud_key), group) in digest_groups {
+        let Some(first) = group.first().cloned() else {
+            continue;
+        };
+        for item in &group {
+            let defer_rec = EventRecord::derived_from(
+                tick_rec,
+                EventKind::ExpectationChanged,
+                now,
+                ActorId::new("core"),
+                place.clone(),
+                item.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                Some(EventDetail::MonitorFired {
+                    expectation_id: item.expectation_id,
+                    fired_at_ms: now,
+                    next_due_ms: next_slot_ms,
+                    coalesced: false,
+                    skipped_slots: 0,
+                }),
+            );
+            append_and_apply(core, defer_rec)?;
+        }
+        let group_ids: Vec<EventId> = group.iter().map(|item| item.expectation_id).collect();
+        let mut wake_effects =
+            wake_reasoning_for_expectations(core, &first, &group_ids, now, doors)?;
+        effects.append(&mut wake_effects);
     }
 
     Ok(effects)

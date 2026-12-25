@@ -7,9 +7,10 @@ use monoharness_gateway::marketplace::{
     resolve_localized_text,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, ConfigError, GitHubRepoSpec, InstallProvenance, PluginCatalogEntry,
-    PluginConfig, PluginKind, load_plugin_env_secrets, looks_like_github_target,
-    parse_github_repo_spec, update_config_with_backup, write_default_config,
+    BodyTransportConfig, ConfigError, GatewayConfig, GitHubRepoSpec, InstallProvenance,
+    PluginCatalogEntry, PluginConfig, PluginKind, load_plugin_env_secrets,
+    looks_like_github_target, parse_github_repo_spec, update_config_with_backup,
+    write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -352,6 +353,24 @@ fn cmd_plugin_install(
     if repo.is_none() && names.is_empty() {
         return Err("provide at least one plugin id or --repo <owner/repo>".to_owned());
     }
+    if let Some(id) = id_override.as_deref()
+        && crate::common::is_builtin_extension(id)
+    {
+        return Err(format!(
+            "'{id}' is built into MonoHarness and cannot be replaced by an installed plugin"
+        ));
+    }
+    for target in &names {
+        let candidate = target.rsplit('/').next().unwrap_or(target);
+        let trimmed = candidate.strip_prefix("mono-").unwrap_or(candidate);
+        if crate::common::is_builtin_extension(target)
+            || crate::common::is_builtin_extension(trimmed)
+        {
+            return Err(format!(
+                "'{trimmed}' is built into MonoHarness and cannot be replaced by an installed plugin"
+            ));
+        }
+    }
     if names.len() > 1
         && (command.is_some()
             || socket.is_some()
@@ -443,6 +462,7 @@ fn cmd_plugin_install(
                 sandbox: false,
                 managed: false,
                 runtime_managed_lifecycle: false,
+                builtin: false,
             },
             provenance: outcome.provenance,
             integrity: outcome.integrity,
@@ -536,6 +556,7 @@ fn cmd_plugin_install(
                     sandbox: false,
                     managed: false,
                     runtime_managed_lifecycle: false,
+                    builtin: false,
                 },
                 provenance,
                 integrity,
@@ -546,7 +567,8 @@ fn cmd_plugin_install(
     }
 
     if !paths.config_path.exists() {
-        write_default_config(&paths.config_path, &Default::default()).map_err(|e| e.to_string())?;
+        write_default_config(&paths.config_path, &GatewayConfig::for_new_installation())
+            .map_err(|e| e.to_string())?;
     }
 
     let specs_for_update: Vec<PluginConfig> = installs.iter().map(|i| i.spec.clone()).collect();
@@ -822,9 +844,21 @@ pub(crate) fn cmd_plugin(
             cmd_plugin_set_enabled(config_path, json_mode, id, true, out)
         }
         PluginSubcommand::Disable { id } => {
+            if crate::common::is_builtin_extension(&id) {
+                return Err(format!(
+                    "'{id}' is built into MonoHarness and cannot be disabled"
+                ));
+            }
             cmd_plugin_set_enabled(config_path, json_mode, id, false, out)
         }
-        PluginSubcommand::Remove { id } => cmd_plugin_remove(config_path, json_mode, id, out),
+        PluginSubcommand::Remove { id } => {
+            if crate::common::is_builtin_extension(&id) {
+                return Err(format!(
+                    "'{id}' is built into MonoHarness and cannot be removed"
+                ));
+            }
+            cmd_plugin_remove(config_path, json_mode, id, out)
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 // Browser persistence for store settings: theme, locale, sidebar, setup flag and the active soul/place selection.
 import type { LocaleSetting, ThemeSetting } from "./api/types";
+import type { PaneWidths } from "./store-types";
 
 export function storedTheme(): ThemeSetting {
   try {
@@ -16,26 +17,28 @@ export function storedLocale(): LocaleSetting {
   return "auto";
 }
 
-// Sidebar width bounds/default are literals here (288 mirrors GOLDEN.sidebarWidthPx in
-// kit/tokens.ts): the kit imports this store, so importing tokens back would cycle.
-export const SIDEBAR_MIN_WIDTH = 220;
-export const SIDEBAR_MAX_WIDTH = 420;
-const SIDEBAR_DEFAULT_WIDTH = 288;
-
-export function storedSidebarWidth(): number {
-  try {
-    const v = Number.parseInt(localStorage.getItem("mono_sidebar_width") ?? "", 10);
-    if (Number.isFinite(v)) return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, v));
-  } catch { /* noop */ }
-  return SIDEBAR_DEFAULT_WIDTH;
-}
-
 export function storedSidebarCollapsed(): boolean {
   try {
     return localStorage.getItem("mono_sidebar_collapsed") === "1";
   } catch {
     return false;
   }
+}
+
+const PANE_WIDTHS_KEY = "mono_pane_widths";
+
+export function storedPaneWidths(): PaneWidths {
+  const width = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  try {
+    const v = JSON.parse(localStorage.getItem(PANE_WIDTHS_KEY) ?? "{}") as Partial<PaneWidths>;
+    return { sidebar: width(v.sidebar), panel: width(v.panel) };
+  } catch {
+    return { sidebar: null, panel: null };
+  }
+}
+
+export function storePaneWidths(widths: PaneWidths): void {
+  try { localStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify(widths)); } catch { /* noop */ }
 }
 
 export function isSetupSkipped(): boolean {
@@ -57,55 +60,15 @@ function urlSelectionParam(name: "soul" | "place"): string | null {
   }
 }
 
-export function storedActiveSoulId(): string | null {
-  const fromUrl = urlSelectionParam("soul");
-  if (fromUrl) return fromUrl;
-  try {
-    const v = sessionStorage.getItem("mono_active_soul_id");
-    return v && v.trim() ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-export function storedActivePlace(soulId?: string | null): string | null {
+/** The conversation this tab was in: the link names it, else the tab remembers it. */
+export function storedActivePlace(): string | null {
   const fromUrl = urlSelectionParam("place");
   if (fromUrl) return fromUrl;
-  try {
-    if (soulId) {
-      if (sessionStorage.getItem(`mono_active_draft:${soulId}`) === "1") return null;
-      const bySoul = sessionStorage.getItem(`mono_active_place:${soulId}`);
-      if (bySoul && bySoul.trim()) return bySoul;
-    }
-    const v = sessionStorage.getItem("mono_active_place");
-    return v && v.trim() ? v : null;
-  } catch {
-    return null;
-  }
+  try { return sessionStorage.getItem("mono_active_place"); } catch { return null; }
 }
 
-export function persistActiveSelection(soulId: string | null, place: string | null, isDraft = false): void {
-  try {
-    // Active chat/soul selection is strictly per-tab (sessionStorage), never shared across tabs.
-    localStorage.removeItem("mono_active_soul_id");
-    localStorage.removeItem("mono_active_place");
-    if (soulId) sessionStorage.setItem("mono_active_soul_id", soulId);
-    else sessionStorage.removeItem("mono_active_soul_id");
-    if (place) {
-      sessionStorage.setItem("mono_active_place", place);
-      if (soulId) {
-        sessionStorage.setItem(`mono_active_place:${soulId}`, place);
-        sessionStorage.removeItem(`mono_active_draft:${soulId}`);
-      }
-    } else {
-      sessionStorage.removeItem("mono_active_place");
-      if (soulId) {
-        sessionStorage.removeItem(`mono_active_place:${soulId}`);
-        if (isDraft) sessionStorage.setItem(`mono_active_draft:${soulId}`, "1");
-        else sessionStorage.removeItem(`mono_active_draft:${soulId}`);
-      }
-    }
-  } catch { /* noop */ }
+export function persistActivePlace(place: string): void {
+  try { sessionStorage.setItem("mono_active_place", place); } catch { /* noop */ }
 }
 
 export function applyTheme(theme: ThemeSetting): void {
@@ -116,24 +79,40 @@ export function applyTheme(theme: ThemeSetting): void {
   document.documentElement.classList.toggle("dark", dark);
 }
 
-export function storedPinnedPlaces(): Record<string, string[]> {
+export function storedPinnedPlaces(): string[] {
   try {
-    const raw = localStorage.getItem("mono_pinned_places");
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Record<string, string[]> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string");
-    }
-    return out;
+    const raw: unknown = JSON.parse(localStorage.getItem("mono_pinned_places") ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistPinnedPlaces(pinned: string[]): void {
+  try { localStorage.setItem("mono_pinned_places", JSON.stringify(pinned)); } catch { /* noop */ }
+}
+
+const DRAFTS_KEY = "mono_drafts";
+
+export function storedDrafts(): Record<string, string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
+    return Object.fromEntries(Object.entries(raw ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
   } catch {
     return {};
   }
 }
 
-export function persistPinnedPlaces(pinned: Record<string, string[]>): void {
+export function persistDrafts(drafts: Record<string, string>) {
   try {
-    localStorage.setItem("mono_pinned_places", JSON.stringify(pinned));
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+  } catch { /* storage can be full or switched off */ }
+}
+
+/** What this tab and browser keep of the account that signs out: its open chat, places in it, and drafts. */
+export function forgetInBrowser() {
+  try {
+    localStorage.removeItem(DRAFTS_KEY);
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("mono_")) sessionStorage.removeItem(key);
   } catch { /* noop */ }
 }

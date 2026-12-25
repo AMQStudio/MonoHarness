@@ -72,14 +72,6 @@ impl DiagnosticSink {
         *self.mirror.lock_unpoisoned("diagnostic mirror lock") = Some(mirror);
     }
 
-    /// Creates a sink that also mirrors redacted diagnostic lines to stderr.
-    #[must_use]
-    pub fn with_stderr(secrets: &ProviderSecrets) -> Self {
-        let mut sink = Self::new(secrets);
-        sink.emit_stderr = true;
-        sink
-    }
-
     /// Registers additional secrets to scrub from all future log lines.
     pub fn register_secrets(&self, secrets: &ProviderSecrets) {
         let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");

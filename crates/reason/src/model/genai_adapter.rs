@@ -4,8 +4,9 @@
 //! Zero `genai::*` types appear in any public signature of this module or crate.
 
 use core::fmt;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
@@ -28,14 +29,15 @@ use crate::model::reasoning_params::shape_reasoning;
 use crate::model::registry::{
     Dialect, RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
 };
+use crate::model::written_calls::{Words, take_calls};
 use crate::model::{
     ActLikeContent, CallOutcome, ExtraHeaderValue, MessagePart, MessageRole, ModelCallFailure,
     ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest, NativeToolCallInput,
     OutputLimitProfile, ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, RetryBudget,
     TokenUsage, classify_act_like_content, classify_http_status, decode_model_response,
-    is_retryable_http_status, parse_retry_after_ms, prompt_schema_hint, strip_markdown_json_fence,
-    synthesize_acts_from_native_tool_calls, synthesize_single_speak_acts,
-    tool_call_arguments_valid, validate_extra_header_name,
+    http_status_in, is_retryable_http_status, parse_retry_after_ms, prompt_schema_hint,
+    strip_markdown_json_fence, synthesize_acts_from_native_tool_calls,
+    synthesize_single_speak_acts, tool_call_arguments_valid, validate_extra_header_name,
 };
 use crate::parse::{
     anyof_response_schema, strict_classification_verdict_schema, strict_thought_batch_schema,
@@ -91,6 +93,10 @@ pub struct GenAiModelConfig {
     pub key_header: Option<String>,
     pub default_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
+    /// How long a stream may send nothing but signs of life in the middle of an answer. Before the
+    /// first part of an answer it may take four times as long, unless this provider is known to
+    /// send its thoughts.
+    pub silent_stream_ms: u64,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub extra_headers: Vec<(String, ExtraHeaderValue)>,
     pub output_limit_param: String,
@@ -159,6 +165,7 @@ impl GenAiModelConfig {
             key_header: None,
             default_timeout_ms: 120_000,
             stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+            silent_stream_ms: 300_000,
             reasoning_effort: None,
             extra_headers: Vec::new(),
             output_limit_param: DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
@@ -229,6 +236,10 @@ pub struct GenAiModelProvider {
     header_secrets: Vec<SecretString>,
     retries_total: AtomicU64,
     rate_limit_hits: AtomicU64,
+    /// Endpoints that answered a streaming request with one ordinary JSON body.
+    not_streaming: Arc<Mutex<BTreeSet<String>>>,
+    /// Set once the provider has sent thoughts: it is then never silent for long.
+    sends_thoughts: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for GenAiModelProvider {
@@ -341,6 +352,8 @@ impl GenAiModelProvider {
             header_secrets,
             retries_total: AtomicU64::new(0),
             rate_limit_hits: AtomicU64::new(0),
+            not_streaming: Arc::default(),
+            sends_thoughts: Arc::default(),
         })
     }
 
@@ -425,7 +438,7 @@ impl ModelProvider for GenAiModelProvider {
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
         on_reasoning: &mut dyn FnMut(&str),
-        on_activity: &mut dyn FnMut(),
+        on_activity: &mut dyn FnMut(Option<&str>),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         self.invoke_inner(
             request,
@@ -436,12 +449,14 @@ impl ModelProvider for GenAiModelProvider {
     }
 }
 
+type ActivitySink<'b> = dyn FnMut(Option<&str>) + 'b;
+
 enum StreamBridgeMsg {
     Text(String),
     Reasoning(String),
     /// Any wire frame arrived (including SSE keep-alive comment frames),
-    /// proving the upstream call is still alive.
-    Activity,
+    /// proving the upstream call is still alive. Names the tool when a call to it begins.
+    Activity(Option<String>),
     Done(Result<ModelCallSuccess, ModelCallFailure>),
 }
 
@@ -464,11 +479,14 @@ struct ExecutionContext {
     config_reasoning_effort: Option<ReasoningEffort>,
     default_timeout_ms: u64,
     stream_idle_timeout_ms: u64,
+    silent_stream_ms: u64,
+    sends_thoughts: Arc<AtomicBool>,
     max_retries: u32,
     honor_x_should_retry: bool,
     honor_retry_after: bool,
     parallel_tool_calls: bool,
     backoff_base_ms: Option<u64>,
+    not_streaming: Arc<Mutex<BTreeSet<String>>>,
     /// Set when the request model is a registry route name resolved by the client's resolver.
     registry_route: Option<ResolvedRoute>,
 }
@@ -516,10 +534,25 @@ struct ExtractedCompletion {
 
 enum AttemptResult {
     Success(ExtractedCompletion),
-    StreamAborted { emitted_text: bool, detail: String },
-    PlainJsonInSse { emitted_text: bool },
-    Error { emitted_text: bool, err: GenaiError },
-    TimedOut { emitted_text: bool, detail: String },
+    StreamAborted {
+        emitted_text: bool,
+        detail: String,
+    },
+    /// The server ignored `stream: true`; the answer, when all of it could be read.
+    PlainJson(Option<ExtractedCompletion>),
+    Error {
+        emitted_text: bool,
+        err: GenaiError,
+    },
+    TimedOut {
+        emitted_text: bool,
+        detail: String,
+    },
+    /// The connection lives, but no part of the answer came for a long time.
+    Silent {
+        emitted_text: bool,
+        minutes: u64,
+    },
 }
 
 impl GenAiModelProvider {
@@ -528,7 +561,7 @@ impl GenAiModelProvider {
         request: &ModelRequest,
         mut on_text: Option<&'a mut (dyn FnMut(&str) + 'b)>,
         mut on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
-        mut on_activity: Option<&'a mut (dyn FnMut() + 'b)>,
+        mut on_activity: Option<&'a mut ActivitySink<'b>>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let timeout_ms = if request.timeout_ms > 0 {
             request.timeout_ms
@@ -568,11 +601,14 @@ impl GenAiModelProvider {
             config_reasoning_effort: self.config.reasoning_effort,
             default_timeout_ms: self.config.default_timeout_ms,
             stream_idle_timeout_ms: self.config.stream_idle_timeout_ms,
+            silent_stream_ms: self.config.silent_stream_ms,
+            sends_thoughts: Arc::clone(&self.sends_thoughts),
             max_retries: self.config.max_retries,
             honor_x_should_retry: self.config.honor_x_should_retry,
             honor_retry_after: self.config.honor_retry_after,
             parallel_tool_calls: self.config.parallel_tool_calls,
             backoff_base_ms: None,
+            not_streaming: Arc::clone(&self.not_streaming),
             registry_route: None,
         };
         if let Some(binding) = &self.registry {
@@ -629,9 +665,9 @@ impl GenAiModelProvider {
                         cb(&chunk);
                     }
                 }
-                StreamBridgeMsg::Activity => {
+                StreamBridgeMsg::Activity(tool) => {
                     if let Some(cb) = on_activity.as_deref_mut() {
-                        cb();
+                        cb(tool.as_deref());
                     }
                 }
                 StreamBridgeMsg::Done(res) => {
@@ -704,6 +740,15 @@ impl GenAiModelProvider {
     }
 }
 
+/// Total time for a streamed answer: three times the call's limit, at most
+/// [`MAX_STREAM_TOTAL_CAP_MS`], and never less than the limit itself.
+fn stream_total_budget_ms(timeout_ms: u64) -> u64 {
+    timeout_ms
+        .saturating_mul(3)
+        .min(MAX_STREAM_TOTAL_CAP_MS)
+        .max(timeout_ms)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_request_async(
     ctx: ExecutionContext,
@@ -718,10 +763,8 @@ async fn execute_request_async(
     let start = Instant::now();
     let use_idle_stream_budget =
         wants_streaming && (timeout_ms >= 5_000 || ctx.stream_idle_timeout_ms < 5_000);
-    let budget_ms = if use_idle_stream_budget && timeout_ms < NO_TIME_LIMIT_MS {
-        timeout_ms
-            .saturating_mul(3)
-            .clamp(timeout_ms, MAX_STREAM_TOTAL_CAP_MS)
+    let budget_ms = if use_idle_stream_budget {
+        stream_total_budget_ms(timeout_ms)
     } else {
         timeout_ms
     };
@@ -734,7 +777,12 @@ async fn execute_request_async(
         && request.response_schema == ResponseSchemaMode::ThoughtBatchStrict;
     let native_tools_active = use_native_tools;
     let inject_prompt_schema = ctx.omit_response_format && !native_tools_active;
-    let mut streaming = wants_streaming;
+    let mut streaming = wants_streaming
+        && !ctx
+            .not_streaming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&ctx.base_no_slash);
     let activity_tx =
         wants_activity.then(|| std::sync::Arc::new(std::sync::Mutex::new(tx.clone())));
 
@@ -787,21 +835,29 @@ async fn execute_request_async(
         );
 
         let attempt = if streaming {
-            run_streaming_attempt(
-                &ctx.client,
-                spec,
-                model_label,
-                chat_req,
-                chat_opts,
-                remaining,
-                tx,
-            )
-            .await
+            run_streaming_attempt(&ctx, spec, model_label, chat_req, chat_opts, remaining, tx).await
         } else {
             run_blocking_attempt(&ctx.client, spec, chat_req, chat_opts, remaining).await
         };
 
+        let attempt = match attempt {
+            AttemptResult::PlainJson(answer) => {
+                // Later calls ask this server for the ordinary answer it sends anyway.
+                ctx.not_streaming
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(ctx.base_no_slash.clone());
+                streaming = false;
+                match answer {
+                    Some(done) => AttemptResult::Success(done),
+                    None => continue,
+                }
+            }
+            other => other,
+        };
+
         match attempt {
+            AttemptResult::PlainJson(_) => unreachable!("read above"),
             AttemptResult::Success(done) => {
                 let at_limit = done
                     .stop_reason
@@ -843,17 +899,6 @@ async fn execute_request_async(
                 }
                 break done;
             }
-            AttemptResult::PlainJsonInSse { emitted_text } => {
-                if !emitted_text && streaming {
-                    streaming = false;
-                    continue;
-                }
-                return Err(fail(
-                    ProviderFailureClass::InvalidOutput,
-                    Some(200),
-                    "stream response was JSON instead of SSE after text was emitted",
-                ));
-            }
             AttemptResult::StreamAborted {
                 emitted_text,
                 detail,
@@ -865,7 +910,23 @@ async fn execute_request_async(
                         continue;
                     }
                 }
-                return Err(fail(ProviderFailureClass::Server, None, &detail));
+                // Broken off in the middle, the server is there and is worth another call.
+                let status = emitted_text.then_some(502);
+                return Err(fail(ProviderFailureClass::Server, status, &detail));
+            }
+            AttemptResult::Silent {
+                emitted_text,
+                minutes,
+            } => {
+                if !emitted_text && let Some(delay) = retry.plan_retry_delay(None) {
+                    tokio::time::sleep(delay).await;
+                    if retry.commit_retry() {
+                        retries_delta.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
+                let detail = format!("the provider sent no part of the answer for {minutes} min");
+                return Err(fail(ProviderFailureClass::Server, Some(504), &detail));
             }
             AttemptResult::TimedOut {
                 emitted_text,
@@ -956,7 +1017,7 @@ async fn run_blocking_attempt(
 }
 
 async fn run_streaming_attempt(
-    client: &Client,
+    ctx: &ExecutionContext,
     spec: ModelSpec,
     default_model: String,
     chat_req: ChatRequest,
@@ -965,25 +1026,59 @@ async fn run_streaming_attempt(
     tx: &std::sync::mpsc::Sender<StreamBridgeMsg>,
 ) -> AttemptResult {
     let stream_fut = async move {
-        let mut chat_stream_res = client
-            .exec_chat_stream(spec, chat_req, Some(&chat_opts))
-            .await?;
+        let silent = |answer_began: bool| {
+            let known = answer_began || ctx.sends_thoughts.load(Ordering::Relaxed);
+            Duration::from_millis(ctx.silent_stream_ms * if known { 1 } else { 4 })
+        };
+        let no_answer = |emitted_text: bool, limit: Duration| {
+            Ok(AttemptResult::Silent {
+                emitted_text,
+                minutes: limit.as_secs() / 60,
+            })
+        };
+        let first = silent(false);
+        let opened = ctx
+            .client
+            .exec_chat_stream(spec, chat_req, Some(&chat_opts));
+        let Ok(opened) = tokio::time::timeout(first, opened).await else {
+            return no_answer(false, first);
+        };
+        let mut chat_stream_res = opened?;
         let mut draft_text = String::new();
+        let mut words = Words::default();
         let mut draft_reasoning = String::new();
+        let mut writing = String::new();
         let mut emitted_text = false;
         let mut terminal_end = None;
 
-        while let Some(item) = chat_stream_res.stream.next().await {
+        let mut answer_began = false;
+        let mut last_part = tokio::time::Instant::now();
+        loop {
+            let limit = silent(answer_began);
+            let next = chat_stream_res.stream.next();
+            let item = match tokio::time::timeout_at(last_part + limit, next).await {
+                Ok(Some(item)) => item,
+                Ok(None) => break,
+                Err(_) => return no_answer(emitted_text, limit),
+            };
+            if !matches!(
+                item,
+                Ok(ChatStreamEvent::Start | ChatStreamEvent::Heartbeat)
+            ) {
+                answer_began = true;
+                last_part = tokio::time::Instant::now();
+            }
             match item {
                 Ok(ChatStreamEvent::Start) => {}
                 Ok(ChatStreamEvent::Heartbeat) => {
-                    let _ = tx.send(StreamBridgeMsg::Activity);
+                    let _ = tx.send(StreamBridgeMsg::Activity(None));
                 }
                 Ok(ChatStreamEvent::Chunk(chunk)) => {
-                    if !chunk.content.is_empty() {
-                        draft_text.push_str(&chunk.content);
+                    draft_text.push_str(&chunk.content);
+                    let shown = words.show(&chunk.content);
+                    if !shown.is_empty() {
                         emitted_text = true;
-                        if tx.send(StreamBridgeMsg::Text(chunk.content)).is_err() {
+                        if tx.send(StreamBridgeMsg::Text(shown)).is_err() {
                             // Caller dropped receiver -> abort stream cleanly.
                             return Ok(AttemptResult::StreamAborted {
                                 emitted_text,
@@ -995,6 +1090,7 @@ async fn run_streaming_attempt(
                 Ok(ChatStreamEvent::ReasoningChunk(chunk)) => {
                     if !chunk.content.is_empty() {
                         draft_reasoning.push_str(&chunk.content);
+                        ctx.sends_thoughts.store(true, Ordering::Relaxed);
                         if tx.send(StreamBridgeMsg::Reasoning(chunk.content)).is_err() {
                             return Ok(AttemptResult::StreamAborted {
                                 emitted_text,
@@ -1007,8 +1103,13 @@ async fn run_streaming_attempt(
                     // Pi AI isolation: thought signatures are never leaked into Mono text or
                     // cross-provider history.
                 }
-                Ok(ChatStreamEvent::ToolCallChunk(_)) => {
-                    // Reconstructed cleanly in `StreamEnd::captured_into_tool_calls()`.
+                Ok(ChatStreamEvent::ToolCallChunk(chunk)) => {
+                    // The call itself is read whole from `StreamEnd::captured_into_tool_calls()`.
+                    let name = chunk.tool_call.fn_name;
+                    if !name.is_empty() && name != writing {
+                        writing.clone_from(&name);
+                        let _ = tx.send(StreamBridgeMsg::Activity(Some(name)));
+                    }
                 }
                 Ok(ChatStreamEvent::End(mut end)) => {
                     let usage = end.captured_usage.as_ref().and_then(map_genai_usage);
@@ -1033,8 +1134,11 @@ async fn run_streaming_attempt(
                     // output is never decoded or leaked.
                     draft_text.clear();
                     draft_reasoning.clear();
-                    if is_plain_json_non_sse_error(&err) {
-                        return Ok(AttemptResult::PlainJsonInSse { emitted_text });
+                    if let Some(body) = plain_json_body(&err) {
+                        return Ok(AttemptResult::PlainJson(read_chat_completion(
+                            body,
+                            &default_model,
+                        )));
                     }
                     return Ok(AttemptResult::Error { emitted_text, err });
                 }
@@ -1056,18 +1160,10 @@ async fn run_streaming_attempt(
 
     match tokio::time::timeout(remaining, stream_fut).await {
         Ok(Ok(res)) => res,
-        Ok(Err(err)) => {
-            if is_plain_json_non_sse_error(&err) {
-                AttemptResult::PlainJsonInSse {
-                    emitted_text: false,
-                }
-            } else {
-                AttemptResult::Error {
-                    emitted_text: false,
-                    err,
-                }
-            }
-        }
+        Ok(Err(err)) => AttemptResult::Error {
+            emitted_text: false,
+            err,
+        },
         Err(_) => AttemptResult::TimedOut {
             emitted_text: false,
             detail: format!("model stream timed out after {}ms", remaining.as_millis()),
@@ -1093,7 +1189,7 @@ fn extract_from_chat_response(resp: ChatResponse) -> ExtractedCompletion {
 fn finalize_completion(
     ctx: &ExecutionContext,
     request: &ModelRequest,
-    extracted: ExtractedCompletion,
+    mut extracted: ExtractedCompletion,
     native_tools_active: bool,
     effective_limit: Option<u32>,
     latency_ms: u64,
@@ -1116,6 +1212,18 @@ fn finalize_completion(
     } else {
         extracted.resolved_model
     };
+    if native_tools_active && extracted.tool_calls.is_empty() {
+        let tools = (request.native_tools.iter()).chain(&request.on_demand_tools);
+        let offered = |name: &str| {
+            tools
+                .clone()
+                .any(|t| t.name == name || t.capability_id == name)
+        };
+        if let Some((words, calls)) = take_calls(&extracted.content_text, offered) {
+            extracted.content_text = words;
+            extracted.tool_calls = calls;
+        }
+    }
     let has_native_tool_calls = native_tools_active && !extracted.tool_calls.is_empty();
     let visible_empty = extracted.content_text.trim().is_empty();
     let at_limit = extracted
@@ -1204,6 +1312,7 @@ fn finalize_completion(
                         &content_text,
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 } else if !content_text.trim().is_empty() {
                     content_text =
@@ -1216,6 +1325,7 @@ fn finalize_completion(
                         "",
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 }
             }
@@ -1225,6 +1335,7 @@ fn finalize_completion(
                         "",
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 } else {
                     content_text = salvaged;
@@ -1555,7 +1666,7 @@ fn build_genai_chat_options(
             // gateway idle deadline.
             opts = opts.with_raw_frame_fn(move |_ctx, _frame| {
                 if let Ok(tx) = tx.lock() {
-                    let _ = tx.send(StreamBridgeMsg::Activity);
+                    let _ = tx.send(StreamBridgeMsg::Activity(None));
                 }
             });
         }
@@ -1816,19 +1927,73 @@ fn extract_retry_after_ms(headers: Option<&reqwest::header::HeaderMap>) -> Optio
         .and_then(|s| parse_retry_after_ms(s, SystemTime::now()))
 }
 
-fn is_plain_json_non_sse_error(err: &GenaiError) -> bool {
+/// The wait that an error names in its words, such as "Try again in 10s".
+fn asked_wait_ms(text: &str) -> Option<u64> {
+    let (_, rest) = text.split_once("try again in ")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = rest.split_at(digits);
+    let ms = if unit.starts_with("ms") {
+        1.0
+    } else if unit.trim_start().starts_with('s') {
+        1_000.0
+    } else {
+        return None;
+    };
+    Some((number.parse::<f64>().ok()? * ms) as u64)
+}
+
+/// The JSON body of a successful answer to a streaming request that was no event stream.
+fn plain_json_body(err: &GenaiError) -> Option<&str> {
     let GenaiError::WebStream { error, .. } = err else {
-        return false;
+        return None;
     };
-    let Some(GenaiError::StreamResponseNotSse {
-        status,
-        content_type,
-        ..
-    }) = error.downcast_ref::<GenaiError>()
-    else {
-        return false;
-    };
-    status.is_success() && content_type.to_ascii_lowercase().contains("json")
+    match error.downcast_ref::<GenaiError>() {
+        Some(GenaiError::StreamResponseNotSse {
+            status,
+            content_type,
+            body,
+        }) if status.is_success() && content_type.to_ascii_lowercase().contains("json") => {
+            Some(body)
+        }
+        _ => None,
+    }
+}
+
+/// Reads a complete chat-completions answer. `None` when `body` was cut off (`genai` keeps only
+/// its first 4 KiB) or has another shape.
+fn read_chat_completion(body: &str, model: &str) -> Option<ExtractedCompletion> {
+    let mut body: Value = serde_json::from_str(body).ok()?;
+    let mut choice = body.pointer_mut("/choices/0")?.take();
+    let message = choice.get_mut("message")?;
+    let content_text = message["content"].as_str().unwrap_or_default().to_owned();
+    let tool_calls = message["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|call| {
+            let function = &call["function"];
+            let raw = function["arguments"].as_str().unwrap_or_default();
+            Some(ToolCall {
+                call_id: call["id"].as_str().unwrap_or_default().to_owned(),
+                fn_name: function["name"].as_str()?.to_owned(),
+                fn_arguments: serde_json::from_str(raw)
+                    .unwrap_or_else(|_| Value::String(raw.to_owned())),
+                thought_signatures: None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ExtractedCompletion {
+        resolved_model: body["model"].as_str().unwrap_or(model).to_owned(),
+        content_text,
+        tool_calls,
+        usage: serde_json::from_value::<Usage>(body["usage"].take())
+            .ok()
+            .as_ref()
+            .and_then(map_genai_usage),
+        stop_reason: choice["finish_reason"]
+            .as_str()
+            .map(|reason| StopReason::from(reason.to_owned())),
+    })
 }
 
 fn is_stream_timeout_error(err: &GenaiError) -> bool {
@@ -1975,26 +2140,29 @@ fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> Normaliz
         }
         GenaiError::ChatResponse { body, .. } => {
             let body_str = body.to_string().to_ascii_lowercase();
-            let (class, retryable) = if body_str.contains("rate_limit")
-                || body_str.contains("429")
+            let (class, status_code, retryable) = if body_str.contains("rate_limit")
+                || http_status_in(&body_str) == Some(429)
                 || body_str.contains("resource_exhausted")
             {
-                (ProviderFailureClass::RateLimit, true)
+                (ProviderFailureClass::RateLimit, None, true)
             } else if body_str.contains("authentication")
                 || body_str.contains("unauthorized")
                 || body_str.contains("invalid_api_key")
             {
-                (ProviderFailureClass::Authentication, false)
-            } else if body_str.contains("overloaded") || body_str.contains("server_error") {
-                (ProviderFailureClass::Server, true)
+                (ProviderFailureClass::Authentication, None, false)
+            } else if ["overloaded", "server_error", "unavailable"]
+                .iter()
+                .any(|word| body_str.contains(word))
+            {
+                (ProviderFailureClass::Server, Some(503), true)
             } else {
-                (ProviderFailureClass::Server, false)
+                (ProviderFailureClass::Server, None, false)
             };
             NormalizedError {
                 class,
-                status_code: None,
+                status_code,
                 retryable,
-                retry_after_ms: None,
+                retry_after_ms: asked_wait_ms(&body_str),
                 detail: err.to_string(),
             }
         }
@@ -2086,6 +2254,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stream_budget_accepts_a_limit_above_the_cap() {
+        assert_eq!(super::stream_total_budget_ms(10_000), 30_000);
+        assert_eq!(
+            super::stream_total_budget_ms(400_000),
+            MAX_STREAM_TOTAL_CAP_MS
+        );
+        // What is left of "no time limit" on a retry.
+        let left = NO_TIME_LIMIT_MS - 1;
+        assert_eq!(super::stream_total_budget_ms(left), left);
+    }
+
+    #[test]
     fn mid_stream_connection_reset_is_retryable_but_unknown_is_not() {
         let model = ModelIden::new(AdapterKind::OpenAI, "m");
         let mk = |msg: &str| GenaiError::WebStream {
@@ -2104,6 +2284,32 @@ mod tests {
             assert_eq!(norm.class, ProviderFailureClass::Server);
         }
         assert!(!normalize_genai_error(&mk("invalid api key format"), true).retryable);
+    }
+
+    #[test]
+    fn an_error_in_the_stream_that_asks_for_a_wait_is_tried_again_after_it() {
+        let said = |message: &str| {
+            let err = GenaiError::ChatResponse {
+                model_iden: ModelIden::new(AdapterKind::OpenAI, "m"),
+                body: json!({"code": "unavailable", "message": message, "retry": false}),
+            };
+            let norm = normalize_genai_error(&err, true);
+            assert!(norm.retryable, "{message}");
+            assert_eq!(norm.status_code, Some(503), "a server in trouble");
+            norm.retry_after_ms
+        };
+        let wait = said("This model is temporarily unavailable. Try again in 10s.");
+        assert_eq!(wait, Some(10_000));
+        assert_eq!(said("Please try again in 1.5s"), Some(1_500));
+        assert_eq!(said("Please try again in 200ms"), Some(200));
+        assert_eq!(said("Try again in 3 seconds"), Some(3_000));
+        for no_wait in [
+            "Try again in a while",
+            "Try again in 5 minutes",
+            "try again in 7",
+        ] {
+            assert_eq!(said(no_wait), None, "{no_wait}");
+        }
     }
 
     #[test]
@@ -2151,5 +2357,32 @@ mod tests {
             "foreign thought_signatures must be stripped on target switch"
         );
         assert_eq!(isolated[1].content.first_text(), Some("Visible reply."));
+    }
+
+    #[test]
+    fn dialect_openai_chat_preserves_transcript_roles_and_now_last() {
+        let mut req = ModelRequest::text(
+            monoharness_protocol::EventId::new(10),
+            monoharness_core::ModelPurpose::Reason,
+            "m",
+            "stable system",
+            "now trigger",
+        );
+        req.messages = vec![
+            crate::model::ModelMessage::text(MessageRole::System, "stable system"),
+            crate::model::ModelMessage::text(MessageRole::User, "earlier user"),
+            crate::model::ModelMessage::text(MessageRole::Assistant, "earlier reply"),
+            crate::model::ModelMessage::text(MessageRole::User, "now trigger"),
+        ];
+        let chat = build_genai_chat_request(&req, AdapterKind::OpenAI, false, false);
+        assert_eq!(chat.system.as_deref(), Some("stable system"));
+        let roles: Vec<&ChatRole> = chat.messages.iter().map(|m| &m.role).collect();
+        assert_eq!(
+            roles,
+            vec![&ChatRole::User, &ChatRole::Assistant, &ChatRole::User]
+        );
+        assert_eq!(chat.messages[0].content.first_text(), Some("earlier user"));
+        assert_eq!(chat.messages[1].content.first_text(), Some("earlier reply"));
+        assert_eq!(chat.messages[2].content.first_text(), Some("now trigger"));
     }
 }

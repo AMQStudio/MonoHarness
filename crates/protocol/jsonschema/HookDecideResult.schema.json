@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "HookDecision": {
+      "description": "What a hook answers. It can stop the action, never change it or allow more.",
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result for `hook/decide`.",
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/HookDecision"
+    },
+    "reason": {
+      "description": "Why, in words the assistant can pass on. Used with `deny`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "decision"
+  ],
+  "title": "HookDecideResult",
+  "type": "object"
+}

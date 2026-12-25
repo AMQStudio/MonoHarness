@@ -18,14 +18,15 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use axum::http::{HeaderMap, HeaderValue, header};
 use sha2::Digest as _;
 use sha2::Sha256;
 
-/// Cookie carrying the session id.
-pub const SESSION_COOKIE: &str = "mono_session";
+/// Cookie carrying the session id; see [`AuthState::cookie_name`].
+const SESSION_COOKIE: &str = "mono_session";
 /// Cookie the boot link sets before the owner exists; it proves the register request comes
 /// from the browser the boot link opened.
-pub const SETUP_COOKIE: &str = "mono_setup";
+const SETUP_COOKIE: &str = "mono_setup";
 /// Header mutating `/api/*` requests must present with the CSRF token.
 pub const CSRF_HEADER: &str = "x-mono-csrf";
 /// Default lifetime for persisted owner web sessions (30 days in seconds).
@@ -234,30 +235,6 @@ impl AuthState {
         self.try_issue_session_with_ttl(SESSION_TTL_MS)
     }
 
-    /// Issues a fresh authenticated session and returns `(session_id, csrf_token)`.
-    pub fn issue_session(&self) -> (String, String) {
-        match self.try_issue_session() {
-            Ok(pair) => pair,
-            Err(e) => {
-                eprintln!("web auth: failed to persist session: {e}");
-                let session_id = random_hex_32();
-                let csrf_token = random_hex_32();
-                let now = now_epoch_ms_u64();
-                let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                store.entries.insert(
-                    hash_session_token(&session_id),
-                    SessionEntry {
-                        csrf_token: csrf_token.clone(),
-                        created_at_ms: now,
-                        expires_at_ms: now.saturating_add(SESSION_TTL_MS),
-                        persisted: false,
-                    },
-                );
-                (session_id, csrf_token)
-            }
-        }
-    }
-
     /// Persists the boot session when still active (e.g. on `/auth/boot`), or
     /// issues and persists a fresh session if the boot session was revoked/expired.
     pub fn persist_boot_session(&self) -> Result<String, AuthError> {
@@ -306,13 +283,6 @@ impl AuthState {
         Ok(())
     }
 
-    /// Revokes one session (logout); unknown ids are a no-op.
-    pub fn revoke_session(&self, session_id: &str) {
-        if let Err(e) = self.try_revoke_session(session_id) {
-            eprintln!("web auth: failed to revoke persisted session: {e}");
-        }
-    }
-
     /// The CSRF token bound to `session_id`, when that session is live and unexpired.
     #[must_use]
     pub fn csrf_for_session(&self, session_id: &str) -> Option<String> {
@@ -338,11 +308,28 @@ impl AuthState {
         self.csrf_for_session(session_id).is_some()
     }
 
+    /// Cookies do not tell ports apart, so the name does: two of these apps on one computer would
+    /// sign each other out.
+    fn cookie_name(&self, name: &str) -> String {
+        match self.port() {
+            0 => name.to_owned(),
+            port => format!("{name}_{port}"),
+        }
+    }
+
+    /// The session id that a request carries, if any.
+    #[must_use]
+    pub fn session_in<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        let cookies = headers.get(header::COOKIE)?.to_str().ok();
+        cookie_value(cookies, &self.cookie_name(SESSION_COOKIE))
+    }
+
     /// `Set-Cookie` value issuing `session_id`.
     #[must_use]
-    pub fn cookie_value_for(session_id: &str) -> String {
+    pub fn cookie_value_for(&self, session_id: &str) -> String {
         format!(
-            "{SESSION_COOKIE}={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}"
+            "{}={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}",
+            self.cookie_name(SESSION_COOKIE)
         )
     }
 
@@ -350,7 +337,8 @@ impl AuthState {
     #[must_use]
     pub fn setup_cookie_value(&self) -> String {
         format!(
-            "{SETUP_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            "{}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            self.cookie_name(SETUP_COOKIE),
             self.boot_token
         )
     }
@@ -359,15 +347,18 @@ impl AuthState {
     /// the link set, or the boot token itself (for scripts that read the printed boot URL).
     #[must_use]
     pub fn proves_boot_link(&self, cookie_header: Option<&str>, body_token: Option<&str>) -> bool {
-        cookie_value(cookie_header, SETUP_COOKIE)
+        cookie_value(cookie_header, &self.cookie_name(SETUP_COOKIE))
             .or(body_token)
             .is_some_and(|t| ct_eq(t, &self.boot_token))
     }
 
     /// `Set-Cookie` value clearing the session cookie (logout).
     #[must_use]
-    pub fn clear_cookie_value() -> String {
-        format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+    pub fn clear_cookie_value(&self) -> String {
+        format!(
+            "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            self.cookie_name(SESSION_COOKIE)
+        )
     }
 
     /// Records the actually-bound port (0 = ephemeral still binding).
@@ -409,7 +400,7 @@ impl AuthState {
     /// `Set-Cookie` value issued by the boot exchange.
     #[must_use]
     pub fn session_cookie_value(&self) -> String {
-        Self::cookie_value_for(&self.session_id)
+        self.cookie_value_for(&self.session_id)
     }
 }
 
@@ -484,17 +475,13 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 #[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
-    let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    let (name, port) = match host.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').unwrap_or_default(),
+        None => host.split_at(host.find(':').unwrap_or(host.len())),
     };
-    matches!(name, "127.0.0.1" | "localhost" | "::1")
-}
-
-/// Extracts the `mono_session` cookie value, if present.
-#[must_use]
-pub fn session_cookie(cookie_header: Option<&str>) -> Option<&str> {
-    cookie_value(cookie_header, SESSION_COOKIE)
+    let has_port =
+        port.is_empty() || (port.strip_prefix(':')).is_some_and(|port| port.parse::<u16>().is_ok());
+    has_port && matches!(name, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Extracts the value of cookie `name`, if present.
@@ -512,26 +499,30 @@ fn cookie_value<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a st
     None
 }
 
-/// Origin check: loopback scheme+host, and (once bound) our exact port.
+/// Whether a request that changes something comes from this server's own page. The browser sets
+/// both headers: `Origin` names the page, `Host` the address it asked. They agree also when the
+/// port is forwarded (SSH, an editor), and differ for any other page, also one on this computer.
 #[must_use]
-pub fn is_allowed_origin(origin: &str, bound_port: u16) -> bool {
-    let Some(rest) = origin
+pub fn is_own_origin(headers: &HeaderMap, bound_port: u16) -> bool {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let Some(origin) = text(header::ORIGIN) else {
+        return true;
+    };
+    let Some(page) = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
+        .filter(|page| is_loopback_host(page))
     else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    if !is_loopback_host(authority) {
-        return false;
-    }
-    if bound_port == 0 {
-        return true;
-    }
-    let Some((_, port)) = authority.rsplit_once(':') else {
-        return false;
-    };
-    port.parse::<u16>().ok() == Some(bound_port)
+    let port = page
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok());
+    text(header::HOST) == Some(page) || port == Some(bound_port)
 }
 
 // ------------------------------------------------------- owner credentials
@@ -895,25 +886,43 @@ mod tests {
     }
 
     #[test]
-    fn origin_check_pins_bound_port() {
-        assert!(is_allowed_origin("http://127.0.0.1:3847", 3847));
-        assert!(is_allowed_origin("http://localhost:3847/app", 3847));
-        assert!(!is_allowed_origin("http://127.0.0.1:9999", 3847));
-        assert!(!is_allowed_origin("http://evil.example:3847", 3847));
-        assert!(is_allowed_origin("http://127.0.0.1:3847", 0));
+    fn only_this_servers_own_page_may_change_something() {
+        let from = |origin: Option<&str>, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().expect("host"));
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().expect("origin"));
+            }
+            is_own_origin(&headers, 3847)
+        };
+        assert!(from(Some("http://127.0.0.1:3847"), "127.0.0.1:3847"));
+        assert!(from(Some("http://localhost:3847"), "127.0.0.1:3847"));
+        assert!(from(None, "127.0.0.1:3847"));
+        // A forwarded port: the page and the address agree.
+        assert!(from(Some("http://127.0.0.1:52011"), "127.0.0.1:52011"));
+        // Another page on this computer, another site, and a site that asks under its own name.
+        assert!(!from(Some("http://127.0.0.1:9999"), "127.0.0.1:3847"));
+        assert!(!from(Some("http://evil.example:3847"), "127.0.0.1:3847"));
+        assert!(!from(Some("http://evil.example"), "evil.example"));
+        assert!(!from(Some("null"), "127.0.0.1:3847"));
     }
 
     #[test]
-    fn tokens_are_64_hex_chars_and_session_cookie_parses() {
+    fn tokens_are_64_hex_chars_and_each_port_has_its_own_cookie() {
         let a = AuthState::generate(0);
         assert_eq!(a.boot_token().len(), 64);
         assert_ne!(a.boot_token(), a.session_id());
         assert_ne!(a.csrf_token(), a.boot_token());
-        assert_eq!(
-            session_cookie(Some("other=1; mono_session=abc; x=y")),
-            Some("abc")
-        );
-        assert_eq!(session_cookie(None), None);
+        let mut headers = HeaderMap::new();
+        assert_eq!(a.session_in(&headers), None);
+        let both = "mono_session=abc; mono_session_4431=def; x=y";
+        headers.insert(header::COOKIE, HeaderValue::from_static(both));
+        assert_eq!(a.session_in(&headers), Some("abc"));
+        a.set_port(4431);
+        assert_eq!(a.session_in(&headers), Some("def"));
+        assert!(a.cookie_value_for("s").starts_with("mono_session_4431=s;"));
+        a.set_port(4432);
+        assert_eq!(a.session_in(&headers), None);
         assert!(ct_eq("abc", "abc"));
         assert!(!ct_eq("abc", "abd"));
     }
@@ -1034,13 +1043,13 @@ mod tests {
             state.csrf_for_session(state.session_id()).as_deref(),
             Some(state.csrf_token())
         );
-        let (sid, csrf) = state.issue_session();
+        let (sid, csrf) = state.try_issue_session().expect("issue session");
         assert_ne!(sid, state.session_id());
         assert_eq!(state.csrf_for_session(&sid).as_deref(), Some(csrf.as_str()));
         assert!(!state.has_session("nope"));
-        state.revoke_session(&sid);
+        state.try_revoke_session(&sid).expect("revoke session");
         assert!(!state.has_session(&sid));
-        assert!(AuthState::clear_cookie_value().contains("Max-Age=0"));
+        assert!(state.clear_cookie_value().contains("Max-Age=0"));
     }
 
     #[test]

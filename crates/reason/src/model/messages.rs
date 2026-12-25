@@ -402,4 +402,36 @@ mod usage_tests {
                 .expect("usage");
         assert_eq!(canonical_usage(&u2).cached_tokens, None);
     }
+
+    #[test]
+    fn dialect_messages_api_preserves_transcript_roles_and_now_last() {
+        let provider = MessagesModelProvider::new(MessagesModelConfig::new(
+            "https://example.invalid/v1/messages",
+            None,
+        ))
+        .expect("provider");
+        let mut req = ModelRequest::text(
+            monoharness_protocol::EventId::new(10),
+            monoharness_core::ModelPurpose::Reason,
+            "m",
+            "stable system",
+            "now trigger",
+        );
+        req.messages = vec![
+            crate::model::ModelMessage::text(MessageRole::System, "stable system"),
+            crate::model::ModelMessage::text(MessageRole::User, "earlier user"),
+            crate::model::ModelMessage::text(MessageRole::Assistant, "earlier reply"),
+            crate::model::ModelMessage::text(MessageRole::User, "now trigger"),
+        ];
+        let payload = provider.build_payload(&req);
+        assert_eq!(payload["system"], "stable system");
+        let msgs = payload["messages"].as_array().expect("messages array");
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["content"][0]["text"], "earlier user");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["content"][0]["text"], "earlier reply");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(msgs[2]["content"][0]["text"], "now trigger");
+    }
 }

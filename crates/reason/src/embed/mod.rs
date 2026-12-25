@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod embeddinggemma2;
 pub mod hash;
+pub mod local;
 pub mod openai;
 pub mod sidecar;
 
@@ -20,6 +21,9 @@ pub use embeddinggemma2::{
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder,
 };
 pub use hash::HashEmbedder;
+pub use local::{
+    GEMMA_MODEL, GEMMA_TOKENIZER, GEMMA_WEIGHTS, LOCAL_GEMMA, LocalGemma, ONNX_LIBRARY,
+};
 pub use openai::{OpenAiEmbedConfig, OpenAiEmbedder};
 pub use sidecar::{ENV_ADAPTER_PYTHON, LocalEmbedSidecar, resolve_adapter_python};
 
@@ -392,14 +396,6 @@ pub fn is_l2_normalized(values: &[f32], tolerance: f32) -> bool {
         sum_sq += vf * vf;
     }
     (sum_sq.sqrt() - 1.0).abs() <= f64::from(tolerance)
-}
-
-/// Returns `true` iff all three partition tuple components `(embed_model_ver, dim_d, prompt_regime_id)` match.
-#[must_use]
-pub fn same_partition(a: &EmbeddingTag, b: &EmbeddingTag) -> bool {
-    a.embed_model_ver == b.embed_model_ver
-        && a.dim_d == b.dim_d
-        && a.prompt_regime_id == b.prompt_regime_id
 }
 
 /// Verifies that `expected` and `actual` share the exact `(embed_model_ver, dim_d, prompt_regime_id)` partition.

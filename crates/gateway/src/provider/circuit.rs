@@ -1,5 +1,6 @@
 //! Per-route circuit breakers for model providers.
 use super::*;
+use crate::owner::ConnectReason;
 
 /// Circuit-breaker state for one `(provider_id, model_id)` endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +27,10 @@ struct CircuitEntry {
 /// Thread-safe circuit-breaker registry keyed by `(provider_id, model_id)`.
 #[derive(Debug, Clone, Default)]
 pub struct CircuitBreakerRegistry {
+    last_calls: Arc<Mutex<BTreeMap<String, Option<ConnectReason>>>>,
     entries: Arc<Mutex<BTreeMap<(String, String), CircuitEntry>>>,
+    /// Pictures that a model refused: account, model and handle.
+    refused_pictures: Arc<Mutex<BTreeSet<(String, String, String)>>>,
 }
 
 impl CircuitBreakerRegistry {
@@ -34,6 +38,49 @@ impl CircuitBreakerRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The pictures that a model of an account refused before.
+    pub(super) fn refused_pictures(&self, provider: &str, model: &str) -> BTreeSet<String> {
+        self.refused_pictures
+            .lock_unpoisoned("refused pictures lock")
+            .iter()
+            .filter(|(p, m, _)| p == provider && m == model)
+            .map(|(_, _, handle)| handle.clone())
+            .collect()
+    }
+
+    pub(super) fn note_refused_pictures(&self, provider: &str, model: &str, handles: Vec<String>) {
+        self.refused_pictures
+            .lock_unpoisoned("refused pictures lock")
+            .extend(
+                handles
+                    .into_iter()
+                    .map(|h| (provider.to_owned(), model.to_owned(), h)),
+            );
+    }
+
+    /// Keeps how the most recent call to an account ended; `None` is an answer.
+    pub fn record_call(&self, provider_id: &str, problem: Option<ConnectReason>) {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .insert(provider_id.to_owned(), problem);
+    }
+
+    /// How the most recent call to an account ended, or `None` when it had none since the start.
+    #[must_use]
+    pub fn last_call(&self, provider_id: &str) -> Option<Option<ConnectReason>> {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .get(provider_id)
+            .copied()
+    }
+
+    /// Forgets the last call, because the account changed since.
+    pub fn forget_call(&self, provider_id: &str) {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .remove(provider_id);
     }
 
     /// Returns `true` when `class` is a transient provider/transport failure eligible for

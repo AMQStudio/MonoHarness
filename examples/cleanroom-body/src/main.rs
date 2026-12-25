@@ -12,10 +12,11 @@ use monoharness_body_sdk::{
     Audience, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
     BodyDiscoverResult, BodyHandler, BodyHeartbeatParams, BodyHeartbeatResult, BodyId,
     BodyShutdownParams, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, CapabilitySchemaHash, HAct, OpaquePayload, PerceptEmitParams, PerceptEmitResult,
-    PlaceId, QuestionAnswerParams, Receipt, ReceiptOutcome, StateQueryParams, StateQueryResult,
-    StateQueryStatus, TerminationReason, Waist2Error, Waist2Headers, Waist2Method, Waist2Request,
-    Waist2Response, sha256_hex, sort_capabilities, verify_blob_get, verify_blob_put,
+    CapabilityId, CapabilitySchemaHash, HAct, HookDecideParams, OpaquePayload, PerceptEmitParams,
+    PerceptEmitResult, PlaceId, QuestionAnswerParams, Receipt, ReceiptOutcome, StateQueryParams,
+    StateQueryResult, StateQueryStatus, TerminationReason, Waist2Error, Waist2Headers,
+    Waist2Method, Waist2Request, Waist2Response, sha256_hex, sort_capabilities, verify_blob_get,
+    verify_blob_put,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -98,9 +99,11 @@ impl BodyHandler for CleanroomBody {
                 irreversible: false,
                 pin_static_core: false,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 0,
             capability_schema_hash: CapabilitySchemaHash::new(sha256_hex(b"cleanroom.echo:v1")),
+            parameters: None,
             sensed_effect: None,
         }];
         sort_capabilities(&mut capabilities);
@@ -281,6 +284,7 @@ fn dispatch(body: &mut CleanroomBody, req: Waist2Request<Value>) -> Result<Value
                 expires_at_ms: 60_000.into(),
             })
         }),
+        Waist2Method::HookDecide => call::<HookDecideParams, _>(&req.params, |p| body.decide(p)),
         Waist2Method::BlobGet => call::<BlobGetParams, _>(&req.params, |p| {
             let bytes = body
                 .state

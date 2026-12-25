@@ -19,6 +19,9 @@
         "id": {
           "$ref": "#/$defs/CapabilityId"
         },
+        "parameters": {
+          "description": "JSON Schema of the arguments, an object. The model gets it with the tool."
+        },
         "places": {
           "items": {
             "$ref": "#/$defs/PlaceId"
@@ -62,6 +65,10 @@
           "description": "Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.",
           "type": "boolean"
         },
+        "handles_credentials_or_money": {
+          "description": "Moves money or reads or changes credentials: the owner approves every use.",
+          "type": "boolean"
+        },
         "identity_changing": {
           "type": "boolean"
         },
@@ -77,7 +84,11 @@
               "type": "null"
             }
           ],
-          "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`)."
+          "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`). Guardrails\ntreat a capability without one as changing state."
+        },
+        "on_demand": {
+          "description": "Listed to the model by id and short description only; the model reads and runs it through\n`tool.describe` and `tool.call`. A listing preference: it grants and restricts nothing.",
+          "type": "boolean"
         },
         "pin_static_core": {
           "default": false,
@@ -86,6 +97,10 @@
         },
         "spill": {
           "description": "Hint that long outputs from this capability should be spilled into a readable receipt.",
+          "type": "boolean"
+        },
+        "undoable": {
+          "description": "Every change is kept with what stood there before, stays in the plugin's own storage or the\nchosen folder, and the person can undo it. The owner is not asked for such a change.",
           "type": "boolean"
         }
       },

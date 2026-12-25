@@ -68,20 +68,24 @@ fn slice_artifact(
     parsed: &ParsedArtifactReadPayload,
 ) -> (String, u64) {
     let max_bytes = crate::state::ARTIFACT_READ_MAX_BYTES;
+    let hard_cap = crate::state::MAX_RECEIPT_ARTIFACT_BYTES;
     let header_reserve = 260_usize;
     let body_budget = max_bytes.saturating_sub(header_reserve).max(256);
     let short_hash = &artifact.hash_hex[..16.min(artifact.hash_hex.len())];
     let content = artifact.content.as_str();
-    let finish = |header: String, body: &str, next: Option<String>| -> String {
+    let finish_capped = |header: String, body: &str, next: Option<String>, cap: usize| -> String {
         let mut out = format!("{header}\n{body}");
         if let Some(next) = next {
             out.push_str(&format!("\n[next_cursor: {next}]"));
         }
-        if out.len() > max_bytes {
-            let end = artifact_floor_char_boundary(&out, max_bytes);
+        if out.len() > cap {
+            let end = artifact_floor_char_boundary(&out, cap);
             out.truncate(end);
         }
         out
+    };
+    let finish = |header: String, body: &str, next: Option<String>| -> String {
+        finish_capped(header, body, next, max_bytes)
     };
 
     // Grep mode: case-insensitive substring match with line numbers.
@@ -133,10 +137,7 @@ fn slice_artifact(
             content,
             parsed.offset_bytes.unwrap_or(0).min(total_bytes),
         );
-        let limit = parsed
-            .limit_bytes
-            .unwrap_or(body_budget)
-            .clamp(1, body_budget);
+        let limit = parsed.limit_bytes.unwrap_or(body_budget).clamp(1, hard_cap);
         let end =
             artifact_floor_char_boundary(content, offset.saturating_add(limit).min(total_bytes));
         let body = &content[offset..end];
@@ -146,7 +147,10 @@ fn slice_artifact(
             artifact.total_lines
         );
         let units = body.lines().count().max(1) as u64;
-        return (finish(header, body, next), units);
+        return (
+            finish_capped(header, body, next, limit.saturating_add(header_reserve)),
+            units,
+        );
     }
 
     // Line-range mode (default, head, tail).
@@ -158,7 +162,7 @@ fn slice_artifact(
     } else {
         (
             parsed.offset_line.unwrap_or(1).max(1),
-            parsed.limit_lines.unwrap_or(120).clamp(1, 500),
+            parsed.limit_lines.map_or(usize::MAX, |n| n.clamp(1, 5_000)),
         )
     };
     let mut body = String::new();
@@ -227,8 +231,7 @@ pub(super) fn execute_artifact_read_act<S: Store>(
     action: &Action,
     primary_place: &PlaceId,
     now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Option<Effect>, CoreError> {
+) -> Result<(), CoreError> {
     let scope =
         core.state()
             .visible_scope_for(action.audience.clone(), Some(primary_place.clone()), now);
@@ -238,62 +241,59 @@ pub(super) fn execute_artifact_read_act<S: Store>(
         .as_deref()
         .and_then(|h| core.state().find_visible_receipt_artifact(h, &scope, now));
 
-    let receipt_rec = match found {
-        Some(artifact) => {
-            let (slice_text, lines_count) = slice_artifact(artifact, &parsed);
-            EventRecord::derived_from(
-                action_rec,
-                EventKind::Receipt,
-                now,
-                ActorId::new("core"),
-                primary_place.clone(),
-                action.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::from_bytes(slice_text.as_bytes()),
-                Vec::new(),
-                Some(EventDetail::Receipt {
-                    action_id: action.action_id.clone(),
-                    capability_id: action.capability_id.clone(),
-                    outcome: ReceiptOutcome::Done,
-                    reason_code: None,
-                    detail: Some(slice_text),
-                    termination_reason: Some(TerminationReason::Normal),
-                    progress: Some(1.0),
-                    delivered_units: Some(lines_count),
-                    h_act: action.h_act.clone(),
-                }),
+    let result = found
+        .map(|artifact| slice_artifact(artifact, &parsed))
+        .ok_or_else(|| {
+            (
+                "artifact_not_found",
+                "artifact not found or outside visible scope".to_owned(),
             )
-        }
-        None => {
-            let msg = "artifact not found or outside visible scope".to_owned();
-            EventRecord::derived_from(
-                action_rec,
-                EventKind::Receipt,
-                now,
-                ActorId::new("core"),
-                primary_place.clone(),
-                action.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::from_bytes(msg.as_bytes()),
-                Vec::new(),
-                Some(EventDetail::Receipt {
-                    action_id: action.action_id.clone(),
-                    capability_id: action.capability_id.clone(),
-                    outcome: ReceiptOutcome::Refused,
-                    reason_code: Some("artifact_not_found".to_owned()),
-                    detail: Some(msg),
-                    termination_reason: Some(TerminationReason::Normal),
-                    progress: None,
-                    delivered_units: None,
-                    h_act: action.h_act.clone(),
-                }),
-            )
-        }
+        });
+    finish_core_read(core, action_rec, action, primary_place, result, now)
+}
+
+/// Records the receipt of a read the core ran itself: the text and its line count, or the
+/// refusal code and message.
+pub(in crate::turn) fn finish_core_read<S: Store>(
+    core: &mut Core<S>,
+    action_rec: &EventRecord,
+    action: &Action,
+    primary_place: &PlaceId,
+    result: Result<(String, u64), (&str, String)>,
+    now: Time,
+) -> Result<(), CoreError> {
+    let (outcome, reason_code, text, lines) = match result {
+        Ok((text, lines)) => (ReceiptOutcome::Done, None, text, Some(lines)),
+        Err((code, message)) => (
+            ReceiptOutcome::Refused,
+            Some(code.to_owned()),
+            message,
+            None,
+        ),
     };
-    let stored_receipt = append_and_apply(core, receipt_rec)?;
-    let extra_ids = [stored_receipt.id, action_rec.id];
-    let mut effects = wake_reasoning_without_recall(core, &stored_receipt, &extra_ids, now, doors)?;
-    Ok(effects.pop())
+    let receipt_rec = EventRecord::derived_from(
+        action_rec,
+        EventKind::Receipt,
+        now,
+        ActorId::new("core"),
+        primary_place.clone(),
+        action.audience.clone(),
+        None,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(text.as_bytes()),
+        Vec::new(),
+        Some(EventDetail::Receipt {
+            action_id: action.action_id.clone(),
+            capability_id: action.capability_id.clone(),
+            outcome,
+            reason_code,
+            detail: Some(text),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: lines.map(|_| 1.0),
+            delivered_units: lines,
+            h_act: action.h_act.clone(),
+        }),
+    );
+    append_and_apply(core, receipt_rec)?;
+    Ok(())
 }

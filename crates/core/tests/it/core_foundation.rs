@@ -346,10 +346,9 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
         QueueClass::A
     );
 
-    // Turn 1 drains Class A first: issues the single terminal preempted_external receipt.
-    core.step_queued(Time::from_millis(30), &mut doors)
-        .expect("drain A")
-        .expect("had item");
+    // Turn 1 drains Class A first (even when stepping with a Class C Tick): issues the single terminal preempted_external receipt.
+    core.step(Input::Tick, Time::from_millis(30), &mut doors)
+        .expect("drain A");
     assert!(!core.state().in_flight_actions.contains_key(&action_id));
     let term_receipt = core
         .state()
@@ -362,9 +361,8 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
     );
 
     // Turn 2 drains Class B (ActorFacts).
-    core.step_queued(Time::from_millis(31), &mut doors)
-        .expect("drain B")
-        .expect("had item");
+    core.step(Input::Tick, Time::from_millis(31), &mut doors)
+        .expect("drain B");
     assert!(
         core.state()
             .actor_facts
@@ -372,9 +370,8 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
     );
 
     // Turn 3 drains Class C (Tick).
-    core.step_queued(Time::from_millis(32), &mut doors)
-        .expect("drain C")
-        .expect("had item");
+    core.step(Input::Tick, Time::from_millis(32), &mut doors)
+        .expect("drain C");
 
     // Duplicate or late receipt for the same action MUST be rejected with DuplicateReceipt.
     let dup_err = core
@@ -427,10 +424,13 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
     assert_eq!(receipts_after, 1);
 
     // Queue overflow returns typed QueueOverflow without dropping items.
+    let mut overflow_core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     for _ in 0..CLASS_C_CAPACITY {
-        core.enqueue(Input::Tick).expect("fill C");
+        overflow_core.enqueue(Input::Tick).expect("fill C");
     }
-    let overflow_err = core.enqueue(Input::Tick).expect_err("C must overflow");
+    let overflow_err = overflow_core
+        .enqueue(Input::Tick)
+        .expect_err("C must overflow");
     assert_eq!(
         overflow_err,
         CoreError::QueueOverflow(QueueOverflow {

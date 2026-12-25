@@ -28,6 +28,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "monoharness-store": {"monoharness-protocol", "monoharness-core"},
     "monoharness-reason": {"monoharness-protocol", "monoharness-core"},
     "monoharness-valve": {"monoharness-protocol", "monoharness-core"},
+    "monoharness-workspace": {"monoharness-protocol"},
     "monoharness-gateway": {
         "monoharness-protocol",
         "monoharness-core",
@@ -41,6 +42,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "monoharness-store",
         "monoharness-reason",
         "monoharness-valve",
+        "monoharness-workspace",
         "monoharness-gateway",
         "monoharness-conformance",
         "monoharness-web",

@@ -2,20 +2,16 @@
 
 ## Purpose
 
-Defines fail-closed GitHub Releases prebuilt binary download, `SHA256SUMS.txt` integrity verification, source-build fallback/opt-in, third-party GitHub repository installation with explicit provenance reporting, and offline testability for `mono plugin install`.
+Defines fail-closed GitHub Releases prebuilt binary download, `SHA256SUMS.txt` integrity verification, external URL catalog loading (`plugin_catalog_url`, `schema_version: 2`), third-party GitHub repository installation with explicit provenance reporting, and offline local binary installs for `mono plugin install`.
 
 ## Requirements
 
-### Requirement: Official Public Plugin Release Mapping Excludes Private Bodies
-The Gateway marketplace module SHALL map only published first-party production plugins (`telegram`, `whatsapp`, `workspace`, `web-search`, `mcp-bridge`) to canonical `AMQStudio/mono-*` GitHub repositories. Private and experimental bodies SHALL NOT resolve public release repositories, and `official-catalog.json` offline `approved_for_online_install: false` semantics SHALL remain intact.
+### Requirement: External Catalog Only (No Embedded Official Plugin List)
+MonoHarness SHALL NOT embed an official plugin list, `official-catalog.json`, or `official_release_repo` mapping inside the binary. When `plugin_catalog_url` is configured, Gateway loads and validates the `schema_version: 2` JSON catalog from that URL (`https://` only except loopback, timeout, 1 MiB cap, disk cache fallback). `mcp-bridge` is removed; MCP servers are configured directly under `[mcp_servers.*]`.
 
-#### Scenario: Official published plugins resolve their canonical GitHub release repo
-- **WHEN** `official_release_repo` or `official_catalog()` is queried for `telegram`, `whatsapp`, `workspace`, `web-search`, or `mcp-bridge`
-- **THEN** each returns its canonical `AMQStudio/mono-<id>` repository slug, and `telegram` and `whatsapp` entries in `official-catalog.json` continue reporting `approved_for_online_install: false` in read-only catalog queries.
-
-#### Scenario: Experimental or private bodies have no public online release repo
-- **WHEN** `official_release_repo` or catalog validation checks `a2a-bridge`, `ros2-bridge`, `voice`, or `sim-actuator`
-- **THEN** no public release repository is returned, and catalog validation rejects any experimental entry declaring a `release_repo`.
+#### Scenario: Empty catalog URL returns no embedded entries
+- **WHEN** `plugin_catalog_url` is unset and `marketplace.catalog` or `mono plugin catalog` runs
+- **THEN** zero embedded entries are returned and users can still install explicitly from `owner/repo` or a local binary path.
 
 ### Requirement: Target Triple Mapping and GitHub Repository Parsing
 The marketplace helper module SHALL map supported host `(os, arch)` pairs to the five release target triples and SHALL parse GitHub repository targets in `owner/repo`, `github:owner/repo`, or `https://github.com/owner/repo` forms while rejecting unsafe URLs, HTTP schemes, non-GitHub hosts, traversal segments, and whitespace.
@@ -31,20 +27,20 @@ The marketplace helper module SHALL map supported host `(os, arch)` pairs to the
 ### Requirement: Fail-Closed SHA-256 Integrity Verification and Atomic Binary Installation
 When installing a prebuilt release binary, `mono plugin install` SHALL verify a well-formed 64-hex `SHA256SUMS.txt` digest matching the asset against downloaded bytes before extraction, install atomically to `<plugin_bin_dir>/<id>/<binary>` (`0755` on Unix), and update `monoharness.toml`. Any missing manifest, missing entry, malformed digest, or mismatch SHALL abort without installing or building from source.
 
-#### Scenario: Valid SHA256SUMS.txt installs official plugin atomically
-- **WHEN** `mono plugin install telegram` downloads the target archive and a matching `SHA256SUMS.txt` entry
-- **THEN** the extracted `body-telegram` binary is installed to the plugin directory with mode `0755`, `[plugins.telegram]` points to that path, and provenance is reported as `official`.
+#### Scenario: Valid SHA256SUMS.txt installs plugin atomically
+- **WHEN** `mono plugin install --repo AMQStudio/mono-telegram --id telegram` downloads the target archive and a matching `SHA256SUMS.txt` entry
+- **THEN** the extracted `body-telegram` binary is installed to the plugin directory with mode `0755`, `[plugins.telegram]` points to that path, and provenance is reported as `github`.
 
 #### Scenario: Missing manifest, missing asset entry, or tampered bytes fail closed
 - **WHEN** `SHA256SUMS.txt` is absent, omits the asset entry, or contains a digest that mismatches the downloaded archive
 - **THEN** `mono plugin install` exits non-zero, installs no binary, does not modify `monoharness.toml`, and does not fall back to building from source.
 
-### Requirement: Third-Party GitHub Installs, `--allow-unverified`, `--from-source`, and `--no-download`
-`mono plugin install` SHALL support `--no-download`, `--from-source`, and third-party GitHub installs (`--repo`, `github:owner/repo`, `https://github.com/owner/repo`) with `--id`, `--bin`, `--version`, and `--allow-unverified`, always reporting `source` provenance (`official`, `github-third-party`, or `local`) and honest checksum-integrity status.
+### Requirement: Third-Party GitHub Installs, `--allow-unverified`, and `--no-download`
+`mono plugin install` SHALL support `--no-download` and GitHub release installs (`--repo`, `github:owner/repo`, `https://github.com/owner/repo`) with `--id`, `--bin`, `--version`, and `--allow-unverified`, always reporting `source` provenance (`github` or `local`) and honest checksum-integrity status. Building plugins from source (`--from-source`) is not supported.
 
 #### Scenario: Third-party install rejects missing checksums unless `--allow-unverified` is passed
 - **WHEN** `mono plugin install --repo acme/mono-custom --id custom` runs against a release without `SHA256SUMS.txt`
-- **THEN** it aborts fail-closed by default, succeeds with a warning and `source: "github-third-party"` when `--allow-unverified` is passed, and still aborts even with `--allow-unverified` if a present `SHA256SUMS.txt` mismatches the archive bytes.
+- **THEN** it aborts fail-closed by default, succeeds with a warning and `source: "github"` when `--allow-unverified` is passed, and still aborts even with `--allow-unverified` if a present `SHA256SUMS.txt` mismatches the archive bytes.
 
 #### Scenario: Offline `--no-download` preserves preset config flow
 - **WHEN** `mono plugin install telegram --no-download` runs without network access

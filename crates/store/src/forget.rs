@@ -616,7 +616,7 @@ fn build_clean_post_forget_state(
 
     let all_shards = shards::list_shards(hot_conn)?;
     for shard in &all_shards {
-        let shard_events = shards::read_shard_after_seq(&shard.path(shards_dir), None, usize::MAX)?;
+        let shard_events = shards::read_shard_after_seq(shard, shards_dir, None, usize::MAX)?;
         for rec in shard_events {
             if rec.kind == EventKind::ConfigLoaded
                 || (!erased_events.contains(&rec.id)

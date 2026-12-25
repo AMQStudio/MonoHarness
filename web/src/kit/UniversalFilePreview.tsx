@@ -47,6 +47,9 @@ const CODE_EXTS = new Set([
   "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt", "vue", "svelte", "log", "env", "ini", "conf",
 ]);
 
+/** A larger file without a known type is not loaded to look at it. */
+const MAX_SNIFFED = 2_000_000;
+
 const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46]; // "%PDF"
 
 function hasPdfSignature(bytes: Uint8Array): boolean {
@@ -89,6 +92,14 @@ export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
     return "code";
   }
   return "binary";
+}
+
+/** What a file without a known type is after all: text when all of it reads as text. */
+function sniffTextKind(bytes: Uint8Array): PreviewKind {
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return "binary"; }
+  if (!text || text.includes("\0")) return "binary";
+  return text.split("\n", 200).some((line) => /^#{1,6} \S/.test(line)) ? "markdown" : "code";
 }
 
 export function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
@@ -197,7 +208,7 @@ export function UniversalFilePreview({
   className,
 }: UniversalFilePreviewProps) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  const kind = useMemo(() => classifyPreviewKind(name, mime), [name, mime]);
+  const named = useMemo(() => classifyPreviewKind(name, mime), [name, mime]);
   const [zoom, setZoom] = useState(1);
   const [fetchedBytes, setFetchedBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -217,7 +228,11 @@ export function UniversalFilePreview({
     return null;
   }, [bytes, contentBase64, textContent]);
 
+  const loaded = inlineBytes ?? fetchedBytes;
+  const mayBeText = named === "binary" && /^($|application\/octet-stream)/.test(mime) && (sizeBytes ?? 0) <= MAX_SNIFFED;
+  const kind = useMemo(() => (mayBeText && loaded ? sniffTextKind(loaded) : named), [mayBeText, named, loaded]);
   const needsInMemoryBuffer =
+    mayBeText ||
     kind === "spreadsheet" ||
     kind === "docx" ||
     kind === "pptx" ||
@@ -259,7 +274,7 @@ export function UniversalFilePreview({
     return () => ctrl.abort();
   }, [inlineBytes, streamUrl, needsInMemoryBuffer, t.errorGeneric]);
 
-  const effectiveBytes = inlineBytes ?? fetchedBytes;
+  const effectiveBytes = loaded;
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -362,7 +377,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-code-view"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {resolvedText}
       </pre>
@@ -428,7 +443,7 @@ export function UniversalFilePreview({
           </div>
           <div className="text-center">
             <p className="font-mono text-xs font-semibold text-fg">{name}</p>
-            <p className="text-[11px] text-mutedfg">
+            <p className="text-2xs text-mutedfg">
               {mime}
               {sizeBytes != null ? ` · ${formatBytes(sizeBytes)}` : ""}
             </p>
@@ -457,7 +472,7 @@ export function UniversalFilePreview({
           <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label="Zoom out">
             <ZoomOut className="size-3.5" aria-hidden="true" />
           </Button>
-          <span className="min-w-10 text-center font-mono text-[11px] text-mutedfg">{Math.round(zoom * 100)}%</span>
+          <span className="min-w-10 text-center font-mono text-2xs text-mutedfg">{Math.round(zoom * 100)}%</span>
           <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} aria-label="Zoom in">
             <ZoomIn className="size-3.5" aria-hidden="true" />
           </Button>
@@ -468,7 +483,7 @@ export function UniversalFilePreview({
               src={mediaUrl}
               alt={name}
               style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
-              className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain transition-transform duration-150"
+              className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain transition-transform"
             />
           ) : (
             fallbackCard
@@ -487,7 +502,7 @@ export function UniversalFilePreview({
               href={mediaUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-fg hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-fg hover:bg-hover"
             >
               <ExternalLink className="size-3" aria-hidden="true" />
               Open
@@ -552,7 +567,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-json-preview"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {formatted}
       </pre>
@@ -563,7 +578,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-code-view"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {resolvedText}
       </pre>

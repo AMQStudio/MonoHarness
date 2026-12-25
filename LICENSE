@@ -199,5 +199,12 @@
    `assets/Mono_Brand_Kit/02_Logo/`. All rights to those brand assets are
    reserved by Abdul Muqsith (AMQStudio). See `TRADEMARK.md` and
    `assets/Mono_Brand_Kit/LICENSE.md` for details.
-   Third-party font files under `assets/Mono_Brand_Kit/03_Font/Figtree/`
-   are licensed separately under the SIL Open Font License 1.1 (`OFL.txt`).
+   Third-party font and icon notices for the bundled web build:
+   - Figtree (`assets/Mono_Brand_Kit/03_Font/Figtree/`, `web/public/fonts/Figtree-*.ttf`):
+     SIL Open Font License 1.1 (`web/public/fonts/OFL.txt`).
+   - JetBrains Mono (`web/public/fonts/JetBrainsMono-*.woff2`):
+     SIL Open Font License 1.1 (`web/public/fonts/JetBrainsMono-OFL.txt`).
+   - KaTeX web fonts (`katex`, bundled via `katex/dist/katex.min.css`):
+     MIT License (see `web/node_modules/katex/LICENSE`).
+   - Lucide icons (`lucide-react`):
+     ISC License; portions derived from Feather under the MIT License.

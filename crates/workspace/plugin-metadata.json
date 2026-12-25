@@ -1,0 +1,368 @@
+{
+  "schema": 2,
+  "id": "workspace",
+  "canonical_name": "Workspace",
+  "fallback": ["requested", "en", "canonical_name"],
+  "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z\"/><path d=\"M8 12h8\"/><path d=\"M8 16h5\"/></svg>",
+  "assistant_scope": "all_assistants",
+  "skills_dir": "skills",
+  "config_schema": [
+    {
+      "key": "root",
+      "type": "string",
+      "label": {
+        "en": "Workspace Root Directory",
+        "id": "Direktori Root Workspace"
+      },
+      "description": {
+        "en": "Optional custom base directory for per-person sandbox folders (defaults to state directory).",
+        "id": "Direktori dasar kustom opsional untuk folder sandbox per orang (bawaan ke direktori state)."
+      },
+      "default": "",
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "outside_folders",
+      "type": "boolean",
+      "label": {
+        "en": "Work outside the root",
+        "id": "Bekerja di luar root"
+      },
+      "description": {
+        "en": "Lets you choose a working folder anywhere on this computer. Left empty: only when no root is set.",
+        "id": "Memungkinkan Anda memilih folder kerja di mana saja di komputer ini. Bila kosong: hanya bila root tidak diatur."
+      },
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "max_file_bytes",
+      "type": "number",
+      "label": {
+        "en": "Max File Size (Bytes)",
+        "id": "Ukuran Berkas Maksimum (Byte)"
+      },
+      "description": {
+        "en": "Maximum readable or writable file size in bytes (default 50 MiB).",
+        "id": "Ukuran berkas maksimum yang boleh dibaca atau ditulis dalam byte (bawaan 50 MiB)."
+      },
+      "default": 52428800,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "timeout_secs",
+      "type": "number",
+      "label": {
+        "en": "Command Timeout (Seconds)",
+        "id": "Batas Waktu Perintah (Detik)"
+      },
+      "description": {
+        "en": "Maximum execution time in seconds for workspace.run commands.",
+        "id": "Waktu eksekusi maksimum dalam detik untuk perintah workspace.run."
+      },
+      "default": 60,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "max_timeout_secs",
+      "type": "number",
+      "label": {
+        "en": "Max Per-Call Timeout (Seconds)",
+        "id": "Batas Waktu Maksimum Per Panggilan (Detik)"
+      },
+      "description": {
+        "en": "Hard upper bound in seconds for per-call workspace.run timeout overrides.",
+        "id": "Batas atas keras dalam detik untuk penimpaan timeout per panggilan workspace.run."
+      },
+      "default": 300,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "environment_mode",
+      "type": "select",
+      "label": {
+        "en": "Environment Mode",
+        "id": "Mode Lingkungan"
+      },
+      "description": {
+        "en": "Sandbox: commands write only in their own folder and have no internet unless they ask for it, where this computer can do that (Linux with bwrap). Local: no limits.",
+        "id": "Sandbox: perintah hanya menulis di foldernya sendiri dan tanpa internet kecuali diminta, bila komputer ini mendukung (Linux dengan bwrap). Local: tanpa batas."
+      },
+      "default": "sandbox",
+      "options": ["sandbox", "local"],
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "extra_path",
+      "type": "string_list",
+      "label": {
+        "en": "Extra PATH Directories",
+        "id": "Direktori PATH Tambahan"
+      },
+      "description": {
+        "en": "Additional directories appended to PATH inside workspace.run.",
+        "id": "Direktori tambahan yang ditambahkan ke PATH di dalam workspace.run."
+      },
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "passthrough_env",
+      "type": "string_list",
+      "label": {
+        "en": "Allowed Passthrough Env Vars",
+        "id": "Variabel Env yang Diteruskan"
+      },
+      "description": {
+        "en": "Explicit allowlist of non-secret environment variable names forwarded to workspace.run.",
+        "id": "Daftar izin eksplisit nama variabel lingkungan non-rahasia yang diteruskan ke workspace.run."
+      },
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "max_output_bytes",
+      "type": "number",
+      "label": {
+        "en": "Max Command Output (Bytes)",
+        "id": "Output Perintah Maksimum (Byte)"
+      },
+      "description": {
+        "en": "Maximum captured stdout/stderr bytes per stream for workspace.run.",
+        "id": "Batas maksimum byte stdout/stderr yang ditangkap per aliran untuk workspace.run."
+      },
+      "default": 65536,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "default_quota_bytes",
+      "type": "number",
+      "label": {
+        "en": "Default Disk Quota (Bytes)",
+        "id": "Kuota Disk Bawaan (Byte)"
+      },
+      "description": {
+        "en": "Per-actor recursive disk quota in bytes when RBAC is inactive (default 100 MiB).",
+        "id": "Kuota disk rekursif per aktor dalam byte saat RBAC tidak aktif (bawaan 100 MiB)."
+      },
+      "default": 104857600,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "run_enabled",
+      "type": "boolean",
+      "label": {
+        "en": "Enable Command Execution",
+        "id": "Aktifkan Eksekusi Perintah"
+      },
+      "description": {
+        "en": "Allow workspace.run to execute bounded shell commands inside the sandbox.",
+        "id": "Izinkan workspace.run menjalankan perintah shell terbatas di dalam sandbox."
+      },
+      "default": true,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf_enabled",
+      "type": "boolean",
+      "label": {
+        "en": "Enable PDF Tools",
+        "id": "Aktifkan Alat PDF"
+      },
+      "description": {
+        "en": "Enable PDF indexing, search, and page reading capabilities (pdf.*).",
+        "id": "Aktifkan kemampuan pengindeksan, pencarian, dan pembacaan halaman PDF (pdf.*)."
+      },
+      "default": true,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.chunk_chars",
+      "type": "number",
+      "label": {
+        "en": "PDF Chunk Size (Chars)",
+        "id": "Ukuran Potongan PDF (Karakter)"
+      },
+      "description": {
+        "en": "Maximum characters per indexed PDF text chunk.",
+        "id": "Jumlah karakter maksimum per potongan teks PDF yang diindeks."
+      },
+      "default": 900,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.chunk_overlap_chars",
+      "type": "number",
+      "label": {
+        "en": "PDF Chunk Overlap (Chars)",
+        "id": "Tumpang Tindih Potongan PDF (Karakter)"
+      },
+      "description": {
+        "en": "Character overlap between consecutive indexed PDF chunks.",
+        "id": "Jumlah karakter tumpang tindih antar potongan PDF yang berurutan."
+      },
+      "default": 150,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.default_top_k",
+      "type": "number",
+      "label": {
+        "en": "PDF Default Top-K",
+        "id": "Top-K Bawaan PDF"
+      },
+      "description": {
+        "en": "Default number of search hits returned when top_k is omitted.",
+        "id": "Jumlah hasil pencarian bawaan saat top_k tidak diisi."
+      },
+      "default": 5,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.max_top_k",
+      "type": "number",
+      "label": {
+        "en": "PDF Max Top-K",
+        "id": "Top-K Maksimum PDF"
+      },
+      "description": {
+        "en": "Hard upper limit on search hits returned by pdf.search.",
+        "id": "Batas atas hasil pencarian yang dikembalikan oleh pdf.search."
+      },
+      "default": 20,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.max_pages_per_read",
+      "type": "number",
+      "label": {
+        "en": "Max PDF Pages Per Read",
+        "id": "Halaman PDF Maksimum Per Baca"
+      },
+      "description": {
+        "en": "Maximum number of pages returned per pdf.read_page invocation.",
+        "id": "Jumlah halaman maksimum yang dikembalikan per pemanggilan pdf.read_page."
+      },
+      "default": 5,
+      "required": false,
+      "secret": false
+    },
+    {
+      "key": "pdf.embed_endpoint",
+      "type": "string",
+      "label": {
+        "en": "PDF Embedding Endpoint",
+        "id": "Endpoint Embedding PDF"
+      },
+      "description": {
+        "en": "Optional local HTTP embedding sidecar URL (overridden by MONOHARNESS_EMBED_ENDPOINT).",
+        "id": "URL sidecar embedding HTTP lokal opsional (dapat ditimpa oleh MONOHARNESS_EMBED_ENDPOINT)."
+      },
+      "default": "",
+      "required": false,
+      "secret": false
+    }
+  ],
+  "locales": {
+    "en": {
+      "display_name": "Workspace",
+      "summary": "Let the agent work with files and PDFs in a safe, separate space for each person.",
+      "description": "Gives the agent a sandboxed folder per person to read, write and search files, run bounded commands, and index PDF documents so it can answer from their pages. One distribution serves both file work and PDF reading.",
+      "setup_guidance": "Choose a workspace root in workspace.toml (or accept the default under the state directory). Enable the PDF section in the same file to turn PDF indexing on or off.",
+      "permissions": "Every person is confined to their own folder: paths cannot escape, file sizes and disk quotas are enforced, and command execution can be disabled entirely in config. PDF access follows the same per-person rules.",
+      "labels": {
+        "workspace.read": "Read Files",
+        "workspace.write": "Write Files",
+        "workspace.edit": "Edit Files",
+        "workspace.glob": "Find Files",
+        "workspace.grep": "Search File Contents",
+        "workspace.run": "Run Commands",
+        "workspace.run_online": "Run Commands Online",
+        "workspace.bg_status": "Background Command Status",
+        "workspace.bg_kill": "Stop Background Command",
+        "workspace.env_info": "Inspect Environment",
+        "workspace.folders": "Browse Folders",
+        "workspace.list_dir": "List Directory",
+        "workspace.mkdir": "Create Directory",
+        "workspace.rename": "Rename or Move Files",
+        "workspace.delete": "Delete Files or Directories",
+        "workspace.read_binary": "Read Binary File",
+        "workspace.write_binary": "Write Binary File",
+        "pdf.index": "Index PDFs",
+        "pdf.search": "Search in PDFs",
+        "pdf.read_page": "Read PDF Pages",
+        "pdf.list": "List PDFs",
+        "pdf.delete": "Delete PDFs",
+        "artifact.list": "List Artifacts",
+        "artifact.get": "Get Artifact",
+        "artifact.write": "Write Artifact",
+        "artifact.version": "Add Artifact Version",
+        "artifact.rename": "Rename Artifact",
+        "artifact.pin": "Pin Artifact",
+        "artifact.delete": "Delete Artifact",
+        "artifact.preview_info": "Get Artifact Preview Info",
+        "workspace.stage_blob": "Stage Attachment Blob",
+        "workspace.export_blob": "Export Attachment Blob"
+      }
+    },
+    "id": {
+      "display_name": "Workspace",
+      "summary": "Biarkan agen bekerja dengan berkas dan PDF di ruang aman yang terpisah untuk setiap orang.",
+      "description": "Memberi agen folder sandbox per orang untuk membaca, menulis, dan mencari berkas, menjalankan perintah terbatas, serta mengindeks dokumen PDF agar dapat menjawab dari halamannya. Satu distribusi melayani pekerjaan berkas dan pembacaan PDF sekaligus.",
+      "setup_guidance": "Pilih root workspace di workspace.toml (atau terima bawaan di bawah direktori state). Aktifkan bagian PDF di berkas yang sama untuk menyalakan atau mematikan pengindeksan PDF.",
+      "permissions": "Setiap orang terbatas pada foldernya sendiri: jalur tidak dapat keluar, ukuran berkas dan kuota disk ditegakkan, dan eksekusi perintah dapat dimatikan sepenuhnya di konfigurasi. Akses PDF mengikuti aturan per-orang yang sama.",
+      "labels": {
+        "workspace.read": "Baca Berkas",
+        "workspace.write": "Tulis Berkas",
+        "workspace.edit": "Edit Berkas",
+        "workspace.glob": "Cari Berkas",
+        "workspace.grep": "Telusuri Isi Berkas",
+        "workspace.run": "Jalankan Perintah",
+        "workspace.bg_status": "Status Perintah Latar Belakang",
+        "workspace.bg_kill": "Hentikan Perintah Latar Belakang",
+        "workspace.env_info": "Info Lingkungan",
+        "workspace.folders": "Jelajahi Folder",
+        "workspace.list_dir": "Daftar Direktori",
+        "workspace.mkdir": "Buat Direktori",
+        "workspace.rename": "Ubah Nama atau Pindah Berkas",
+        "workspace.delete": "Hapus Berkas atau Direktori",
+        "workspace.read_binary": "Baca Berkas Biner",
+        "workspace.write_binary": "Tulis Berkas Biner",
+        "pdf.index": "Indeks PDF",
+        "pdf.search": "Cari dalam PDF",
+        "pdf.read_page": "Baca Halaman PDF",
+        "pdf.list": "Daftar PDF",
+        "pdf.delete": "Hapus PDF",
+        "artifact.list": "Daftar Artefak",
+        "artifact.get": "Ambil Artefak",
+        "artifact.write": "Tulis Artefak",
+        "artifact.version": "Tambah Versi Artefak",
+        "artifact.rename": "Ubah Nama Artefak",
+        "artifact.pin": "Sematkan Artefak",
+        "artifact.delete": "Hapus Artefak",
+        "artifact.preview_info": "Ambil Info Pratinjau Artefak",
+        "workspace.stage_blob": "Siapkan Berkas Lampiran",
+        "workspace.export_blob": "Ekspor Berkas Lampiran"
+      }
+    }
+  },
+  "technical": {
+    "binary": "plugin-workspace",
+    "waist2": "monoharness.body.v1",
+    "protocol_version": "1.0",
+    "capabilities": ["workspace.folders", "workspace.read", "workspace.write", "workspace.edit", "workspace.grep", "workspace.glob", "workspace.run", "workspace.bg_status", "workspace.bg_kill", "workspace.env_info", "workspace.list_dir", "workspace.mkdir", "workspace.rename", "workspace.delete", "workspace.read_binary", "workspace.write_binary", "workspace.stage_blob", "workspace.export_blob", "pdf.index", "pdf.search", "pdf.read_page", "pdf.list", "pdf.delete", "artifact.list", "artifact.get", "artifact.write", "artifact.version", "artifact.rename", "artifact.pin", "artifact.delete", "artifact.preview_info"]
+  }
+}

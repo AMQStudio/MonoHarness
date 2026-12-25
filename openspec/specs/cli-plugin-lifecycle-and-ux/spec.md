@@ -24,31 +24,27 @@ The `monoharness` CLI SHALL provide `plugin <list|install|enable|disable|remove>
 - **WHEN** a plugin token is stored under `[env]` in `secrets.toml` via `monoharness secret set --env` and `monoharness serve` spawns a stdio plugin
 - **THEN** the spawned plugin receives that environment variable without manual shell export and `monoharness secret list` prints only key names without exposing values.
 
-### Requirement: Read-Only Official Catalog CLI Query
-The CLI SHALL provide `monoharness plugin catalog [id]` (`--json` supported) reading the same
-embedded official catalog the Gateway serves: no ID lists all entries, an ID shows one
-entry, an unknown ID fails. The command is read-only — no download, install, execution, or
-`monoharness.toml` modification. Existing plugin lifecycle commands SHALL NOT change; offline
-fixture install/upgrade/rollback stays within those existing commands.
+### Requirement: Read-Only External Catalog CLI Query
+The CLI SHALL provide `monoharness plugin catalog [id]` (`--json` supported) reading the
+configured `plugin_catalog_url` (`schema_version: 2`, empty by default) with disk-cache fallback:
+no ID lists all entries, an ID shows one entry, an unknown ID fails. The command is read-only —
+no download, install, execution, or `monoharness.toml` modification. Existing plugin lifecycle
+commands SHALL NOT change; offline fixture install/upgrade/rollback stays within those existing
+commands.
 
-#### Scenario: Listing the official catalog
-- **WHEN** the operator runs `monoharness plugin catalog --json`
-- **THEN** the output contains `telegram` and `whatsapp` entries with publisher, version,
-  Waist-2 compatibility, requested access, unverified artifact metadata, and computed
-  `approved_for_online_install` false, and `monoharness.toml` is untouched.
+#### Scenario: Listing the configured catalog
+- **WHEN** `plugin_catalog_url` is configured and the operator runs `monoharness plugin catalog --json`
+- **THEN** the output contains the catalog's `schema_version: 2` entries (with `id`, `repo`, localized `display_name`/`summary`, and `kind`), and `monoharness.toml` is untouched.
 
 #### Scenario: Friendly text leads, technical detail follows, locale selectable
-- **WHEN** the operator runs `monoharness plugin catalog whatsapp`
-- **THEN** output leads with the unprefixed title `WhatsApp` and its Indonesian summary,
-  followed by a technical detail line (id, Waist-2 range, pairing, verification).
+- **WHEN** the operator runs `monoharness plugin catalog whatsapp` (when present in the configured catalog)
+- **THEN** output leads with the entry's localized title and summary, followed by technical detail.
 - **WHEN** the operator adds `--locale en`
-- **THEN** the English summary is shown instead of the Indonesian one.
+- **THEN** the English summary is shown.
 - **WHEN** the operator adds an unsupported explicit `--locale fr`
 - **THEN** the English summary is shown by fallback.
 
 #### Scenario: Showing one entry and rejecting an unknown ID
-- **WHEN** the operator runs `monoharness plugin catalog whatsapp`
-- **THEN** only the whatsapp entry is shown with pairing required.
 - **WHEN** the operator runs `monoharness plugin catalog does-not-exist`
 - **THEN** the command exits non-zero and installs nothing.
 
@@ -60,11 +56,11 @@ fixture install/upgrade/rollback stays within those existing commands.
   is executed, and `plugin remove telegram` restores the pre-install state.
 
 ### Requirement: Operational CLI surface without plain-text chat
-The `monoharness` CLI SHALL provide `tui`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`, `inspector`, `export-learning`, `plugin`, `pair`, `secret`, and `update` subcommands, and SHALL NOT provide a `chat` subcommand. Invoking `monoharness chat ...` SHALL fail as an unknown subcommand with a non-zero exit code and SHALL NOT fall back to any alias, shim, or TUI redirect.
+The `monoharness` CLI SHALL provide `web` (also default when run bare in a TTY), `serve`, `log`, `replay`, `approvals`, `link`, `conformance`, `inspector`, `export-learning`, `plugin`, `pair`, `secret`, `registry`, `update`, `service`, `souls`, `delegations`, and `user-memory` subcommands, and SHALL NOT provide a `chat` or `tui` subcommand. Invoking `monoharness chat ...` SHALL fail as an unknown subcommand with a non-zero exit code.
 
 #### Scenario: Help lists essential commands and no chat
 - **WHEN** the operator runs `monoharness --help`
-- **THEN** the listed subcommands include `serve`, `plugin`, `log`, `replay`, and `update`, and do not include `chat`
+- **THEN** the listed subcommands include `web`, `serve`, `plugin`, `log`, `replay`, `registry`, `service`, `souls`, `delegations`, `user-memory`, and `update`, and do not include `chat` or `tui`
 
 #### Scenario: mono chat is rejected cleanly
 - **WHEN** the operator runs `monoharness chat --message hello`

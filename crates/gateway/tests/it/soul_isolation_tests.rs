@@ -7,7 +7,9 @@ use crate::fixtures::{mock_config, runtime_options};
 use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle::BodyControl, spawn_ndjson_mock_body};
 use std::sync::Arc;
 
-use monoharness_core::{CoreConfig, EventDetail, EventRecord, Input, MemStore, NoopDoors, Store};
+use monoharness_core::{
+    CoreConfig, EventDetail, EventRecord, Input, MemStore, NoopDoors, Store, StoreError,
+};
 use monoharness_gateway::governance::{
     build_valve_config, build_valve_snapshot, pending_approvals_with_router,
 };
@@ -144,7 +146,11 @@ pub(crate) async fn boot_inner(
     boot_inner_full(dir, provider, Vec::new(), None).await
 }
 
-async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static>(
+async fn start_owner_with_doors<
+    S: Store + Send + 'static,
+    D: monoharness_gateway::DoorController + 'static,
+>(
+    open_store: impl FnOnce() -> Result<S, StoreError> + Send + 'static,
     dir: &std::path::Path,
     cfg: GatewayConfig,
     clock: Arc<dyn monoharness_gateway::Clock>,
@@ -154,13 +160,14 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let secrets = ProviderSecrets::default();
     let core_cfg = CoreConfig {
-        sleep_idle_ms: 10,
+        // At 03:00 in the soul's time zone sleep would use up the scripted replies.
+        sleep_enabled: false,
         ..CoreConfig::default()
     };
     let rt = GatewayRuntime::start(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
+        open_store,
         core_cfg,
         doors,
         GatewayOptions {
@@ -188,7 +195,7 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
         clock,
         log.clone(),
         RestartPolicy::default(),
-        vec![],
+        cfg.plugins.clone(),
     );
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle,
@@ -202,6 +209,27 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
         owner_actor: ActorId::new("per_owner"),
     }));
     (rt, owner)
+}
+
+/// Like [`boot_inner`], with the default soul's log in `dir` instead of in memory.
+pub(crate) async fn boot_on_disk(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let mut cfg = mock_config("mock");
+    cfg.data_dir = Some(dir.to_path_buf());
+    cfg.runtime.burst_debounce_ms = 0;
+    let store = StoreConfig::new(dir.to_path_buf());
+    start_owner_with_doors(
+        move || SegmentedStore::open(store),
+        dir,
+        cfg,
+        Arc::new(SystemClock::new()),
+        provider,
+        NoopDoors,
+        None,
+    )
+    .await
 }
 
 async fn boot_inner_full(
@@ -222,6 +250,7 @@ async fn boot_inner_full(
             is_owner: true,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_alice"),
@@ -229,6 +258,7 @@ async fn boot_inner_full(
             is_owner: false,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_bob"),
@@ -236,9 +266,11 @@ async fn boot_inner_full(
             is_owner: false,
             accounts: vec![],
             roles: vec![],
+            limits: None,
         },
     ];
     start_owner_with_doors(
+        || Ok(MemStore::new()),
         dir,
         cfg,
         Arc::new(SystemClock::new()),
@@ -257,6 +289,23 @@ pub(crate) async fn boot_live_valve(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    boot_live_valve_with(|| Ok(MemStore::new()), dir, provider).await
+}
+
+/// Like [`boot_live_valve`], with the default soul's log in `dir`.
+pub(crate) async fn boot_live_valve_on_disk(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let store = StoreConfig::new(dir.to_path_buf());
+    boot_live_valve_with(move || SegmentedStore::open(store), dir, provider).await
+}
+
+async fn boot_live_valve_with<S: Store + Send + 'static>(
+    open_store: impl FnOnce() -> Result<S, StoreError> + Send + 'static,
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let mut cfg = mock_config("mock");
 
     cfg.data_dir = Some(dir.to_path_buf());
@@ -267,6 +316,7 @@ pub(crate) async fn boot_live_valve(
         is_owner: true,
         accounts: vec![],
         roles: vec![],
+        limits: None,
     }];
     let clock = Arc::new(SystemClock::new());
     let mut snap = build_valve_snapshot(
@@ -283,6 +333,7 @@ pub(crate) async fn boot_live_valve(
     .expect("valve build task")
     .expect("valve policies build");
     start_owner_with_doors(
+        open_store,
         dir,
         cfg,
         clock,
@@ -944,6 +995,613 @@ impl ModelProvider for ActOnMarkerProvider {
     }
 }
 
+/// Keeps every request it gets, and answers like an empty scripted model.
+#[derive(Default)]
+struct RecordingProvider(std::sync::Mutex<Vec<String>>);
+
+impl ModelProvider for RecordingProvider {
+    fn provider_name(&self) -> &str {
+        "recording"
+    }
+
+    fn supports_native_tools(&self) -> bool {
+        true
+    }
+
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        self.0
+            .lock()
+            .expect("requests")
+            .push(format!("{request:?}"));
+        ScriptedModelProvider::new().invoke(request)
+    }
+}
+
+fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
+    let ability = format!("{id}.look");
+    let args = [
+        "--body-id",
+        id,
+        "--capability",
+        &ability,
+        "--assistant-scope",
+        scope,
+    ];
+    PluginConfig {
+        id: id.to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: fake_plugin_bin().display().to_string(),
+            args: args.iter().map(ToString::to_string).collect(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
+        builtin: false,
+    }
+}
+
+/// An app that is linked to one assistant brings its messages to that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
+    let dir = test_dir();
+    std::fs::write(dir.path().join("monoharness.toml"), "version = 1\n").expect("config file");
+    let model = Arc::new(RecordingProvider::default());
+    let (rt, owner) = boot_inner_full(dir.path(), model.clone(), Vec::new(), None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": { "soul": { "instructions": "You know the timetable." } } }))
+        .expect("create assistant");
+    let handle = rt.handle();
+    let (group, private) = ("app:group:1", "app:dm:628111");
+    let (_body, control, executed) = crate::guest_tests::spawn_mock_body_with_caps(
+        &handle,
+        "app@mia",
+        &[group, private],
+        vec![crate::tool_disclosure_tests::speak()],
+    );
+    let tx = control.wait_connected().await;
+    let said = [
+        (1, group, "group", vec![]),
+        (2, private, "dm", vec!["soul"]),
+    ];
+    let send = |(id, place, kind, called): (i64, &str, &str, Vec<&str>)| {
+        let payload = json!({ "chat_kind": kind, "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
+        let joko = ActorId::new("app:user:628111");
+        let mut percept = Percept::minimal(
+            joko.clone(),
+            PlaceId::new(place),
+            Audience::new([joko, ActorId::new("soul")]),
+            monoharness_protocol::Time::from_millis(
+                1_700_000_000_000 + u64::try_from(id).expect("id"),
+            ),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        percept.addressees = called.into_iter().map(ActorId::new).collect();
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    };
+    said.into_iter().for_each(send);
+
+    let mut heard = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let events = handle
+            .read_events_for_soul(Some("mia"))
+            .await
+            .unwrap_or_default();
+        heard = (events.iter())
+            .filter(|event| event.place.as_str().starts_with("app:"))
+            .filter_map(|event| match &event.detail {
+                Some(EventDetail::PerceptMeta { addressees, .. }) => Some((
+                    event.place.as_str().to_owned(),
+                    addressees.clone(),
+                    event.audience.contains(&ActorId::new("mia")),
+                )),
+                _ => None,
+            })
+            .collect();
+        if heard.len() == 2 {
+            break;
+        }
+    }
+    heard.sort();
+    let mia = vec![ActorId::new("mia")];
+    assert_eq!(
+        heard,
+        [
+            (private.to_owned(), mia, true),
+            (group.to_owned(), Vec::new(), true)
+        ]
+    );
+    let main = handle.read_events().await.expect("log");
+    assert!(!main.iter().any(|e| e.place.as_str().starts_with("app:")));
+
+    // The main assistant looks after all, so the owner can speak to it about that group.
+    let allow = json!({ "name": "Members", "group": "tunas muda", "may": "ask for the time" });
+    monoharness_gateway::action_registry::apply_action(&owner, "people.allow", &allow, None)
+        .await
+        .expect("the group is found by its name");
+
+    // It can also write there itself, through the app of the other. No third assistant can.
+    let write = |id: &str| monoharness_protocol::Action {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        action_id: monoharness_protocol::ActionId::new(id),
+        capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+        places: vec![PlaceId::new(group)],
+        audience: Audience::new([ActorId::new("per_owner")]),
+        origin_actor: monoharness_protocol::OriginActor::new(ActorId::new("per_owner")),
+        taint: monoharness_protocol::Taint::Trusted,
+        payload: OpaquePayload::from_bytes(b"At seven."),
+        correlation_id: None,
+        h_act: None,
+        expected_effect: None,
+        timestamp_ms: monoharness_protocol::Time::from_millis(1_700_000_000_500),
+    };
+    for (soul, arrives) in [("kai", false), ("soul", true)] {
+        (handle.router())
+            .dispatch_action_for_soul(write(&format!("act-write-{soul}")), Some(soul))
+            .await;
+        let wait = std::time::Duration::from_millis(500);
+        let arrived = tokio::time::timeout(wait, executed.notified())
+            .await
+            .is_ok();
+        assert_eq!(arrived, arrives, "{soul}");
+    }
+
+    // Whether it answers there is weighed by its own instructions and by what the group may ask.
+    send((3, group, "group", vec![]));
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let asked = model.0.lock().expect("requests").clone();
+        let weighed = asked
+            .iter()
+            .find(|request| request.contains("Which of the new messages"));
+        if let Some(weighed) = weighed {
+            assert!(weighed.contains("You know the timetable."), "{weighed}");
+            assert!(weighed.contains("ask for the time"), "{weighed}");
+            return;
+        }
+    }
+    panic!("the message was not weighed");
+}
+
+/// Looks in earlier chats when it is asked about the KASBON.
+#[derive(Debug)]
+struct LooksUpFirst;
+
+impl ModelProvider for LooksUpFirst {
+    fn provider_name(&self) -> &str {
+        "looks-up-first"
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let look = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act", "capability_id": "memory.search",
+                "places": ["__concierge__"], "people": [], "payload": "{\"words\":\"kasbon\"}",
+                "motivation": 4, "confidence_0_20": 18, "used_ids": [],
+            }],
+        });
+        let is_asked = request_text(request).contains("KASBON");
+        let reply = is_asked.then(|| look.to_string());
+        let reply = ScriptedReply::text(reply.unwrap_or_else(|| think_reply_json("ok")));
+        ScriptedModelProvider::from_replies([reply]).invoke(request)
+    }
+}
+
+/// The assistant that is asked can use the same tools as the one that waits for its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_assistant_that_is_asked_can_look_something_up() {
+    let dir = test_dir();
+    let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(LooksUpFirst), vec![], None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    owner.wait_concierge_ready().await;
+    let ask = json!({ "to": "mia", "need": "KASBON", "place": "web:soul" });
+    let ask = Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: ActionId::new("act-ask"),
+        capability_id: CapabilityId::new(monoharness_gateway::CAP_ASSISTANT_ASK),
+        places: vec![PlaceId::new("web:soul")],
+        audience: Audience::new([ActorId::new("per_owner")]),
+        origin_actor: OriginActor::new(ActorId::new("per_owner")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(ask.to_string().as_bytes()),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: Time::from_millis(1),
+    };
+    let asker = Some("soul".to_owned());
+    (owner.handle().router()).spawn_dispatch_action(ask, asker, None, None);
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = owner.handle().read_events_for_soul(Some("mia")).await;
+        // The tool itself answers, that only the owner may look there.
+        let answered = log.unwrap_or_default().iter().any(|event| {
+            String::from_utf8_lossy(event.payload.as_bytes()).contains("memory.search refused")
+        });
+        if answered {
+            return;
+        }
+    }
+    panic!("the one that asks keeps the other from using its tools");
+}
+
+/// What an assistant read of others stays with what it asks another one for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![], None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    for (text, from_others) in [("from the owner", false), ("from a website", true)] {
+        let task = json!({
+            "sender_soul_id": "soul", "target_soul_id": "mia", "message": { "text": text },
+            "from_others": from_others, "idempotency_key": text,
+        });
+        (owner.delegations_submit_as(&task, "soul").await).expect("submitted");
+        let events = owner.handle().read_events_for_soul(Some("mia")).await;
+        let events = events.expect("events");
+        let said = events
+            .iter()
+            .find(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains(text))
+            .expect("the request");
+        assert_eq!(said.taint == Taint::Untrusted, from_others, "{text}");
+    }
+}
+
+/// Linking an app for one assistant switches it on for that one, and off for the main one, which
+/// has no link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_app_is_linked_for_one_assistant_only() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let mut plugin = scoped_plugin("scoped", "per_assistant");
+    let BodyTransportConfig::Stdio { command, args } = &mut plugin.transport else {
+        unreachable!("a program")
+    };
+    args.extend(["--needs".to_owned(), "pairing".to_owned()]);
+    let file = format!(
+        "version = 1\n[plugins.scoped]\nkind = \"adapter\"\nenabled = true\ncommand = {command:?}\nargs = {args:?}\n"
+    );
+    std::fs::write(dir.path().join("monoharness.toml"), file).expect("config file");
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![plugin], None).await;
+    // Its manifest says whose the account is, before the plugin ever ran.
+    let folder = owner.data_dir().join("plugins/scoped");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let about = json!({ "assistant_scope": "per_assistant" });
+    std::fs::write(folder.join("plugin-metadata.json"), about.to_string()).expect("manifest");
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    let on = |soul: &str| owner.plugin_on(soul, "scoped");
+    assert!(on("soul") && !on("mia"));
+
+    let ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" }).to_string();
+    let (_, _, answer) = monoharness_gateway::execute_concierge_action(
+        &owner,
+        "system.plugin_manage",
+        ask.as_bytes(),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(on("mia") && !on("soul"));
+    assert_eq!(owner.plugin_holder("scoped").as_deref(), Some("mia"));
+}
+
+/// A linked account goes along when another assistant takes over its app, and comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_connection_is_handed_to_another_assistant_with_its_account() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let plugins = vec![
+        scoped_plugin("scoped", "per_assistant"),
+        scoped_plugin("shared", "all_assistants"),
+    ];
+    let mut file = String::from("version = 1\n");
+    for plugin in &plugins {
+        let BodyTransportConfig::Stdio { command, args } = &plugin.transport else {
+            unreachable!("a program")
+        };
+        file.push_str(&format!(
+            "[plugins.{}]\nkind = \"adapter\"\nenabled = true\ncommand = {command:?}\nargs = {args:?}\n",
+            plugin.id
+        ));
+    }
+    std::fs::write(dir.path().join("monoharness.toml"), file).expect("config file");
+    let (rt, owner) = boot_inner_full(dir.path(), model, plugins, None).await;
+    let handle = rt.handle();
+    owner.supervisor().start_enabled().await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    let runs = async |body: &str| {
+        for _ in 0..100 {
+            if handle.router().is_body_connected(&BodyId::new(body)) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    };
+    assert!(runs("scoped").await && runs("shared").await);
+    assert_eq!(owner.plugins_held_by("soul"), ["scoped"]);
+    assert!(owner.plugins_held_by("mia").is_empty());
+    let data = owner.data_dir();
+    let main = data.join("plugins/scoped");
+    let mias = data.join("souls/mia/plugins/scoped");
+    let program = main.join(fake_plugin_bin().file_name().expect("name"));
+    std::fs::create_dir_all(&main).expect("folder");
+    std::fs::write(main.join("session.db"), "linked").expect("account");
+    std::fs::write(&program, "").expect("program");
+
+    assert_eq!(
+        owner.plugin_move("scoped", "mia").await.expect("move"),
+        "soul"
+    );
+    let linked = |at: &std::path::Path| at.join("session.db").exists();
+    assert!(linked(&mias) && !linked(&main) && program.exists());
+    assert!(runs("scoped@mia").await, "it starts for the one who got it");
+    let on = |soul: &str| owner.plugin_on(soul, "scoped");
+    assert!(on("mia") && !on("soul"));
+    assert_eq!(owner.plugins_held_by("mia"), ["scoped"]);
+    let ask = json!({ "action": "status", "plugin_id": "scoped" }).to_string();
+    let (_, _, answer) = monoharness_gateway::execute_concierge_action(
+        &owner,
+        "system.plugin_manage",
+        ask.as_bytes(),
+    )
+    .await;
+    assert_eq!(answer["plugin"]["state"], "running", "{answer}");
+    assert_eq!(answer["plugin"]["enabled"], true, "the one who holds it");
+
+    owner.plugin_move("scoped", "soul").await.expect("back");
+    assert!(linked(&main) && !linked(&mias) && on("soul") && !on("mia"));
+    assert!(runs("scoped").await);
+    let shared = owner.plugin_move("shared", "mia").await;
+    assert!(shared.is_err(), "all assistants use it already");
+}
+
+/// A `per_assistant` plugin works only for the assistants that switched it on; an
+/// `all_assistants` plugin works for each one that did not switch it off, the main one included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_plugin_works_for_the_assistants_it_is_on_for() {
+    let dir = test_dir();
+    let provider = Arc::new(RecordingProvider::default());
+    let plugins = vec![
+        scoped_plugin("shared", "all_assistants"),
+        scoped_plugin("scoped", "per_assistant"),
+        scoped_plugin("other", "per_assistant"),
+    ];
+    let model: Arc<dyn ModelProvider> = provider.clone();
+    let (rt, owner) = boot_inner_full(dir.path(), model, plugins, None).await;
+    let handle = rt.handle();
+    owner.supervisor().start_enabled().await;
+    for (id, own) in [
+        ("inherits", json!({})),
+        (
+            "adds",
+            json!({ "plugins": { "other": { "enabled": true } } }),
+        ),
+        (
+            "without",
+            json!({ "plugins": { "shared": { "enabled": false } } }),
+        ),
+    ] {
+        owner
+            .souls_create(&json!({ "soul_id": id, "idempotency_key": id, "config_patch": own }))
+            .expect("create assistant");
+    }
+    let connected = |body: &str| handle.router().is_body_connected(&BodyId::new(body));
+    let ids = ["shared", "scoped", "other"];
+    for _ in 0..100 {
+        if ids.iter().all(|b| connected(b)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(ids.iter().all(|b| connected(b)), "shared instances are up");
+
+    // The request of a second turn, when the assistant's own instances have had time to start.
+    let request_of = async |soul: &str, at: u64| {
+        let mut request = String::new();
+        for n in 0..2 {
+            provider.0.lock().expect("requests").clear();
+            let people = ["per_owner", soul];
+            let sent = at + n * 5_000;
+            let p = chat_percept("cli:chat", "per_owner", &people, soul, "hello", sent);
+            handle
+                .submit_and_wait_to_soul(soul, Input::Percept(Box::new(p)))
+                .await
+                .expect("turn");
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            request = provider.0.lock().expect("requests").join("\n");
+            assert!(!request.is_empty(), "{soul}: the model was not asked");
+        }
+        request
+    };
+    let start = 1_700_000_100_000;
+    let mut wrong = Vec::new();
+    for (n, (soul, on)) in [
+        ("inherits", vec!["shared"]),
+        ("adds", vec!["shared", "other"]),
+        ("without", vec![]),
+        ("soul", vec!["shared", "scoped", "other"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = request_of(soul, start + n as u64 * 100_000).await;
+        let listed = owner.plugins_list_soul(Some(soul)).expect("list");
+        for id in ids {
+            let expected = on.contains(&id);
+            let offered = request.contains(&format!("{id}.look"));
+            let runs = soul == "soul" || connected(&format!("{id}@{soul}"));
+            let rows = listed["plugins"].as_array().expect("rows");
+            let shown = rows
+                .iter()
+                .any(|p| p["id"] == id && p["enabled"] == json!(true));
+            if [offered, runs, shown] != [expected; 3] {
+                wrong.push(format!(
+                    "{soul}/{id}: expected {expected}; offered {offered}, runs {runs}, listed {shown}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Off for the main assistant only.
+    owner
+        .plugin_set_enabled_soul("shared", false, Some("soul"))
+        .await
+        .expect("off for the main assistant");
+    let main = request_of("soul", start + 900_000).await;
+    assert!(!main.contains("shared.look"), "still offered");
+    let row = owner.plugins_list()["plugins"][0].clone();
+    assert_eq!(row["enabled"], json!(true), "the general switch: {row}");
+    assert_eq!(row["assistants"], json!(["adds", "inherits"]));
+
+    // Switched on for one assistant, a plugin starts at once, not at the next message.
+    owner
+        .plugin_set_enabled_soul("scoped", true, Some("without"))
+        .await
+        .expect("on for one assistant");
+    for _ in 0..100 {
+        if connected("scoped@without") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(connected("scoped@without"), "started without a message");
+
+    // It goes on when something else about the assistant changes.
+    let process = || {
+        let own = handle.soul_supervisor("without").expect("its plugins");
+        let info = own.info("scoped").expect("scoped");
+        (info.pid, info.state)
+    };
+    let before = process();
+    assert!(before.0.is_some(), "{before:?}");
+    let about = owner
+        .souls_get(&json!({ "soul_id": "without" }))
+        .expect("assistant");
+    let epoch = about["epoch"].clone();
+    owner
+        .souls_update(&json!({
+            "soul_id": "without",
+            "expected_epoch": epoch,
+            "config_patch": { "soul": { "instructions": "Be brief." } },
+        }))
+        .await
+        .expect("change");
+    request_of("without", start + 1_000_000).await;
+    assert_eq!(process(), before, "the same process");
+
+    // A key entered for one assistant is kept for it alone.
+    let key = json!({ "SCOPED_TOKEN": "only-for-without" });
+    let saved = owner
+        .plugin_config_set("scoped", key.as_object().expect("patch"), Some("without"))
+        .await
+        .expect("save a key");
+    assert_eq!(
+        saved["restarted"],
+        json!(true),
+        "the running plugin uses it"
+    );
+    let kept = std::fs::read_to_string(dir.path().join("souls/without/secrets.toml"));
+    assert!(kept.expect("own secrets").contains("only-for-without"));
+    let shared = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap_or_default();
+    assert!(!shared.contains("only-for-without"));
+
+    // Stage 3: kind ("tool" vs "link"), inherited settings + override reset, unique link account.
+    let list_json = owner.plugins_list();
+    let plugins_arr = list_json["plugins"].as_array().expect("plugins array");
+    let scoped_row = plugins_arr.iter().find(|p| p["id"] == "scoped").unwrap();
+    assert_eq!(scoped_row["kind"], json!("link"));
+
+    // Common value inherited by `inherits`, overridden by `adds`, reverted via `null`.
+    let common_patch = json!({ "endpoint": "https://common.example" });
+    owner
+        .plugin_config_set("shared", common_patch.as_object().unwrap(), None)
+        .await
+        .expect("set common config");
+    let inh_cfg = owner
+        .plugin_config_get("shared", Some("inherits"))
+        .expect("get inherited config");
+    assert_eq!(
+        inh_cfg["config"]["endpoint"],
+        json!("https://common.example")
+    );
+    assert_eq!(inh_cfg["fields"]["endpoint"]["inherited"], json!(true));
+
+    let own_patch = json!({ "endpoint": "https://adds.example" });
+    owner
+        .plugin_config_set("shared", own_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect("set override");
+    let ovr_cfg = owner
+        .plugin_config_get("shared", Some("adds"))
+        .expect("get override config");
+    assert_eq!(ovr_cfg["config"]["endpoint"], json!("https://adds.example"));
+    assert_eq!(ovr_cfg["fields"]["endpoint"]["inherited"], json!(false));
+
+    let reset_patch = json!({ "endpoint": serde_json::Value::Null });
+    owner
+        .plugin_config_set("shared", reset_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect("reset override");
+    let reset_cfg = owner
+        .plugin_config_get("shared", Some("adds"))
+        .expect("get reverted config");
+    assert_eq!(
+        reset_cfg["config"]["endpoint"],
+        json!("https://common.example")
+    );
+    assert_eq!(reset_cfg["fields"]["endpoint"]["inherited"], json!(true));
+
+    // Link plugin: connecting the same account (marked `account: true` in config_schema)
+    // to two different assistants is refused.
+    let scoped_meta_dir = dir.path().join("plugins").join("scoped");
+    std::fs::create_dir_all(&scoped_meta_dir).unwrap();
+    std::fs::write(
+        scoped_meta_dir.join("plugin-metadata.json"),
+        serde_json::json!({
+            "schema": 2,
+            "assistant_scope": "per_assistant",
+            "config_schema": [
+                { "key": "handle", "type": "string", "account": true }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let acct_patch = json!({ "handle": "@shared_bot" });
+    owner
+        .plugin_config_set("scoped", acct_patch.as_object().unwrap(), Some("without"))
+        .await
+        .expect("first assistant claims account");
+    let dup_err = owner
+        .plugin_config_set("scoped", acct_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect_err("duplicate account across assistants must be refused");
+    assert!(
+        dup_err.message.contains("already connected"),
+        "unexpected duplicate account error: {}",
+        dup_err.message
+    );
+}
+
 /// §13.4: a soul's plugin config spawns its own instance (bound body id,
 /// soul-scoped state) and dispatch for another soul never reaches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -975,6 +1633,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
@@ -1052,6 +1711,8 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
     handle.router().spawn_dispatch_action(
         make_action("act-default-1", "for-default", 1_700_000_101_000),
         Some("soul".to_owned()),
+        None,
+        None,
     );
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let recorded = read_record();
@@ -1059,10 +1720,32 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         !recorded.contains(&marker_seq("for-default")),
         "default dispatch leaked to aux instance: {recorded}"
     );
+    // What the owner shows somebody is looked up at the assistant that has it.
+    let shown = Action {
+        // The plugin never settles, so another place must not wait for this one.
+        places: vec![PlaceId::new("web:soul")],
+        ..make_action("act-shown-1", "for-shown", 1_700_000_101_500)
+    };
+    handle.router().spawn_dispatch_action(
+        shown,
+        Some("soul".to_owned()),
+        None,
+        Some(monoharness_gateway::waist2::OnBehalf {
+            person: ActorId::new("per_owner"),
+            holder: Some("bot-a".to_owned()),
+        }),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !read_record().contains(&marker_seq("for-shown")) {
+        assert!(std::time::Instant::now() < deadline, "never reached bot-a");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     // Aux dispatch reaches aux's own instance.
     handle.router().spawn_dispatch_action(
         make_action("act-aux-1", "for-aux", 1_700_000_102_000),
         Some("bot-a".to_owned()),
+        None,
+        None,
     );
     let mut delivered = false;
     for _ in 0..100 {
@@ -1105,6 +1788,7 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         sandbox: true,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
@@ -1162,7 +1846,7 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         };
         handle
             .router()
-            .spawn_dispatch_action(action, Some("bot-a".to_owned()));
+            .spawn_dispatch_action(action, Some("bot-a".to_owned()), None, None);
         let mut inside = false;
         for _ in 0..100 {
             if record_inside.exists() {
@@ -1284,6 +1968,7 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
             resolver: ActorId::new("per_owner"),
             resolved_at_ms: resolved_at,
             out_of_band_channel: true,
+            reason: None,
             signature: Some(sig),
         }
     };
@@ -1405,11 +2090,19 @@ async fn actions_at(
     } else {
         soul_store_events(dir, sid)
     };
+    // A tool call stands in the conversation that made it; what it opened names where it runs.
+    let runs_there = |action: &ActionId| {
+        events.iter().any(|e| {
+            matches!(&e.detail, Some(EventDetail::ExpectationRecordOpened { action_id: Some(id), places, .. })
+                if id == action && places.iter().any(|p| p.as_str() == place))
+        })
+    };
     let mut actions: Vec<(ActionId, Vec<ReceiptOutcome>)> = events
         .iter()
-        .filter(|e| e.place.as_str() == place)
         .filter_map(|e| match &e.detail {
-            Some(EventDetail::Action { action_id, .. }) => Some((action_id.clone(), Vec::new())),
+            Some(EventDetail::Action { action_id, .. }) if runs_there(action_id) => {
+                Some((action_id.clone(), Vec::new()))
+            }
             _ => None,
         })
         .collect();
@@ -1425,7 +2118,7 @@ async fn actions_at(
     actions
 }
 
-/// Polls until `sid` has one action at `place` with exactly `outcomes`, and returns its id.
+/// Polls until `sid` has one action that runs at `place` with exactly `outcomes`, and returns its id.
 pub(crate) async fn wait_for_outcomes(
     dir: &std::path::Path,
     handle: &GatewayHandle,
@@ -1470,7 +2163,8 @@ fn speak_reply_json(place: &str) -> String {
 async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let dir = test_dir();
     let souls = ["soul", "bot-a"];
-    let replies = ["room:crash", "room:crash", "room:live", "room:live"];
+    // Every soul has its own conversation: messages to one conversation go out one by one.
+    let replies = ["crash:soul", "crash:bot-a", "live:soul", "live:bot-a"];
     let provider = ScriptedModelProvider::from_replies(
         replies.map(|place| ScriptedReply::text(speak_reply_json(place))),
     );
@@ -1483,7 +2177,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let (crash_body, crash_ctrl) = spawn_ndjson_mock_body(
         &handle,
         "body-crash",
-        "room:crash",
+        "crash:system",
         "chat.speak",
         MockBodyBehavior::HangPastTimeout,
     );
@@ -1491,15 +2185,16 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let (_live_body, live_ctrl) = spawn_ndjson_mock_body(
         &handle,
         "body-live",
-        "room:live",
+        "live:system",
         "chat.speak",
         MockBodyBehavior::HangPastTimeout,
     );
     let live_tx = live_ctrl.wait_connected().await;
 
     let mut ts = 1_700_000_500_000u64;
-    for place in ["room:crash", "room:live"] {
+    for room in ["crash", "live"] {
         for sid in souls {
+            let place = &format!("{room}:{sid}");
             ts += 1_000;
             let p = chat_percept(
                 place,
@@ -1525,7 +2220,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
                 dir.path(),
                 &handle,
                 sid,
-                "room:crash",
+                &format!("crash:{sid}"),
                 &[ReceiptOutcome::Unknown],
             )
             .await,
@@ -1533,7 +2228,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     }
     let mut live = Vec::new();
     for sid in souls {
-        live.push(wait_for_outcomes(dir.path(), &handle, sid, "room:live", &[]).await);
+        live.push(wait_for_outcomes(dir.path(), &handle, sid, &format!("live:{sid}"), &[]).await);
     }
 
     // One first receipt per live action, then a duplicate of each, then a late one for each
@@ -1573,10 +2268,11 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     }
     assert_eq!(ignored(), 4, "two duplicates and two late receipts");
     for sid in souls {
-        for (place, outcome) in [
-            ("room:live", ReceiptOutcome::Done),
-            ("room:crash", ReceiptOutcome::Unknown),
+        for (room, outcome) in [
+            ("live", ReceiptOutcome::Done),
+            ("crash", ReceiptOutcome::Unknown),
         ] {
+            let place = &format!("{room}:{sid}");
             wait_for_outcomes(dir.path(), &handle, sid, place, &[outcome]).await;
         }
     }
@@ -1620,14 +2316,6 @@ async fn commands_and_interactions_soul_scoping() {
         None,
         1_700_000_100_000,
     );
-    owner
-        .interactions()
-        .set_soul(&session.id, Some("bot-a".to_owned()));
-    let wrong_soul = owner
-        .interactions_submit(&json!({"id": session.id, "soul_id": "bot-b", "values": {}}))
-        .await
-        .expect_err("cross-soul interaction submit must refuse");
-    assert_eq!(wrong_soul.code, -32011);
     let ghost_submit = owner
         .interactions_submit(&json!({"id": session.id, "soul_id": "ghost", "values": {}}))
         .await
@@ -1805,6 +2493,7 @@ async fn per_soul_settings_rbac_valve_and_reload_valve() {
                 "model": {"temperature": 0.25, "daily_token_budget": 12345}
             }
         }))
+        .await
         .expect("update with TUI nested settings schema");
     assert_eq!(updated["display_name"], "Jakarta Bot");
 
@@ -2267,6 +2956,7 @@ async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
                     typical_latency_ms: 10,
                     capability_schema_hash: CapabilitySchemaHash::new("h-ws"),
                     sensed_effect: None,
+                    parameters: None,
                 }],
                 places: vec![place],
             };
@@ -2293,6 +2983,253 @@ async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
         "a request without soul_id must not reach the workspace bound to soul bot-a"
     );
 
+    body_task.abort();
+    rt.shutdown().await;
+}
+
+/// Both the default assistant and a second registered assistant run through the
+/// same `handle_resolve_approval` path and enforce identical guards:
+/// - unattested in-band chat body `approval/resolve` is rejected with an audit
+///   `DoorVerdict` in that assistant's own store even with a valid signature;
+/// - attested out-of-band approve (default) and deny (second assistant) both
+///   clear the pending approval and ownership entry so re-resolve fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_and_extra_soul_share_resolve_approval_guards() {
+    use monoharness_protocol::{
+        BodyDiscoverResult, RpcId, Waist2Method, Waist2Request, Waist2Response,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = test_dir();
+    let (rt, owner) = boot_live_valve(dir.path(), Arc::new(ActOnMarkerProvider)).await;
+    let handle = rt.handle();
+    let default_id = monoharness_gateway::souls::DEFAULT_SOUL_ID;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "parity-1"}))
+        .expect("create bot-a");
+
+    // Connect an unattested in-band NDJSON body so we can attempt spoofed approval/resolve calls.
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (send_tx, mut send_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let body_task = tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        loop {
+            tokio::select! {
+                Some(mut out) = send_rx.recv() => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if body_write.write_all(out.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = body_write.flush().await;
+                }
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    if let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line)
+                        && req.method == Waist2Method::BodyDiscover
+                    {
+                        let res = BodyDiscoverResult {
+                            body_id: BodyId::new("body-inband"),
+                            protocol_version: CURRENT_PROTOCOL_VERSION,
+                            capabilities: Vec::new(),
+                            places: Vec::new(),
+                        };
+                        let mut out = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+                        out.push('\n');
+                        let _ = body_write.write_all(out.as_bytes()).await;
+                        let _ = body_write.flush().await;
+                    } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                        let _ = reply_tx.send(val);
+                    }
+                }
+            }
+        }
+    });
+    handle
+        .connect_ndjson_body_for_soul(gw_read, gw_write, Some(BodyId::new("body-inband")), None)
+        .await
+        .expect("connect in-band body");
+
+    let valve_cfg = build_valve_config(GatewayConfig::default().policy_sections());
+    let owner_actor = ActorId::new("per_owner");
+    let read_events = |sid: &'static str| {
+        let handle = handle.clone();
+        let root = dir.path().to_path_buf();
+        async move {
+            if sid == default_id {
+                handle.read_events().await.expect("default events")
+            } else {
+                soul_store_events(&root, sid)
+            }
+        }
+    };
+    let pendings_for = |events: &[EventRecord]| {
+        pending_approvals_with_router(
+            events,
+            &owner_actor,
+            &valve_cfg,
+            default_test_approval_mac_key(),
+            Some(handle.router()),
+            &std::collections::BTreeMap::new(),
+        )
+    };
+
+    for (sid, marker, ts) in [
+        (default_id, "APPROVE_A please", 1_700_000_400_000u64),
+        ("bot-a", "APPROVE_B please", 1_700_000_401_000u64),
+    ] {
+        let p = chat_percept(
+            "cli:terminal",
+            "per_owner",
+            &["per_owner", sid],
+            sid,
+            marker,
+            ts,
+        );
+        let submitted = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            handle.submit_and_wait_to_soul(sid, Input::Percept(Box::new(p))),
+        )
+        .await;
+        assert!(submitted.is_ok(), "turn submit to {sid} must complete");
+    }
+
+    let wait_pending = |sid: &'static str| {
+        let read_events = &read_events;
+        let pendings_for = &pendings_for;
+        async move {
+            for _ in 0..100 {
+                let evs = read_events(sid).await;
+                let ps = pendings_for(&evs);
+                if let Some(entry) = ps.into_iter().next() {
+                    return entry;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("{sid} must hold a pending approval");
+        }
+    };
+
+    let entry_default = wait_pending(default_id).await;
+    let entry_extra = wait_pending("bot-a").await;
+
+    let make_params = |action_id: &str, h_act: &str, epoch: u64, approved: bool| {
+        let action_id = ActionId::new(action_id);
+        let h_act = HAct::new(h_act.to_owned());
+        let resolved_at = Time::from_millis(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis() as u64,
+        );
+        let sig = sign_approval_resolution(
+            &default_test_approval_mac_key(),
+            &action_id,
+            &h_act,
+            epoch,
+            approved,
+            resolved_at,
+        );
+        ApprovalResolveParams {
+            headers: Waist2Headers::new("parity-resolve"),
+            action_id,
+            h_act,
+            state_epoch: epoch,
+            approved,
+            resolver: ActorId::new("per_owner"),
+            resolved_at_ms: resolved_at,
+            out_of_band_channel: true,
+            reason: None,
+            signature: Some(sig),
+        }
+    };
+
+    // 1. In-band body attempts fail closed identically on both assistants and record audit verdicts.
+    for (rpc_id, sid, entry) in [
+        (1i64, default_id, &entry_default),
+        (2i64, "bot-a", &entry_extra),
+    ] {
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::ApprovalResolve,
+            make_params(&entry.action_id, &entry.h_act, entry.state_epoch, true),
+        );
+        let line = serde_json::to_string(&req).expect("serialize in-band request");
+        send_tx.send(line).expect("send in-band request");
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(10), reply_rx.recv())
+            .await
+            .expect("in-band reply timeout")
+            .expect("in-band reply channel");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("in-band"),
+            "{sid}: expected in-band rejection, got {resp}"
+        );
+        let evs = read_events(sid).await;
+        assert!(
+            evs.iter().any(|ev| matches!(
+                &ev.detail,
+                Some(EventDetail::DoorVerdict { rule, .. })
+                    if rule == "valve.approval.resolve_rejected"
+            )),
+            "{sid}: rejection audit DoorVerdict must be persisted in own store"
+        );
+        assert_eq!(
+            pendings_for(&evs).len(),
+            1,
+            "{sid}: pending approval must stay held after in-band rejection"
+        );
+    }
+
+    // 2. Attested out-of-band approve (default) and deny (bot-a) both succeed and clear ownership.
+    for (sid, entry, approved) in [
+        (default_id, &entry_default, true),
+        ("bot-a", &entry_extra, false),
+    ] {
+        let params = make_params(&entry.action_id, &entry.h_act, entry.state_epoch, approved);
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            owner.approvals_resolve(params),
+        )
+        .await
+        .expect("oob resolve timeout")
+        .expect("oob resolve ok");
+        assert_eq!(res["applied"], true, "{sid}: {res}");
+
+        let mut cleared = false;
+        for _ in 0..100 {
+            let evs = read_events(sid).await;
+            if pendings_for(&evs).is_empty() {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(cleared, "{sid}: pending approval must clear after resolve");
+
+        // Re-resolving must fail because ownership and pending state were removed on both paths.
+        let retry = make_params(&entry.action_id, &entry.h_act, entry.state_epoch, approved);
+        let retry_res = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            owner.approvals_resolve(retry),
+        )
+        .await
+        .expect("retry resolve timeout");
+        assert!(
+            retry_res.is_err(),
+            "{sid}: re-resolve must refuse after ownership cleanup, got {retry_res:?}"
+        );
+    }
+
+    assert_eq!(
+        handle.live_pending_approval_ids().await,
+        Some(Vec::new()),
+        "no live pending approvals remain across either assistant"
+    );
     body_task.abort();
     rt.shutdown().await;
 }

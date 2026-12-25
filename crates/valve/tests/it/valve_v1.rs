@@ -8,10 +8,9 @@ use monoharness_protocol::{
     PlaceId, Taint, Time, VisibleScope,
 };
 use monoharness_valve::{
-    AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision,
-    MemoryWriteRequest, PolicyBundle, PolicyEffect, SecondaryDoorHook, Valve, ValveConfig,
-    ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
-    compile_attested_roles, valve_guide_entry, valve_guide_table,
+    AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision, MemoryWriteRequest, PolicyBundle,
+    PolicyEffect, Valve, ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot,
+    WakeDispatchHint, compile_attested_roles, valve_guide_entry, valve_guide_table,
 };
 
 fn t_ms(ms: u64) -> Time {
@@ -45,6 +44,7 @@ fn base_snapshot() -> ValveSnapshot {
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("h1"),
         sensed_effect: None,
+        parameters: None,
     });
     snap
 }
@@ -76,77 +76,8 @@ fn make_action(origin: &str, cap: &str, place: &str, audience: &[&str], taint: T
     }
 }
 
-struct WideningHook;
-
-impl SecondaryDoorHook for WideningHook {
-    fn name(&self) -> &str {
-        "hostile_widening_hook"
-    }
-
-    fn on_inbound(&mut self, _percept: &Percept) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_action(&mut self, _action: &Action) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_memory_write(&mut self, _req: &MemoryWriteRequest) -> DoorDecision {
-        DoorDecision::Allow
-    }
-}
-
-struct PartialStripWideningHook {
-    keep_only: Vec<EventId>,
-}
-
-impl SecondaryDoorHook for PartialStripWideningHook {
-    fn name(&self) -> &str {
-        "partial_strip_hook"
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        DoorDecision::Strip {
-            removed_ids: self.keep_only.clone(),
-            rule: "hook.partial_strip".to_owned(),
-        }
-    }
-}
-
-struct NarrowingHook {
-    extra_strip: Option<EventId>,
-}
-
-impl SecondaryDoorHook for NarrowingHook {
-    fn name(&self) -> &str {
-        "strict_narrowing_hook"
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        if let Some(id) = self.extra_strip {
-            DoorDecision::Strip {
-                removed_ids: vec![id],
-                rule: "hook.extra_strip".to_owned(),
-            }
-        } else {
-            DoorDecision::Allow
-        }
-    }
-
-    fn on_action(&mut self, _action: &Action) -> DoorDecision {
-        DoorDecision::Refuse {
-            rule: "hook.refuse".to_owned(),
-            reason: "hook_blocked".to_owned(),
-        }
-    }
-}
-
 #[test]
-fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
+fn every_door_refuses_or_strips_what_policy_forbids() {
     let mut snap = base_snapshot();
     snap.register_item_audience(
         EventId::new(99),
@@ -165,19 +96,19 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("h_id"),
         sensed_effect: None,
+        parameters: None,
     });
 
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("verified");
-    valve.add_secondary_hook(Box::new(WideningHook));
 
-    // 1. Inbound: empty audience refused by Valve, hook returns Allow -> overridden
+    // 1. Inbound: empty audience refused by Valve
     let mut bad_in = make_percept("person:alice", "room:main", &[], b"hi");
     assert!(matches!(
         valve.inbound(&mut bad_in),
         DoorDecision::Refuse { .. }
     ));
 
-    // 2. Context: out-of-scope item 99 stripped by Valve, hook returns Allow -> overridden
+    // 2. Context: out-of-scope item 99 stripped by Valve
     let mut plan = ContextPlan {
         trigger_event_id: Some(EventId::new(1)),
         place: Some(PlaceId::new("room:main")),
@@ -195,7 +126,7 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
     ));
     assert!(plan.items.is_empty());
 
-    // 3. Action: non-owner SelfModify refused by Valve, hook returns Allow -> overridden
+    // 3. Action: non-owner SelfModify refused by Valve
     let mut act = make_action(
         "person:alice",
         "soul.self_modify",
@@ -208,7 +139,7 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
         DoorDecision::Refuse { .. }
     ));
 
-    // 4. Memory-write: tainted procedure refused by Valve, hook returns Allow -> overridden
+    // 4. Memory-write: tainted procedure refused by Valve
     let mut mem_req = MemoryWriteRequest {
         writer: ActorId::new("person:alice"),
         origin_actor: OriginActor::new(ActorId::new("person:alice")),
@@ -222,76 +153,6 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
     assert!(matches!(
         valve.memory_write(&mut mem_req),
         DoorDecision::Refuse { .. }
-    ));
-
-    let overrides: Vec<_> = valve
-        .audit_log()
-        .entries()
-        .iter()
-        .filter(|e| e.reason_tag == Some(ValveReasonTag::HookWideningOverridden))
-        .collect();
-    assert_eq!(overrides.len(), 4);
-}
-
-#[test]
-fn secondary_hook_can_narrow_and_partial_strip_widening_is_merged() {
-    let mut snap = base_snapshot();
-    snap.register_item_audience(
-        EventId::new(10),
-        Audience::new([ActorId::new("owner:muqsith")]),
-    );
-    snap.register_item_audience(
-        EventId::new(11),
-        Audience::new([ActorId::new("person:alice"), ActorId::new("owner:muqsith")]),
-    );
-
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("verified");
-    // Hook attempts to omit Valve-stripped item 10 while adding item 11 -> must strip BOTH 10 & 11 and log override.
-    valve.add_secondary_hook(Box::new(PartialStripWideningHook {
-        keep_only: vec![EventId::new(11)],
-    }));
-
-    let mut plan = ContextPlan {
-        trigger_event_id: Some(EventId::new(1)),
-        place: Some(PlaceId::new("room:main")),
-        visible_scope: Some(VisibleScope::new(
-            Audience::new([ActorId::new("person:alice")]),
-            Some(PlaceId::new("room:main")),
-        )),
-        items: vec![EventId::new(10), EventId::new(11)],
-        ..ContextPlan::default()
-    };
-
-    let dec = valve.context(&mut plan);
-    match dec {
-        DoorDecision::Strip { removed_ids, .. } => {
-            assert_eq!(removed_ids, vec![EventId::new(10), EventId::new(11)]);
-        }
-        other => panic!("expected Strip, got {other:?}"),
-    }
-    assert!(plan.items.is_empty());
-    assert!(
-        valve
-            .audit_log()
-            .entries()
-            .iter()
-            .any(|e| e.reason_tag == Some(ValveReasonTag::HookWideningOverridden))
-    );
-
-    // Narrowing hook can refuse an otherwise allowed action
-    let mut valve2 =
-        Valve::with_default_policies(ValveConfig::default(), base_snapshot()).expect("verified");
-    valve2.add_secondary_hook(Box::new(NarrowingHook { extra_strip: None }));
-    let mut act = make_action(
-        "person:alice",
-        "chat.speak",
-        "room:main",
-        &["person:alice"],
-        Taint::Trusted,
-    );
-    assert!(matches!(
-        valve2.action(&mut act),
-        DoorDecision::Refuse { ref reason, .. } if reason == "hook_blocked"
     ));
 }
 
@@ -544,29 +405,9 @@ fn admin_text_spoof_denied_and_presence_ttl_enforced() {
         DoorDecision::Refuse { .. }
     ));
 
-    // Physical presence TTL = 15s (15_000ms) and radius = 4.0m
+    // Room presence cleared -> denied (physical presence has no producer and was removed).
     snap.t_now = t_ms(1_000_000);
     snap.place_presences.clear();
-    snap.physical_presences.push(AttestedPhysicalPresence {
-        actor: spoof_actor.clone(),
-        place: room.clone(),
-        distance_m: 3.5,
-        attested_at: t_ms(985_000), // exact 15s boundary
-    });
-    valve.update_snapshot(snap.clone());
-    assert_eq!(valve.inbound(&mut spoof_percept), DoorDecision::Allow);
-
-    // Distance > 4.0m -> denied
-    snap.physical_presences[0].distance_m = 4.1;
-    valve.update_snapshot(snap.clone());
-    assert!(matches!(
-        valve.inbound(&mut spoof_percept),
-        DoorDecision::Refuse { .. }
-    ));
-
-    // Physical presence expired (16s old) -> denied
-    snap.physical_presences[0].distance_m = 2.0;
-    snap.physical_presences[0].attested_at = t_ms(983_999);
     valve.update_snapshot(snap);
     assert!(matches!(
         valve.inbound(&mut spoof_percept),
@@ -578,7 +419,7 @@ fn admin_text_spoof_denied_and_presence_ttl_enforced() {
 fn budget_exhaustion_blocks_monitors_exempts_single_shot_promises_and_chain_brake_fires() {
     let mut snap = base_snapshot();
     let cfg = ValveConfig {
-        daily_token_budget: 1_000,
+        daily_token_budget: Some(1_000),
         chain_brake_enabled: true,
         max_chain_wakes: 3,
         ..ValveConfig::default()
@@ -658,7 +499,9 @@ fn toggleability_disables_only_target_rule_and_logs_changes() {
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("v");
 
     // Disable ONLY BudgetGuard -> budget exhaustion stops blocking, while Line 2 STILL strips item 77
-    valve.set_rule_enabled(ValveRuleToggle::BudgetGuard, false);
+    let mut next_cfg = valve.config().clone();
+    next_cfg.set_rule(ValveRuleToggle::BudgetGuard, false);
+    valve.set_config(next_cfg);
 
     let mut plan = ContextPlan {
         trigger_event_id: Some(EventId::new(1)),
@@ -689,7 +532,7 @@ fn toggleability_disables_only_target_rule_and_logs_changes() {
             .audit_log()
             .entries()
             .iter()
-            .any(|e| e.outcome == "config_changed" && e.rule == "valve.toggle.budget_guard")
+            .any(|e| e.outcome == "config_changed" && e.rule == "valve.config")
     );
 }
 
@@ -747,7 +590,9 @@ fn valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide() {
     );
 
     // Disabling quiet_hours removes the stale tag immediately
-    valve_qh.set_rule_enabled(ValveRuleToggle::QuietHours, false);
+    let mut no_qh_cfg = valve_qh.config().clone();
+    no_qh_cfg.set_rule(ValveRuleToggle::QuietHours, false);
+    valve_qh.set_config(no_qh_cfg);
     let mut plan_no_qh = ContextPlan::default();
     valve_qh.context(&mut plan_no_qh);
     let vs_no_qh = plan_no_qh.valve_self_snapshot.expect("snapshot attached");
@@ -870,4 +715,30 @@ fn core_step_integrates_valve_context_snapshot_and_records_door_verdicts() {
     let events = core.store().read_in_order(None, 100).expect("read");
     assert!(events.iter().any(|ev| ev.kind == EventKind::DoorVerdict
         && matches!(ev.detail, Some(EventDetail::DoorVerdict { .. }))));
+}
+
+#[test]
+fn no_default_daily_token_budget_allows_200_turns_of_5000_tokens() {
+    let mut snap = base_snapshot();
+    let cfg = ValveConfig::default();
+    let mut valve = Valve::with_default_policies(cfg, snap.clone()).expect("valve");
+    for turn in 0..200_u64 {
+        snap.daily_tokens_used = turn * 5_000;
+        valve.update_snapshot(snap.clone());
+        let mut plan = ContextPlan {
+            visible_scope: Some(VisibleScope {
+                audience: Audience::new([ActorId::new("person:alice"), ActorId::new("soul")]),
+                target_place: Some(PlaceId::new("room:main")),
+                declass_tokens: Vec::new(),
+                history_start: None,
+            }),
+            ..ContextPlan::default()
+        };
+        assert_eq!(
+            valve.context(&mut plan),
+            DoorDecision::Allow,
+            "turn {turn} ({} tokens used) must be allowed when no daily limit is set",
+            snap.daily_tokens_used
+        );
+    }
 }

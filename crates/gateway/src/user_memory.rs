@@ -54,6 +54,12 @@ impl UserMemoryStore {
     /// Appends one fact. Callers are responsible for permission checks
     /// (owner socket, or per-soul write permission for promotions).
     pub fn record(&self, fact: &UserFact) -> Result<(), String> {
+        self.record_with_id(fact).map(|_| ())
+    }
+
+    /// Appends one fact and returns its persisted event id so callers can attach a
+    /// `kept` reference and delete the exact fact later via [`Self::forget_fact`].
+    pub fn record_with_id(&self, fact: &UserFact) -> Result<u64, String> {
         let payload = serde_json::to_vec(fact).map_err(|e| e.to_string())?;
         let person = ActorId::new(fact.person_id.clone());
         let rec = EventRecord::new_root(
@@ -70,8 +76,56 @@ impl UserMemoryStore {
             None,
         );
         let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        let id = store.append(rec).map_err(|e| e.to_string())?;
+        Ok(id.as_u64())
+    }
+
+    /// Appends a deletion tombstone for a previously recorded fact id. Returns `Ok(true)` if
+    /// an active fact with that id existed and was deleted, `Ok(false)` otherwise.
+    pub fn forget_fact(&self, fact_id: u64, now_ms: u64) -> Result<bool, String> {
+        let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        let events = store
+            .read_in_order(None, usize::MAX)
+            .map_err(|e| e.to_string())?;
+        let mut target_actor: Option<ActorId> = None;
+        let mut already_deleted = false;
+        for ev in &events {
+            if ev.kind != EventKind::ActorFacts {
+                continue;
+            }
+            if ev.id.as_u64() == fact_id
+                && serde_json::from_slice::<UserFact>(ev.payload.as_bytes()).is_ok()
+            {
+                target_actor = Some(ev.actor.clone());
+            } else if let Ok(v) = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                && v.get("deleted_fact_id").and_then(serde_json::Value::as_u64) == Some(fact_id)
+            {
+                already_deleted = true;
+            }
+        }
+        let Some(person) = target_actor else {
+            return Ok(false);
+        };
+        if already_deleted {
+            return Ok(false);
+        }
+        let payload = serde_json::to_vec(&serde_json::json!({ "deleted_fact_id": fact_id }))
+            .map_err(|e| e.to_string())?;
+        let rec = EventRecord::new_root(
+            EventKind::ActorFacts,
+            Time::from_millis(now_ms),
+            person.clone(),
+            PlaceId::new("gateway:user-memory"),
+            Audience::new([person]),
+            OriginActor::new(ActorId::new("owner")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload),
+            Vec::new(),
+            None,
+        );
         store.append(rec).map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(true)
     }
 
     /// Current facts for `persons` in `categories`: keyed facts keep only the
@@ -102,10 +156,21 @@ impl UserMemoryStore {
         let Ok(events) = store.read_in_order(None, usize::MAX) else {
             return Vec::new();
         };
+        let mut deleted: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+        for ev in &events {
+            if ev.kind != EventKind::ActorFacts {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                && let Some(id) = v.get("deleted_fact_id").and_then(serde_json::Value::as_u64)
+            {
+                deleted.insert(id);
+            }
+        }
         let mut keyed: BTreeMap<(String, String, String), UserFact> = BTreeMap::new();
         let mut keyless: Vec<UserFact> = Vec::new();
         for ev in events {
-            if ev.kind != EventKind::ActorFacts {
+            if ev.kind != EventKind::ActorFacts || deleted.contains(&ev.id.as_u64()) {
                 continue;
             }
             let Ok(fact) = serde_json::from_slice::<UserFact>(ev.payload.as_bytes()) else {

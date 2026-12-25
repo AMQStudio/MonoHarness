@@ -1,0 +1,619 @@
+//! Step effect dispatch, model invocation, usage persistence, and fallback notices.
+
+use super::*;
+
+/// Data of `event` when it is the turn marker `expected`.
+pub(super) fn turn_marker(event: &EventRecord, expected: &str) -> Option<serde_json::Value> {
+    match &event.detail {
+        Some(monoharness_core::EventDetail::Verdict { label, .. }) if label == expected => {
+            serde_json::from_slice(event.payload.as_bytes()).ok()
+        }
+        _ => None,
+    }
+}
+
+/// The error that a turn names when it gives up in this step: one masked, short line.
+pub(super) fn last_error_of_failed_turn(
+    core: &SoulCore,
+    ctx: &OwnerTaskContext,
+    new_events: &[EventRecord],
+) -> Option<String> {
+    let marker = new_events
+        .iter()
+        .find_map(|event| turn_marker(event, "turn.failed"))?;
+    let id = EventId::new(marker["last_receipt"].as_u64()?);
+    let receipt = core.store().get(id).ok()??;
+    let text = String::from_utf8_lossy(receipt.payload.as_bytes());
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = ctx.diagnostics.redact(&line);
+    (!line.is_empty()).then(|| line.chars().take(200).collect())
+}
+
+/// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
+/// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
+/// door refuses `chat.speak` without any reply being dispatched in that turn.
+pub(super) fn maybe_send_user_visible_fallbacks(
+    ctx: &mut OwnerTaskContext,
+    soul_language: &str,
+    last_error: Option<&str>,
+    is_digest_turn: bool,
+    new_events: &[EventRecord],
+    effects: &[Effect],
+    _now: Time,
+) {
+    use monoharness_core::{DoorKind, EventDetail, EventKind};
+    use monoharness_protocol::ReceiptOutcome;
+
+    if new_events.is_empty() {
+        return;
+    }
+
+    let dispatched_speak = effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak"
+        )
+    });
+    // The turn goes on with a message that came during the failed call.
+    let asks_again = effects.iter().any(|e| matches!(e, Effect::Model { .. }));
+    let mut notified_places: std::collections::BTreeSet<monoharness_protocol::PlaceId> =
+        std::collections::BTreeSet::new();
+
+    for ev in new_events {
+        if !ctx.router.is_external_chat_place(&ev.place) {
+            continue;
+        }
+        let target_actor = ev
+            .audience
+            .members
+            .iter()
+            .find(|a| a.as_str() != "soul" && a.as_str() != "core")
+            .cloned()
+            .unwrap_or_else(|| ev.origin_actor.actor_id().clone());
+
+        match (&ev.kind, &ev.detail) {
+            (
+                EventKind::DoorVerdict,
+                Some(EventDetail::DoorVerdict {
+                    door: DoorKind::Inbound,
+                    verdict,
+                    ..
+                }),
+            ) if (verdict == "refuse: unknown_audience"
+                || verdict == "refuse: agent_not_permitted")
+                && !ev.place.as_str().contains(":group:") =>
+            {
+                // Non-owner messages through a link are silently ignored with no reply sent.
+                let _ = (&mut ctx.guest_notice_cooldown, soul_language);
+            }
+            (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
+                if !dispatched_speak
+                    && !asks_again
+                    && !is_digest_turn
+                    && detail != crate::provider::CANCELLED_BY_OWNER
+                    && notified_places.insert(ev.place.clone()) =>
+            {
+                let kind = if detail.to_ascii_lowercase().contains("budget") {
+                    crate::notices::GatewayNoticeKind::BudgetExhausted
+                } else {
+                    crate::notices::GatewayNoticeKind::ModelFailure
+                };
+                ctx.router.spawn_direct_reply(
+                    ev.place.clone(),
+                    target_actor,
+                    crate::notices::render_notice(soul_language, kind).to_owned(),
+                );
+            }
+            (
+                EventKind::Receipt,
+                Some(EventDetail::Receipt {
+                    capability_id,
+                    outcome: ReceiptOutcome::Refused,
+                    ..
+                }),
+            ) if !dispatched_speak
+                && ev.actor.as_str() == "core"
+                && capability_id.as_str() == "chat.speak"
+                && notified_places.insert(ev.place.clone()) =>
+            {
+                ctx.router.spawn_direct_reply(
+                    ev.place.clone(),
+                    target_actor,
+                    crate::notices::render_notice(
+                        soul_language,
+                        crate::notices::GatewayNoticeKind::DeliveryFailure,
+                    )
+                    .to_owned(),
+                );
+            }
+            (EventKind::Verdict, _)
+                if !dispatched_speak
+                    && turn_marker(ev, "turn.failed").is_some_and(|data| {
+                        let reason = data["reason"].as_str().unwrap_or_default();
+                        reason == "no_progress"
+                            || reason.starts_with("repeated_refusal")
+                            || reason == "budget_exhausted"
+                            || reason == "daily_token_budget_exhausted"
+                    })
+                    && notified_places.insert(ev.place.clone()) =>
+            {
+                let is_budget = turn_marker(ev, "turn.failed").is_some_and(|data| {
+                    matches!(
+                        data["reason"].as_str(),
+                        Some("budget_exhausted" | "daily_token_budget_exhausted")
+                    )
+                });
+                let text = if is_budget {
+                    crate::notices::render_notice(
+                        soul_language,
+                        crate::notices::GatewayNoticeKind::BudgetExhausted,
+                    )
+                    .to_owned()
+                } else {
+                    crate::notices::render_gave_up(soul_language, last_error)
+                };
+                ctx.router
+                    .spawn_direct_reply(ev.place.clone(), target_actor, text);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn seed_budget_from_events(
+    budget: &DailyBudgetTracker,
+    events: &[EventRecord],
+    now: Time,
+) {
+    let today = now.as_millis() / 86_400_000;
+    let tasks: std::collections::BTreeMap<u64, ActionId> = events
+        .iter()
+        .filter_map(|ev| Some((ev.id.as_u64(), ev.place.task()?)))
+        .collect();
+    for ev in events {
+        if ev.kind != EventKind::ModelCall {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_slice::<PersistedModelUsage>(ev.payload.as_bytes()) else {
+            continue;
+        };
+        // Cancelled calls never entered the live tracker; failed calls without tokens did not either.
+        if rec.timestamp_ms / 86_400_000 != today
+            || rec.outcome == "cancelled"
+            || (rec.outcome == "failed" && rec.total_tokens == 0)
+        {
+            continue;
+        }
+        let purpose = purpose_from_name(&rec.purpose).unwrap_or(ModelPurpose::Reason);
+        let usage = TokenUsage {
+            input_tokens: rec.input_tokens,
+            output_tokens: rec.output_tokens,
+            cached_tokens: rec.cached_tokens,
+            reasoning_tokens: rec.reasoning_tokens,
+            total_tokens: rec.total_tokens,
+        };
+        let _ = budget.record_call(
+            Time::from_millis(rec.timestamp_ms),
+            purpose,
+            &UsedRoute {
+                provider: rec.provider,
+                alias: rec.model,
+                upstream_model: rec.upstream_model,
+            },
+            Some(usage),
+        );
+        if let Some(task) = tasks.get(&rec.request_id) {
+            budget.charge_task(Time::from_millis(rec.timestamp_ms), task, rec.total_tokens);
+        }
+    }
+}
+
+pub(super) fn persist_model_usage(
+    core: &mut SoulCore,
+    ctx: &OwnerTaskContext,
+    usage: PersistedModelUsage,
+) {
+    let Ok(bytes) = serde_json::to_vec(&usage) else {
+        return;
+    };
+    let soul = core.state().soul_actor_id.as_str().to_owned();
+    let request = core.store().get(EventId::new(usage.request_id));
+    if let Some(task) = request.ok().flatten().and_then(|event| event.place.task()) {
+        let budget = {
+            let budgets = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
+            budgets.get(&soul).cloned()
+        };
+        let at = Time::from_millis(usage.timestamp_ms);
+        if budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens))
+            && let Err(err) =
+                ctx.ingress
+                    .try_submit_for_soul(Some(soul), Input::AskForReport { task }, None)
+        {
+            ctx.diagnostics.log(
+                ctx.clock.now(),
+                LogLevel::Warn,
+                "gateway.budget",
+                &format!("could not ask a task for its report: {err}"),
+            );
+        }
+    }
+    let rec = EventRecord::new_root(
+        EventKind::ModelCall,
+        Time::from_millis(usage.timestamp_ms),
+        ActorId::new("gateway"),
+        PlaceId::new("gateway:model"),
+        Audience::new([core.state().soul_actor_id.clone()]),
+        OriginActor::new(core.state().soul_actor_id.clone()),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(bytes),
+        Vec::new(),
+        None,
+    );
+    if let Err(err) = core.store_mut().append(rec) {
+        ctx.diagnostics.log(
+            ctx.clock.now(),
+            LogLevel::Error,
+            "gateway.budget",
+            &format!("failed to persist model usage event: {err}"),
+        );
+    }
+}
+
+pub(super) fn persist_usage_to_bundles(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
+    usage: PersistedModelUsage,
+) {
+    let sid = usage
+        .soul_id
+        .clone()
+        .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+    match souls.get_mut(&sid) {
+        Some(soul) => persist_model_usage(&mut soul.core, ctx, usage),
+        None => {
+            ctx.diagnostics.log(
+                ctx.clock.now(),
+                LogLevel::Warn,
+                "gateway.budget",
+                &format!("discarding model usage for unknown soul {sid}"),
+            );
+        }
+    }
+}
+
+pub(super) fn drain_pending_usage(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
+) {
+    while let Ok(usage) = ctx.usage_rx.try_recv() {
+        persist_usage_to_bundles(souls, ctx, usage);
+    }
+}
+
+pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<String, Soul>) {
+    for soul in souls.values_mut() {
+        let _ = soul.core.store_mut().checkpoint_wal();
+    }
+}
+
+/// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
+pub(super) fn send_action(
+    soul: &Soul,
+    ctx: &mut OwnerTaskContext,
+    action: monoharness_protocol::Action,
+) {
+    let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+    let turn = soul.core.turn_of_action(&action.action_id);
+    if action.capability_id.as_str() == "chat.speak"
+        && let (Some(turn), Some(place)) = (&turn, action.places.first())
+        && turn.place != *place
+    {
+        let key = (soul_id.clone(), action.action_id.clone());
+        ctx.written_elsewhere.insert(key, action.clone());
+    }
+    if crate::concierge::needs_provenance(action.capability_id.as_str()) {
+        let origin = action.origin_actor.actor_id();
+        let from_person = turn
+            .as_ref()
+            .is_some_and(|t| t.cause == monoharness_core::TurnCause::Person);
+        ctx.router.record_action_provenance(
+            action.action_id.clone(),
+            crate::waist2::ActionProvenance {
+                taint: action.taint,
+                origin_actor: origin.clone(),
+                soul_id: soul_id.clone(),
+                place: turn
+                    .as_ref()
+                    .map(|t| t.place.as_str().to_owned())
+                    .unwrap_or_default(),
+                turn_id: turn.as_ref().map(|t| t.id.clone()),
+                from_person_turn: from_person && !soul.core.state().is_automated_actor(origin),
+            },
+        );
+    }
+    let asked = action.origin_actor.actor_id();
+    let is_somebody_else = !matches!(asked.as_str(), "core" | "soul") && asked.as_str() != soul_id;
+    let on_behalf = (soul.doors.shown_by(&action)).or_else(|| {
+        let person = if !is_somebody_else {
+            None
+        } else if !soul.core.state().is_automated_actor(asked) {
+            Some(asked.clone())
+        } else {
+            // Another assistant that passes on what the owner wants works with the owner's files.
+            let is_for_owner = turn.as_ref().is_some_and(|turn| turn.is_trusted);
+            is_for_owner.then(|| soul.doors.owner()).flatten()
+        };
+        person.map(|person| crate::waist2::OnBehalf {
+            person,
+            holder: None,
+        })
+    });
+    ctx.router
+        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), on_behalf);
+}
+
+pub(super) fn dispatch_step_effects(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
+    wake_coord: &mut WakeCoordinator,
+    effects: Vec<Effect>,
+    finished_wake: Option<EventId>,
+    now: Time,
+) {
+    let finished_key = finished_wake.and_then(|req_id| {
+        let key = wake_coord.request_to_key.remove(&req_id)?;
+        Some((req_id, key))
+    });
+
+    for effect in effects {
+        match effect {
+            Effect::Model { purpose, plan } => {
+                if purpose != ModelPurpose::Reason {
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
+                    continue;
+                }
+                let Some(key) = wake_key_for_plan(&plan) else {
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
+                    continue;
+                };
+                let should_debounce = ctx.burst_debounce_ms > 0
+                    && ctx.router.is_external_chat_place(&key.0)
+                    && is_percept_trigger(&soul.core, &plan);
+                let slot = wake_coord.slots.entry(key.clone()).or_default();
+                let is_chain_continuation =
+                    finished_key.as_ref().is_some_and(|(fin_id, fin_key)| {
+                        fin_key == &key && slot.active_request_id == Some(*fin_id)
+                    });
+                if is_chain_continuation {
+                    slot.active_request_id = plan.trigger_event_id;
+                    if let Some(rid) = plan.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key);
+                    }
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
+                } else if slot.active_request_id.is_some() {
+                    // One call at a time for a (place, audience).
+                    slot.waiting.push_back(plan);
+                } else if should_debounce {
+                    slot.waiting.push_back(plan);
+                    slot.slide_debounce(ctx.burst_debounce_ms, ctx.burst_max_wait_ms, now);
+                } else if slot.waiting.is_empty() {
+                    slot.active_request_id = plan.trigger_event_id;
+                    if let Some(rid) = plan.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key);
+                    }
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
+                } else {
+                    slot.waiting.push_back(plan);
+                    wake_coord.send_next(soul, ctx, &key, now);
+                }
+            }
+            Effect::Dispatch(action) => {
+                index_insert(
+                    &mut ctx.action_owners,
+                    action.action_id.clone(),
+                    soul.core.state().soul_actor_id.as_str(),
+                    action.h_act.as_ref().map(|h| h.as_str().to_owned()),
+                );
+                send_action(soul, ctx, action);
+            }
+            Effect::Cancel { action_id } => {
+                soul.doors.withdraw_approval(&action_id);
+                ctx.router.spawn_cancel_action(action_id);
+            }
+            Effect::AskOutcome(actions) => {
+                let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
+                ctx.router.spawn_ask_outcome(actions, origin_soul);
+            }
+        }
+    }
+
+    if let Some((fin_id, key)) = finished_key
+        && let Some(slot) = wake_coord.slots.get_mut(&key)
+        && slot.active_request_id == Some(fin_id)
+    {
+        slot.active_request_id = None;
+        wake_coord.send_next(soul, ctx, &key, now);
+    }
+}
+
+/// Brings a plan up to date that had to wait. `false` when it must not be sent: its turn has
+/// ended, or the context door refuses it now, which ends the turn.
+pub(super) fn refresh_waiting_plan(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> bool {
+    let item_audiences = match soul.core.refresh_waiting_plan(plan, now) {
+        Ok(Some(audiences)) => audiences,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    soul.doors.observe_item_audiences(&item_audiences);
+    let door_decision = soul.doors.context(plan);
+    plan.refresh_static_prefix_digest();
+    match door_decision {
+        DoorDecision::Allow => true,
+        DoorDecision::Strip { removed_ids, .. } => {
+            plan.items.retain(|id| !removed_ids.contains(id));
+            for section in [
+                &mut plan.sections.recalled,
+                &mut plan.sections.transcript,
+                &mut plan.sections.coalesced_triggers,
+            ] {
+                section.retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            }
+            plan.refresh_static_prefix_digest();
+            true
+        }
+        DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => {
+            let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+            fail_request(ctx, &soul_id, plan, "context refused");
+            false
+        }
+    }
+}
+
+/// Tells the core that the model is not asked for `plan`.
+pub(super) fn fail_request(
+    ctx: &OwnerTaskContext,
+    soul_id: &str,
+    plan: &ContextPlan,
+    reason: &str,
+) {
+    let failure = Input::ModelFailure {
+        request_id: plan.trigger_event_id.unwrap_or(EventId::new(0)),
+        reason: reason.to_owned(),
+    };
+    if let Err(err) = ctx
+        .ingress
+        .try_submit_for_soul(Some(soul_id.to_owned()), failure, None)
+    {
+        ctx.diagnostics.log(
+            ctx.clock.now(),
+            LogLevel::Error,
+            "gateway.model",
+            &format!("failed to enqueue soul model failure into ingress: {err}"),
+        );
+    }
+}
+
+pub(super) fn derive_wake_hint<S: Store>(
+    core: &Core<S>,
+    input: &Input,
+) -> monoharness_valve::WakeDispatchHint {
+    use monoharness_core::TurnCause;
+    let state = core.state();
+    // What assistants say to each other in a channel or a pair has limits of its own.
+    let limits_itself = |place: &PlaceId| crate::channels::is_group_place(place.as_str());
+    let automated_turns = |place: &PlaceId| {
+        let turns = state.consecutive_automated_turns_by_place.get(place);
+        turns.copied().unwrap_or(0)
+    };
+    match input {
+        Input::Percept(percept) => {
+            let is_automated =
+                state.is_automated_actor(&percept.actor) && !limits_itself(&percept.place);
+            let chain_wakes = if is_automated {
+                automated_turns(&percept.place)
+            } else {
+                0
+            };
+            monoharness_valve::WakeDispatchHint {
+                is_proactive_notification: is_automated,
+                is_single_shot_promise: false,
+                is_recurrence_monitor: false,
+                chain_wakes,
+            }
+        }
+        Input::ModelResult { request_id, .. }
+        | Input::ClassifyResult { request_id, .. }
+        | Input::ModelFailure { request_id, .. } => {
+            match core.turn_cause_and_place_for_request(*request_id) {
+                Some((TurnCause::Proactive, _)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: true,
+                    is_single_shot_promise: false,
+                    is_recurrence_monitor: true,
+                    chain_wakes: 0,
+                },
+                Some((TurnCause::AutomatedPeer, place)) if limits_itself(&place) => {
+                    monoharness_valve::WakeDispatchHint::default()
+                }
+                Some((TurnCause::AutomatedPeer, place)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: true,
+                    is_single_shot_promise: false,
+                    is_recurrence_monitor: false,
+                    chain_wakes: automated_turns(&place),
+                },
+                Some((TurnCause::Requested, _)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: false,
+                    is_single_shot_promise: true,
+                    is_recurrence_monitor: false,
+                    chain_wakes: 0,
+                },
+                Some((TurnCause::Digest | TurnCause::Person, _)) | None => {
+                    monoharness_valve::WakeDispatchHint::default()
+                }
+            }
+        }
+        Input::Receipt(_)
+        | Input::CancelAction { .. }
+        | Input::CancelTurn { .. }
+        | Input::AskForReport { .. }
+        | Input::RecordTurnView { .. }
+        | Input::ResumeTurns { .. }
+        | Input::Tick
+        | Input::Identity(_)
+        | Input::BodyState(_)
+        | Input::ActorFacts(_) => monoharness_valve::WakeDispatchHint::default(),
+    }
+}
+
+pub(super) fn spawn_model_effect(
+    core: &SoulCore,
+    ctx: &OwnerTaskContext,
+    purpose: ModelPurpose,
+    plan: ContextPlan,
+) {
+    let soul_id = core.state().soul_actor_id.clone();
+    let prepared =
+        ctx.model_exec
+            .prepare_request_for_soul(soul_id.as_str(), purpose, &plan, core.store());
+    let Some(mut req) = prepared else {
+        fail_request(ctx, soul_id.as_str(), &plan, "soul model route unavailable");
+        return;
+    };
+    // Only Reason calls inherit the configured reasoning effort; side calls
+    // (classify/consolidate) use the lowest level the route offers (omitted when unknown).
+    req.reasoning_effort = if purpose == ModelPurpose::Reason {
+        ctx.model_exec.configured_reasoning_effort()
+    } else {
+        ctx.model_exec
+            .live_model()
+            .lowest_side_call_effort_for_soul(soul_id.as_str(), purpose)
+    };
+    let exec = ctx.model_exec.clone();
+    let result_soul_id = core.state().soul_actor_id.clone();
+    let plan_place = plan.place.clone();
+    let ingress = ctx.ingress.clone();
+    let diagnostics = ctx.diagnostics.clone();
+    let clock = Arc::clone(&ctx.clock);
+    tokio::spawn(async move {
+        // `None`: the owner cancelled; the cancel path already submitted the failure.
+        let input_opt = exec
+            .execute_prepared_cancellable_for_soul(req, result_soul_id.as_str(), plan_place)
+            .await;
+        if let Some(input) = input_opt
+            && let Err(err) =
+                ingress.try_submit_for_soul(Some(result_soul_id.as_str().to_owned()), input, None)
+        {
+            diagnostics.log(
+                clock.now(),
+                LogLevel::Error,
+                "gateway.model",
+                &format!("failed to enqueue model result into ingress: {err}"),
+            );
+        }
+    });
+}

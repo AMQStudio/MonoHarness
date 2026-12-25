@@ -923,3 +923,157 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
         String::from_utf8_lossy(&third.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_web_exits_on_sigterm_with_open_event_stream() {
+    use std::io::Write;
+    use std::net::TcpStream;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        l.local_addr().expect("addr").port()
+    };
+
+    let mut child = Command::new(monoharness_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "web",
+            "--no-open",
+            "--port",
+            &port.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn monoharness web");
+
+    let mut boot_url = String::new();
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+    for _ in 0..40 {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read stdout");
+        if n == 0 {
+            break;
+        }
+        if let Some(pos) = line.find("http://127.0.0.1:") {
+            boot_url = line[pos..].trim().to_owned();
+            break;
+        }
+    }
+    assert!(
+        boot_url.contains("/auth/boot?t="),
+        "expected boot URL on stdout, got: {boot_url:?}"
+    );
+    let boot_path = boot_url
+        .split_once("127.0.0.1:")
+        .and_then(|(_, rest)| rest.find('/').map(|i| rest[i..].to_owned()))
+        .expect("boot path");
+
+    // 1. Exchange boot link for the boot cookie.
+    let mut s1 = TcpStream::connect(("127.0.0.1", port)).expect("connect boot");
+    s1.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    write!(
+        s1,
+        "GET {boot_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write boot req");
+    let mut boot_resp = String::new();
+    std::io::Read::read_to_string(&mut s1, &mut boot_resp).expect("read boot resp");
+    let mut cookies = Vec::new();
+    for line in boot_resp.lines() {
+        if let Some(val) = line
+            .strip_prefix("set-cookie: ")
+            .or_else(|| line.strip_prefix("Set-Cookie: "))
+            && let Some((pair, _)) = val.split_once(';')
+        {
+            cookies.push(pair.trim().to_owned());
+        }
+    }
+    assert!(!cookies.is_empty(), "expected boot cookie: {boot_resp}");
+
+    // 2. Register the owner account to get a session cookie.
+    let body = r#"{"username":"owner","password":"password123"}"#;
+    let mut s2 = TcpStream::connect(("127.0.0.1", port)).expect("connect register");
+    s2.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    write!(
+        s2,
+        "POST /api/auth/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nCookie: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        cookies.join("; "),
+        body.len()
+    )
+    .expect("write register req");
+    let mut reg_resp = String::new();
+    std::io::Read::read_to_string(&mut s2, &mut reg_resp).expect("read register resp");
+    assert!(
+        reg_resp.starts_with("HTTP/1.1 200") || reg_resp.starts_with("HTTP/1.1 201"),
+        "register failed: {reg_resp}"
+    );
+    let mut session_cookies = Vec::new();
+    for line in reg_resp.lines() {
+        if let Some(val) = line
+            .strip_prefix("set-cookie: ")
+            .or_else(|| line.strip_prefix("Set-Cookie: "))
+            && let Some((pair, _)) = val.split_once(';')
+        {
+            session_cookies.push(pair.trim().to_owned());
+        }
+    }
+    assert!(
+        !session_cookies.is_empty(),
+        "expected session cookie: {reg_resp}"
+    );
+
+    // 3. Open the SSE event stream and keep it held open.
+    let mut sse = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
+    sse.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    write!(
+        sse,
+        "GET /api/events/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nCookie: {}\r\n\r\n",
+        session_cookies.join("; ")
+    )
+    .expect("write sse req");
+    let mut sse_buf = BufReader::new(sse);
+    let mut saw_ready = false;
+    for _ in 0..30 {
+        let mut line = String::new();
+        let n = sse_buf.read_line(&mut line).expect("read sse line");
+        if n == 0 {
+            break;
+        }
+        if line.contains("ready") {
+            saw_ready = true;
+            break;
+        }
+    }
+    assert!(saw_ready, "expected SSE stream ready event");
+
+    // 4. Send SIGTERM while the SSE stream is still held open and verify exit within 5 seconds.
+    let pid = child.id().to_string();
+    let started = Instant::now();
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("send SIGTERM");
+    assert!(kill_status.success(), "kill -TERM failed");
+
+    let deadline = started + Duration::from_secs(5);
+    let exited = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if exited.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("monoharness web did not exit within 5s of SIGTERM while SSE stream was open");
+    }
+    drop(sse_buf);
+}

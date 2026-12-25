@@ -78,6 +78,7 @@ fn resolve_cli_approval(
         resolved_at_ms: now,
         signature: Some(signature),
         out_of_band_channel: true,
+        reason: None,
     };
 
     let res = controller

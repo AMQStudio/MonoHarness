@@ -1,35 +1,37 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, Ref } from "react";
 import { cn } from "../../lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:border-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  // The ::after box widens the touch target of small buttons without moving the layout.
+  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,scale] active:scale-[0.97] select-none disabled:pointer-events-none disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-accent text-accentfg hover:opacity-85",
-        outline: "border-border bg-surface text-fg hover:bg-surface2",
-        secondary: "bg-surface2 text-fg hover:bg-ivory dark:hover:bg-surface2/70",
-        ghost: "text-fg2 hover:bg-surface2 hover:text-fg",
-        destructive: "bg-err/10 text-err hover:bg-err/20 border-err/30",
-        link: "text-fg underline-offset-4 hover:underline",
+        default: "border-transparent bg-accent text-accentfg hover:bg-accent/85 active:bg-accent/75",
+        outline: "border-transparent bg-fg/8 text-fg hover:bg-fg/14 active:bg-fg/20",
+        ghost: "border-transparent text-fg2 hover:bg-hover hover:text-fg active:bg-border aria-expanded:bg-hover aria-expanded:text-fg",
+        destructive: "border-err/40 text-err hover:bg-err/10 active:bg-err/20",
       },
       size: {
-        default: "h-8 px-2.5",
-        xs: "h-6 px-2 text-xs [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-7 px-2.5 text-[0.8rem] [&_svg:not([class*='size-'])]:size-3.5",
-        lg: "h-9 px-3",
-        icon: "size-8",
+        default: "h-9 px-3.5 max-md:h-10",
+        sm: "h-8 px-3 max-md:h-10",
+        xs: "h-7 px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5",
+        icon: "size-8 max-md:size-10",
         "icon-sm": "size-7",
-        "icon-lg": "size-9",
       },
     },
     defaultVariants: { variant: "default", size: "default" },
   },
 );
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants>;
+export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants> & { ref?: Ref<HTMLButtonElement> };
 
 export function Button({ className, variant, size, type = "button", ...props }: ButtonProps) {
   return <button type={type} data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} />;
+}
+
+/** A button that shows only an icon: `label` is its accessible name and tooltip. */
+export function IconButton({ label, variant = "ghost", size = "icon", ...props }: ButtonProps & { label: string }) {
+  return <Button variant={variant} size={size} aria-label={label} title={label} {...props} />;
 }

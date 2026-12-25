@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use monoharness_gateway::{AttachmentStore, GatewayOwner};
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActionId, BodyDiscoverResult, BodyId,
-    CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilityKind,
     CapabilitySchemaHash, ModalitySlot, PlaceId, Receipt, ReceiptOutcome, StateQueryParams,
     StateQueryResult, StateQueryStatus, TerminationReason,
 };
@@ -47,8 +47,8 @@ fn cap_schema_hash(seed: &[u8]) -> CapabilitySchemaHash {
 fn speak_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(SPEAK_CAPABILITY),
-        description: "Speak a reply into an App Mono conversation place (web:*). \
-                      App Mono renders replies from the event log."
+        description: "Speak a reply into a MonoHarness conversation place (web:*). \
+                      MonoHarness renders replies from the event log."
             .to_owned(),
         places: vec![
             PlaceId::new(WEB_PLACE_ID),
@@ -60,11 +60,13 @@ fn speak_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            kind: Some(CapabilityKind::Write),
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: cap_schema_hash(b"monoharness.web.cap.v1|chat.speak|Speak"),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -72,7 +74,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(SEND_MEDIA_CAPABILITY),
         description: "Deliver verified media files, documents, audio, video, or inline visual/HTML \
-                      deliverables into an App Mono conversation place (web:*). \
+                      deliverables into a MonoHarness conversation place (web:*). \
                       JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"}]}"
             .to_owned(),
         places: vec![
@@ -85,14 +87,14 @@ fn send_media_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            kind: Some(CapabilityKind::Write),
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,
         capability_schema_hash: cap_schema_hash(
             b"monoharness.web.cap.v1|chat.send_media|SendMedia",
         ),
-        sensed_effect: None,
-    }
+        sensed_effect: None, parameters: None }
 }
 
 fn discover_result() -> BodyDiscoverResult {
@@ -105,11 +107,6 @@ fn discover_result() -> BodyDiscoverResult {
             PlaceId::new(monoharness_gateway::CONCIERGE_PLACE_ID),
         ],
     }
-}
-
-/// Registers the virtual web body on `owner` (once) without an external attachment store handle.
-pub fn register_web_body(owner: Arc<GatewayOwner>) {
-    register_web_body_with_attachments(owner, None);
 }
 
 /// Registers the virtual web body on `owner` (once) with optional [`AttachmentStore`] access
@@ -140,7 +137,7 @@ pub fn register_web_body_with_attachments(
         gw_read,
         gw_write,
         discover_result(),
-        Some("App Mono".to_owned()),
+        Some("MonoHarness".to_owned()),
     );
 }
 
@@ -195,6 +192,10 @@ fn infer_media_mime_and_kind(
             (_, "xlsx") => {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned()
             }
+            (_, "md" | "markdown") => "text/markdown".to_owned(),
+            (_, "csv") => "text/csv".to_owned(),
+            (_, "json") => "application/json".to_owned(),
+            (_, "txt" | "log") => "text/plain".to_owned(),
             _ => "application/octet-stream".to_owned(),
         });
     let canonical_kind: &'static str = match kind {
@@ -227,8 +228,9 @@ fn encode_handle_for_url(handle: &str) -> String {
     handle.replace('%', "%25").replace(':', "%3A")
 }
 
-async fn execute_web_send_media(
-    owner: &GatewayOwner,
+fn execute_web_send_media(
+    now: monoharness_protocol::Time,
+    actor: &monoharness_protocol::ActorId,
     attachments: Option<&Arc<Mutex<AttachmentStore>>>,
     exec: &ActionExecuteParams,
 ) -> (ReceiptOutcome, Option<String>, String) {
@@ -262,16 +264,9 @@ async fn execute_web_send_media(
         );
     }
 
-    let _soul_id = exec.places.iter().find_map(|p| {
-        p.as_str()
-            .strip_prefix("web:")
-            .map(|r| r.split(':').next().unwrap_or(""))
-            .filter(|s| !s.is_empty() && *s != "soul" && *s != "system")
-            .map(ToOwned::to_owned)
-    });
-    let now = owner.handle().clock().now();
-    let actor = owner.owner_actor().clone();
     let mut verified_items = Vec::with_capacity(raw_items.len());
+    let here = exec.places.first();
+    let mut already_there = 0;
 
     for raw in raw_items {
         let Some(obj) = raw.as_object() else {
@@ -297,6 +292,19 @@ async fn execute_web_send_media(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        // An assistant that is not sure whether a file arrived sends the same one again.
+        let sent = raw_blob.zip(attachments).and_then(|(blob, store)| {
+            let store = store.lock().unwrap_or_else(|e| e.into_inner());
+            store.sent(blob).cloned()
+        });
+        if sent.as_ref().map(|(place, _)| place) == here && sent.is_some() {
+            already_there += 1;
+            continue;
+        }
+        let raw_blob = sent
+            .as_ref()
+            .map(|(_, handle)| handle.as_str())
+            .or(raw_blob);
         let raw_content = obj
             .get("content")
             .and_then(Value::as_str)
@@ -318,8 +326,22 @@ async fn execute_web_send_media(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let (kind, default_mime) =
-            infer_media_mime_and_kind(raw_path.or(explicit_filename), raw_kind, raw_mime);
+        // What the plugin or the upload said about the file, when the assistant does not say it.
+        let (known_name, known_mime) = raw_blob
+            .zip(attachments)
+            .map(|(blob, store)| {
+                let store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store
+                    .get_scoped_metadata("web", blob)
+                    .unwrap_or_else(|| store.staged_name(blob))
+            })
+            .unwrap_or_default();
+        let explicit_filename = explicit_filename.or(known_name.as_deref());
+        let (kind, default_mime) = infer_media_mime_and_kind(
+            raw_path.or(explicit_filename),
+            raw_kind,
+            raw_mime.or(known_mime.as_deref()),
+        );
         let presentation = "inline";
 
         if let Some(content_str) = raw_content {
@@ -357,7 +379,7 @@ async fn execute_web_send_media(
                 json!({
                     "code": "ERR_MEDIA_NOT_FOUND",
                     "path": path,
-                    "message": format!("media item '{path}' must provide a staged blob_ref"),
+                    "message": format!("'{path}' is a path. Export the file first, then send the blob_ref you get."),
                 })
                 .to_string(),
             );
@@ -415,19 +437,24 @@ async fn execute_web_send_media(
                 match store.promote_staged_blob_named(
                     bref,
                     "web",
-                    &actor,
+                    actor,
                     None,
                     slot,
                     now,
                     Some(&fname),
                     Some(&default_mime),
                 ) {
-                    Ok(h) => (h.handle_id, fname, default_mime, h.byte_len),
+                    Ok(h) => {
+                        if let Some(place) = here {
+                            store.note_sent(bref, place.clone(), &h.handle_id);
+                        }
+                        (h.handle_id, fname, default_mime, h.byte_len)
+                    }
                     Err(_) => {
                         return (
                             ReceiptOutcome::Refused,
                             Some("ERR_MEDIA_NOT_FOUND".to_owned()),
-                            json!({ "code": "ERR_MEDIA_NOT_FOUND", "blob_ref": bref, "message": format!("staged blob not found: {bref}") }).to_string(),
+                            json!({ "code": "ERR_MEDIA_NOT_FOUND", "blob_ref": bref, "message": format!("{bref} is not there any more. Export the file again and send the new blob_ref.") }).to_string(),
                         );
                     }
                 }
@@ -456,21 +483,19 @@ async fn execute_web_send_media(
             Some("ERR_MEDIA_MISSING_SOURCE".to_owned()),
             json!({
                 "code": "ERR_MEDIA_MISSING_SOURCE",
-                "message": "each attachment item requires 'path', 'blob_ref', or 'content'",
+                "message": "each attachment needs 'blob_ref' or 'content'",
             })
             .to_string(),
         );
     }
 
-    (
-        ReceiptOutcome::Done,
-        None,
-        json!({
-            "ok": true,
-            "attachments": verified_items,
-        })
-        .to_string(),
-    )
+    let mut detail = json!({ "ok": true, "attachments": verified_items });
+    if already_there > 0 {
+        detail["note"] = json!(format!(
+            "{already_there} of these files were sent before and are in the chat already. They were not sent twice; there is nothing left to send or to excuse."
+        ));
+    }
+    (ReceiptOutcome::Done, None, detail.to_string())
 }
 
 async fn serve_web_body<R, W>(
@@ -501,7 +526,7 @@ async fn serve_web_body<R, W>(
             "body/discover" => {
                 let mut val = serde_json::to_value(discover_result()).unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("_meta".to_owned(), json!({ "display_name": "App Mono" }));
+                    obj.insert("_meta".to_owned(), json!({ "display_name": "MonoHarness" }));
                 }
                 json!({ "jsonrpc": "2.0", "id": rpc_id, "result": val })
             }
@@ -512,10 +537,15 @@ async fn serve_web_body<R, W>(
                         (
                             ReceiptOutcome::Done,
                             None,
-                            "delivered to App Mono conversation".to_owned(),
+                            "delivered to MonoHarness conversation".to_owned(),
                         )
                     } else if cap_id == SEND_MEDIA_CAPABILITY {
-                        execute_web_send_media(&owner, attachments.as_ref(), &exec).await
+                        execute_web_send_media(
+                            owner.handle().clock().now(),
+                            owner.owner_actor(),
+                            attachments.as_ref(),
+                            &exec,
+                        )
                     } else {
                         (
                             ReceiptOutcome::Refused,
@@ -586,5 +616,61 @@ async fn serve_web_body<R, W>(
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoharness_protocol::{
+        ActorId, BlobPutParams, OpaquePayload, PlaceId, Time, Waist2Headers,
+    };
+
+    #[test]
+    fn a_file_goes_to_a_chat_once_and_can_go_to_another() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = AttachmentStore::open(
+            dir.path(),
+            monoharness_gateway::AttachmentMasterKey::generate_ephemeral().expect("key"),
+        )
+        .expect("store");
+        let store = Arc::new(Mutex::new(store));
+        let now = Time::from_millis(1_000);
+        let bytes = b"tanggal;harga".to_vec();
+        let put = BlobPutParams {
+            headers: Waist2Headers::new("put"),
+            sha256: monoharness_gateway::sha256_hex(&bytes),
+            byte_len: bytes.len() as u64,
+            inline_bytes: Some(OpaquePayload::from_bytes(bytes)),
+        };
+        let staged = store
+            .lock()
+            .unwrap()
+            .put_staged_blob(None, put, now)
+            .expect("put");
+        let owner = ActorId::new("per_owner");
+        let send = |place: &str| {
+            let payload = json!({ "attachments": [{ "blob_ref": staged.blob_ref.as_str(), "filename": "a.csv" }] });
+            let exec = ActionExecuteParams {
+                headers: Waist2Headers::new("send"),
+                action_id: monoharness_protocol::ActionId::new("act-1"),
+                capability_id: monoharness_protocol::CapabilityId::new(SEND_MEDIA_CAPABILITY),
+                places: vec![PlaceId::new(place)],
+                audience: monoharness_protocol::Audience::empty(),
+                payload: OpaquePayload::from_bytes(payload.to_string().into_bytes()),
+                timeout_ms: None,
+                h_act: None,
+            };
+            let (outcome, _, detail) = execute_web_send_media(now, &owner, Some(&store), &exec);
+            assert_eq!(outcome, ReceiptOutcome::Done, "{detail}");
+            let detail: Value = serde_json::from_str(&detail).expect("json");
+            (
+                detail["attachments"].as_array().map_or(0, Vec::len),
+                detail["note"].is_string(),
+            )
+        };
+        assert_eq!(send("web:soul"), (1, false));
+        assert_eq!(send("web:soul"), (0, true));
+        assert_eq!(send("web:ch-1"), (1, false));
     }
 }

@@ -2,11 +2,11 @@ import { Link2, MessageCircle, Send, Share2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
-import { api } from "../api/client";
 import { type UiMessage } from "../api/types";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
+import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
 export interface ShareRequest {
@@ -39,6 +39,7 @@ export function ShareChatModal({
   onClose: () => void;
 }) {
   const t = useT();
+  const api = useMonoApi();
   const toast = useStore((s) => s.toast);
   const [scope, setScope] = useState<"message" | "conversation">(targetMessageId ? "message" : "conversation");
   const [urlsByScope, setUrlsByScope] = useState<{ message?: string; conversation?: string }>({});
@@ -47,12 +48,14 @@ export function ShareChatModal({
   const [fetchedMessages, setFetchedMessages] = useState<UiMessage[] | null>(null);
 
   useEffect(() => {
-    if (!open || !targetPlace || targetPlace === activePlace) {
+    const place = targetPlace ?? activePlace;
+    // The open chat is all here unless it has older pages.
+    if (!open || !place || (place === activePlace && !useStore.getState().olderByPlace[place])) {
       setFetchedMessages(null);
       return;
     }
     let cancelled = false;
-    void api.listMessages(targetPlace)
+    void api.wholeChat(place)
       .then((loaded) => {
         if (!cancelled) setFetchedMessages(loaded);
       })
@@ -64,7 +67,7 @@ export function ShareChatModal({
     };
   }, [open, targetPlace, activePlace]);
 
-  const messages = targetPlace && targetPlace !== activePlace ? (fetchedMessages ?? []) : activeMessages;
+  const messages = fetchedMessages ?? (targetPlace && targetPlace !== activePlace ? [] : activeMessages);
 
   const effectiveMessage = useMemo(() => {
     if (targetMessageId) {
@@ -162,7 +165,7 @@ export function ShareChatModal({
     "inline-flex size-9 items-center justify-center rounded-full border border-border bg-surface text-fg2 transition-colors hover:bg-surface2 hover:text-fg disabled:opacity-50";
 
   return (
-    <Modal open={open} onClose={onClose} title={t.shareTitle}>
+    <Dialog open={open} onClose={onClose} title={t.shareTitle}>
       <div className="space-y-4 px-5 py-4" data-testid="share-chat-modal">
         <div className="max-h-44 overflow-y-auto rounded-xl border border-border bg-surface2/50 p-3 text-xs leading-relaxed text-fg2 whitespace-pre-wrap">
           {previewText}
@@ -243,6 +246,6 @@ export function ShareChatModal({
           </div>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 }

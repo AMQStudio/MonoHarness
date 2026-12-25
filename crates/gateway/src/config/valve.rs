@@ -7,7 +7,9 @@ use super::*;
 pub(super) struct RawValve {
     mode: Option<String>,
     max_chain_wakes: Option<i64>,
-    guest_access: Option<bool>,
+    answer_everyone: Option<bool>,
+    never_answer: Option<Vec<String>>,
+    always_answer: Option<Vec<String>>,
     cedar_abac: Option<bool>,
     line2_scope: Option<bool>,
     taint_blocking: Option<bool>,
@@ -68,7 +70,9 @@ pub(super) fn validate_valve(
         valve.max_chain_wakes =
             check_u64_range("valve.max_chain_wakes", mcw, 1, 1_000, "1..=1000")? as u32;
     }
-    valve.guest_access = raw.guest_access.unwrap_or(valve.guest_access);
+    valve.answer_everyone = raw.answer_everyone.unwrap_or(valve.answer_everyone);
+    valve.never_answer = raw.never_answer.unwrap_or_default();
+    valve.always_answer = raw.always_answer.unwrap_or_default();
     valve.cedar_abac = raw.cedar_abac.unwrap_or(valve.cedar_abac);
     valve.line2_scope = raw.line2_scope.unwrap_or(valve.line2_scope);
     valve.taint_blocking = raw.taint_blocking.unwrap_or(valve.taint_blocking);
@@ -106,7 +110,7 @@ pub(super) fn validate_rbac(
     roles: Option<RawRoles>,
     places: Option<Entries<RawPlace>>,
     permission_bases: Option<Entries<String>>,
-    root: &Table,
+    _root: &Table,
     cfg: &mut GatewayConfig,
 ) -> Result<(), ConfigError> {
     let mut rbac = RbacConfig::default();
@@ -154,18 +158,12 @@ pub(super) fn validate_rbac(
                 })?),
                 None => None,
             };
-            // Converted from the document, which keeps a TOML date-time as its text.
-            let settings_item = role
-                .settings
-                .and(root.get("roles"))
-                .and_then(|roles| roles.get(&role_name)?.get("settings"));
-            let settings = match settings_item
-                .map(|item| toml_item_to_json(item, &format!("{prefix}.settings")))
-                .transpose()?
-            {
-                Some(serde_json::Value::Object(map)) => map.into_iter().collect(),
-                _ => BTreeMap::new(),
-            };
+            if role.settings.is_some() {
+                return Err(ConfigError::RemovedKey {
+                    key: format!("{prefix}.settings"),
+                    replacement: "remove this unused role settings key",
+                });
+            }
             rbac.roles.insert(
                 role_name.clone(),
                 RoleDefinition {
@@ -176,7 +174,6 @@ pub(super) fn validate_rbac(
                     approval,
                     label: role.label,
                     context: role.context,
-                    settings,
                 },
             );
         }

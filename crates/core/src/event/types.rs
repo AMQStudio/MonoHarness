@@ -5,8 +5,9 @@ use core::fmt;
 use monoharness_protocol::{
     ActionId, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus, CapabilityDescriptor,
     CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DeclassToken, DomainId, EventId,
-    ExpectKind, FModal, HAct, OpaquePayload, OrientScore, OriginActor, OwnerSigned, PlaceId,
-    PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint, TerminationReason, Time,
+    ExpectKind, FModal, HAct, HistoryStart, OpaquePayload, OrientScore, OriginActor, OwnerSigned,
+    PlaceId, PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint,
+    TerminationReason, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -297,15 +298,6 @@ impl EventKind {
         let _ = self;
         super::EVENT_FORMAT_VERSION
     }
-
-    /// Returns the current [`EventFormat`] descriptor for this kind.
-    #[must_use]
-    pub const fn current_format(self) -> EventFormat {
-        EventFormat {
-            kind: self,
-            version: self.current_version(),
-        }
-    }
 }
 
 impl fmt::Display for EventKind {
@@ -462,6 +454,8 @@ pub enum EventDetail {
         channel: Option<ChannelId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_expertise_margin: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_start: Option<HistoryStart>,
     },
     Withheld {
         target_event_id: EventId,
@@ -733,7 +727,7 @@ pub enum EventDetail {
     SelfCardRecalibrated {
         degraded_capabilities: Vec<CapabilityId>,
         calibration_samples: u64,
-        budget_headroom_ratio: f64,
+        budget_headroom_ratio: Option<f64>,
         contradiction_flags: u64,
         reason: String,
     },
@@ -753,22 +747,6 @@ pub enum EventDetail {
         update: crate::working_memory::WorkingMemoryUpdate,
         trigger_event_id: Option<EventId>,
     },
-}
-
-/// Legacy Phase-0 (`v1`) event record layout supported for backward-compatible upcasting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EventRecordV1 {
-    pub id: EventId,
-    pub kind: EventKind,
-    pub format_version: u16,
-    pub timestamp_ms: Time,
-    pub actor: ActorId,
-    pub place: PlaceId,
-    pub audience: Audience,
-    pub origin_actor: OriginActor,
-    pub taint: Taint,
-    pub caused_by: Option<EventId>,
-    pub payload: OpaquePayload,
 }
 
 /// Canonical recorded log entry stored and retrieved through [`crate::ports::Store`].

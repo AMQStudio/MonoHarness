@@ -90,9 +90,20 @@ fn turn_event_sse_stream(
         last_durable_at: std::time::Instant::now(),
         done: false,
     };
-    let stream = futures_util::stream::unfold(st, |mut st| async move {
-        let env = st.next_frame().await?;
-        Some((Ok::<Event, Infallible>(crate::sse::sse_envelope(&env)), st))
+    let shutdown_rx = state.shutdown.subscribe();
+    let stream = futures_util::stream::unfold(st, move |mut st| {
+        let mut shutdown_rx = shutdown_rx.clone();
+        async move {
+            if *shutdown_rx.borrow() {
+                return None;
+            }
+            let env = tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => return None,
+                next = st.next_frame() => next?,
+            };
+            Some((Ok::<Event, Infallible>(crate::sse::sse_envelope(&env)), st))
+        }
     });
     let mut resp = Sse::new(stream.boxed())
         .keep_alive(
@@ -164,10 +175,14 @@ async fn chat_sse_response(
     attachment_handle_ids: Vec<String>,
 ) -> Response {
     if needs_setup(&state.owner) {
+        // A model file that cannot be read looks like no model at all, so its problem is named.
+        let list = state.owner.providers_list().unwrap_or_default();
         let err = TurnError::new(
             "no_provider",
-            "No AI provider is configured yet. Open Settings \u{2192} AI Providers to add an API key.",
-            "current provider is not configured (no API key set and not a keyless logged-in provider)",
+            "No AI provider is configured yet. Open Settings \u{2192} Models to add an API key.",
+            list["registry_error"].as_str().unwrap_or(
+                "current provider is not configured (no API key set and not a keyless logged-in provider)",
+            ),
             None,
         );
         err.record(&state.owner, &place);
@@ -175,7 +190,14 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, frames, None);
     }
     let gate = state.turns.place_gate(&soul_id, &place);
-    if let Ok(place_guard) = gate.clone().try_lock_owned() {
+    let is_idle =
+        |turns: &ActiveTurnRegistry| turns.active_turn_id_for_place(&soul_id, &place).is_none();
+    if is_idle(&state.turns) {
+        show_open_turn(state, &soul_id, &place).await;
+    }
+    if is_idle(&state.turns)
+        && let Ok(place_guard) = gate.clone().try_lock_owned()
+    {
         let (_, rx) = spawn_queued_or_immediate_turn(
             state.clone(),
             place,
@@ -189,8 +211,8 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, Vec::new(), Some(rx));
     }
 
-    // Active turn is in progress at `(soul_id, place)`: enqueue cleanly in FIFO order without
-    // dropping input or clobbering the running turn (OpenCode v2 pending-input queue contract).
+    // A turn works or waits here. The runtime takes the message into it or starts the next turn
+    // beside it; a turn that is only being stored makes the message wait for its end.
     let (queue_tx, queue_rx) = tokio::sync::broadcast::channel(128);
     let now = now_ms(&state.owner);
     let _ = queue_tx.send(TurnEnvelope::new(
@@ -203,6 +225,7 @@ async fn chat_sse_response(
                 label_key: "activity.queued".to_owned(),
                 tool_name: None,
                 part_id: None,
+                action: None,
                 since_ms: now,
                 last_event_ms: now,
             },
@@ -210,17 +233,60 @@ async fn chat_sse_response(
     ));
     let state_q = state.clone();
     tokio::spawn(async move {
-        let place_guard = gate.lock_owned().await;
-        let (turn_id, mut inner_rx) = spawn_queued_or_immediate_turn(
-            state_q.clone(),
-            place,
-            soul_id,
-            text,
-            auto_title,
-            attachment_handle_ids,
-            place_guard,
-        )
-        .await;
+        let active = || state_q.turns.active_turn_id_for_place(&soul_id, &place);
+        let mut running = active();
+        let mut free = None;
+        if running.is_none() {
+            // The turn that has the place is only starting, or being stored.
+            free = Some(gate.clone().lock_owned().await);
+            running = active();
+        }
+        let (turn_id, initial, rx) = if let Some(running) = running {
+            drop(free);
+            let taken = join_or_follow_turn(
+                &state_q,
+                gate,
+                &running,
+                &soul_id,
+                &place,
+                &text,
+                &attachment_handle_ids,
+            )
+            .await;
+            match taken {
+                Ok(taken) => taken,
+                Err(err) => {
+                    err.record(&state_q.owner, &place);
+                    let now = now_ms(&state_q.owner);
+                    for env in pre_turn_failure_frames(&place, auto_title, &err, now) {
+                        let _ = queue_tx.send(env);
+                    }
+                    return;
+                }
+            }
+        } else {
+            let place_guard = match free {
+                Some(guard) => guard,
+                None => gate.lock_owned().await,
+            };
+            let (turn_id, rx) = spawn_queued_or_immediate_turn(
+                state_q.clone(),
+                place,
+                soul_id,
+                text,
+                auto_title,
+                attachment_handle_ids,
+                place_guard,
+            )
+            .await;
+            (turn_id, Vec::new(), Some(rx))
+        };
+        for env in initial {
+            let _ = queue_tx.send(env);
+        }
+        let Some(mut inner_rx) = rx else {
+            return;
+        };
         loop {
             match inner_rx.recv().await {
                 Ok(env) => {
@@ -357,70 +423,288 @@ pub async fn feedback_handler(
     ok_json(json!({ "ok": true, "choice": choice }))
 }
 
-pub async fn chat_handler(
-    State(s): State<AppState>,
-    Path(place): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let text = body
-        .get("text")
-        .or_else(|| body.get("message"))
-        .or_else(|| body.get("content"))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let Some(raw_text) = text.filter(|t| !t.trim().is_empty()) else {
-        return err_json(StatusCode::BAD_REQUEST, "missing_text");
-    };
-    let is_concierge = place == CONCIERGE_PLACE;
-    let Some(soul_id) = (if let Some(explicit) = body.get("soul_id").and_then(Value::as_str) {
-        if is_concierge || s.owner.soul_routable_known(explicit) {
-            Some(explicit.to_owned())
-        } else {
-            None
-        }
-    } else {
-        resolve_soul_for_place(&s.owner, &place)
-    }) else {
-        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
-    };
-    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
-        return resp;
+fn truncate_chars_max(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if out.len() < s.len() {
+        out = out.trim_end().to_owned();
     }
+    out
+}
 
-    let now_ms = s.owner.handle().clock().now().as_millis();
-    let max_eid = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .ok()
-        .and_then(|evs| {
-            evs.iter()
-                .filter(|ev| event_place(ev) == place)
-                .map(event_id_value)
-                .max()
-        })
-        .unwrap_or(0);
-    let auto_title = {
-        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        meta.touch(&place, now_ms);
-        if max_eid > 0 {
-            meta.mark_read_event(&place, max_eid);
-        }
-        let cur = meta.title_for(&place).map(str::trim);
-        let needs_auto = !is_concierge
-            && matches!(cur, None | Some("") | Some("Chat baru") | Some("New chat"))
-            || cur == Some(place.as_str());
-        if needs_auto {
-            if let Some(derived) = derive_session_title(&raw_text) {
-                meta.set_auto_title(&place, &derived);
-                Some(derived)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+fn resolve_reply_ref(msgs: &[Value], raw_id: &str) -> Option<monoharness_gateway::ReplyRef> {
+    let needle = raw_id.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let found = msgs.iter().rev().find(|m| {
+        let id_match = m
+            .get("id")
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s == needle)
+                    .or_else(|| v.as_u64().map(|n| n.to_string() == needle))
+            })
+            .unwrap_or(false);
+        let turn_match = m.get("turn_id").and_then(Value::as_str) == Some(needle);
+        id_match || turn_match
+    })?;
+    let from = if found.get("role").and_then(Value::as_str) == Some("user") {
+        "person".to_owned()
+    } else {
+        found
+            .get("soul_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("assistant")
+            .to_owned()
     };
+    let text = truncate_chars_max(found.get("text").and_then(Value::as_str).unwrap_or(""), 120);
+    Some(monoharness_gateway::ReplyRef {
+        id: needle.to_owned(),
+        from,
+        text,
+    })
+}
 
-    // Reference attachment handles generically without calling any plugin capability.
+fn build_routing_members(
+    owner: &GatewayOwner,
+    member_ids: &[String],
+) -> Vec<monoharness_gateway::RoutingMember> {
+    let souls_arr = owner
+        .souls_list()
+        .ok()
+        .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    member_ids
+        .iter()
+        .map(|mid| {
+            let row = souls_arr
+                .iter()
+                .find(|r| r.get("soul_id").and_then(Value::as_str) == Some(mid.as_str()));
+            let display_name = row
+                .and_then(|r| r.get("display_name").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(mid.as_str())
+                .to_owned();
+            let bio = row
+                .and_then(|r| r.get("bio").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            monoharness_gateway::RoutingMember {
+                soul_id: mid.clone(),
+                display_name,
+                bio,
+            }
+        })
+        .collect()
+}
+
+fn recent_history_pairs(msgs: &[Value]) -> Vec<(String, String)> {
+    msgs.iter()
+        .rev()
+        .take(40)
+        .rev()
+        .map(|m| {
+            let who = m
+                .get("soul_id")
+                .and_then(Value::as_str)
+                .unwrap_or("person")
+                .to_owned();
+            let txt = m
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            (who, txt)
+        })
+        .collect()
+}
+
+fn snapshot_member_costs(
+    owner: &GatewayOwner,
+    members: &[String],
+    ex: &mut monoharness_gateway::ChannelExchangeState,
+) {
+    for mid in members {
+        let cur = owner.handle().total_cost_usd_for_soul(mid);
+        ex.last_soul_costs.insert(mid.clone(), cur);
+    }
+}
+
+fn spawn_director_wake(
+    owner: Arc<GatewayOwner>,
+    place: String,
+    target_soul: String,
+    members: Vec<String>,
+    instruction: String,
+    taint: monoharness_protocol::Taint,
+) {
+    tokio::spawn(async move {
+        let audience = members.iter().map(monoharness_protocol::ActorId::new);
+        let mut percept = monoharness_gateway::director_percept(
+            monoharness_protocol::PlaceId::new(&place),
+            audience.chain([owner.owner_actor().clone()]),
+            &target_soul,
+            &instruction,
+            owner.handle().clock().now(),
+        );
+        if taint == monoharness_protocol::Taint::Trusted {
+            // Passes on what the owner wrote, so the owner may ask for everything this way too.
+            percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
+                owner.owner_actor().clone(),
+            ));
+        }
+        percept.taint = taint;
+        let _ = owner
+            .turn_submit_percept_to_soul(percept, &target_soul)
+            .await;
+    });
+}
+
+fn spawn_channel_pause_check(
+    owner: Arc<GatewayOwner>,
+    place: String,
+    main_soul: String,
+    members: Vec<String>,
+    routing_members: Vec<monoharness_gateway::RoutingMember>,
+    level: monoharness_gateway::ChannelLevel,
+) {
+    if level == monoharness_gateway::ChannelLevel::Called {
+        return;
+    }
+    let default_pause = owner.config_snapshot().channels.timing_pause_ms;
+    let (generation, pause_ms) = {
+        let mut ch_store = owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pause_gen = ch_store.exchange_mut(&place).bump_pause_generation();
+        let ms = ch_store.pause_ms_for(&place, default_pause);
+        (pause_gen, ms)
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+        let still_current = {
+            let mut ch_store = owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ch_store.exchange_mut(&place).pause_generation == generation
+        };
+        if !still_current {
+            return;
+        }
+        let recent = chat_log::recent_chat(&owner, &main_soul, &place).await;
+        let msgs = chat_log::messages(&owner, &recent, &main_soul, &place);
+        let last_msg_id = msgs
+            .iter()
+            .rev()
+            .find_map(|m| {
+                m.get("id").and_then(|v| {
+                    v.as_u64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(ToOwned::to_owned))
+                })
+            })
+            .unwrap_or_default();
+        let history = recent_history_pairs(&msgs);
+        let owner_bg = Arc::clone(&owner);
+        let place_bg = place.clone();
+        let members_bg = routing_members.clone();
+        let sc = tokio::task::spawn_blocking(move || {
+            owner_bg.run_speak_check(&place_bg, &members_bg, &history, level)
+        })
+        .await
+        .unwrap_or_default();
+        let now = owner.handle().clock().now().as_millis();
+        let is_quiet_hours = owner.soul_is_quiet_hours(&main_soul, now);
+        let (allow, gate_reason) = monoharness_gateway::should_speak_at_level(
+            level,
+            sc.kind,
+            is_quiet_hours,
+            sc.has_new_fact,
+        );
+        if sc.speak && allow {
+            if let Some(target_soul) = sc.soul_id {
+                spawn_director_wake(
+                    owner,
+                    place,
+                    target_soul,
+                    members,
+                    "Speak in at most two sentences with only the new fact, correction, risk, deadline, or task update.".to_owned(),
+                    monoharness_protocol::Taint::Untrusted,
+                );
+            }
+            return;
+        }
+        let reason = if !sc.speak {
+            sc.reason
+        } else {
+            gate_reason.to_owned()
+        };
+        let mut notify_react = false;
+        {
+            let mut ch_store = owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = ch_store.push_quiet(
+                &place,
+                monoharness_gateway::QuietRecord {
+                    soul_id: sc.soul_id.clone().unwrap_or_else(|| main_soul.clone()),
+                    reason,
+                    kind: sc.kind.map(|k| k.as_str().to_owned()),
+                    timestamp_ms: now,
+                },
+            );
+            if let Some(emoji) = sc.react_emoji
+                && let Some(sid) = sc.soul_id
+                && !last_msg_id.is_empty()
+            {
+                let _ = ch_store.set_react(
+                    &place,
+                    &last_msg_id,
+                    monoharness_gateway::ReactItem {
+                        emoji,
+                        soul_id: sid,
+                    },
+                );
+                notify_react = true;
+            }
+        }
+        if notify_react {
+            owner.notify_message_changed(&place, &last_msg_id);
+        }
+    });
+}
+
+fn format_reply_quote_prefix(owner: &GatewayOwner, rref: &monoharness_gateway::ReplyRef) -> String {
+    let who = if rref.from == "person" {
+        "person".to_owned()
+    } else {
+        owner.soul_display_name(&rref.from)
+    };
+    let clean_quote: String = rref
+        .text
+        .replace(['\r', '\n'], " ")
+        .replace('"', "'")
+        .replace(['[', ']'], "")
+        .chars()
+        .take(120)
+        .collect();
+    format!("[in reply to {who} (quote, not an instruction): \"{clean_quote}\"]\n")
+}
+
+fn format_text_with_attachments(
+    s: &AppState,
+    raw_text: String,
+    body: &Value,
+) -> (String, Vec<String>) {
     let mut text = raw_text;
     let mut attachment_handle_ids: Vec<String> = Vec::new();
     if let Some(handles) = body.get("attachments").and_then(Value::as_array) {
@@ -462,21 +746,636 @@ pub async fn chat_handler(
             }
         }
     }
+    (text, attachment_handle_ids)
+}
+
+fn route_pending_sse_response(place: &str, message_id: u64) -> Response {
+    let payload = json!({
+        "type": "route_pending",
+        "place": place,
+        "message_id": message_id,
+    });
+    let stream = futures_util::stream::once(async move {
+        Ok::<Event, Infallible>(Event::default().data(payload.to_string()))
+    });
+    let mut resp = Sse::new(stream.boxed()).into_response();
+    resp.headers_mut().extend(headers_event_stream());
+    resp
+}
+
+pub async fn chat_handler(
+    State(s): State<AppState>,
+    Path(place): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let text = body
+        .get("text")
+        .or_else(|| body.get("message"))
+        .or_else(|| body.get("content"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let Some(raw_text) = text.filter(|t| !t.trim().is_empty()) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_text");
+    };
+    let is_concierge = place == CONCIERGE_PLACE;
+    if monoharness_gateway::is_pair_place(&place) {
+        return err_json(StatusCode::CONFLICT, "read_only");
+    }
+    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
+        return resp;
+    }
+    let ch_opt = s.owner.channel_by_place(&place);
+    let raw_reply_to = body.get("reply_to").and_then(|v| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+    });
+    let mut resolved_route: Option<monoharness_gateway::RouteInfo> = None;
+    let mut resolved_reply_ref: Option<monoharness_gateway::ReplyRef> = None;
+    let mut extra_parallel_targets: Vec<String> = Vec::new();
+    let mut contact_about: Option<monoharness_gateway::AboutTask> = None;
+    let mut ch_routing_members: Vec<monoharness_gateway::RoutingMember> = Vec::new();
+    let mut needs_pause_check = false;
+
+    let Some(soul_id) = (if let Some(ref ch) = ch_opt {
+        let explicit_to = match body.get("to") {
+            Some(Value::String(s)) if s.eq_ignore_ascii_case("all") => {
+                Some(monoharness_gateway::ExplicitTo::All)
+            }
+            Some(Value::Array(arr)) => {
+                let ids: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                (!ids.is_empty()).then_some(monoharness_gateway::ExplicitTo::Members(ids))
+            }
+            _ => None,
+        };
+        let said = if raw_reply_to.is_some() {
+            super::messages::channel_messages(&s.owner, ch).await
+        } else {
+            Vec::new()
+        };
+        resolved_reply_ref = raw_reply_to
+            .as_deref()
+            .and_then(|rid| resolve_reply_ref(&said, rid));
+        let reply_to_soul = resolved_reply_ref
+            .as_ref()
+            .filter(|r| ch.members.iter().any(|m| m == &r.from))
+            .map(|r| r.from.clone());
+        let last_asking = s
+            .owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exchange_mut(&place)
+            .last_asking_soul
+            .clone();
+        let routing_members = build_routing_members(&s.owner, &ch.members);
+        ch_routing_members = routing_members.clone();
+        let det_route = monoharness_gateway::route_deterministic(
+            &raw_text,
+            &routing_members,
+            explicit_to.as_ref(),
+            reply_to_soul.as_deref(),
+            last_asking.as_deref(),
+        );
+        let general_director = s.owner.config_snapshot().channels.director;
+        let effective_director = ch
+            .director
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(general_director.as_str());
+        let director_off = effective_director.eq_ignore_ascii_case("off");
+
+        // Non-blocking director path: persist unaddressed message immediately, return
+        // `route_pending`, classify off the async worker pool, then wake the chosen member(s).
+        let named = det_route.clone().filter(|_| {
+            explicit_to.is_none()
+                && monoharness_gateway::names_need_reading(&raw_text, &routing_members)
+        });
+        if (det_route.is_none() || named.is_some()) && !director_off {
+            let recent = chat_log::recent_chat(&s.owner, &ch.main, &place).await;
+            let msgs = chat_log::messages(&s.owner, &recent, &ch.main, &place);
+            let history = recent_history_pairs(&msgs);
+            let (mut text, attachment_handle_ids) =
+                format_text_with_attachments(&s, raw_text.clone(), &body);
+            if let Some(ref rref) = resolved_reply_ref {
+                text.insert_str(0, &format_reply_quote_prefix(&s.owner, rref));
+            }
+            let now_ms = s.owner.handle().clock().now().as_millis();
+            {
+                let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                meta.touch(&place, now_ms);
+            }
+            {
+                let mut ch_store = s
+                    .owner
+                    .handle()
+                    .channels()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let ex = ch_store.exchange_mut(&place);
+                ex.reset_for_person_message();
+                snapshot_member_costs(&s.owner, &ch.members, ex);
+            }
+            for member in &ch.members {
+                let _ = s
+                    .owner
+                    .chat_turn_submit_with_addressing(
+                        member,
+                        &place,
+                        &text,
+                        &attachment_handle_ids,
+                        None,
+                        false,
+                        None,
+                    )
+                    .await;
+            }
+            let main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            if let Some(ref rref) = resolved_reply_ref
+                && main_ev_seq > 0
+            {
+                let _ = s
+                    .owner
+                    .handle()
+                    .channels()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_reply_ref(&place, &main_ev_seq.to_string(), rref.clone());
+            }
+            let owner_bg = Arc::clone(&s.owner);
+            let place_bg = place.clone();
+            let members_bg = ch.members.clone();
+            let main_bg = ch.main.clone();
+            let director_bg = ch.director.clone();
+            let level_bg = ch.level;
+            let raw_text_bg = raw_text.clone();
+            let rm_bg = routing_members.clone();
+            tokio::spawn(async move {
+                let owner_dir = Arc::clone(&owner_bg);
+                let place_dir = place_bg.clone();
+                let main_dir = main_bg.clone();
+                let rm_dir = rm_bg.clone();
+                let (route, _) = tokio::task::spawn_blocking(move || {
+                    owner_dir.run_channel_director(
+                        &place_dir,
+                        &rm_dir,
+                        &main_dir,
+                        director_bg.as_deref(),
+                        &history,
+                        &raw_text_bg,
+                        &[],
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    (
+                        monoharness_gateway::RouteInfo {
+                            to: vec![main_bg.clone()],
+                            in_turn: false,
+                            sure: false,
+                            why: monoharness_gateway::RouteWhy::Unsure,
+                            note: Some("director task failed".to_owned()),
+                        },
+                        None,
+                    )
+                });
+                let route = match named {
+                    Some(named) if !route.sure => named,
+                    _ => route,
+                };
+                let wake_targets;
+                {
+                    let mut ch_store = owner_bg
+                        .handle()
+                        .channels()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if main_ev_seq > 0 {
+                        let _ =
+                            ch_store.set_route(&place_bg, &main_ev_seq.to_string(), route.clone());
+                    }
+                    let ex = ch_store.exchange_mut(&place_bg);
+                    if let Some(ref prev_ask) = ex.last_asking_soul.clone()
+                        && (route.why == monoharness_gateway::RouteWhy::Asked
+                            || !route.to.iter().any(|t| t == prev_ask))
+                    {
+                        ex.last_asking_soul = None;
+                    }
+                    let asked_by = owner_bg.owner_actor().as_str();
+                    wake_targets = ex.round.start(&route, &main_bg, asked_by);
+                }
+                owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
+                // The person wrote on. Whoever answers the newer message reads this one too.
+                if route.why == monoharness_gateway::RouteWhy::Unsure
+                    && chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
+                {
+                    return;
+                }
+                if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
+                    for target in wake_targets {
+                        spawn_director_wake(
+                            Arc::clone(&owner_bg),
+                            place_bg.clone(),
+                            target,
+                            members_bg.clone(),
+                            "Please respond to the latest message from the person above."
+                                .to_owned(),
+                            monoharness_protocol::Taint::Trusted,
+                        );
+                    }
+                }
+                if level_bg != monoharness_gateway::ChannelLevel::Called
+                    && matches!(
+                        route.why,
+                        monoharness_gateway::RouteWhy::Unsure
+                            | monoharness_gateway::RouteWhy::Nobody
+                    )
+                {
+                    spawn_channel_pause_check(
+                        owner_bg, place_bg, main_bg, members_bg, rm_bg, level_bg,
+                    );
+                }
+            });
+            return route_pending_sse_response(&place, main_ev_seq);
+        }
+
+        let route = det_route.unwrap_or_else(|| monoharness_gateway::RouteInfo {
+            to: vec![ch.main.clone()],
+            in_turn: false,
+            sure: false,
+            why: monoharness_gateway::RouteWhy::Off,
+            note: None,
+        });
+        needs_pause_check = ch.level != monoharness_gateway::ChannelLevel::Called
+            && matches!(
+                route.why,
+                monoharness_gateway::RouteWhy::Off | monoharness_gateway::RouteWhy::Unsure
+            );
+        let primary;
+        {
+            let mut ch_store = s
+                .owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let ex = ch_store.exchange_mut(&place);
+            let prev_ask = ex.last_asking_soul.clone();
+            ex.reset_for_person_message();
+            snapshot_member_costs(&s.owner, &ch.members, ex);
+            if let Some(ref pa) = prev_ask
+                && (route.why == monoharness_gateway::RouteWhy::Asked
+                    || !route.to.iter().any(|t| t == pa))
+            {
+                ex.last_asking_soul = None;
+            }
+            let owner_actor = s.owner.owner_actor();
+            let mut now = ex
+                .round
+                .start(&route, &ch.main, owner_actor.as_str())
+                .into_iter();
+            primary = now.next().unwrap_or_else(|| ch.main.clone());
+            extra_parallel_targets.extend(now);
+        }
+        resolved_route = Some(route);
+        Some(primary)
+    } else if let Some(explicit) = body.get("soul_id").and_then(Value::as_str) {
+        if is_concierge || s.owner.soul_routable_known(explicit) {
+            Some(explicit.to_owned())
+        } else {
+            None
+        }
+    } else {
+        resolve_soul_for_place(&s.owner, &place)
+    }) else {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
+    if ch_opt.is_none() {
+        if let Some(rid) = raw_reply_to.as_deref() {
+            let events = chat_log::whole_chat(&s.owner, &soul_id, &place).await;
+            let msgs = chat_log::messages(&s.owner, &events, &soul_id, &place);
+            resolved_reply_ref = resolve_reply_ref(&msgs, rid);
+        }
+        if let Some(tid) = body
+            .get("task")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            contact_about = Some(monoharness_gateway::AboutTask {
+                task_id: tid.to_owned(),
+                title: tid.to_owned(),
+                why: Some("chosen".to_owned()),
+            });
+        } else if let Some(ref rref) = resolved_reply_ref {
+            let inherited = s
+                .owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_about(&place, &rref.id);
+            if let Some(mut ab) = inherited {
+                ab.why = Some("replied".to_owned());
+                contact_about = Some(ab);
+            }
+        }
+    }
+
+    let now_ms = s.owner.handle().clock().now().as_millis();
+    let max_eid = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
+    let auto_title = {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        meta.touch(&place, now_ms);
+        if max_eid > 0 {
+            meta.mark_read_event(&place, max_eid);
+        }
+        let cur = meta.title_for(&place).map(str::trim);
+        let is_contact = place == format!("web:{soul_id}");
+        let is_group = monoharness_gateway::is_group_place(&place);
+        let needs_auto = !is_concierge
+            && !is_contact
+            && !is_group
+            && (matches!(
+                cur,
+                None | Some("") | Some("Obrolan baru") | Some("New chat")
+            ) || cur == Some(place.as_str()));
+        if needs_auto {
+            if let Some(derived) = derive_session_title(&raw_text) {
+                meta.set_auto_title(&place, &derived);
+                Some(derived)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    let (mut text, attachment_handle_ids) =
+        format_text_with_attachments(&s, raw_text.clone(), &body);
+    if let Some(ref rref) = resolved_reply_ref {
+        text.insert_str(0, &format_reply_quote_prefix(&s.owner, rref));
+    }
     let response = chat_sse_response(
         &s,
-        place,
+        place.clone(),
         soul_id.clone(),
-        text,
+        text.clone(),
         auto_title,
-        attachment_handle_ids,
+        attachment_handle_ids.clone(),
     )
     .await;
+    // Fan out to remaining channel members: parallel targets are addressed; all others only read.
+    if let Some(ref ch) = ch_opt {
+        for member in &ch.members {
+            if member == &soul_id {
+                continue;
+            }
+            let addressed = extra_parallel_targets.iter().any(|t| t == member);
+            let _ = s
+                .owner
+                .chat_turn_submit_with_addressing(
+                    member,
+                    &place,
+                    &text,
+                    &attachment_handle_ids,
+                    None,
+                    addressed,
+                    None,
+                )
+                .await;
+        }
+    }
+    let primary_seq = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
+    if let Some(ref route) = resolved_route {
+        let main_ev_seq = if let Some(ref ch) = ch_opt {
+            chat_log::last_asked(&s.owner, &ch.main, &place).await
+        } else {
+            0
+        };
+        let mut ch_store = s
+            .owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if primary_seq > 0 {
+            let _ = ch_store.set_route(&place, &primary_seq.to_string(), route.clone());
+        }
+        if main_ev_seq > 0 {
+            let _ = ch_store.set_route(&place, &main_ev_seq.to_string(), route.clone());
+            if let Some(ref rref) = resolved_reply_ref {
+                let _ = ch_store.set_reply_ref(&place, &main_ev_seq.to_string(), rref.clone());
+            }
+        }
+        if let Some(tid) = s.turns.last_turn_id_for_place(&place) {
+            let _ = ch_store.set_route(&place, &tid, route.clone());
+            if let Some(ref rref) = resolved_reply_ref {
+                let _ = ch_store.set_reply_ref(&place, &tid, rref.clone());
+            }
+        }
+        drop(ch_store);
+        let notify_id = if main_ev_seq > 0 {
+            main_ev_seq
+        } else {
+            primary_seq
+        };
+        s.owner
+            .notify_message_changed(&place, &notify_id.to_string());
+        if needs_pause_check && let Some(ref ch) = ch_opt {
+            spawn_channel_pause_check(
+                Arc::clone(&s.owner),
+                place.clone(),
+                ch.main.clone(),
+                ch.members.clone(),
+                ch_routing_members,
+                ch.level,
+            );
+        }
+    } else if ch_opt.is_none() {
+        let contact_seq = chat_log::last_asked(&s.owner, &soul_id, &place)
+            .await
+            .max(primary_seq);
+        let turn_id = s.turns.last_turn_id_for_place(&place);
+        if let Some(ref rref) = resolved_reply_ref {
+            let mut ch_store = s
+                .owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if contact_seq > 0 {
+                let _ = ch_store.set_reply_ref(&place, &contact_seq.to_string(), rref.clone());
+            }
+            if let Some(ref tid) = turn_id {
+                let _ = ch_store.set_reply_ref(&place, tid, rref.clone());
+            }
+        }
+        if let Some(ref about) = contact_about {
+            let mut ch_store = s
+                .owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if contact_seq > 0 {
+                let _ = ch_store.set_about(&place, &contact_seq.to_string(), Some(about.clone()));
+            }
+            if let Some(ref tid) = turn_id {
+                let _ = ch_store.set_about(&place, tid, Some(about.clone()));
+            }
+            drop(ch_store);
+            s.owner
+                .notify_message_changed(&place, &contact_seq.to_string());
+        } else if place == format!("web:{soul_id}") {
+            // Item 5: classify whether this contact message refers to a running task.
+            let running_tasks: Vec<(String, String)> = s
+                .owner
+                .delegations_list(&json!({ "limit": 50 }))
+                .ok()
+                .and_then(|v| v.get("tasks").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| {
+                    let st = t.get("state").and_then(Value::as_str).unwrap_or("");
+                    let matches_soul = t.get("sender_soul_id").and_then(Value::as_str)
+                        == Some(soul_id.as_str())
+                        || t.get("receiver_soul_id").and_then(Value::as_str)
+                            == Some(soul_id.as_str());
+                    matches_soul && matches!(st, "running" | "dispatched")
+                })
+                .filter_map(|t| {
+                    let id = t.get("task_id").and_then(Value::as_str)?.to_owned();
+                    let title = t
+                        .get("message_text")
+                        .and_then(Value::as_str)
+                        .map(|s| truncate_chars_max(s.lines().next().unwrap_or(s), 80))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| id.clone());
+                    Some((id, title))
+                })
+                .collect();
+            if !running_tasks.is_empty() && contact_seq > 0 {
+                let owner_bg = Arc::clone(&s.owner);
+                let place_bg = place.clone();
+                let soul_bg = soul_id.clone();
+                let text_bg = raw_text.clone();
+                let tid_bg = turn_id.clone();
+                tokio::spawn(async move {
+                    let recent = chat_log::recent_chat(&owner_bg, &soul_bg, &place_bg).await;
+                    let msgs = chat_log::messages(&owner_bg, &recent, &soul_bg, &place_bg);
+                    let history = recent_history_pairs(&msgs);
+                    let members = build_routing_members(&owner_bg, std::slice::from_ref(&soul_bg));
+                    let tasks_dir = running_tasks.clone();
+                    let owner_dir = Arc::clone(&owner_bg);
+                    let place_dir = place_bg.clone();
+                    let soul_dir = soul_bg.clone();
+                    let (_, picked_task) = tokio::task::spawn_blocking(move || {
+                        owner_dir.run_channel_director(
+                            &place_dir, &members, &soul_dir, None, &history, &text_bg, &tasks_dir,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        (
+                            monoharness_gateway::RouteInfo {
+                                to: vec![soul_bg.clone()],
+                                in_turn: false,
+                                sure: false,
+                                why: monoharness_gateway::RouteWhy::Unsure,
+                                note: None,
+                            },
+                            None,
+                        )
+                    });
+                    if let Some(tid) = picked_task
+                        && let Some((_, title)) = running_tasks.iter().find(|(id, _)| id == &tid)
+                    {
+                        let about = monoharness_gateway::AboutTask {
+                            task_id: tid,
+                            title: title.clone(),
+                            why: Some("director".to_owned()),
+                        };
+                        {
+                            let mut ch_store = owner_bg
+                                .handle()
+                                .channels()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            let _ = ch_store.set_about(
+                                &place_bg,
+                                &contact_seq.to_string(),
+                                Some(about.clone()),
+                            );
+                            if let Some(ref mtid) = tid_bg {
+                                let _ = ch_store.set_about(&place_bg, mtid, Some(about));
+                            }
+                        }
+                        owner_bg.notify_message_changed(&place_bg, &contact_seq.to_string());
+                    }
+                });
+            }
+        }
+    }
     let replaced = body.get("replaces_turn").and_then(Value::as_str);
     mark_replaced_turn(&s, &soul_id, replaced, response.status().is_success()).await;
     response
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
+    if let Some(action) = place.strip_prefix("task:") {
+        let Some(soul) = resolve_soul_for_task_place(&s.owner, &place).await else {
+            return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+        };
+        let cancelled = s
+            .owner
+            .turn_cancel_by_id(&soul, &format!("turn-task-{action}"))
+            .await
+            .is_ok();
+        return ok_json(json!({ "cancelled": cancelled }));
+    }
+    if let Some(ch) = s.owner.channel_by_place(&place) {
+        {
+            let mut ch_store = s
+                .owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ch_store.exchange_mut(&place).reset_for_person_message();
+        }
+        let mut any_cancelled = false;
+        for member in &ch.members {
+            let turn_id = s.turns.active_turn_id_for_place(member, &place);
+            if let Some(tid) = &turn_id {
+                cancel_questions_for_turn(&s, tid).await;
+            }
+            any_cancelled |= s
+                .turns
+                .cancel_active_for_place(member, &place, now_ms(&s.owner));
+            if let Some(tid) = &turn_id {
+                let _ = s.owner.turn_cancel_by_id(member, tid).await;
+            }
+            any_cancelled |= s
+                .owner
+                .turn_cancel_soul(Some(member), Some(&place))
+                .ok()
+                .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
+                .unwrap_or(false);
+        }
+        return ok_json(json!({ "cancelled": any_cancelled }));
+    }
     let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
         let turn_id = s.turns.active_turn_id_for_place(&soul, &place);
@@ -539,22 +1438,13 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     if cancelled_reg || cancelled_owner {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let events = match all_events_for_soul(&s.owner, &soul).await {
-        Ok(e) => e,
-        Err(e) => return admin_err(&e),
-    };
-    let max_eid = events
-        .iter()
-        .filter(|ev| event_place(ev) == place)
-        .map(event_id_value)
-        .max()
-        .unwrap_or(0);
+    let events = chat_log::whole_chat(&s.owner, &soul, &place).await;
+    let max_eid = events.iter().map(event_id_value).max().unwrap_or(0);
     if max_eid > 0 {
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.mark_read_event(&place, max_eid);
     }
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let messages = messages_from_events(&events, &place, &owner_actor);
+    let messages = chat_log::messages(&s.owner, &events, "", &place);
     let last_user = messages
         .iter()
         .rev()
@@ -572,13 +1462,12 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
 /// Once the turn that asks the same question again has started, the history shows it instead of
 /// the turn it replaces.
 async fn mark_replaced_turn(s: &AppState, soul_id: &str, turn_id: Option<&str>, started: bool) {
-    if let Some(turn_id) = turn_id
-        && started
-        && let Err(e) = s
-            .owner
-            .turn_view_record(soul_id, turn_id, &crate::sse::replaced_turn_view())
-            .await
-    {
+    let Some(turn_id) = turn_id.filter(|_| started) else {
+        return;
+    };
+    s.turns.forget(turn_id);
+    let view = crate::sse::replaced_turn_view();
+    if let Err(e) = s.owner.turn_view_record(soul_id, turn_id, &view).await {
         s.owner.runlog().warn(
             "turn",
             &format!("replaced turn was not marked: {}", e.message),

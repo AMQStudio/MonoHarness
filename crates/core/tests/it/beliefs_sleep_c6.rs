@@ -60,6 +60,7 @@ fn make_percept(
         attachments: vec![],
         timestamp_ms: Time::from_millis(ts_ms),
         peer_expertise_margin: None,
+        linked_since: None,
     }
 }
 
@@ -381,14 +382,6 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             .expected()
             > 0.90
     );
-
-    // Rebuild from log matches identically.
-    let rebuilt = core.state().belief_book.rebuild_from_log();
-    assert_eq!(rebuilt.beliefs, core.state().belief_book.beliefs);
-    assert_eq!(
-        rebuilt.source_reliability,
-        core.state().belief_book.source_reliability
-    );
 }
 
 #[test]
@@ -466,7 +459,6 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
             .len(),
         1
     );
-    assert!(core.state().belief_book.beliefs[&echo2].is_uncorroborated_stranger_claim(2));
 
     // Distinct independent actors for a novel claim (`bob` + `carol`) meet `k_corrob = 2`,
     // while min-trust taint remains Untrusted (never laundered to Trusted).
@@ -509,28 +501,6 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
     assert_eq!(
         core.state().belief_book.beliefs[&c2].taint,
         Taint::Untrusted
-    );
-
-    // R-32 social convention discounting: peer observation updates convention strictly below 1.0 weight.
-    let place = PlaceId::new("room_conv");
-    core.record_convention_observation(
-        place.clone(),
-        "fast_reply",
-        ActorId::new("bob"),
-        None,
-        1.0,
-        Time::from_millis(4_000),
-    )
-    .unwrap();
-    let bias =
-        core.state()
-            .belief_book
-            .convention_bias_at(&place, "fast_reply", Time::from_millis(4_100));
-    assert!(bias > 0.0 && bias <= 0.15);
-    let conv_cred = core.state().belief_book.conventions[&(place, "fast_reply".to_owned())];
-    assert!(
-        conv_cred.effective_evidence() < 1.0,
-        "vicarious peer convention must be discounted by lambda_vic < 1"
     );
 }
 
@@ -729,7 +699,7 @@ fn sleep_n_min_boundary_live_event_delta_theta_zero_and_provisional_reopen_no_sp
             _ => None,
         })
         .expect("sleep emitted Consolidate effect for provisional episode");
-    let ep_id = consolidate_req.trigger_event_id.unwrap();
+    let ep_id = consolidate_req.items[0];
     assert_eq!(
         core.state().episode_book.episodes[&ep_id].state,
         EpisodeState::Provisional
@@ -920,27 +890,40 @@ fn interrupted_sleep_resumes_without_duplicating_gists() {
             _ => None,
         })
         .collect();
-    assert_eq!(plans.len(), 2);
+    assert_eq!(plans.len(), 1, "one episode is asked about at a time");
+    let again = core
+        .step(Input::Tick, due.saturating_add_ms(100), &mut doors)
+        .unwrap();
+    assert!(again.is_empty(), "an episode under way is not asked again");
 
     // Consolidate ONLY the first episode, then simulate restart via snapshot + Core::open.
     let first = plans.remove(0);
-    core.step(
-        Input::ModelResult {
-            request_id: first.trigger_event_id.unwrap(),
-            acts: vec![ThoughtAct::Consolidate {
-                output: ConsolidateOutput::Gist {
-                    summary: "room_a gist".to_owned(),
-                    about_ids: first.items.clone(),
-                    places: vec![PlaceId::new("room_a")],
-                    people: vec![ActorId::new("alice")],
-                    domain: None,
-                },
-            }],
-        },
-        due.saturating_add_ms(500),
-        &mut doors,
-    )
-    .unwrap();
+    let next = core
+        .step(
+            Input::ModelResult {
+                request_id: first.trigger_event_id.unwrap(),
+                acts: vec![ThoughtAct::Consolidate {
+                    output: ConsolidateOutput::Gist {
+                        summary: "room_a gist".to_owned(),
+                        about_ids: first.items.clone(),
+                        places: vec![PlaceId::new("room_a")],
+                        people: vec![ActorId::new("alice")],
+                        domain: None,
+                    },
+                }],
+            },
+            due.saturating_add_ms(500),
+            &mut doors,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            &next[..],
+            [.., Effect::Model { purpose: ModelPurpose::Consolidate, plan }]
+                if plan.place == Some(PlaceId::new("room_b"))
+        ),
+        "the gist of one episode asks for the next"
+    );
     let ckpt = core.take_snapshot("mid_sleep").unwrap();
     let store = core.store().clone();
     drop(core);
@@ -1007,7 +990,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
     p_bob.insert(ActorId::new("bob"));
     let same_vec = vec![vec_emb([1.0, 0.0, 0.0, 0.0])];
 
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(1),
             place: &PlaceId::new("room1"),
@@ -1017,13 +1000,15 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(1)).unwrap().state = EpisodeState::Sealed;
     book.active_by_place.remove(&PlaceId::new("room1"));
 
     // Different people in same place and adjacent time -> refused.
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(2),
             place: &PlaceId::new("room1"),
@@ -1033,13 +1018,15 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(2)).unwrap().state = EpisodeState::Sealed;
     assert!(book.merge_eligible_episodes().is_empty());
 
     // Different place, same people, adjacent time -> refused.
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(3),
             place: &PlaceId::new("room2"),
@@ -1049,6 +1036,8 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(3)).unwrap().state = EpisodeState::Sealed;
@@ -1056,7 +1045,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
 
     // Same place, same people, adjacent time -> merges!
     book.active_by_place.remove(&PlaceId::new("room1"));
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(4),
             place: &PlaceId::new("room1"),
@@ -1066,6 +1055,8 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(4)).unwrap().state = EpisodeState::Sealed;
@@ -1413,4 +1404,114 @@ fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
         !logs.iter().any(|r| r.kind == EventKind::VectorReleased),
         "no VectorReleased event may fire for unconsolidated events"
     );
+}
+
+/// Four messages in `room_a`, summarised with `summary`; also gives the messages asked about.
+fn summarised(summary: &str) -> (Core<MemStore>, Vec<EventId>) {
+    let cfg = CoreConfig::default();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
+    let mut doors = NoopDoors;
+    for i in 0..4u64 {
+        let at = Time::from_millis(1_000 + i * 1_000);
+        let p = make_percept(
+            "alice",
+            "room_a",
+            Taint::Trusted,
+            at.as_millis(),
+            "a",
+            vec![],
+        );
+        for effect in core
+            .step(Input::Percept(Box::new(p)), at, &mut doors)
+            .unwrap()
+        {
+            if let Effect::Model { plan, .. } = effect {
+                core.step(
+                    Input::ModelResult {
+                        request_id: plan.trigger_event_id.unwrap(),
+                        acts: vec![],
+                    },
+                    at,
+                    &mut doors,
+                )
+                .unwrap();
+            }
+        }
+    }
+    let ask = |effects: Vec<Effect>| {
+        effects.into_iter().find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Consolidate,
+                plan,
+            } => Some(plan),
+            _ => None,
+        })
+    };
+    let due = core.next_due().unwrap();
+    let plan = ask(core.step(Input::Tick, due, &mut doors).unwrap()).expect("asks for a gist");
+    assert!(plan.sections.static_core_caps.is_empty() && plan.sections.dynamic_caps.is_empty());
+
+    // No answer: the same episode is asked again only after a wait, and then a longer one.
+    let request_id = plan.trigger_event_id.unwrap();
+    core.step(
+        Input::ModelFailure {
+            request_id,
+            reason: "busy".to_owned(),
+        },
+        due,
+        &mut doors,
+    )
+    .unwrap();
+    let retry = core.next_due().unwrap();
+    assert!(retry > due.saturating_add_ms(60_000));
+    assert!(ask(core.step(Input::Tick, retry, &mut doors).unwrap()).is_some());
+    let later = core.next_due().unwrap();
+    assert!(later.saturating_sub_ms(retry) > retry.saturating_sub_ms(due));
+
+    // The model may name the wrong messages and place; the harness knows what it asked about.
+    core.step(
+        Input::ModelResult {
+            request_id,
+            acts: vec![ThoughtAct::Consolidate {
+                output: ConsolidateOutput::Gist {
+                    summary: summary.to_owned(),
+                    about_ids: vec![EventId::new(999_999)],
+                    places: vec![PlaceId::new("elsewhere")],
+                    people: vec![ActorId::new("alice")],
+                    domain: None,
+                },
+            }],
+        },
+        retry,
+        &mut doors,
+    )
+    .unwrap();
+    assert!(core.state().pending_sleep_run.is_none());
+    (core, plan.items)
+}
+
+#[test]
+fn a_gist_is_kept_and_is_the_same_when_the_log_is_read_again() {
+    let (core, asked) = summarised("Alice said a");
+    let mut again = monoharness_core::CoreState::new();
+    for event in core.store().read_in_order(None, usize::MAX).unwrap() {
+        again.apply_event(&event);
+    }
+    let gists = |state: &monoharness_core::CoreState| {
+        let kept = state.memory_entries.values().filter(|m| m.is_gist);
+        kept.map(|m| (m.event_id, m.place.clone(), m.source_ids.clone(), m.taint))
+            .collect::<Vec<_>>()
+    };
+    let live = gists(core.state());
+    assert_eq!(live.len(), 1);
+    assert_eq!((&live[0].1, &live[0].2), (&PlaceId::new("room_a"), &asked));
+    assert_eq!(gists(&again), live);
+}
+
+#[test]
+fn an_empty_gist_ends_the_episode_and_leaves_no_memory() {
+    let (core, asked) = summarised("");
+    assert!(core.state().memory_entries.values().all(|m| !m.is_gist));
+    let book = &core.state().episode_book;
+    assert!(asked.iter().all(|id| book.consolidated_events.contains(id)));
 }

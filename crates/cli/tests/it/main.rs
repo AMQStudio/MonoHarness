@@ -1,3 +1,4 @@
+mod builtin_workspace_tests;
 mod cli_tests;
 mod common;
 mod marketplace_tests;

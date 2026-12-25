@@ -134,8 +134,6 @@ pub struct RoleDefinition {
     pub label: Option<String>,
     #[serde(default)]
     pub context: Option<String>,
-    #[serde(default)]
-    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// Per-place capability and permission narrowing rule.
@@ -208,30 +206,6 @@ impl RbacConfig {
         self.effective_tier_opt(actor, Some(owner))
     }
 
-    /// Returns the effective [`ApprovalMode`] for `actor`.
-    ///
-    /// Multiple roles combine monotonically toward the narrowest mode (`Strict` > `Default` > `Yolo`).
-    /// For `owner`, only explicitly assigned roles (not `fallback_role`) are considered.
-    #[must_use]
-    pub fn effective_approval_mode(&self, actor: &ActorId, owner: &ActorId) -> ApprovalMode {
-        self.effective_approval_mode_opt(actor, Some(owner))
-    }
-
-    /// Merges generic per-role settings for `actor` in ascending [`RoleTier`] order so higher-tier
-    /// roles deterministically override lower-tier roles on key collisions.
-    #[must_use]
-    pub fn effective_settings(&self, actor: &ActorId) -> BTreeMap<String, serde_json::Value> {
-        let mut roles = self.effective_roles(actor);
-        roles.sort_by_key(|role| role.base);
-        let mut merged = BTreeMap::new();
-        for role in roles {
-            for (k, v) in &role.settings {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        merged
-    }
-
     /// Evaluates RBAC access for `(actor, place, capability_or_permission)` against `owner`.
     #[must_use]
     pub fn evaluate(
@@ -291,7 +265,8 @@ impl RbacConfig {
             .permission_bases
             .get(capability_or_permission)
             .copied()
-            .or(default_base.map(Some));
+            .or(default_base.map(Some))
+            .or(is_for_everyone(capability_or_permission).then_some(Some(RoleTier::Guest)));
         if matches!(required_base, Some(None)) {
             return RbacDecision::Deny {
                 reason: format!("permission '{capability_or_permission}' is restricted to owner"),
@@ -446,6 +421,16 @@ impl RbacConfig {
     }
 }
 
+/// Passes something on to the owner from a chat with somebody else.
+pub const CAP_OWNER_TELL: &str = "owner.tell";
+
+/// What an assistant may use for somebody the owner has not added, unless a role grants more:
+/// talking in that chat, and telling the owner.
+#[must_use]
+pub fn is_for_everyone(capability: &str) -> bool {
+    capability.starts_with("chat.") || capability == CAP_OWNER_TELL
+}
+
 /// Matches a capability/permission pattern supporting exact match, `"*"`, `"prefix.*"`, and `"prefix*"`.
 #[must_use]
 pub fn matches_pattern(pattern: &str, target: &str) -> bool {
@@ -460,10 +445,8 @@ pub fn matches_pattern(pattern: &str, target: &str) -> bool {
 
 /// `true` when `actor` may wake the agent (`agent.converse`).
 ///
-/// The owner always may. With an RBAC table the permission is resolved like any other; an
-/// unregistered sender (a guest) additionally needs at least tier `member` unless
-/// `[permission_bases]` says otherwise. Without a table only registered senders are served once
-/// guest access is on.
+/// The owner always may, and so may registered people. Everybody else may when strangers are
+/// answered (`answer_everyone`). A role or place rule can still deny it.
 #[must_use]
 pub fn agent_converse_permitted(
     rbac: Option<&RbacConfig>,
@@ -471,32 +454,25 @@ pub fn agent_converse_permitted(
     actor: &ActorId,
     place: Option<&PlaceId>,
     registered: bool,
-    guest_access: bool,
+    answer_everyone: bool,
 ) -> bool {
     if owner.is_some_and(|o| o == actor) {
         return true;
     }
-    if !registered && !guest_access {
+    if !registered && !answer_everyone {
         return false;
     }
     match rbac {
-        Some(cfg) => {
-            let default_base = if registered {
-                Some(RoleTier::Guest)
-            } else {
-                Some(RoleTier::Member)
-            };
-            !matches!(
-                cfg.evaluate_with_default_base(
-                    actor,
-                    owner,
-                    place,
-                    PERMISSION_AGENT_CONVERSE,
-                    default_base,
-                ),
-                RbacDecision::Deny { .. }
-            )
-        }
-        None => registered,
+        Some(cfg) => !matches!(
+            cfg.evaluate_with_default_base(
+                actor,
+                owner,
+                place,
+                PERMISSION_AGENT_CONVERSE,
+                Some(RoleTier::Guest),
+            ),
+            RbacDecision::Deny { .. }
+        ),
+        None => true,
     }
 }

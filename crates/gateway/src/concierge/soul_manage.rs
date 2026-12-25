@@ -14,7 +14,7 @@ fn resolve_soul_epoch(owner: &GatewayOwner, soul_id: &str) -> Result<u64, String
         .ok_or_else(|| format!("soul '{soul_id}' not found"))
 }
 
-pub(super) fn handle_soul_manage(
+pub(super) async fn handle_soul_manage(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
@@ -115,7 +115,7 @@ pub(super) fn handle_soul_manage(
             let display_name = req_non_empty_str(&args, "display_name")
                 .or_else(|| req_non_empty_str(&args, "name"));
             populate_soul_mutation_params(&args, &mut update_params, display_name);
-            match owner.souls_update(&Value::Object(update_params)) {
+            match owner.souls_update(&Value::Object(update_params)).await {
                 Ok(soul) => done(json!({ "ok": true, "action": "update", "soul": soul })),
                 Err(e) => refuse(
                     "SOUL_UPDATE_FAILED",

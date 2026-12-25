@@ -134,6 +134,7 @@ pub fn init_hot_schema(conn: &Connection) -> Result<(), StoreError> {
 
         CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp_ms, seq);
         CREATE INDEX IF NOT EXISTS idx_events_actor ON events(actor);
+        CREATE INDEX IF NOT EXISTS idx_events_place_seq ON events(place, seq DESC);
 
         CREATE TABLE IF NOT EXISTS event_attachments (
             event_id INTEGER NOT NULL,
@@ -218,6 +219,7 @@ pub fn init_shard_schema(conn: &Connection) -> Result<(), StoreError> {
 
         CREATE INDEX IF NOT EXISTS idx_shard_events_ts ON events(timestamp_ms, seq);
         CREATE INDEX IF NOT EXISTS idx_shard_events_actor ON events(actor);
+        CREATE INDEX IF NOT EXISTS idx_shard_events_place_seq ON events(place, seq DESC);
 
         CREATE TABLE IF NOT EXISTS event_attachments (
             event_id INTEGER NOT NULL,

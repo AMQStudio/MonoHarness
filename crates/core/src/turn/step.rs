@@ -32,7 +32,7 @@ impl TurnExitReason {
         match self {
             Self::Stop => "stop",
             Self::ToolCalls => "tool_calls",
-            Self::AwaitingApproval => "awaiting_approval",
+            Self::AwaitingApproval => "approved",
             Self::DoomLoop => "doom_loop",
             Self::MaxSteps => "max_steps",
             Self::Abort => "abort",
@@ -44,6 +44,17 @@ impl TurnExitReason {
 }
 
 pub(crate) fn execute_turn<S: Store>(
+    core: &mut Core<S>,
+    input: Input,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    let mut effects = handle_input(core, input, now, doors)?;
+    effects.extend(super::workers::advance(core, now, doors)?);
+    Ok(effects)
+}
+
+fn handle_input<S: Store>(
     core: &mut Core<S>,
     input: Input,
     now: Time,
@@ -69,10 +80,14 @@ pub(crate) fn execute_turn<S: Store>(
         Input::CancelTurn { correlation_id } => {
             super::logical::cancel_turn(core, &correlation_id, now, doors)
         }
+        Input::AskForReport { task } => super::workers::ask_for_report(core, &task, now),
         Input::RecordTurnView {
             correlation_id,
             view,
         } => super::logical::record_view(core, &correlation_id, &view, now),
+        Input::ResumeTurns { approved } => {
+            super::restart::resume_turns(core, &approved, now, doors)
+        }
         Input::ModelResult { request_id, acts } => {
             super::actions::handle_model_result_input(core, request_id, acts, now, doors)
         }
@@ -81,7 +96,7 @@ pub(crate) fn execute_turn<S: Store>(
             verdict,
         } => handle_classify_result(core, request_id, &verdict.label, now, doors),
         Input::ModelFailure { request_id, reason } => {
-            super::wake::handle_model_failure_input(core, request_id, reason, now)
+            super::wake::handle_model_failure_input(core, request_id, reason, now, doors)
         }
         Input::Identity(signed) => super::inbound::handle_identity_input(core, signed, now),
         Input::BodyState(body_state) => {

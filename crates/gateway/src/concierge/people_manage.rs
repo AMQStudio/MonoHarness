@@ -142,6 +142,7 @@ pub(super) async fn handle_people_manage(
                     is_owner: requested_owner.unwrap_or(false),
                     accounts: parsed_accounts.unwrap_or_default(),
                     roles: parsed_roles.unwrap_or_default(),
+                    limits: None,
                 });
             }
 
@@ -412,7 +413,8 @@ async fn apply_people_patch(
     apply_config_patch_result(owner, action, patch, extra, "PEOPLE_APPLY_FAILED").await
 }
 
-pub(super) fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {
+#[must_use]
+pub fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {
     if persons.is_empty() {
         return json!({ "person": Value::Null });
     }
@@ -445,6 +447,10 @@ pub(super) fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {
             }
             if !p.roles.is_empty() {
                 m.insert("roles".to_owned(), json!(p.roles));
+            }
+            if let Some(limits) = &p.limits {
+                m.insert("may".to_owned(), json!(limits.may));
+                m.insert("sees".to_owned(), json!(limits.sees));
             }
             Value::Object(m)
         })
@@ -508,4 +514,17 @@ pub(super) fn req_non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> O
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// The words a search is for, given as one text or as a list.
+pub(super) fn words_to_find(map: &Map<String, Value>) -> Option<String> {
+    // Models that did not read the description call it a query.
+    let words = match map.get("words").or_else(|| map.get("query"))? {
+        Value::Array(words) => {
+            let words: Vec<_> = words.iter().filter_map(Value::as_str).collect();
+            words.join(" ")
+        }
+        one => one.as_str()?.to_owned(),
+    };
+    Some(words.trim().to_owned()).filter(|words| !words.is_empty())
 }

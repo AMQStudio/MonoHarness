@@ -1,12 +1,13 @@
 //! Dual-process familiarity (`F`), episodic recollection (`R`), and provenance monitoring (`A-09`, `R-16`, `R-17`).
 
 use monoharness_protocol::{
-    ActorId, AttachmentHandle, Audience, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint,
-    Time,
+    ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, OriginActor, PlaceId,
+    TaggedEmbedding, Taint, Time,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::activation::{ActivationTrace, MS_PER_HOUR, sigmoid};
+use crate::event::EventRecord;
 use crate::privacy::ScopedCandidate;
 use crate::recall::importance::{ImportanceInputs, compute_importance};
 
@@ -94,6 +95,83 @@ impl MemoryEntry {
     pub const fn is_current(&self) -> bool {
         self.superseded_by.is_none() && !self.erased
     }
+}
+
+/// The memory that a summary leaves. `from` is the event it was made with: the same entry comes out
+/// when the summary is written and when the log is read again after a restart.
+pub(crate) fn gist_entry(
+    from: &EventRecord,
+    gist_id: EventId,
+    place: PlaceId,
+    source_ids: Vec<EventId>,
+    embeddings: Vec<TaggedEmbedding>,
+) -> MemoryEntry {
+    let mut activation = ActivationTrace::default();
+    activation.record(from.timestamp_ms);
+    MemoryEntry {
+        event_id: gist_id,
+        source_ids,
+        is_gist: true,
+        timestamp_ms: from.timestamp_ms,
+        place,
+        actor: ActorId::new("soul"),
+        origin_actor: from.origin_actor.clone(),
+        basis: MemoryBasis::Inferred,
+        taint: from.taint,
+        audience: from.audience.clone(),
+        attachments: Vec::new(),
+        activation,
+        importance: ImportanceInputs::default(),
+        embeddings,
+        concepts: Vec::new(),
+        superseded_by: None,
+        erased: false,
+    }
+}
+
+/// The mean of the vectors of these memories.
+pub(crate) fn centroid_of(
+    about_ids: &[EventId],
+    memories: &std::collections::BTreeMap<EventId, MemoryEntry>,
+) -> Option<TaggedEmbedding> {
+    let mut target_tag: Option<EmbeddingTag> = None;
+    let mut sum: Vec<f64> = Vec::new();
+    let mut count = 0_usize;
+    for &sid in about_ids {
+        let Some(entry) = memories.get(&sid) else {
+            continue;
+        };
+        let Some(emb) = (match &target_tag {
+            None => entry.embeddings.first(),
+            Some(tag) => entry.embeddings.iter().find(|e| &e.tag == tag),
+        }) else {
+            continue;
+        };
+        if target_tag.is_none() {
+            target_tag = Some(emb.tag.clone());
+            sum.resize(emb.values.len(), 0.0);
+        }
+        if emb.values.len() == sum.len() {
+            for (acc, &v) in sum.iter_mut().zip(emb.values.iter()) {
+                *acc += f64::from(v);
+            }
+            count += 1;
+        }
+    }
+    let tag = target_tag?;
+    if count == 0 {
+        return None;
+    }
+    let norm_sq: f64 = sum.iter().map(|v| v * v).sum();
+    let inv = if norm_sq > 0.0 && norm_sq.is_finite() {
+        1.0 / norm_sq.sqrt()
+    } else {
+        1.0 / (count as f64)
+    };
+    Some(TaggedEmbedding {
+        tag,
+        values: sum.into_iter().map(|v| (v * inv) as f32).collect(),
+    })
 }
 
 impl ScopedCandidate for MemoryEntry {

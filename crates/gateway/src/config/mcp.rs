@@ -68,9 +68,6 @@ pub struct McpServerConfig {
     /// Optional HTTP headers for `streamable_http` transport.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    /// Optional soul scope restriction (`None` means global).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assistant_scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -83,7 +80,6 @@ pub(super) struct RawMcpServer {
     url: Option<String>,
     env: Option<BTreeMap<String, String>>,
     headers: Option<BTreeMap<String, String>>,
-    assistant_scope: Option<String>,
 }
 
 pub(super) fn validate_mcp_servers(
@@ -144,10 +140,6 @@ pub(super) fn validate_mcp_servers(
             url,
             env: entry.env.unwrap_or_default(),
             headers: entry.headers.unwrap_or_default(),
-            assistant_scope: entry
-                .assistant_scope
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
         });
     }
     Ok(())

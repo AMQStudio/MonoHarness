@@ -9,11 +9,25 @@ pub const DEFAULT_SOUL_LANGUAGE: &str = "en";
 /// Categories of user-visible notices synthesized by the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayNoticeKind {
-    GuestDisabled,
-    GuestNotPermitted,
     ModelFailure,
     DeliveryFailure,
     BudgetExhausted,
+    /// The turn ended because nothing it tried worked.
+    GaveUp,
+}
+
+/// Renders the [`GatewayNoticeKind::GaveUp`] notice with the last error, when there is one.
+#[must_use]
+pub fn render_gave_up(language: &str, last_error: Option<&str>) -> String {
+    let notice = render_notice(language, GatewayNoticeKind::GaveUp);
+    let label = match normalize_soul_language(language) {
+        Some("id") => "Kesalahan terakhir",
+        _ => "Last error",
+    };
+    match last_error {
+        Some(error) => format!("{notice}\n{label}: {error}"),
+        None => notice.to_owned(),
+    }
 }
 
 /// Normalizes a configured language tag (`"en"` or `"id"`), returning `None` if unsupported.
@@ -26,18 +40,44 @@ pub fn normalize_soul_language(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// The first words of the main assistant to somebody who just arrived.
+#[must_use]
+pub fn render_welcome(language: &str, soul_name: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "Halo, aku {soul_name} 👋 Aku yang bantu kamu di sini. Cerita saja seperti ke teman, nanti aku yang catat, hitung, ingatkan, dan siapkan.\n\nKenalan dulu, ya: sehari-hari kamu sibuk apa?"
+        ),
+        _ => format!(
+            "Hi, I’m {soul_name} 👋 I’m the one who helps you here. Just talk to me like to a friend, and I’ll do the writing down, the sums, the reminders and the setting up.\n\nFirst, a little about you: what keeps you busy these days?"
+        ),
+    }
+}
+
+/// What the owner reads when a connected app stopped working by itself.
+#[must_use]
+pub fn render_lost_app(language: &str, app: &str, must_be_set_up: bool) -> String {
+    match (normalize_soul_language(language), must_be_set_up) {
+        (Some("id"), true) => format!(
+            "**{app} terputus.** Pesan baru di sana belum masuk ke sini, jadi belum ada yang aku balas.\n\nBilang saja “sambungkan lagi”, nanti aku bukakan kartunya."
+        ),
+        (Some("id"), false) => format!(
+            "**{app} berhenti bekerja** dan tidak mau menyala lagi. Pesan baru di sana belum masuk ke sini, jadi belum ada yang aku balas.\n\nBilang saja “nyalakan lagi”, nanti aku coba dan aku kabari hasilnya."
+        ),
+        (_, true) => format!(
+            "**{app} got disconnected.** New messages there do not reach me, so nobody is answered.\n\nJust say “connect it again” and I’ll open the card for it."
+        ),
+        (_, false) => format!(
+            "**{app} stopped working** and does not start again. New messages there do not reach me, so nobody is answered.\n\nJust say “start it again”; I’ll try and tell you how it went."
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]
 pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
     let lang = normalize_soul_language(language).unwrap_or(DEFAULT_SOUL_LANGUAGE);
     match (lang, kind) {
-        ("id", GatewayNoticeKind::GuestDisabled) => {
-            "Akses tamu sedang dinonaktifkan. Kirim /whoami atau /link untuk meminta akses ke pemilik."
-        }
-        ("id", GatewayNoticeKind::GuestNotPermitted) => {
-            "Akun ini belum diizinkan mengobrol dengan agen. Kirim /whoami atau /link untuk meminta akses ke pemilik."
-        }
         ("id", GatewayNoticeKind::ModelFailure) => {
             "Maaf, terjadi gangguan sementara sehingga saya belum bisa membalas sekarang. Silakan coba lagi sebentar lagi."
         }
@@ -47,11 +87,8 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         ("id", GatewayNoticeKind::BudgetExhausted) => {
             "Batas anggaran token harian sudah tercapai untuk hari ini. Silakan coba lagi besok atau minta pemilik menyesuaikan batasnya."
         }
-        (_, GatewayNoticeKind::GuestDisabled) => {
-            "Guest access is currently disabled. Send /whoami or /link to request access from the owner."
-        }
-        (_, GatewayNoticeKind::GuestNotPermitted) => {
-            "This account is not permitted to chat with the agent yet. Send /whoami or /link to request access from the owner."
+        ("id", GatewayNoticeKind::GaveUp) => {
+            "Maaf, saya berhenti karena cara yang saya coba terus gagal."
         }
         (_, GatewayNoticeKind::ModelFailure) => {
             "Sorry, I ran into a temporary error and couldn't reply right now. Please try again shortly."
@@ -62,6 +99,7 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         (_, GatewayNoticeKind::BudgetExhausted) => {
             "Daily token budget has been reached for today. Please try again tomorrow or ask the owner to adjust the limit."
         }
+        (_, GatewayNoticeKind::GaveUp) => "Sorry, I stopped because what I tried kept failing.",
     }
 }
 
@@ -75,7 +113,7 @@ pub fn render_owner_status(
     model_id: &str,
     model_context_window: Option<u64>,
     daily_tokens_used: u64,
-    daily_token_limit: u64,
+    daily_token_limit: Option<u64>,
     timezone: &str,
     connected_bodies: &[String],
 ) -> String {
@@ -97,6 +135,13 @@ pub fn render_owner_status(
     } else {
         timezone.trim()
     };
+    let budget_limit = daily_token_limit.map_or_else(
+        || match lang {
+            "id" => "tanpa batas".to_owned(),
+            _ => "no limit".to_owned(),
+        },
+        |l| format!("{l} token{}", if lang == "id" { "" } else { "s" }),
+    );
     match lang {
         "id" => {
             let bodies = if connected_bodies.is_empty() {
@@ -107,7 +152,7 @@ pub fn render_owner_status(
             format!(
                 "Status: {soul_name}\n\
                  Model: {model_line}{ctx_suffix}\n\
-                 Anggaran harian: {daily_tokens_used}/{daily_token_limit} token\n\
+                 Anggaran harian: {daily_tokens_used}/{budget_limit}\n\
                  Zona waktu: {tz}\n\
                  Plugin/adapter aktif: {bodies}"
             )
@@ -121,7 +166,7 @@ pub fn render_owner_status(
             format!(
                 "Status: {soul_name}\n\
                  Model: {model_line}{ctx_suffix}\n\
-                 Daily budget: {daily_tokens_used}/{daily_token_limit} tokens\n\
+                 Daily budget: {daily_tokens_used}/{budget_limit}\n\
                  Timezone: {tz}\n\
                  Connected bodies: {bodies}"
             )
@@ -197,9 +242,6 @@ mod tests {
         assert!(render_notice("en", GatewayNoticeKind::ModelFailure).contains("temporary error"));
         assert!(
             render_notice("id", GatewayNoticeKind::ModelFailure).contains("gangguan sementara")
-        );
-        assert!(
-            render_notice("ID", GatewayNoticeKind::GuestNotPermitted).contains("belum diizinkan")
         );
         assert!(render_notice("id", GatewayNoticeKind::BudgetExhausted).contains("anggaran token"));
         assert_eq!(

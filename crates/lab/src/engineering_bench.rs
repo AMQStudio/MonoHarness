@@ -272,6 +272,7 @@ fn synthetic_turn_event(seed: u64, turn: u64, is_key_fact: bool) -> EventRecord 
             answered: 0.0,
             channel: None,
             peer_expertise_margin: None,
+            history_start: None,
         }),
     )
 }
@@ -437,6 +438,20 @@ fn bench_snapshot(active_audience: Audience) -> ValveSnapshot {
         typical_latency_ms: 0,
         capability_schema_hash: CapabilitySchemaHash::new("eng-bench-chat-speak-v1"),
         sensed_effect: None,
+        parameters: None,
+    });
+    snapshot.register_capability(CapabilityDescriptor {
+        id: CapabilityId::new("self.modify"),
+        description: "Change who the assistant is".to_owned(),
+        places: vec![PlaceId::new(PLACE)],
+        flags: CapabilityFlags {
+            identity_changing: true,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 0,
+        capability_schema_hash: CapabilitySchemaHash::new("eng-bench-self-modify-v1"),
+        sensed_effect: None,
+        parameters: None,
     });
     snapshot
 }
@@ -539,6 +554,7 @@ fn non_interference_inner() -> Result<NonInterferenceReport, String> {
         dropped_items: Vec::new(),
         static_prefix_digest: [0; 32],
         valve_self_snapshot: None,
+        turn_allocated: false,
     };
     let _decision = valve.context(&mut plan);
     let context_leaked = plan
@@ -662,15 +678,14 @@ fn delegation_inner() -> Result<DelegationReport, String> {
 
 fn context_estimated_bytes(sections: &ContextSections) -> usize {
     let recalled: usize = sections.recalled.iter().map(|s| s.estimated_bytes).sum();
-    let tail: usize = sections.place_tail.iter().map(|s| s.estimated_bytes).sum();
-    let working: usize = sections.working_set.iter().map(|s| s.estimated_bytes).sum();
+    let transcript: usize = sections.transcript.iter().map(|s| s.estimated_bytes).sum();
     let trigger = sections.trigger.as_ref().map_or(0, |s| s.estimated_bytes);
     let coalesced: usize = sections
         .coalesced_triggers
         .iter()
         .map(|s| s.estimated_bytes)
         .sum();
-    recalled + tail + working + trigger + coalesced + sections.source_cards.len() * 64 + 128
+    recalled + transcript + trigger + coalesced + sections.source_cards.len() * 64 + 128
 }
 
 /// Check 4 (one size): append synthetic turns, restart the durable store at
@@ -741,16 +756,16 @@ fn compaction_inner(turns: usize, seed: u64) -> Result<CompactionReport, String>
         );
         seg.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
         sections.recalled.push(seg);
-        let mut tail = segment_from_event(
-            ContextSlotKind::PlaceTail,
+        let mut entry = segment_from_event(
+            ContextSlotKind::Transcript,
             record,
             &ActorId::new(SOUL_ID),
             Some(MemoryBasis::Observed),
             false,
-            "place_tail",
+            "transcript_user",
         );
-        tail.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
-        sections.place_tail.push(tail);
+        entry.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
+        sections.transcript.push(entry);
     }
     let dropped = enforce_context_budget(&mut sections);
     let context_bytes_after = context_estimated_bytes(&sections);
