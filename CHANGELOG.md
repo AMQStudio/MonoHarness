@@ -56,7 +56,7 @@
 - **Breaking:** EmbeddingGemma 2 is what search in memory uses unless you set something else
   (`embed.backend = "embeddinggemma2"`). It runs in the program itself, on the processor, without
   Python. Its files (220 MB, with ONNX Runtime) are fetched once in the background and kept in
-  `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 450 MB of
+  `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 350 MB of
   memory. `embed.backend = "hash"` turns it off. Vectors of the hash embedder are not used by it.
 - Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so
   its steps are described in your language.
