@@ -101,9 +101,12 @@ impl AppArchive {
         let payload = String::from_utf8_lossy(payload);
         let native: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
         let at = i64::try_from(written.as_millis()).unwrap_or(i64::MAX);
-        let message_id = native["message_id"]
-            .as_str()
-            .map_or_else(|| at.to_string(), str::to_owned);
+        // One that only says that the chat is there has no number, and is no message to show.
+        let message_id = match native["message_id"].as_str() {
+            _ if native["type"] == "chat" => String::new(),
+            Some(id) => id.to_owned(),
+            None => at.to_string(),
+        };
         let mut db = self.db.lock_unpoisoned("app archive");
         let step = db.transaction()?;
         let added = step.execute(
@@ -133,7 +136,8 @@ impl AppArchive {
         let mut found = self.read(
             &format!(
                 "SELECT {COLUMNS} FROM messages m
-                 WHERE m.soul IN ('', ?1) AND m.place = ?2 AND (m.at_ms, m.id) < (?3, ?4)
+                 WHERE m.soul IN ('', ?1) AND m.place = ?2 AND m.message_id != ''
+                   AND (m.at_ms, m.id) < (?3, ?4)
                  ORDER BY m.at_ms DESC, m.id DESC LIMIT ?5"
             ),
             params![soul, place, before.at_ms, before.id, count(limit)],
@@ -172,7 +176,7 @@ impl AppArchive {
         let read = || -> rusqlite::Result<Vec<(Archived, u64)>> {
             // With one max(), SQLite takes the other columns from the row that has it.
             let mut asked = db.prepare_cached(
-                "SELECT m.id, m.soul, m.place, max(m.at_ms), m.payload, count(*)
+                "SELECT m.id, m.soul, m.place, max(m.at_ms), m.payload, sum(m.message_id != '')
                  FROM messages m WHERE m.soul IN ('', ?1) GROUP BY m.place ORDER BY 4 DESC",
             )?;
             let rows = asked.query_map([soul], |row| {
@@ -293,6 +297,16 @@ mod tests {
         let chats = archive.chats("soul");
         assert_eq!((chats.len(), chats[1].1, chats[1].0.at_ms), (2, 5, 50));
         assert!(archive.has("soul", ratna) && !archive.has("soul", "wa:dm:0"));
+
+        let quiet = serde_json::json!({"type": "chat", "chat_kind": "group", "chat_title": "Pengurus", "text": "", "history": true});
+        let (place, quiet) = ("wa:group:2@g.us", quiet.to_string());
+        for _ in 0..2 {
+            (archive.keep_message("", place, quiet.as_bytes(), Time::from_millis(7)))
+                .expect("kept");
+        }
+        assert!(archive.before("soul", place, Before::END, 9).is_empty());
+        let chats = archive.chats("soul");
+        assert_eq!((chats.len(), chats[2].1), (3, 0), "there, with no message");
 
         let given = archive.give("", "mia", "wa:dm:").expect("given");
         assert_eq!((given, archive.has("soul", ratna)), (5, false));

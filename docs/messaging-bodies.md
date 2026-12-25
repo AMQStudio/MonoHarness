@@ -75,6 +75,7 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 | `sender_phone` | Phone number of the sender as `+<country><number>`, when the platform knows it. Leave it out instead of guessing from an id |
 | `from_me` | `true` when the owner wrote it in the app |
 | `history` | `true` for a message from before the app was connected |
+| `type` | `chat` when there is no message, only a chat that exists. Send it with `history` for every group once connected, so that the assistant knows them before anybody writes |
 
 ---
 
