@@ -2996,6 +2996,37 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
         .await
         .expect("undone");
     assert_eq!(whoever(doni), None);
+
+    // Somebody who was there before keeps their accounts and roles, also when it is undone.
+    let sari = json!({ "person": [{
+        "actor_id": "per_sari", "name": "Sari", "roles": ["staff"],
+        "accounts": [{ "body_id": "telegram", "account_id": "tg:user:77" }],
+    }] });
+    h.owner.config_apply(&sari).await.expect("known");
+    let person = || h.owner.config_snapshot().persons[0].clone();
+    let before = person();
+    let ask = json!({ "name": "Sari", "number": "0812-7777-0009", "may": "lihat stok" });
+    let applied = apply_action(&h.owner, "people.allow", &ask, None).await;
+    let limited = person();
+    assert_eq!(limited.roles, ["staff"]);
+    assert_eq!(
+        (limited.accounts.len(), limited.limits.is_some()),
+        (2, true)
+    );
+    undo_changes_checked(&h.owner, &[applied.expect("allowed").undo.expect("undo")])
+        .await
+        .expect("undone");
+    assert_eq!(person(), before);
+
+    // What was changed after it, such as a role, is not lost by undoing it.
+    let applied = apply_action(&h.owner, "people.allow", &ask, None).await;
+    let mut later = sari.clone();
+    later["person"][0]["roles"] = json!(["manager"]);
+    h.owner.config_apply(&later).await.expect("another role");
+    let undo = applied.expect("allowed").undo.expect("undo");
+    let refused = undo_changes_checked(&h.owner, &[undo]).await;
+    assert!(refused.unwrap_err().contains("changed since"));
+    assert_eq!(person().roles, ["manager"]);
     h.shutdown().await;
 }
 
@@ -3073,6 +3104,32 @@ async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first(
         "[Scheduled: News] Look for news".to_owned(),
     );
     assert_eq!(fired, [wanted]);
+}
+
+/// One that ran once and is over starts again when it gets a new time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_schedule_that_is_over_runs_again_at_a_new_time() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let made =
+        json!({ "action": "create", "delay_secs": 60, "prompt": "Mail", "place": "web:soul" });
+    let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+    let id = made.expect("created")["schedule"]["id"].clone();
+    h.clock.advance_by(61_000);
+    let status = async || {
+        let all = monoharness_gateway::list_schedules(&h.owner, None).await;
+        all[0]["status"].as_str().map(str::to_owned)
+    };
+    for _ in 0..100 {
+        if status().await.as_deref() == Some("completed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(status().await.as_deref(), Some("completed"));
+    let later = json!({ "action": "update", "schedule_id": id, "delay_secs": 60 });
+    let later = monoharness_gateway::change_schedule(&h.owner, &later).await;
+    assert_eq!(later.expect("changed")["schedule"]["status"], "active");
+    h.shutdown().await;
 }
 
 /// What one schedule finds, or its silence, must not become the answer to another.

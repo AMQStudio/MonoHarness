@@ -106,7 +106,7 @@ function Account({ provider: p }: { provider: ProviderInfo }) {
     await loadModels();
   };
   return (
-    <Page title={name} icon={<ProviderLogo id={p.id} name={name} size={26} />} back={{ label: t.setModels, onClick: () => setSettings(true, "models") }}>
+    <Page title={name} icon={<ProviderLogo id={p.id} name={name} size={26} />} back={{ label: t.setProviders, onClick: () => setSettings(true, "models") }}>
       <Section title={t.setConnection}>
         <SettingRow label={state.problem ? <span className="text-err">{state.text}</span> : state.text} hint={p.key_source === "env" ? t.setKeyFromComputer : p.address}>
           {p.keyless ? null : <Button size="sm" variant="outline" onClick={() => connect(p.id)}>{t.updateKey}</Button>}
@@ -127,7 +127,10 @@ function Defaults() {
   const models = useStore((s) => s.models);
   const providers = useStore((s) => s.providers);
   const loadModels = useStore((s) => s.loadModels);
-  const { config, save } = useConfig();
+  const loadAssistants = useStore((s) => s.loadAssistants);
+  const { config, save: saveConfig } = useConfig();
+  // The main assistant has these too.
+  const save = async (change: Parameters<typeof saveConfig>[0]) => { await saveConfig(change); await loadAssistants(); };
   const model = useChange<string>();
   const effort = useChange<string>();
   const alias = model.wanted?.value ?? models.find((m) => m.current)?.alias ?? "";
@@ -195,15 +198,15 @@ export function Models() {
   const open = managed ? undefined : providers.find((p) => p.id === item);
   if (open) return <Account key={open.id} provider={open} />;
   return (
-    <Page title={t.setModels}>
-      <Defaults />
-      <Director />
+    <Page title={managed ? t.setModels : t.setProviders}>
       {managed ? null : (
         <Section title={t.setAccounts} testId="accounts" action={<Button size="sm" variant="outline" onClick={() => connect(true)}><Plus aria-hidden="true" />{t.setConnectAccount}</Button>}>
           <ModelFileProblem />
           {providers.length === 0 ? <Empty>{t.setNoAccounts}</Empty> : providers.map((p) => <AccountRow key={p.id} provider={p} />)}
         </Section>
       )}
+      <Defaults />
+      <Director />
     </Page>
   );
 }

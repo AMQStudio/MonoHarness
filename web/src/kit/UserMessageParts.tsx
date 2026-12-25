@@ -6,11 +6,12 @@ import { useMonoApi } from "./MonoClientProvider";
 import { Button, buttonVariants } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
+import { LinkedText } from "./LinkedText";
 import { useT } from "./useT";
 import { classifyAttachmentMeta, AttachmentTypeBadge } from "./AttachmentTypeBadge";
 
 export const UserText: FC<TextMessagePartProps> = ({ text }) => (
-  <span className="whitespace-pre-wrap break-words">{extractAttachmentMarkers(text).text}</span>
+  <span className="whitespace-pre-wrap break-words"><LinkedText text={extractAttachmentMarkers(text).text} /></span>
 );
 
 export function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () => void; onSend: (text: string) => void }) {

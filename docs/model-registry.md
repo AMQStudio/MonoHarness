@@ -78,7 +78,7 @@ stay preset-only and are not written to the registry.
   `max_output`, `context_window` and `price`. Disabling retires the alias (`retired = true`)
   so `models.lock` stays valid.
 
-**Settings → Models** lists the connected accounts. Each row has a switch and says how the last call
+**Settings → Providers** lists the connected accounts. Each row has a switch and says how the last call
 ended; **Manage** opens the account with a switch per model.
 
 ## Discovery and output limits

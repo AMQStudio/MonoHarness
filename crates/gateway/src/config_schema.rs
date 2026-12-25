@@ -986,7 +986,7 @@ pub fn config_schema() -> ConfigSchema {
     let sections = vec![
         sec(
             "soul",
-            "Soul & Brain",
+            "Assistants",
             "Soul identity, notice language, timezone, and core settings.",
         ),
         sec(

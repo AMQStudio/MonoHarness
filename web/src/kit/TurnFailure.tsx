@@ -23,7 +23,7 @@ function useProvider(message: UiMessage): { id?: string; name: string } {
 }
 
 /** A failed turn: what happened, what is kept, and the step that solves it. */
-export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; onSwitchModel: () => void }) {
+export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiMessage; onSwitchModel: () => void; readOnly?: boolean }) {
   const t = useT();
   const managed = useStore((s) => s.deploymentMode) === "managed";
   const provider = useProvider(message);
@@ -62,8 +62,9 @@ export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; on
     settings: { label: t.settings, run: () => { store().setSettings(true, "advanced", "budget"); } },
   };
   // Hosted accounts have no keys, providers or limits of their own to change.
-  const allowed = (action: FailureAction | undefined) => action && !(managed && ["connect", "key", "settings"].includes(action)) ? action : undefined;
-  const [main, second] = [...new Set([allowed(failure.action), allowed(failure.other), "again" as const])].filter((a) => a !== undefined);
+  const barred: FailureAction[] = [...(managed ? ["connect", "key", "settings"] as const : []), ...(readOnly ? ["again", "continue", "edit"] as const : [])];
+  const allowed = (action: FailureAction | undefined) => action && !barred.includes(action) ? action : undefined;
+  const [main, second] = [...new Set([allowed(failure.action), allowed(failure.other), allowed("again")])].filter((a) => a !== undefined);
   return (
     <div role="alert" data-testid="turn-failure" data-failure={message.error_code} className="mt-3 flex gap-2.5 rounded-lg border border-border bg-surface p-4 text-sm">
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-err" aria-hidden="true" />
@@ -71,8 +72,8 @@ export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; on
         <p className="font-medium text-fg">{say(t[failure.title])}</p>
         <p className="mt-0.5 max-w-[60ch] text-fg2">{body}</p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" onClick={actions[main].run}>{actions[main].label}</Button>
-          {second && actions[second].label !== actions[main].label ? <Button size="sm" variant="outline" onClick={actions[second].run}>{actions[second].label}</Button> : null}
+          {main ? <Button size="sm" onClick={actions[main].run}>{actions[main].label}</Button> : null}
+          {main && second && actions[second].label !== actions[main].label ? <Button size="sm" variant="outline" onClick={actions[second].run}>{actions[second].label}</Button> : null}
           {raw && !managed ? <Button size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? t.hideDetails : t.showDetails}</Button> : null}
         </div>
         <Reveal>{details ? (

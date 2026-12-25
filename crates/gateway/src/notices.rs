@@ -10,6 +10,8 @@ pub const DEFAULT_SOUL_LANGUAGE: &str = "en";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayNoticeKind {
     ModelFailure,
+    /// The AI provider is away; the assistant asks it again by itself.
+    AnswersLater,
     DeliveryFailure,
     BudgetExhausted,
     /// The turn ended because nothing it tried worked.
@@ -81,6 +83,9 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         ("id", GatewayNoticeKind::ModelFailure) => {
             "Maaf, terjadi gangguan sementara sehingga saya belum bisa membalas sekarang. Silakan coba lagi sebentar lagi."
         }
+        ("id", GatewayNoticeKind::AnswersLater) => {
+            "Maaf, sedang ada gangguan sementara. Pesan ini saya coba jawab lagi sebentar lagi."
+        }
         ("id", GatewayNoticeKind::DeliveryFailure) => {
             "Maaf, balasan saya gagal terkirim saat ini. Silakan coba lagi."
         }
@@ -92,6 +97,9 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         }
         (_, GatewayNoticeKind::ModelFailure) => {
             "Sorry, I ran into a temporary error and couldn't reply right now. Please try again shortly."
+        }
+        (_, GatewayNoticeKind::AnswersLater) => {
+            "Sorry, I ran into a temporary error. I'll try to answer this again in a moment."
         }
         (_, GatewayNoticeKind::DeliveryFailure) => {
             "Sorry, I wasn't able to deliver my reply right now. Please try again."

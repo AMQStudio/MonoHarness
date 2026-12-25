@@ -1,9 +1,13 @@
 import { Ban, FileText, Image, MapPin, Mic, UserRound, Video } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppNative, AttachmentInfo, UiMessage } from "../api/types";
-import { cn } from "../lib/utils";
+import { prefixApiUrl } from "../api/http";
+import type { Dictionary } from "../i18n";
+import { fewAtOnce } from "../lib/fewAtOnce";
+import { cn, focusRing } from "../lib/utils";
 import { useStore } from "../store";
 import { PersonAvatar } from "./BotAvatar";
+import { LinkedText } from "./LinkedText";
 import { Reveal } from "./ui/stay";
 import { UserAttachmentView } from "./UserMessageParts";
 import { useT } from "./useT";
@@ -23,11 +27,75 @@ export function Reactions({ message, mine }: { message: UiMessage; mine?: boolea
   );
 }
 
-/** What something is whose bytes are not here, such as a photo from before the app was connected. */
+/** Each one is a question to the person's phone. */
+const fetchFew = fewAtOnce(2);
+
+/** What something is whose bytes are not here, such as a photo from before the app was connected. Pressed, it is fetched from the app; a sticker comes by itself when it is in view. */
 function Known({ app }: { app: AppNative }) {
   const t = useT();
+  const place = useStore((s) => s.activePlace);
+  const holder = useStore((s) => s.conversations.find((c) => c.place === s.activePlace)?.main ?? "");
+  const preview = useStore((s) => s.setPluginPreview);
+  const [state, setState] = useState<"known" | "coming" | "failed" | "only there">(app.seen_once ? "only there" : "known");
+  const [src, setSrc] = useState("");
+  const file = useRef<Uint8Array<ArrayBuffer>>(undefined);
+  const left = useRef(false);
+  useEffect(() => { left.current = false; return () => { left.current = true; }; }, []);
+  useEffect(() => () => { if (src) URL.revokeObjectURL(src); }, [src]);
+  const type = app.mime_type?.split(";")[0] ?? (app.type === "sticker" ? "image/webp" : "");
+  const isShownHere = app.type === "sticker" || (app.kind !== "document" && app.kind !== undefined);
+  const id = app.message_id;
+  const show = (bytes: Uint8Array<ArrayBuffer>) => preview({ name: app.filename || t.appFile, mime: type, bytes });
+  const open = async () => {
+    if (!place || !id || state === "coming") return;
+    if (file.current) { show(file.current); return; }
+    setState("coming");
+    try {
+      const res = await fetchFew(() => fetch(prefixApiUrl(`/api/chats/file?${new URLSearchParams({ soul_id: holder, place, message_id: id })}`), { credentials: "same-origin" }));
+      if (res.status === 410) { setState("only there"); return; }
+      if (!res.ok) throw new Error(String(res.status));
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      // Meanwhile another chat was opened: the file would lie over that one.
+      if (left.current) return;
+      setState("known");
+      // An address of this page may only hold what cannot run in it.
+      const inert = /^(image\/(?!svg)|audio\/|video\/)/.test(type) ? type : "application/octet-stream";
+      if (isShownHere) setSrc(URL.createObjectURL(new Blob([bytes], { type: inert })));
+      else { file.current = bytes; show(bytes); }
+    } catch {
+      setState("failed");
+    }
+  };
+  const spot = useRef<HTMLSpanElement>(null);
+  const openNow = useRef(open);
+  openNow.current = open;
+  const comesByItself = app.type === "sticker" && state === "known" && !src;
+  useEffect(() => {
+    if (!comesByItself || !spot.current || typeof IntersectionObserver === "undefined") return;
+    const seen = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      seen.disconnect();
+      void openNow.current();
+    });
+    seen.observe(spot.current);
+    return () => seen.disconnect();
+  }, [comesByItself]);
+  if (src && isShownHere) {
+    if (app.type === "sticker") return <img src={src} alt={app.emoji || t.appSticker} className="size-32 object-contain" />;
+    if (app.kind === "voice" || app.kind === "audio") return <audio controls src={src} className="max-w-full" />;
+    if (app.kind === "video" || app.kind === "gif") return <video controls src={src} className="max-h-72 max-w-full rounded-lg" />;
+    return <img src={src} alt={t.appPhoto} className="max-h-72 max-w-[min(18rem,100%)] rounded-lg object-contain" />;
+  }
+  const note = state === "coming" ? t.appFileComing : state === "failed" ? t.appFileFailed : state === "only there" ? t.appFileOnlyThere : "";
+  const pressed = (inner: ReactNode) => (
+    <>
+      <button type="button" disabled={!id || state === "only there"} aria-busy={state === "coming"} onClick={() => void open()} className={cn(focusRing, "rounded-md text-left", state === "coming" && "opacity-60")}>{inner}</button>
+      {note ? <span role="status" className="block pt-1 text-xs opacity-75">{note}</span> : null}
+    </>
+  );
+  if (app.type === "sticker") return <span ref={spot} className="block">{state === "failed" ? pressed(<span className="text-4xl leading-tight">{app.emoji || "🙂"}</span>) : <span role="img" aria-label={t.appSticker} className="mono-late block size-32 rounded-2xl bg-surface2" />}</span>;
   const [Icon, words] = app.kind === "image" || app.kind === "gif" ? [Image, t.appPhoto] as const : app.kind === "video" ? [Video, t.appVideo] as const : app.kind === "voice" || app.kind === "audio" ? [Mic, t.appVoice] as const : [FileText, app.filename || t.appFile] as const;
-  return <span className="flex items-center gap-2"><Icon aria-hidden="true" className="size-4 shrink-0" /><span className="min-w-0 break-words">{words}{app.seconds ? ` · ${clock(app.seconds)}` : ""}</span></span>;
+  return pressed(<span className="flex items-center gap-2"><Icon aria-hidden="true" className="size-4 shrink-0" /><span className="min-w-0 break-words underline underline-offset-2">{words}{app.seconds ? ` · ${clock(app.seconds)}` : ""}</span></span>);
 }
 
 /** When it was written. */
@@ -39,13 +107,13 @@ function Clock({ at }: { at?: string }) {
 }
 
 /** The body of what is not plain words; `null` when the words say everything. */
-function native(app: AppNative, here: boolean): ReactNode {
+function native(app: AppNative, here: boolean, t: Dictionary): ReactNode {
   switch (app.type) {
     case "media": return here ? null : <Known app={app} />;
-    case "sticker": return here ? null : <span className="text-4xl leading-tight">{app.emoji || "🙂"}</span>;
+    case "sticker": return here ? null : <Known app={app} />;
     case "location": return (
-      <a className="flex items-center gap-2 underline underline-offset-2" target="_blank" rel="noreferrer noopener" href={`https://www.openstreetmap.org/?mlat=${Number(app.latitude)}&mlon=${Number(app.longitude)}#map=16/${Number(app.latitude)}/${Number(app.longitude)}`}>
-        <MapPin aria-hidden="true" className="size-4 shrink-0" />{[app.name, app.address].filter(Boolean).join(", ") || `${app.latitude}, ${app.longitude}`}
+      <a className="flex items-center gap-2 underline underline-offset-2" target="_blank" rel="noreferrer noopener" href={`https://www.google.com/maps/search/?api=1&query=${Number(app.latitude)},${Number(app.longitude)}`}>
+        <MapPin aria-hidden="true" className="size-4 shrink-0" /><span title={`${app.latitude}, ${app.longitude}`}>{[app.name, app.address].filter(Boolean).join(", ") || t.appLocation}</span>
       </a>
     );
     case "contact": return <span className="flex items-center gap-2"><UserRound aria-hidden="true" className="size-4 shrink-0" /><span><span className="font-medium">{app.display_name}</span>{app.phone ? ` · ${app.phone}` : ""}</span></span>;
@@ -69,9 +137,10 @@ function caption(message: UiMessage): string {
 export function AppMessage({ message, atts, goesOn }: { message: UiMessage; atts: AttachmentInfo[]; goesOn?: boolean }) {
   const t = useT();
   const mine = message.sender === undefined;
+  const assistant = useStore((s) => s.souls.find((x) => x.id === s.conversations.find((c) => c.place === s.activePlace)?.main)?.name);
   const app: AppNative = message.app ?? { type: "text" };
   const words = caption(message);
-  const thing = native(app, atts.length > 0);
+  const thing = native(app, atts.length > 0, t);
   const sticker = app.type === "sticker";
   const bubble = mine ? "ms-auto rounded-br-[7px] bg-who text-white" : "rounded-bl-[7px] border border-border bg-surface text-fg";
   return (
@@ -84,9 +153,14 @@ export function AppMessage({ message, atts, goesOn }: { message: UiMessage; atts
             {atts.map((a) => <div key={a.handle} className={cn(mine && "flex justify-end", sticker ? "[&>button]:size-32 [&>button]:rounded-none [&>button]:border-0 [&_img]:object-contain" : "[&>button]:size-auto [&_img]:max-h-72 [&_img]:w-auto [&_img]:max-w-[min(18rem,100%)]")}><UserAttachmentView att={a} /></div>)}
             {thing || words ? (
               <div className={cn("w-fit max-w-full text-base", sticker && !words ? "" : cn("rounded-2xl px-4 py-2.5", bubble))}>
-                {app.quoted_text ? <p className="mb-1.5 line-clamp-2 border-s-2 border-current/40 ps-2 text-sm opacity-75">{app.quoted_text}</p> : null}
+                {app.quoted_text ? (
+                  <blockquote className="mb-1.5 border-s-2 border-current/40 ps-2 text-sm">
+                    {app.quoted_from ? <p className="truncate font-semibold">{app.quoted_from.me ? assistant : app.quoted_from.name}</p> : null}
+                    <p className="line-clamp-2 opacity-75">{app.quoted_text}</p>
+                  </blockquote>
+                ) : null}
                 {thing}
-                {words ? <p className={cn("break-words whitespace-pre-wrap", Boolean(thing) && "pt-1.5")}>{words}{message.edited ? <span className="ps-2 text-xs opacity-70">{t.appEdited}</span> : null}</p> : null}
+                {words ? <p className={cn("break-words whitespace-pre-wrap", Boolean(thing) && "pt-1.5")}><LinkedText text={words} mentions={app.mentions} myName={assistant} />{message.edited ? <span className="ps-2 text-xs opacity-70">{t.appEdited}</span> : null}</p> : null}
               </div>
             ) : null}
           </>

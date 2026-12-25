@@ -291,19 +291,33 @@ pub(super) async fn handle_status_diagnose(
     owner: &GatewayOwner,
 ) -> (ReceiptOutcome, Option<String>, Value) {
     let cfg = owner.config_snapshot();
-    let sup_list = owner.supervisor().list();
-    let sup_map: BTreeMap<String, crate::supervisor::PluginInfo> =
-        sup_list.into_iter().map(|i| (i.id.clone(), i)).collect();
+    // A plugin that several assistants have is told by the one that runs, if there is one.
+    let mut sup_map: BTreeMap<String, (crate::supervisor::PluginInfo, crate::PluginSupervisor)> =
+        BTreeMap::new();
+    for supervisor in owner.handle().all_supervisors() {
+        for info in supervisor.list() {
+            let known = sup_map.get(&info.id);
+            if known.is_none_or(|(known, _)| {
+                known.state != PluginState::Running && info.state == PluginState::Running
+                    || !known.enabled && info.enabled
+            }) {
+                sup_map.insert(info.id.clone(), (info, supervisor.clone()));
+            }
+        }
+    }
 
     let mut plugins_out = Vec::new();
     for plugin in cfg.effective_plugins() {
-        let info = sup_map.get(&plugin.id);
+        let (info, supervisor) = sup_map.get(&plugin.id).map_or_else(
+            || (None, owner.supervisor()),
+            |(info, supervisor)| (Some(info), supervisor),
+        );
         let state = info.map_or(PluginState::Stopped, |i| i.state);
         let mut needs = info.map_or_else(Vec::new, |i| i.needs.clone());
         let mut reason = info.and_then(|i| i.reason.clone());
         let ready = if state == PluginState::Running {
             true
-        } else if let Some(r) = owner.supervisor().readiness(&plugin.id).await {
+        } else if let Some(r) = supervisor.readiness(&plugin.id).await {
             if !r.ready {
                 needs = r.needs.clone();
                 if reason.is_none() {

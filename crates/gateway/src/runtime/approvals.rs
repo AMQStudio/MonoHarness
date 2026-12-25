@@ -143,7 +143,7 @@ pub(super) fn persist_door_approval_events(
                     req.warning = Some(reason.to_owned());
                 }
                 if let Err(err) = router
-                    .dispatch_approval_prompt(&prompt_place, audience, &req)
+                    .dispatch_approval_prompt(Some(&soul_id_str), &prompt_place, audience, &req)
                     .await
                 {
                     diagnostics.log(

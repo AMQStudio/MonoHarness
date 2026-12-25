@@ -33,6 +33,7 @@ impl GatewayOwner {
                         summary: entry.summary.clone(),
                         ..Default::default()
                     },
+                    app: None,
                 };
                 router.remember_plugin_look(&entry.id, look);
             }
@@ -191,13 +192,13 @@ impl GatewayOwner {
                 "missing string param 'id' or 'repo'",
             ));
         }
-        let (plugin_id, repo_spec, kind_str) = if crate::marketplace::looks_like_github_target(
+        let (plugin_id, repo_spec, listed_kind) = if crate::marketplace::looks_like_github_target(
             trimmed,
         ) {
             let spec = crate::marketplace::parse_github_repo_spec(trimmed)
                 .map_err(AdminError::invalid_params)?;
             let id = spec.default_plugin_id();
-            (id, spec, "capability".to_owned())
+            (id, spec, crate::config::PluginKind::Capability)
         } else {
             let loaded = self.load_plugin_catalog().await?;
             let entry = loaded.catalog.find_entry(trimmed).ok_or_else(|| {
@@ -207,7 +208,7 @@ impl GatewayOwner {
                 })?;
             let spec = crate::marketplace::parse_github_repo_spec(&entry.repo)
                 .map_err(AdminError::server)?;
-            (entry.id.clone(), spec, entry.kind.as_str().to_owned())
+            (entry.id.clone(), spec, entry.kind)
         };
         if self.supervisor.is_builtin(&plugin_id) {
             return Err(AdminError::invalid_params(format!(
@@ -236,7 +237,7 @@ impl GatewayOwner {
             .apply_installed_plugin_registration(
                 &plugin_id,
                 &outcome.installed_path,
-                &kind_str,
+                outcome.kind.unwrap_or(listed_kind).as_str(),
                 None,
             )
             .await?;

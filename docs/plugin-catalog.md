@@ -34,7 +34,7 @@ See [`catalog.example.json`](catalog.example.json) for a minimal example.
 | `entries[].display_name` | object | yes | Map of locale tag to display name (at least one non-empty entry). |
 | `entries[].summary` | object | yes | Map of locale tag to short description (at least one non-empty entry). |
 | `entries[].icon_svg` | string | no | Optional self-contained inline `<svg>` icon. |
-| `entries[].kind` | string | yes | `"adapter"` or `"capability"` (`GET /api/plugins` exposes these as `"link"` and `"tool"`). |
+| `entries[].kind` | string | yes | `"adapter"` or `"capability"` (`GET /api/plugins` exposes these as `"link"` and `"tool"`). The `kind` in the plugin's own manifest comes first. |
 
 Unknown fields are rejected. Security never depends on catalog contents: binary integrity comes
 from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guardrails. The built-in

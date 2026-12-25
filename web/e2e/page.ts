@@ -32,7 +32,9 @@ export async function collapseAndExpandSidebar(page: Page): Promise<void> {
 /** Opens the side panel, which starts on the tasks, and goes to one of its tabs. */
 export async function openSidePanel(page: Page, title: string): Promise<Locator> {
   const panel = page.getByTestId("side-panel");
-  if (!(await panel.isVisible())) await page.getByTestId("side-panel-button").click();
+  // After a reload the panel comes back by itself, once the chats are here.
+  await expect(page.getByTestId("side-panel-button")).toBeVisible();
+  if (!page.url().includes("panel=")) await page.getByTestId("side-panel-button").click();
   await expect(panel).toBeVisible();
   return switchSidePanel(panel, title);
 }

@@ -13,6 +13,7 @@ pub mod admin;
 pub mod app_archive;
 pub mod attachments;
 pub mod capabilities;
+pub mod changes;
 pub mod channel_routing;
 pub mod channels;
 pub mod clock;

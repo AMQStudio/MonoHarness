@@ -1,7 +1,7 @@
 import { CalendarClock, CircleStop, Cpu, Paperclip, Plug, Puzzle, RotateCcw, Search, Settings, Terminal, UserRound, UsersRound } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { EMOJI } from "../lib/emoji";
+import { findEmoji, useEmoji, type EmojiGroup } from "../lib/emoji";
 import { cn } from "../lib/utils";
 import { PROFILE_TAB, chatAt, useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
@@ -31,9 +31,9 @@ function tokenAt(text: string, caret: number): Token | null {
   return { mark, query: text.slice(start + 1, end).toLowerCase(), start, end };
 }
 
-function findEmoji(query: string): Suggestion[] {
-  return EMOJI.flatMap((g) => g.list).filter(([, words]) => words.split(" ").some((w) => w.startsWith(query))).slice(0, 8)
-    .map(([emoji, words]) => ({ id: emoji, label: words.split(" ").find((w) => w.startsWith(query)) ?? "", icon: <span aria-hidden="true" className="text-lg leading-none">{emoji}</span>, insert: `${emoji} ` }));
+function emojiSuggestions(groups: EmojiGroup[] | null, query: string): Suggestion[] {
+  return findEmoji(groups ?? [], query).slice(0, 8)
+    .map(({ emoji, name }) => ({ id: emoji, label: name, icon: <span aria-hidden="true" className="text-lg leading-none">{emoji}</span>, insert: `${emoji} ` }));
 }
 
 /** Commands and names offered while typing. The field keeps the focus; the list follows its keys. */
@@ -87,8 +87,10 @@ export function useSuggestions({ text, setText, input, chooseFiles }: {
     };
   }, [t, managed, commands, souls, plugins, chat, chooseFiles]);
 
+  const locale = useStore((s) => s.resolvedLocale);
+  const emoji = useEmoji(locale, token?.mark === ":");
   const items = token && dismissed !== token.start
-    ? token.mark === ":" ? findEmoji(token.query) : all[token.mark].filter((s) => [s.id, s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
+    ? token.mark === ":" ? emojiSuggestions(emoji, token.query) : all[token.mark].filter((s) => [s.id, s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
     : [];
   const at = Math.min(index, items.length - 1);
   useEffect(() => { setIndex(0); }, [token?.mark, token?.query]);

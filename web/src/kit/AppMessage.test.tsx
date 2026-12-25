@@ -25,6 +25,12 @@ describe("a message of a connected app", () => {
     shown({ text: "rahasia", revoked: true, app: { type: "text" } });
     expect(screen.queryByText("rahasia")).toBeNull();
   });
+  it("says who is quoted, and that a photo to be seen once opens only in the app", () => {
+    shown({ text: "iya", app: { type: "media", kind: "image", message_id: "A", seen_once: true, quoted_text: "jadi datang?", quoted_from: { name: "Pak Udin" } } });
+    expect(screen.getByText("Pak Udin")).toBeTruthy();
+    expect(screen.getByText(/seen only once/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Photo" })).toHaveProperty("disabled", true);
+  });
   it("puts what the owner wrote on the right without a name", () => {
     const { container } = render(<AppMessage message={normMessage({ id: "1", role: "user", text: "siap bu", app: { type: "text" } })} atts={[]} />);
     expect(container.querySelector(".justify-end")).toBeTruthy();

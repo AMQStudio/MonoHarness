@@ -42,8 +42,9 @@ export function clock(time: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2023, 0, 1, hour, minute));
 }
 
-/** Day and time in the time zone of this browser. */
+/** Day and time in the time zone of this browser; empty for what has no time, such as a job that waits for a message. */
 export function moment(ms: number, locale: string): string {
+  if (Number.isNaN(new Date(ms).getTime())) return "";
   return new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms);
 }
 
@@ -51,6 +52,11 @@ export function moment(ms: number, locale: string): string {
 export function localInput(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** Which messages a job waits for; `chat` is the title of that chat. */
+export function watchText(watch: string, chat: string | undefined, t: Dictionary): string {
+  return watch.endsWith("*") ? t.onAnyMessage : t.onMessageIn.replace("{chat}", chat || watch);
 }
 
 /** One time on several days of the week, such as "30 4 * * 1,4" or "0 7 * * 1-6". */

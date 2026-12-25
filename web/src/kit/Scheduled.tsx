@@ -1,7 +1,7 @@
 import { ArrowLeft, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { Schedule } from "../api/types";
-import { cronOf, localInput, moment, repeatOf, repeatText, weekday, type Repeat } from "../lib/schedules";
+import { cronOf, localInput, moment, repeatOf, repeatText, weekday, type Repeat, watchText } from "../lib/schedules";
 import { chatName } from "../lib/chats";
 import { chatAt, useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
@@ -69,7 +69,7 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
   // A single run whose time is over has nothing to continue; it needs a new time first.
   const watched = useStore((s) => s.conversations.find((c) => c.place === schedule.watch)?.title);
   const when = schedule.watch
-    ? schedule.watch.endsWith("*") ? t.onAnyMessage : t.onMessageIn.replace("{chat}", watched || schedule.watch)
+    ? watchText(schedule.watch, watched, t)
     : schedule.cron ? repeatText(repeatOf(schedule.cron), locale, t) : t.repeatOnce;
   const over = !schedule.cron && !schedule.watch && schedule.next_due_ms <= Date.now();
   const toggle = async () => {

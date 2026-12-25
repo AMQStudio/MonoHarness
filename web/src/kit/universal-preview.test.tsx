@@ -104,6 +104,7 @@ describe("UniversalFilePreview & Asset Cards", () => {
     expect(classifyPreviewKind("logo.svg")).toBe("svg");
     expect(classifyPreviewKind("paper.pdf")).toBe("pdf");
     expect(classifyPreviewKind("page.html")).toBe("html");
+    expect(classifyPreviewKind("photo.png", "text/html; charset=utf-8")).toBe("html");
     expect(classifyPreviewKind("flow.mmd")).toBe("mermaid");
     expect(classifyPreviewKind("data.csv")).toBe("csv");
     expect(classifyPreviewKind("data.tsv")).toBe("csv");

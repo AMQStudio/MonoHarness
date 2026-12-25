@@ -646,7 +646,7 @@ impl GatewayHandle {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         self.router
-            .connect_ndjson_stream_for_soul(reader, writer, expected_body_id, soul_id)
+            .connect_ndjson_stream_for_soul(reader, writer, expected_body_id, soul_id, None)
             .await
     }
 
@@ -1262,6 +1262,27 @@ impl GatewayHandle {
             .lock_unpoisoned("soul supervisors lock")
             .get(soul_id)
             .cloned()
+    }
+
+    /// Stops the plugins of an assistant that is gone, so that its accounts hear nothing more.
+    pub(crate) fn stop_plugins_of(&self, soul_id: &str) {
+        super::soul::stop_soul_supervisor(&self.soul_supervisors, soul_id);
+    }
+
+    /// What runs plugins: the shared one first, then that of each assistant with its own.
+    #[must_use]
+    pub fn all_supervisors(&self) -> Vec<crate::supervisor::PluginSupervisor> {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        let shared = self
+            .plugin_supervisor
+            .read_unpoisoned("plugin supervisor lock")
+            .clone();
+        let own = self
+            .soul_supervisors
+            .lock_unpoisoned("soul supervisors lock");
+        (shared.into_iter())
+            .chain(own.values().map(|own| own.as_ref().clone()))
+            .collect()
     }
 
     /// Updates cached provider secrets used when instantiating or refreshing soul routes.

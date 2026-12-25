@@ -34,9 +34,11 @@ export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskI
     ? <><span className="font-medium text-fg">{step(current + 1)}</span>{open ? null : ` ${inNoteNames(rows[current].task.title)}`}</>
     : rows.length === 1 && done === 0
       ? <><span className="font-medium text-fg">{labels[rows[0].state]}</span>{open ? null : ` ${inNoteNames(rows[0].task.title)}`}</>
+      // The assistant may forget to tick off steps; counting none would call finished work undone.
+      : !live && !halted && done === 0 ? <span className="font-medium text-fg">{t.workPlan}</span>
       : <span className="font-medium text-fg">{t.planDone.replace("{n}", String(done)).replace("{total}", String(rows.length))}</span>;
   return (
-    <section aria-label={t.plan} data-testid="turn-plan" className={cn("rounded-lg border border-border text-sm text-mutedfg", !folds && "px-3 py-2")}>
+    <section aria-label={t.workPlan} data-testid="turn-plan" className={cn("rounded-lg border border-border text-sm text-mutedfg", !folds && "px-3 py-2")}>
       {folds ? (
         <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={cn(focusRing, "flex min-h-9 w-full items-center gap-2 rounded-md px-3 text-left max-md:min-h-11")}>
           <span className="min-w-0 flex-1 truncate">{title}</span>
