@@ -13,6 +13,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useCopyToClipboard } from "../../lib/useCopyToClipboard";
 import { InlineDiagram } from "../InlineDiagram";
+import { cn } from "../../lib/utils";
 import { useT } from "../useT";
 
 /** Error boundary preventing malformed markdown or streaming syntax from crashing chat/previews. */
@@ -95,17 +96,20 @@ export const sharedMarkdownElements = {
  * The "Open as artifact" action lives with the message actions in ChatCanvas.tsx.
  */
 
+/** A block that holds words to copy, such as a message, and no code. */
+const isWords = (language: string | undefined) => /^(?:markdown|md|text|txt|plain|plaintext)$/i.test(language ?? "");
+
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   return (
     <div className="mt-3 flex items-center justify-between rounded-t-xl border-b border-border bg-surface2 py-1 pr-1.5 pl-4 text-2xs text-mutedfg">
-      <span className="font-mono">{language || "code"}</span>
+      <span className={language && !isWords(language) ? "font-mono" : undefined}>{language && !isWords(language) ? language : t.textBlock}</span>
       <button
         type="button"
         onClick={() => copyToClipboard(code)}
         className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
-        aria-label={t.copyCode}
+        aria-label={language && !isWords(language) ? t.copyCode : t.copyText}
       >
         {isCopied ? <Check className="mono-swap size-3.5" /> : <Copy className="size-3.5" />}
         {isCopied ? t.copied : t.copy}
@@ -123,9 +127,10 @@ const defaultComponents = memoizeMarkdownComponents({
   code({ className, children }: { className?: string; children?: React.ReactNode }) {
     const isBlock = useIsMarkdownCodeBlock();
     if (isBlock) {
+      const language = /language-(\S+)/.exec(className ?? "")?.[1];
       return (
-        <pre tabIndex={0} className="!mt-0 !rounded-t-none">
-          <code className={className}>{children}</code>
+        <pre tabIndex={0} className={cn("!mt-0 !rounded-t-none", (!language || isWords(language)) && "break-words !whitespace-pre-wrap")}>
+          <code className={cn(className, isWords(language) && "!font-sans !whitespace-pre-wrap")}>{children}</code>
         </pre>
       );
     }

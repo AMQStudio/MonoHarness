@@ -798,7 +798,8 @@ impl GatewayOwner {
     /// Whom assistants answer in connected apps, for an assistant that connects or explains one.
     #[must_use]
     pub fn who_is_answered(&self) -> String {
-        let valve = &self.config_snapshot().valve;
+        let config = self.config_snapshot();
+        let valve = &config.valve;
         let mut text = if valve.answer_everyone {
             "Everyone who writes in a private chat there is answered. In a group you answer only when somebody calls you or answers you, except in the groups named in valve.always_answer: if people are to get answers in a group, add its full name there with system.config_set, and do not say before that they are answered. What came while the app was not connected got no answer: look with chats.read who still waits and answer them.".to_owned()
         } else {
@@ -809,6 +810,23 @@ impl GatewayOwner {
             text.push_str(&format!(
                 " Answered without being called: {}.",
                 valve.always_answer.join(", ")
+            ));
+        }
+        let open: Vec<String> = (config.persons.iter())
+            .filter(|person| {
+                person
+                    .accounts
+                    .iter()
+                    .any(|a| a.body_id.as_str() == crate::config::GROUP)
+            })
+            .filter_map(|person| Some((person.name.as_deref()?, person.limits.as_ref()?)))
+            .filter(|(_, limits)| !limits.may.is_empty())
+            .map(|(name, limits)| format!("{name} ({})", limits.may))
+            .collect();
+        if !open.is_empty() {
+            text.push_str(&format!(
+                " Groups that are open already, without being called and only for this: {}.",
+                open.join("; ")
             ));
         }
         if !valve.never_answer.is_empty() {

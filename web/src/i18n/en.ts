@@ -234,6 +234,8 @@ export const en = {
   create: "Create",
   close: "Close",
   copyCode: "Copy code",
+  textBlock: "Text",
+  copyText: "Copy text",
   copy: "Copy",
   copied: "Copied",
   download: "Download",

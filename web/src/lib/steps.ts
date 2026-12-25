@@ -33,10 +33,10 @@ const KIND_SENTENCES = {
   exec: { running: "stepRunning", done: "stepRan" },
 } as const;
 
-/** Notes and lists are known by their name, not by their path: "warung/catatan-stok.md" is "Catatan stok". */
+/** Notes, lists and sheets are known by their name, not by their path: "warung/catatan-stok.md" is "Catatan stok". */
 export function noteName(path: string): string | undefined {
   const file = path.split("/").pop() ?? path;
-  if (!/\.(?:md|txt|csv)$/i.test(file) || /[\n:*?]/.test(path)) return undefined;
+  if (!/\.(?:md|txt|csv|html|pdf|docx|xlsx|pptx)$/i.test(file) || /^index\./i.test(file) || /[\n:*?]/.test(path)) return undefined;
   const name = file.slice(0, file.lastIndexOf(".")).replace(/[-_]/g, " ").trim();
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : undefined;
 }

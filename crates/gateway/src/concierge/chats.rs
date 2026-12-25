@@ -238,6 +238,13 @@ pub(super) fn both_sides(events: &[EventRecord]) -> Vec<Heard> {
     said
 }
 
+/// Oldest first. A message heard here is also in the archive when its app came from another
+/// assistant.
+fn once_each(heard: &mut Vec<Heard>) {
+    heard.sort_by(|a, b| (a.at_ms, &a.place, &a.text).cmp(&(b.at_ms, &b.place, &b.text)));
+    heard.dedup_by(|a, b| (a.at_ms, &a.place, &a.text) == (b.at_ms, &b.place, &b.text));
+}
+
 pub(super) async fn handle_chats_read(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -278,7 +285,9 @@ pub(super) async fn handle_chats_read(
     let old_chats = archive.as_ref().map_or_else(Vec::new, chats_of);
     let words = words_to_find(&args);
     let words = words.as_deref();
-    let chat = req_non_empty_str(&args, "chat");
+    // A list of all chats for a chat named by another key would look like an answer.
+    let chat =
+        (["chat", "chat_id", "id", "place"].iter()).find_map(|key| req_non_empty_str(&args, key));
     if let Some(words) = words {
         let words = crate::app_archive::beginnings(words);
         heard.retain(|m| {
@@ -310,7 +319,7 @@ pub(super) async fn handle_chats_read(
         old.sort_by_key(|m| m.id);
         old.dedup_by_key(|m| m.id);
         heard.extend(old.iter().filter_map(Heard::old));
-        heard.sort_by_key(|m| m.at_ms);
+        once_each(&mut heard);
     }
     let heard = heard.into_iter().filter(|m| m.at_ms >= since);
     let zone = owner.time_zone_of(asker);
@@ -521,6 +530,26 @@ mod tests {
         assert!(is_connected_app("tg:dm:42"));
         assert!(!is_connected_app("web:soul"));
         assert!(!is_connected_app("wa:system"));
+    }
+
+    #[test]
+    fn a_message_heard_and_archived_is_shown_once() {
+        let at = |at_ms: u64, text: &str| Heard {
+            place: "wa:group:1@g.us".into(),
+            chat: None,
+            from: "Wati".into(),
+            phone: None,
+            text: text.into(),
+            at_ms,
+        };
+        let mut heard = vec![
+            at(5, "Kapan?"),
+            at(5, "Halo"),
+            at(9, "Kapan?"),
+            at(5, "Kapan?"),
+        ];
+        once_each(&mut heard);
+        assert_eq!(heard, [at(5, "Halo"), at(5, "Kapan?"), at(9, "Kapan?")]);
     }
 
     #[test]

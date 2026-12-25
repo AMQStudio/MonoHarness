@@ -236,6 +236,8 @@ export const id: Dictionary = {
   create: "Buat",
   close: "Tutup",
   copyCode: "Salin kode",
+  textBlock: "Teks",
+  copyText: "Salin teks",
   copy: "Salin",
   copied: "Tersalin",
   download: "Unduh",
