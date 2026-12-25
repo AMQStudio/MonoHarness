@@ -11,7 +11,7 @@ use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
-use tokenizers::{EncodeOptions, Tokenizer};
+use tokenizers::Tokenizer;
 
 use crate::embed::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedContent,
@@ -98,7 +98,7 @@ impl LocalGemma {
             return Ok(());
         }
         let runtime = onnx_runtime(&self.folder.join(ONNX_LIBRARY))?;
-        let tokenizer = tokenizers::from_file(self.folder.join(GEMMA_TOKENIZER))
+        let tokenizer = Tokenizer::from_file(self.folder.join(GEMMA_TOKENIZER))
             .map_err(|e| broken("tokenizer", e))?;
         let threads =
             std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(4));
@@ -122,13 +122,9 @@ impl LocalGemma {
 
 impl Engine {
     fn vector(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
-        let encoded = (self.tokenizer.encode(text, &EncodeOptions::default()))
-            .wait()
-            .map_err(|e| broken("tokenizer", e))?;
-        let mut ids: Vec<i64> = encoded
-            .first()
-            .map(|encoding| encoding.ids().iter().map(|id| i64::from(*id)).collect())
-            .unwrap_or_default();
+        let encoded =
+            (self.tokenizer.encode_fast(text, true)).map_err(|e| broken("tokenizer", e))?;
+        let mut ids: Vec<i64> = encoded.get_ids().iter().map(|id| i64::from(*id)).collect();
         if ids.len() > MOST_TOKENS {
             // The last one ends the text.
             let end = ids.pop();
