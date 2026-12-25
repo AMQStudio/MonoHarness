@@ -32,7 +32,7 @@ function factsOf(args: object, locale: string, t: Dictionary, names: Record<stri
     if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t, names);
     const name = key.split(".").pop() ?? key;
     const words = (v: unknown) => settingWords(name, asLines(v), locale, t);
-    return `${names[key] || fieldWords(name, t)}: ${Array.isArray(value) ? value.map(words).join(", ") : words(value)}`;
+    return `${names[key] || fieldWords(name, t)}: ${Array.isArray(value) ? value.map(words).join(", ") || t.valueNone : words(value)}`;
   }).filter(Boolean).join(" · ");
 }
 

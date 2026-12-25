@@ -51,6 +51,8 @@ struct QueueScriptedProvider {
     rules: StdMutex<Vec<ScriptedRule>>,
     captured: Arc<StdMutex<Vec<ModelRequest>>>,
     thinks_ms: std::sync::atomic::AtomicU64,
+    /// What it says when it is asked to classify something.
+    classifies: StdMutex<Option<String>>,
 }
 
 struct ScriptedRule {
@@ -70,6 +72,7 @@ impl QueueScriptedProvider {
             rules: StdMutex::new(Vec::new()),
             captured,
             thinks_ms: Default::default(),
+            classifies: Default::default(),
         }
     }
 
@@ -179,6 +182,8 @@ impl ModelProvider for QueueScriptedProvider {
                     None
                 }
             })
+        } else if request.purpose == ModelPurpose::Classify {
+            self.classifies.lock().expect("classifies").clone()
         } else {
             None
         };
@@ -3093,4 +3098,80 @@ async fn schedules_that_come_due_together_run_one_after_the_other() {
         }
     }
     assert_eq!(seen, ["asked", "ended", "asked", "ended"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_group_the_owner_named_a_question_needs_no_call() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[1]}"#.to_owned());
+    let (named, other) = ("app:group:1", "app:group:2");
+    let handle = h.owner.handle();
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[named, other], Vec::new());
+    let tx = control.wait_connected().await;
+    let said = [
+        (named, "Tunas Muda", "seru ya kemarin", false),
+        (named, "Tunas Muda", "rapat jam berapa", false),
+        (named, "Tunas Muda", "iuran berapa", true),
+        (other, "RT 04", "rapat jam berapa", false),
+    ];
+    for (i, (place, title, text, listen_only)) in said.into_iter().enumerate() {
+        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Joko", "text": text, "listen_only": listen_only });
+        let joko = ActorId::new("app:user:628111");
+        let percept = Percept::minimal(
+            joko.clone(),
+            PlaceId::new(place),
+            Audience::new([joko, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        let id = i64::try_from(i).expect("small") + 1;
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    }
+
+    let mut called = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        called =
+            (events.iter())
+                .filter(|event| event.place.as_str().starts_with("app:group"))
+                .filter_map(|event| match &event.detail {
+                    Some(EventDetail::PerceptMeta { addressees, .. }) => {
+                        Some((
+                            event.place.as_str().to_owned(),
+                            serde_json::from_slice::<Value>(event.payload.as_bytes())
+                                .expect("json")["text"]
+                                .clone(),
+                            !addressees.is_empty(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+        if called.len() == said.len() {
+            break;
+        }
+    }
+    called.sort_by_key(|(place, _, _)| place.clone());
+    let is_called = |i: usize| (called[i].1.as_str().unwrap_or_default(), called[i].2);
+    assert_eq!(called.len(), 4, "{called:?}");
+    assert_eq!(is_called(0), ("iuran berapa", false));
+    assert_eq!(is_called(1), ("seru ya kemarin", false));
+    assert_eq!(is_called(2), ("rapat jam berapa", true));
+    assert_eq!(is_called(3), ("rapat jam berapa", false));
+    let captured = h.captured.lock().expect("captured");
+    let weighed: Vec<String> = (captured.iter())
+        .filter(|request| request.purpose == ModelPurpose::Classify)
+        .map(flatten_prompt)
+        .filter(|prompt| prompt.contains("Which of the new messages"))
+        .collect();
+    assert_eq!(
+        weighed.len(),
+        1,
+        "one question for what was written together"
+    );
+    assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
 }

@@ -78,7 +78,7 @@ By default an assistant answers the owner and the people the owner added; messag
 |---|---|
 | `answer_everyone` | Everybody who writes is answered, for a shop or an organisation. |
 | `never_answer` | People and groups that are never answered, whatever else is set. |
-| `always_answer` | People and groups that are answered although `answer_everyone` is off. |
+| `always_answer` | People and groups that are answered although `answer_everyone` is off. In a group named here nobody has to call the assistant: a small request to the model weighs which messages it answers. |
 
 An entry is a phone number, the name somebody writes under, or the full name of a group. A number matches however it is written: `0812…`, `62812…` and `+62 812…` are the same one. A longer number with the same end is somebody else. A number is safer than a name, which anybody can take.
 

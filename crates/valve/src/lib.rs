@@ -68,5 +68,7 @@ pub use taint::{
     TaintActionCheck, check_action_under_taint, combine_taint, evaluate_context_turn_taint,
     is_cross_audience_action, is_memory_write_taint_blocked, join_compaction_taint,
 };
-pub use valve::{AppMarks, NEVER_ANSWERED, ONLY_RECORDED, OWNER_IS_TALKING, Valve};
+pub use valve::{
+    AppMarks, NEVER_ANSWERED, ONLY_RECORDED, OWNER_IS_TALKING, Valve, is_named, names_chat,
+};
 pub use verdict::{ValveAuditLog, ValveDoorKind, ValveVerdictRecord};

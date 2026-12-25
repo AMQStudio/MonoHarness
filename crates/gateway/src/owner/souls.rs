@@ -553,6 +553,15 @@ impl GatewayOwner {
         Ok(rec)
     }
 
+    /// The id and the name of the assistant that answers at `place`.
+    pub(crate) fn assistant_at(&self, place: &monoharness_protocol::PlaceId) -> (String, String) {
+        let souls = self.souls.lock_unpoisoned("souls registry lock");
+        let id = (souls.place_bindings().get(place.as_str()).cloned())
+            .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+        drop(souls);
+        self.approval_soul_identity(&id)
+    }
+
     /// Runs the stateless harness director (`ModelPurpose::Classify`) to pick recipients and
     /// optionally a running task id when steps 1–5 of deterministic routing do not settle it.
     #[allow(clippy::too_many_arguments)]

@@ -25,6 +25,11 @@
 - A schedule waits until the assistant has finished in its conversation, for five minutes at most.
   Before, several of them and a message of the owner could share one turn, and the silence of one was
   shown as an error to the owner.
+- In a group of a connected app that you named under "May get answers" (`valve.always_answer`), an
+  assistant answers what people ask without being called. A small request to the model weighs what
+  was said; news, thanks and what people ask each other stay without an answer.
+- Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so
+  its steps are described in your language.
 - After the app was away, for instance after a power cut, an open page loads its chat again. A message
   that arrived no longer looks failed, one that did not stays there, and the AI provider is not blamed.
 - A newer change of the same thing closes the older card, which says so, instead of leaving a button

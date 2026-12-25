@@ -1,0 +1,181 @@
+//! Groups of connected apps that the owner opened by name. People there do not call the assistant,
+//! so what nobody addressed is weighed: is it something the assistant should answer?
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use monoharness_core::Input;
+use monoharness_core::{EventKind, ModelPurpose};
+use monoharness_protocol::{ActorId, Percept, PlaceId};
+use tokio::sync::{mpsc, watch};
+
+use super::chats::both_sides;
+use crate::GatewayOwner;
+use crate::sync_util::UnpoisonedMutexExt;
+use monoharness_reason::channel_routing::{GroupQuestion, build_group_request, parse_group_output};
+
+/// People write one thing in several messages, and often somebody else answers.
+const PAUSE: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_secs(20);
+const RECENT: usize = 20;
+
+type Waiting = Arc<Mutex<BTreeMap<PlaceId, Vec<Percept>>>>;
+
+/// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
+/// where it should answer.
+pub(super) async fn run_open_groups(
+    owner: GatewayOwner,
+    mut heard: mpsc::UnboundedReceiver<Percept>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let waiting = Waiting::default();
+    loop {
+        let percept = tokio::select! {
+            biased;
+            _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
+            percept = heard.recv() => match percept { Some(percept) => percept, None => break },
+        };
+        if !is_open(&owner, &percept) {
+            hand_on(&owner, percept).await;
+            continue;
+        }
+        let place = percept.place.clone();
+        let is_first = {
+            let mut waiting = waiting.lock_unpoisoned("open groups lock");
+            let is_first = !waiting.contains_key(&place);
+            waiting.entry(place.clone()).or_default().push(percept);
+            is_first
+        };
+        if is_first {
+            let group = weigh_group(
+                owner.clone_without_guard(),
+                place,
+                Arc::clone(&waiting),
+                shutdown.clone(),
+            );
+            tokio::spawn(group);
+        }
+    }
+}
+
+/// Weighs what is said in one group, in the order it was said, until it is quiet there.
+async fn weigh_group(
+    owner: GatewayOwner,
+    place: PlaceId,
+    waiting: Waiting,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(PAUSE) => {}
+            _ = shutdown.changed() => {}
+        }
+        let said = {
+            let mut waiting = waiting.lock_unpoisoned("open groups lock");
+            let said = waiting
+                .get_mut(&place)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            if said.is_empty() {
+                waiting.remove(&place);
+                return;
+            }
+            said
+        };
+        let (soul, _) = owner.assistant_at(&place);
+        let meant = tokio::select! {
+            meant = tokio::time::timeout(PATIENCE, meant_for_it(&owner, &place, &said)) => meant.unwrap_or_default(),
+            _ = shutdown.changed() => Vec::new(),
+        };
+        for (i, mut percept) in said.into_iter().enumerate() {
+            if meant.contains(&i) {
+                percept.addressees = vec![ActorId::new(&soul)];
+            }
+            hand_on(&owner, percept).await;
+        }
+    }
+}
+
+async fn hand_on(owner: &GatewayOwner, percept: Percept) {
+    let input = Input::Percept(Box::new(percept));
+    let ingress = owner.handle().ingress();
+    if let Err(e) = (ingress.submit_with_retry(input, 20, Duration::from_millis(250))).await {
+        (owner.runlog()).warn("groups", &format!("a message of a group was lost: {e}"));
+    }
+}
+
+/// Whether the assistant answers in this group without being called.
+fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
+    let message: serde_json::Value =
+        serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
+    let is = |mark: &str| message[mark].as_bool() == Some(true);
+    let valve = &owner.config_snapshot().valve;
+    message["chat_kind"].as_str() == Some("group")
+        && message["type"]
+            .as_str()
+            .is_none_or(|kind| kind != "reaction")
+        && !is("from_me")
+        && !is("listen_only")
+        && percept.named.is_empty()
+        && monoharness_valve::names_chat(&valve.always_answer, percept)
+        && !monoharness_valve::is_named(&valve.never_answer, percept)
+}
+
+/// Which of `said` the assistant should answer.
+async fn meant_for_it(owner: &GatewayOwner, place: &PlaceId, said: &[Percept]) -> Vec<usize> {
+    let words = |percept: &Percept| {
+        let read = super::chats::AppMessage::read(place.as_str(), percept.payload.as_bytes());
+        let read = read.filter(|message| !message.text.is_empty())?;
+        Some((read.from.unwrap_or_default(), read.text, read.chat))
+    };
+    let new: Vec<(usize, String, String)> = said
+        .iter()
+        .enumerate()
+        .filter_map(|(i, percept)| words(percept).map(|(from, text, _)| (i, from, text)))
+        .collect();
+    if new.is_empty() {
+        return Vec::new();
+    }
+    let (soul, name) = owner.assistant_at(place);
+    let instructions = if soul == crate::souls::DEFAULT_SOUL_ID {
+        owner.soul_settings().instructions
+    } else {
+        (owner.soul_effective_config(&soul).ok()).and_then(|config| config.soul.instructions)
+    };
+    let kinds = [EventKind::Percept, EventKind::Action];
+    let recent = owner
+        .handle()
+        .place_tail_for_soul(Some(&soul), place.clone(), &kinds, None, RECENT)
+        .await
+        .unwrap_or_default();
+    let recent: Vec<(String, String)> = both_sides(&recent)
+        .into_iter()
+        .map(|m| (m.from, m.text))
+        .collect();
+    let title = said.iter().find_map(|percept| words(percept)?.2);
+    let Some((provider, model)) = owner.handle().metered_classify_route_for_soul(Some(&soul))
+    else {
+        return Vec::new();
+    };
+    let mut request = build_group_request(
+        &model,
+        &GroupQuestion {
+            assistant: &name,
+            group: title.as_deref().unwrap_or_default(),
+            instructions: instructions.as_deref().unwrap_or_default(),
+            recent: &recent,
+            new: &new,
+        },
+    );
+    request.reasoning_effort = (owner.handle().live_model())
+        .lowest_side_call_effort_for_soul(&soul, ModelPurpose::Classify);
+    let answer = tokio::task::spawn_blocking(move || provider.invoke(&request)).await;
+    match answer {
+        Ok(Ok(success)) => parse_group_output(&success.raw_text),
+        Ok(Err(e)) => {
+            (owner.runlog()).warn("groups", &format!("{place} was not weighed: {e}"));
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    }
+}

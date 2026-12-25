@@ -168,7 +168,7 @@ async fn events_after(
 }
 
 /// What people and the assistant itself wrote, each with the name of its chat where one is known.
-fn both_sides(events: &[EventRecord]) -> Vec<Heard> {
+pub(super) fn both_sides(events: &[EventRecord]) -> Vec<Heard> {
     let mut names = std::collections::BTreeMap::new();
     let mut said: Vec<Heard> = events
         .iter()

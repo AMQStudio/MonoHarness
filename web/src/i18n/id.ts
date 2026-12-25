@@ -109,7 +109,7 @@ export const id: Dictionary = {
   applyChange: "Terapkan",
   field_answer_everyone: "Semua yang menulis dijawab",
   field_never_answer: "Tidak pernah dijawab",
-  field_always_answer: "Selalu dijawab",
+  field_always_answer: "Boleh dijawab",
   field_number: "Nomor",
   field_may: "Boleh",
   field_sees: "Bisa melihat",

@@ -570,6 +570,8 @@ struct RouterState {
     contexts: crate::plugin_context::PluginContexts,
     looks: crate::plugin_looks::PluginLooks,
     archive: Option<Arc<crate::app_archive::AppArchive>>,
+    /// Who weighs what nobody in a group addressed to an assistant.
+    unaddressed: Option<mpsc::UnboundedSender<monoharness_protocol::Percept>>,
 }
 
 /// Registers `body_id`'s declared places without letting a per-soul plugin instance
@@ -816,6 +818,15 @@ impl BodyRouter {
 
     pub(crate) fn report_lost_plugin(&self, lost: crate::supervisor::LostPlugin) {
         let _ = self.lost_plugins.send(lost);
+    }
+
+    /// Hands what apps bring without an addressee to the receiver, which passes it on.
+    pub(crate) fn take_unaddressed(
+        &self,
+    ) -> mpsc::UnboundedReceiver<monoharness_protocol::Percept> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.inner.lock_unpoisoned("router lock").unaddressed = Some(tx);
+        rx
     }
 
     pub(crate) fn set_archive(&self, archive: Arc<crate::app_archive::AppArchive>) {

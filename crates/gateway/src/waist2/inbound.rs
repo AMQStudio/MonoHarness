@@ -414,6 +414,17 @@ impl BodyRouter {
             }
         }
 
+        if body_id.is_some() && percept.addressees.is_empty() {
+            let weigh = self
+                .inner
+                .lock_unpoisoned("router lock")
+                .unaddressed
+                .clone();
+            if weigh.is_some_and(|weigh| weigh.send(percept.clone()).is_ok()) {
+                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            }
+        }
+
         if let Err(err) = self.ingress.try_submit(Input::Percept(Box::new(percept))) {
             return serialize_err_response(
                 rpc_id,

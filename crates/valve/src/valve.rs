@@ -88,6 +88,24 @@ fn is_id_or_number(entry: &str, ids: &[&str]) -> bool {
                 && ids.iter().any(|id| crate::phone::is_number_of(entry, id)))
 }
 
+fn lower_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether one of `list` is the chat itself, by its id or its full name, not only somebody in it.
+#[must_use]
+pub fn names_chat(list: &[String], percept: &Percept) -> bool {
+    let message: serde_json::Value =
+        serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
+    let title = lower_words(message["chat_title"].as_str().unwrap_or_default());
+    list.iter().any(|entry| {
+        entry.trim() == percept.place.as_str() || !title.is_empty() && lower_words(entry) == title
+    })
+}
+
 /// Whether `entry` of `never_answer` or `always_answer` means this sender: the number in the id of the chat, however
 /// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon", and the
 /// full name of a group means everybody in it.
@@ -102,14 +120,8 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
         .ok()
         .is_some_and(|message| {
-            let words = |text: &str| -> Vec<String> {
-                text.split(|c: char| !c.is_alphanumeric())
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_lowercase)
-                    .collect()
-            };
-            let meant = words(entry);
-            let named = |key: &str| message.get(key).and_then(|n| n.as_str()).map(words);
+            let meant = lower_words(entry);
+            let named = |key: &str| message.get(key).and_then(|n| n.as_str()).map(lower_words);
             let by =
                 named("sender_name").is_some_and(|name| meant.iter().all(|w| name.contains(w)));
             !meant.is_empty() && (by || named("chat_title").is_some_and(|title| title == meant))
@@ -132,7 +144,9 @@ fn carries_its_own_taint(action: &Action) -> bool {
         )
 }
 
-fn is_named(list: &[String], percept: &Percept) -> bool {
+/// Whether one of `list` means the sender or the chat.
+#[must_use]
+pub fn is_named(list: &[String], percept: &Percept) -> bool {
     list.iter().any(|entry| is_meant(entry, percept))
 }
 

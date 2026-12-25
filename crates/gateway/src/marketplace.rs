@@ -724,6 +724,58 @@ pub fn install_binary_atomically(
     Ok(final_path)
 }
 
+/// What a release carries beside its program: the manifest and what the manifest points to.
+pub(crate) const INSTALLED_BESIDE_PROGRAM: [&str; 5] = [
+    "mono.plugin.toml",
+    "plugin-metadata.json",
+    "skills",
+    "ui",
+    "assets",
+];
+
+/// Puts what the release carries beside `program` into the folder of the plugin. What an older
+/// release left there goes.
+fn install_beside_program(
+    program: &Path,
+    extract_dir: &Path,
+    plugin_dir: &Path,
+) -> Result<(), String> {
+    let has_manifest = |dir: &&Path| dir.join(INSTALLED_BESIDE_PROGRAM[0]).is_file();
+    let Some(release) = (program.ancestors().skip(1))
+        .take_while(|dir| dir.starts_with(extract_dir))
+        .find(has_manifest)
+    else {
+        return Ok(());
+    };
+    for name in INSTALLED_BESIDE_PROGRAM {
+        let (from, to) = (release.join(name), plugin_dir.join(name));
+        let failed = |e: std::io::Error| format!("failed to install '{}': {e}", to.display());
+        if to.is_dir() {
+            std::fs::remove_dir_all(&to).map_err(failed)?;
+        } else if to.exists() {
+            std::fs::remove_file(&to).map_err(failed)?;
+        }
+        copy_without_links(&from, &to).map_err(failed)?;
+    }
+    Ok(())
+}
+
+fn copy_without_links(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Ok(kind) = std::fs::symlink_metadata(from).map(|meta| meta.file_type()) else {
+        return Ok(());
+    };
+    if kind.is_file() {
+        std::fs::copy(from, to)?;
+    } else if kind.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_without_links(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 struct GitHubReleasePayload {
     tag_name: Option<String>,
@@ -1151,6 +1203,9 @@ pub fn install_from_github_release(
         req.plugin_id,
         final_bin_name,
     )?;
+    if let Some(plugin_dir) = installed_path.parent() {
+        install_beside_program(&extracted_bin, &extract_dir, plugin_dir)?;
+    }
 
     Ok(OnlineInstallOutcome {
         installed_path,
@@ -1166,6 +1221,33 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn a_release_brings_its_manifest_and_skills_along() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (extracted, plugin) = (dir.path().join("extract"), dir.path().join("plugin"));
+        let release = extracted.join("mono-demo-v1");
+        std::fs::create_dir_all(release.join("skills/greet")).expect("release");
+        std::fs::create_dir_all(plugin.join("skills/old")).expect("plugin");
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).expect("write");
+        write(release.join("body-demo"), "program");
+        write(release.join("mono.plugin.toml"), "new");
+        write(release.join("skills/greet/SKILL.md"), "hello");
+        write(release.join("account.db"), "not from a release");
+        write(plugin.join("mono.plugin.toml"), "old");
+        write(plugin.join("account.db"), "mine");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/passwd", release.join("skills/link")).expect("link");
+
+        install_beside_program(&release.join("body-demo"), &extracted, &plugin).expect("installed");
+
+        let read = |path: &str| std::fs::read_to_string(plugin.join(path)).unwrap_or_default();
+        assert_eq!(read("mono.plugin.toml"), "new");
+        assert_eq!(read("skills/greet/SKILL.md"), "hello");
+        assert_eq!(read("account.db"), "mine");
+        assert!(!plugin.join("skills/old").exists());
+        assert!(!plugin.join("skills/link").exists());
+    }
 
     fn sample_catalog_json() -> String {
         json!({

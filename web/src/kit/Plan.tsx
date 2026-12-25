@@ -32,7 +32,9 @@ export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskI
   const step = (n: number) => t.planStep.replace("{n}", String(n)).replace("{total}", String(rows.length));
   const title = live && current >= 0
     ? <><span className="font-medium text-fg">{step(current + 1)}</span>{open ? null : ` ${inNoteNames(rows[current].task.title)}`}</>
-    : <span className="font-medium text-fg">{t.planDone.replace("{n}", String(done)).replace("{total}", String(rows.length))}</span>;
+    : rows.length === 1 && done === 0
+      ? <><span className="font-medium text-fg">{labels[rows[0].state]}</span>{open ? null : ` ${inNoteNames(rows[0].task.title)}`}</>
+      : <span className="font-medium text-fg">{t.planDone.replace("{n}", String(done)).replace("{total}", String(rows.length))}</span>;
   return (
     <section aria-label={t.plan} data-testid="turn-plan" className={cn("rounded-lg border border-border text-sm text-mutedfg", !folds && "px-3 py-2")}>
       {folds ? (

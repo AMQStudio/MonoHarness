@@ -107,7 +107,7 @@ export const en = {
   applyChange: "Apply",
   field_answer_everyone: "Everybody who writes is answered",
   field_never_answer: "Never answered",
-  field_always_answer: "Answered nevertheless",
+  field_always_answer: "May get answers",
   field_number: "Number",
   field_may: "May",
   field_sees: "Can see",

@@ -31,6 +31,12 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **WHEN** `always_answer = ["Kelas C"]` and Budi writes in `Kelas C`, then in a private chat
 - **THEN** he is answered in the group, and his private message is recorded without an answer.
 
+#### Scenario: A question in a named group needs no call
+- **WHEN** `always_answer` names the group and somebody asks there without calling the assistant
+- **THEN** the gateway weighs what was written together in one classify request, with the instructions of the assistant and the recent messages
+- **AND** only a message that the answer names is addressed to the assistant; the others are recorded, and so are all of them when the request fails
+- **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
+
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.
 

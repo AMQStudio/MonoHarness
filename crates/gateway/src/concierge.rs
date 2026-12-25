@@ -40,6 +40,7 @@ mod config_inspect;
 mod config_set;
 mod harness_change;
 mod interaction_request;
+mod open_groups;
 mod people_manage;
 pub(crate) use people_manage::persons_patch_json;
 mod peer_contact;
@@ -350,6 +351,13 @@ pub(crate) fn spawn_concierge_body(
     tokio::spawn(async move {
         run_schedule_pump(sched_owner, sched_shutdown).await;
     });
+    let unaddressed = router.take_unaddressed();
+    let groups = open_groups::run_open_groups(
+        owner.clone_without_guard(),
+        unaddressed,
+        shutdown_rx.clone(),
+    );
+    tokio::spawn(groups);
     let body_owner = owner;
 
     // 1. In-process Waist-2 NDJSON server loop for `builtin-concierge`.
