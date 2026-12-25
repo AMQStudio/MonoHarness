@@ -872,7 +872,7 @@ mod tests {
             Some("approvals:act")
         );
         assert_eq!(
-            required_scope(&Method::POST, "/api/setup/complete"),
+            required_scope(&Method::POST, "/api/setup/connect"),
             Some("runtime:admin")
         );
         assert_eq!(

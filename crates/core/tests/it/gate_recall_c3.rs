@@ -996,6 +996,7 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
         Some(&1)
     );
 
+    crate::logical_turn::finish_turns(&mut core, 1_050).unwrap();
     // Turn 2: bot_a addresses soul -> consecutive = 1 (< 2) -> Commitment still wakes.
     let mut p2 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_100);
     p2.addressees = vec![ActorId::new("soul")];
@@ -1071,6 +1072,7 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
         Some(&0)
     );
 
+    crate::logical_turn::finish_turns(&mut core, 1_350).unwrap();
     // Next bot_a direct address wakes normally again.
     let mut p4 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_400);
     p4.addressees = vec![ActorId::new("soul")];
@@ -1185,6 +1187,7 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
 
     // 3. Short follow-up trigger (<= 64 bytes) with orthogonal embedding [0, 1, 0].
     //    Without thread blending, cosine to orig_id ([1,0,0]) would be 0.0.
+    crate::logical_turn::finish_turns(&mut core, 7_000).unwrap();
     let mut p_short = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 8_000);
     p_short.payload = OpaquePayload::from_bytes(b"dimana aku ngomong itu?".as_slice());
     p_short.addressees = vec![ActorId::new("soul")];
@@ -1287,6 +1290,7 @@ fn short_trigger_does_not_blend_across_large_session_gap_and_hides_memory_recall
     //    It MUST NOT blend the stale [1, 0, 0] session turn (so wa:dm:match wins over wa:dm:1),
     //    AND MUST expose `memory.recall` in static_core_caps!
     let t_later = 10_000 + 2 * 3_600_000;
+    crate::logical_turn::finish_turns(&mut core, 7_000).unwrap();
     let mut p_short = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], t_later);
     p_short.payload = OpaquePayload::from_bytes(b"who went there?".as_slice());
     p_short.addressees = vec![ActorId::new("soul")];

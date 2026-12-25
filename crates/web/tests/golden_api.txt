@@ -31,9 +31,12 @@
   "souls": [
     {
       "soul_id": "soul",
-      "display_name": "MonoHarness",
+      "display_name": "Mono",
       "bio": null,
       "avatar_url": null,
+      "peers": true,
+      "look": null,
+      "embeddings_count": 0,
       "is_default": true,
       "state": "active",
       "routable": true,
@@ -44,7 +47,7 @@
         "soul": {
           "timezone": "UTC",
           "language": "en",
-          "name": "MonoHarness"
+          "name": "Mono"
         },
         "model": {
           "model": "alpha"
@@ -55,7 +58,15 @@
       "memory_facts": 0,
       "facts_count": 0,
       "memory_embeddings": 0,
-      "embeddings_count": 0
+      "trouble": null,
+      "usage": {
+        "today": 0.0,
+        "month": 0.0,
+        "limit": null,
+        "tokens_today": 0,
+        "tokens_month": 0,
+        "unpriced": false
+      }
     }
   ]
 }
@@ -73,7 +84,9 @@
       "has_promise_alert": false,
       "unread_count": 0,
       "untrusted": false,
-      "manual_title": false
+      "manual_title": false,
+      "pinned": false,
+      "last_message": null
     }
   ]
 }
@@ -84,6 +97,7 @@
     {
       "alias": "alpha",
       "display_name": "Model alpha",
+      "provider": "ollama",
       "efforts": null,
       "supports_reasoning": null,
       "floating": false,
@@ -94,6 +108,7 @@
     {
       "alias": "beta",
       "display_name": "Model beta",
+      "provider": "ollama",
       "efforts": null,
       "supports_reasoning": null,
       "floating": false,
@@ -104,6 +119,7 @@
     {
       "alias": "gamma",
       "display_name": "Model gamma",
+      "provider": "ollama",
       "efforts": null,
       "supports_reasoning": null,
       "floating": false,
@@ -114,6 +130,7 @@
     {
       "alias": "retired-model",
       "display_name": "Retired",
+      "provider": null,
       "efforts": null,
       "supports_reasoning": null,
       "floating": false,
@@ -128,9 +145,6 @@
 event: turn.status
 data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"turn.status","status":"running"}}
 id: 1
-
-event: session.title
-data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"session.title","place":"web:soul","title":"Hello there"}}
 
 event: turn.activity
 data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"turn.activity","activity":{"kind":"model","label_key":"activity.thinking","since_ms":"<since_ms:number>","last_event_ms":"<last_event_ms:number>"}}}
@@ -165,16 +179,19 @@ id: 5
     {
       "id": 11,
       "role": "user",
+      "soul_id": "person",
       "text": "Hello there",
       "content": "Hello there",
       "kind": "percept",
       "place": "web:soul",
       "timestamp_ms": "<timestamp_ms:number>",
-      "turn_id": "<turn_id:string>"
+      "turn_id": "<turn_id:string>",
+      "about": null
     },
     {
       "id": 17,
       "role": "assistant",
+      "soul_id": "soul",
       "text": "Hello! How can I help today?",
       "content": "Hello! How can I help today?",
       "kind": "action",
@@ -258,7 +275,8 @@ id: 5
         "duration_ms": "<duration_ms:number>"
       }
     }
-  ]
+  ],
+  "older": null
 }
 
 ===== GET /api/souls/soul/sessions -> 200 OK (application/json)
@@ -268,13 +286,19 @@ id: 5
     {
       "place": "web:soul",
       "soul_id": "soul",
-      "title": "Hello there",
+      "title": "web:soul",
       "last_activity_ms": "<last_activity_ms:number>",
       "active_schedule_count": 0,
       "has_promise_alert": false,
       "unread_count": 0,
       "untrusted": false,
       "manual_title": false,
+      "pinned": false,
+      "last_message": {
+        "text": "Hello! How can I help today?",
+        "from": "soul",
+        "timestamp_ms": "<timestamp_ms:number>"
+      },
       "updated_at": "<updated_at:string>"
     }
   ]

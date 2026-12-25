@@ -1,0 +1,133 @@
+import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import type { PluginContribution, PluginContributions } from "../api/types";
+import { PHONE, WIDE, useMedia } from "../lib/useMedia";
+import { CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
+import { ChangesPanel, useOpenChanges } from "./DisplayItems";
+import { Files } from "./panel/Files";
+import { Profile } from "./panel/Profile";
+import { Tasks } from "./panel/Tasks";
+import { ResizeHandle } from "./ResizeHandle";
+import { UniversalFilePreview } from "./UniversalFilePreview";
+import { IconButton } from "./ui/button";
+import { useStay } from "./ui/stay";
+import { Tabs } from "./ui/tabs";
+import { useT } from "./useT";
+
+const PluginWebviewHost = lazy(() => import("./PluginWebviewHost").then((m) => ({ default: m.PluginWebviewHost })));
+
+/** Width the chat keeps beside the panel; the same number is in the class of the panel. */
+const CHAT_MIN = 400;
+
+/** The `panel` value that shows this plugin view. */
+export function panelKey(c: Pick<PluginContribution, "plugin_id" | "id">): string {
+  return `${c.plugin_id}:${c.id}`;
+}
+
+/** The plugin view named by a panel key, or by a bare id as plugins send it. */
+export function findPanel(contributions: PluginContributions | null, key: string): PluginContribution | undefined {
+  if (!contributions) return undefined;
+  const { chat_panels, sidebar_views, status_bar, commands } = contributions;
+  return [...chat_panels, ...sidebar_views, ...status_bar, ...commands].find((c) => c.entry && (panelKey(c) === key || c.id === key));
+}
+
+/** Files and plugin views have the panel to themselves, up to its edges. */
+const OWN_TABS = [TASKS_TAB, FILES_TAB, PROFILE_TAB];
+
+/**
+ * What belongs to the conversation, beside it on wide screens and over it on smaller ones: its
+ * tasks, files and profile, the plugins' panels, a plugin view opened from elsewhere, and the open file.
+ */
+export const SidePanel = memo(function SidePanel() {
+  const t = useT();
+  const panel = useStore((s) => s.panel);
+  const preview = useStore((s) => s.pluginPreview);
+  const contributions = useStore((s) => s.contributions);
+  const openPanel = useStore((s) => s.openPanel);
+  const closeTab = useStore((s) => s.closeTab);
+  const chat = useStore((s) => chatAt(s, s.activePlace));
+  const hasChanges = useOpenChanges().length > 0;
+  const width = useStore((s) => s.paneWidths.panel);
+  const setPaneWidth = useStore((s) => s.setPaneWidth);
+  const covers = !useMedia(WIDE);
+  const phone = useMedia(PHONE);
+  const ref = useRef<HTMLElement | null>(null);
+
+  const view = panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
+  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat : Boolean(panel && contributions && !view);
+  // A link can name a plugin that is gone, or a file from an earlier visit.
+  useEffect(() => { if (missing) openPanel(null); }, [missing, openPanel]);
+
+  const open = Boolean(panel) && !missing;
+  // Before the content of the panel can take the focus.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement;
+    const pane = ref.current;
+    return () => {
+      const at = document.activeElement;
+      if (opener instanceof HTMLElement && opener.isConnected && (at === document.body || pane?.contains(at))) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+  useEffect(() => {
+    if (open && covers && !ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  }, [open, covers]);
+  const { shown, leaving, still } = useStay(open, ref);
+  // What the panel showed last, while it leaves.
+  const last = useRef<ReactNode>(null);
+
+  if (!shown) return null;
+  const frame = (content: ReactNode) => (
+    <aside
+      ref={ref}
+      inert={leaving}
+      data-side="right"
+      data-leaving={leaving}
+      data-still={still}
+      aria-label={t.sidePanel}
+      data-testid="side-panel"
+      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) openPanel(null); }}
+      className="mono-pane absolute inset-0 z-20 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:z-40 md:rounded-3xl md:overflow-hidden min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:w-[var(--pane-width,var(--panel))] min-[1200px]:max-w-[calc(100%-400px)] min-[1200px]:shrink-0"
+      style={{ "--panel": panel && OWN_TABS.includes(panel) ? "348px" : "min(46%, 680px)", ...(width ? { "--pane-width": `${width}px` } : {}) } as CSSProperties}
+    >
+      {content}
+    </aside>
+  );
+  if (!open || !panel) return frame(last.current);
+  const views = (contributions?.chat_panels ?? []).filter((c) => !(chat && c.under === "files"));
+  // Such a view is a part of Files, wherever it is opened from.
+  const own = chat && view?.under === "files" ? FILES_TAB : OWN_TABS.includes(panel) ? panel : undefined;
+  const listed = view && !own && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
+  const tabs = [
+    ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: FILES_TAB, label: t.files }] : []),
+    ...listed.map((c) => ({ id: panelKey(c), label: c.title })),
+    ...(chat ? [{ id: PROFILE_TAB, label: t.profile }] : []),
+    ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(CHANGES_TAB) } }] : []),
+    ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(PREVIEW_TAB) } }] : []),
+  ];
+  const current = own ?? (view ? panelKey(view) : panel);
+  last.current = (
+    <>
+      {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={320} keep={CHAT_MIN} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
+      <div className="flex h-[60px] shrink-0 items-center gap-1 px-2.5">
+        {phone ? <IconButton label={t.backToChat} onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
+        <Tabs className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
+        {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
+      </div>
+      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto">
+        {chat && own ? (
+          <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">
+            {own === TASKS_TAB ? <Tasks chat={chat} /> : own === FILES_TAB ? <Files /> : <Profile chat={chat} />}
+          </div>
+        ) : panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
+          <div className="p-3">
+            <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} textContent={preview.text} />
+          </div>
+        ) : view ? (
+          <Suspense fallback={null}><PluginWebviewHost key={panelKey(view)} contribution={view} /></Suspense>
+        ) : null}
+      </div>
+    </>
+  );
+  return frame(last.current);
+});

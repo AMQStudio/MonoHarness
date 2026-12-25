@@ -1,0 +1,273 @@
+//! What a turn is told about its own failures, and the one extra step before it ends.
+
+use monoharness_core::{ContextPlan, CoreError, Effect, TurnNote};
+use monoharness_protocol::EventId;
+
+use crate::logical_turn::{count_label, dispatches, failed_receipt, markers, wake_request};
+use crate::steering::Chat;
+
+const READ: &str = "workspace.read";
+const RUN: &str = "workspace.run";
+
+fn plan(effects: &[Effect]) -> &ContextPlan {
+    effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("a prompt")
+}
+
+fn note(effects: &[Effect]) -> TurnNote {
+    plan(effects).sections.turn_note.clone().unwrap_or_default()
+}
+
+fn start(chat: &mut Chat) -> Result<EventId, CoreError> {
+    Ok(wake_request(&chat.owner_says("do the work")?).expect("wake"))
+}
+
+impl Chat {
+    /// The model calls one tool and gets `detail` back, or a failure when there is none.
+    fn call(
+        &mut self,
+        request: EventId,
+        capability: &str,
+        payload: &str,
+        detail: Option<&str>,
+    ) -> Result<Vec<Effect>, CoreError> {
+        let sent = dispatches(&self.answer(request, &[(capability, payload.as_bytes())])?);
+        assert_eq!(sent.len(), 1, "the call runs");
+        match detail {
+            Some(detail) => self.done(&sent[0], Some(detail)),
+            None => {
+                let receipt = failed_receipt(&sent[0], "EXIT_1", self.now + 10);
+                self.receipt(receipt)
+            }
+        }
+    }
+
+    fn result(&self, effects: &[Effect]) -> String {
+        let segments = &plan(effects).sections.transcript;
+        let receipts = segments
+            .iter()
+            .filter(|s| s.label == "transcript_tool_result");
+        let newest = receipts.filter_map(|s| s.event_id).max();
+        self.payload(newest.expect("a result"))
+    }
+}
+
+#[test]
+fn progress_note_names_capability_count_and_last_error() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let mut ask = start(&mut chat)?;
+    for failures in 1..=4u32 {
+        let next = chat.call(
+            ask,
+            RUN,
+            &format!(r#"{{"command":"try {failures}"}}"#),
+            None,
+        )?;
+        let failing = note(&next).failing;
+        if failures < 3 {
+            assert!(failing.is_empty(), "{failures} failures need no note yet");
+        } else {
+            assert_eq!(failing.len(), 1);
+            assert_eq!(failing[0].capability.as_str(), RUN);
+            assert_eq!(failing[0].failures, failures);
+            let error = chat.payload(failing[0].last_receipt);
+            assert!(error.contains("boom"), "{error}");
+        }
+        ask = wake_request(&next).expect("the turn goes on");
+    }
+    let recovery = markers(&chat.core)
+        .into_iter()
+        .find(|(label, _)| label == "turn.recovery")
+        .expect("recorded")
+        .1;
+    assert_eq!(recovery["capability"], RUN);
+    assert_eq!(recovery["failures"], 3);
+
+    let good = chat.call(ask, RUN, r#"{"command":"other"}"#, Some("fine"))?;
+    assert!(note(&good).failing.is_empty(), "it works again");
+    Ok(())
+}
+
+#[test]
+fn progress_note_says_that_an_answer_was_empty() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let asked = chat.say(crate::logical_turn::user_percept("hi", Some("turn-x"), 110))?;
+    let next = chat.answer(wake_request(&asked).expect("wake"), &[])?;
+    assert_eq!(note(&next).empty_answers, 1);
+    Ok(())
+}
+
+#[test]
+fn repeat_notice_from_the_third_same_result() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let mut ask = start(&mut chat)?;
+    let same = r#"{"path":"a"}"#;
+    for call in 1..=5 {
+        let next = chat.call(ask, READ, same, Some("content"))?;
+        let expected = match call {
+            1 | 2 => "content".to_owned(),
+            n => format!("content\nsame result as before ({n} times)"),
+        };
+        assert_eq!(chat.result(&next), expected);
+        ask = wake_request(&next).expect("the call is never refused");
+    }
+    let other = chat.call(ask, READ, r#"{"path":"b"}"#, Some("content"))?;
+    assert_eq!(chat.result(&other), "content", "another call");
+
+    // The model has not seen the message yet when it makes the next call.
+    chat.owner_says("look again")?;
+    let again = chat.call(
+        wake_request(&other).expect("wake"),
+        READ,
+        same,
+        Some("content"),
+    )?;
+    let fresh = chat.call(
+        wake_request(&again).expect("wake"),
+        READ,
+        same,
+        Some("content"),
+    )?;
+    assert_eq!(chat.result(&fresh), "content", "a message resets the count");
+    Ok(())
+}
+
+#[test]
+fn repeat_notice_is_not_for_polling() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let mut ask = start(&mut chat)?;
+    for percent in 1..=6 {
+        let next = chat.call(
+            ask,
+            READ,
+            r#"{"path":"log"}"#,
+            Some(&format!("{percent} %")),
+        )?;
+        assert_eq!(chat.result(&next), format!("{percent} %"));
+        ask = wake_request(&next).expect("wake");
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_shows_a_failed_write_once() -> Result<(), CoreError> {
+    for (claim, honest) in [
+        ("All done!", "Writing a.txt failed."),
+        ("Sudah selesai!", "Gagal menulis a.txt."),
+        ("完了しました", "書き込みに失敗しました"),
+    ] {
+        let mut chat = Chat::new()?;
+        let ask = start(&mut chat)?;
+        let failed = chat.call(ask, RUN, r#"{"path":"a.txt"}"#, None)?;
+        let ask = wake_request(&failed).expect("wake");
+        let check = chat.answer(ask, &[("chat.speak", claim.as_bytes())])?;
+        assert!(dispatches(&check).is_empty(), "the claim is not sent");
+        let before_end = note(&check).before_end.expect("the facts");
+        assert_eq!(before_end.failed.len(), 1);
+        assert_eq!(before_end.failed[0].capability.as_str(), RUN);
+        assert!(before_end.reply_held_back);
+        assert_eq!(chat.completed(), 0);
+
+        chat.reply(wake_request(&check).expect("one more step"), honest)?;
+        assert_eq!(chat.completed(), 1, "whatever comes next is final");
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_accepts_silence_after_the_step() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let ask = start(&mut chat)?;
+    let failed = chat.call(ask, RUN, r#"{"path":"a.txt"}"#, None)?;
+    let check = chat.answer(wake_request(&failed).expect("wake"), &[])?;
+    assert!(!note(&check).before_end.expect("the facts").reply_held_back);
+    let end = chat.answer(wake_request(&check).expect("one more step"), &[])?;
+    assert_eq!(wake_request(&end), None);
+    assert_eq!(chat.completed(), 1);
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_is_over_after_a_success() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let ask = start(&mut chat)?;
+    let failed = chat.call(ask, RUN, r#"{"path":"a.txt"}"#, None)?;
+    let ask = wake_request(&failed).expect("wake");
+    let fixed = chat.call(ask, RUN, r#"{"path":"a.txt"}"#, Some("written"))?;
+    chat.reply(wake_request(&fixed).expect("wake"), "Done.")?;
+    assert_eq!(chat.completed(), 1);
+    assert_eq!(count_label(&chat.core, "turn.check"), 0);
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_never_delays_a_conversation() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let ask = start(&mut chat)?;
+    let end = chat.reply(ask, "I will look at it tomorrow, promise!")?;
+    assert!(end.is_empty());
+    assert_eq!(chat.completed(), 1);
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_continues_an_announcement_without_a_tool() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let ask = start(&mut chat)?;
+    let announce = |text: &str| format!(r#"{{"speech_role":"progress","text":"{text}"}}"#);
+    let said =
+        dispatches(&chat.answer(ask, &[("chat.speak", announce("Checking now.").as_bytes())])?);
+    let next = chat.done(&said[0], None)?;
+    assert!(note(&next).before_end.expect("the facts").announced);
+    let ask = wake_request(&next).expect("one more step");
+    chat.reply(ask, &announce("Still checking."))?;
+    assert_eq!(chat.completed(), 1, "a second announcement is the end");
+    Ok(())
+}
+
+#[test]
+fn unresolved_before_end_shows_an_open_plan() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let ask = start(&mut chat)?;
+    let plan = br#"{"plan_steps":[{"id":"1","content":"write","status":"pending"}]}"#;
+    let read = dispatches(&chat.answer(
+        ask,
+        &[("working_memory.update", plan), (READ, br#"{"path":"a"}"#)],
+    )?);
+    let next = chat.done(&read[0], Some("content"))?;
+    let check = chat.answer(
+        wake_request(&next).expect("wake"),
+        &[("chat.speak", b"Finished.")],
+    )?;
+    assert!(note(&check).before_end.expect("the facts").plan_open);
+    chat.reply(wake_request(&check).expect("wake"), "I stop here.")?;
+    assert_eq!(chat.completed(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_question_to_the_person_is_sent_although_the_plan_is_open() -> Result<(), CoreError> {
+    let plan = br#"{"plan_steps":[{"id":"1","content":"ask","status":"in_progress"}]}"#;
+    for (reply, sent) in [
+        ("Noted. **What does it cost?** 🙂", 1),
+        ("Why it failed? I do not know.", 0),
+    ] {
+        let mut chat = Chat::new()?;
+        let ask = start(&mut chat)?;
+        let read = [
+            ("working_memory.update", &plan[..]),
+            (READ, br#"{"path":"a"}"#),
+        ];
+        let read = dispatches(&chat.answer(ask, &read)?);
+        let next = chat.done(&read[0], Some("content"))?;
+        let said = [("chat.speak", reply.as_bytes())];
+        let end = chat.answer(wake_request(&next).expect("wake"), &said)?;
+        assert_eq!(dispatches(&end).len(), sent, "{reply}");
+    }
+    Ok(())
+}

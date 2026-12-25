@@ -122,7 +122,6 @@ accounts = [
     assert!(HEURISTIC_MERGE_THRESHOLD_MU.is_infinite());
     const { assert!(OWNER_ESCALATION_GUARD) };
     assert!(!resolver.heuristic_merge_enabled());
-    assert!(resolver.heuristic_merge_threshold_mu().is_infinite());
 
     assert_eq!(
         resolver.resolve(&BodyId::new("body-cli"), "local"),
@@ -132,8 +131,6 @@ accounts = [
         resolver.resolve(&BodyId::new("body-matrix"), "@owner:matrix.org"),
         ActorId::new("per_owner")
     );
-    assert!(resolver.is_owner_account(&BodyId::new("body-cli"), "local"));
-    assert!(!resolver.is_owner_account(&BodyId::new("body-matrix"), "@stranger:matrix.org"));
 }
 
 #[test]
@@ -234,13 +231,12 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         );
     }
 
-    // 5. Non-retroactive privacy (`retroactive_merge = false`):
-    // Pre-link private history of p1 is NOT exposed to (body_b, acct_b),
-    // and post-link events at >= link_time DO resolve to p1.
-    let pre_link_ts = Time::from_millis(t0.as_millis() + 500);
-    assert!(!resolver.can_access_historical_actor_item(&body_b, acct_b, &p1, pre_link_ts));
-    assert!(resolver.can_access_historical_actor_item(&body_b, acct_b, &p2_before, pre_link_ts));
-    assert!(resolver.can_access_historical_actor_item(&body_b, acct_b, &p1, link_time));
+    // 5. The link keeps earlier history apart; an account that was never linked has no start.
+    assert_eq!(
+        resolver.linked_without_history_since(&body_b, acct_b),
+        Some(link_time)
+    );
+    assert_eq!(resolver.linked_without_history_since(&body_a, acct_a), None);
 
     // 6. Restart & replay determinism from raw (body_id, account_id) stream + log file.
     let raw_stream = [
@@ -248,13 +244,19 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         (body_b.clone(), acct_b),
         (BodyId::new("body-discord"), "bob#1234"),
     ];
-    let resolved_before = resolver.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
+    let resolved_before: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| resolver.resolve(b, a))
+        .collect();
 
     // Restart from disk log:
     let restarted =
         IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(log_path.clone()))
             .expect("reload from disk");
-    let resolved_after_restart = restarted.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
+    let resolved_after_restart: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| restarted.resolve(b, a))
+        .collect();
     assert_eq!(resolved_before, resolved_after_restart);
 
     // Pure replay from event list:
@@ -264,10 +266,11 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         &resolver.events(),
     )
     .expect("replay");
-    assert_eq!(
-        resolved_before,
-        replayed.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)))
-    );
+    let resolved_replayed: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| replayed.resolve(b, a))
+        .collect();
+    assert_eq!(resolved_before, resolved_replayed);
 
     // 7. Unlink reverts (body_b, acct_b) back to its canonical κ(b, a) actor ID.
     resolver
@@ -293,6 +296,7 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
             account_id: "local-owner".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     });
 
     let resolver =
@@ -315,14 +319,13 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
         denied,
         IdentityError::OwnerEscalationDenied { .. }
     ));
-    assert!(!resolver.is_owner_account(&ext_body, ext_acct));
     assert_ne!(
         resolver.resolve(&ext_body, ext_acct),
         ActorId::new("per_owner")
     );
 
     // Even if explicitly owner-confirmed for routing, the external Tier-2 account STILL
-    // never gains owner-only powers (`is_owner_account` remains false).
+    // links cleanly while only configured owner accounts retain owner identity.
     let ch2 = resolver
         .initiate_bilateral_challenge(&cli_body, "local-owner", &ext_body, ext_acct, t0)
         .expect("initiate 2");
@@ -330,8 +333,6 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
         .verify_bilateral_challenge(&ch2.challenge_id, &ch2.nonce_1, &ch2.nonce_2, true, t0)
         .expect("owner-confirmed link");
     assert_eq!(linked, ActorId::new("per_owner"));
-    assert!(resolver.is_owner_account(&cli_body, "local-owner"));
-    assert!(!resolver.is_owner_account(&ext_body, ext_acct));
 }
 
 #[tokio::test]
@@ -349,6 +350,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
             account_id: "@owner:matrix.org".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     });
 
     let resolver = std::sync::Arc::new(
@@ -618,6 +620,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         name: None,
         is_owner: true,
         roles: vec!["owner".to_owned()],
+        limits: None,
         accounts: vec![
             PersonAccountConfig {
                 body_id: BodyId::new("body-whatsapp"),
@@ -884,6 +887,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
                                     },
                                     typical_latency_ms: 50,
                                     sensed_effect: None,
+                                    parameters: None,
                                 };
                                 let result_val = serde_json::json!({
                                     "body_id": bid,
@@ -954,6 +958,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         name: Some("Muqsith".to_owned()),
         is_owner: true,
         roles: vec!["owner".to_owned()],
+        limits: None,
         accounts: vec![
             PersonAccountConfig {
                 body_id: BodyId::new("body-matrix"),
@@ -976,7 +981,6 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
             approval: None,
             label: Some("System Owner".to_owned()),
             context: Some("Primary operator".to_owned()),
-            settings: BTreeMap::new(),
         },
     );
     rbac.actor_roles
@@ -1041,6 +1045,18 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     }
     assert_eq!(prompts.lock().unwrap().len(), 1);
 
+    for (id, title, state) in [("a", "Add a person", "applied"), ("b", "Prices", "open")] {
+        let card = serde_json::json!({
+            "proposal_id": id, "place": "ch:dm:2", "soul_id": "soul", "title": title,
+            "risk": "normal", "rows": [], "state": state, "at_ms": 1_796_442_137_000_u64,
+        });
+        let channels = handle.channels();
+        let mut channels = channels.lock().unwrap();
+        let card = serde_json::from_value(card).expect("card");
+        channels.put_proposal(card).expect("keep the card");
+        channels.set_proposal_state(id, state).expect("press");
+    }
+
     // 2. Owner asks on body-chat (ch:dm:2): recalled segment MUST carry place=mx:dm:1 [Matrix],
     //    actor name Muqsith, role context, Asia/Jakarta local time.
     let mut ch_p = Percept::minimal(
@@ -1079,8 +1095,15 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         "owner wake must render RoleDefinition label & context:\n{owner_prompt}"
     );
     assert!(
-        owner_prompt.contains("local_now:") && owner_prompt.contains("Asia/Jakarta"),
+        owner_prompt.contains("+07:00 Sat</now>")
+            && owner_prompt.contains("time zone: Asia/Jakarta"),
         "owner wake must render Asia/Jakarta local wall-clock:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("your cards here:")
+            && owner_prompt.contains("applied;")
+            && owner_prompt.contains("waits for the person"),
+        "the assistant must know what became of its cards:\n{owner_prompt}"
     );
     assert!(
         owner_prompt.contains("connected_bodies: [Chat, Matrix]"),
@@ -1269,6 +1292,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                 account_id: "owner@cli".to_owned(),
             }],
             roles: vec!["owner".to_owned()],
+            limits: None,
         },
         PersonMappingConfig {
             actor_id: ActorId::new("per_alice"),
@@ -1279,6 +1303,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                 account_id: "alice@wa".to_owned(),
             }],
             roles: vec!["member".to_owned()],
+            limits: None,
         },
     ];
 

@@ -11,7 +11,8 @@ export {
 } from "./client";
 export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
-export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
+export { Sidebar } from "./Sidebar";
+export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
 export { Chat, type ShareRequest, type ShareResult } from "./ChatCanvas";
@@ -19,72 +20,71 @@ export {
   UniversalFilePreview, classifyPreviewKind, parseDelimitedTable,
   type PreviewKind, type UniversalFilePreviewProps,
 } from "./UniversalFilePreview";
-export { ScopedSettings } from "./ScopedSettings";
-export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
-export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
-export { SetupWizard } from "./SetupWizard";
+export { Settings } from "./settings/Settings";
+export { ConnectModel } from "./ConnectModel";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
-export { MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, useElapsedSeconds } from "./ThinkingTimeline";
+export { MessageToolbar, relativeTimeLabel } from "./MessageToolbar";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
-export { BotAvatar, BotIdenticon, resizeAvatar } from "./BotAvatar";
-export { LightbulbGuide } from "./settings/Lightbulb";
-export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
-export { RbacMatrix } from "./settings/RbacMatrix";
-export { RuntimeHub } from "./settings/RuntimeHub";
-export { ResetModal } from "./settings/ResetModal";
+export { BotAvatar, resizeAvatar } from "./BotAvatar";
+export { SchemaForm, matchScore } from "./settings/SchemaForm";
 export { Toasts } from "./Toasts";
-export { Modal } from "./Modal";
-export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
-export { ProviderLogo, ProviderSelect, ModelSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
+export { Dialog } from "./ui/dialog";
+export { Stay } from "./ui/stay";
+export { BrandLockup, BrandSymbol, useIsDark } from "./Brand";
+export { ProviderLogo, ProviderSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
 export { TimezonePicker, detectBrowserTimezone, formatTimezoneTime } from "./TimezonePicker";
 
-export { Button, buttonVariants, type ButtonProps } from "./ui/button";
-export { Input } from "./ui/input";
-export { Textarea } from "./ui/textarea";
+export { Button, IconButton, buttonVariants, type ButtonProps } from "./ui/button";
+export { Field, Input, Select, Textarea } from "./ui/field";
+export { Popover } from "./ui/popover";
+export { MenuItem, Row, Shortcut } from "./ui/row";
+export { Segmented, Tabs } from "./ui/tabs";
+export { Switch } from "./ui/switch";
 export { Separator } from "./ui/separator";
 export { Skeleton } from "./ui/skeleton";
 
 export { MarkdownText } from "./assistant-ui/markdown-text";
 
-export { BRAND, BRAND_ASSETS, BRAND_RULES, GOLDEN } from "./tokens";
-export { MOTION, springSoft, springSnappy, easeCalm } from "./motion";
+export { THEME } from "./tokens";
 
-export { en, id, DICTS, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
+import type { Brand } from "../i18n";
+export { en, id, DICTS, setBrand, type Brand, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
 export {
   GREETINGS, bucketForHour, greetingForDate, resolveLocale,
   type GreetingBucket, type UiLocaleResolved,
 } from "../lib/greetings";
 
 export type {
-  Approval,
-  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, Delegation, GlobalEvent, LocaleSetting,
+  PersonAbilities, Approval,
+  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
-  PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
-  Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
+  PluginContributions, PluginInfo, ProviderInfo, ResetMode, ResolvedLocale,
+  Conversation, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
 } from "../api/types";
-export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";
+export { syncUrlState } from "../lib/urlState";
+export { SETTINGS_SECTIONS, type DeploymentMode } from "../store";
 
-import type { DeploymentMode, SettingsTab } from "../store";
+import type { DeploymentMode, SettingsSection } from "../store";
 import type { ReactNode } from "react";
 
 /** Lightweight composition surface for consumers rendering a subset. */
 export interface MonoKitComposition {
-  visibleSettingsTabs?: SettingsTab[];
+  visibleSettingsSections?: SettingsSection[];
   /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
   deploymentMode?: DeploymentMode;
-  /** Sidebar wordmark lockup variant ("harness" default for MonoHarness, "mono" for consumer apps). */
-  brandVariant?: "harness" | "mono";
+  /** Name and wordmark of the product: MonoHarness ("harness", the default) or Mono. */
+  brandVariant?: Brand;
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;
   settingsHeaderSlot?: ReactNode;
   /** Optional SaaS share handler; enables the Share Modal when provided. */
   onShare?: (req: import("./ChatCanvas").ShareRequest) => Promise<import("./ChatCanvas").ShareResult>;
   /** Hide the first-run setup wizard (consumer owns onboarding). */
-  hideSetupWizard?: boolean;
+  hideSetup?: boolean;
   /** Hide the built-in local owner auth gate (consumer owns auth). */
   hideAuthGate?: boolean;
 }
 
-export type { SettingsTab };
+export type { SettingsSection };

@@ -54,7 +54,8 @@ pub struct PresetRetry {
 
 /// One provider preset: everything a `[providers.<id>]` table needs, plus
 /// preset-only fields (`display_name`, `discovery`, `key_header`,
-/// `extra_headers`, `discovery_url`, `model_id_prefix`, `default_model`)
+/// `extra_headers`, `discovery_url`, `model_id_prefix`, `recommended_models`,
+/// `local`, `key_url`)
 /// that are never written to the registry. `api_key_env: None` means the
 /// provider is keyless (`keyless = true` in the registry).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -85,8 +86,15 @@ pub struct ProviderPreset {
     pub discovery_url: Option<String>,
     #[serde(default)]
     pub model_id_prefix: Option<String>,
+    /// Models the connect step tries first, in order.
     #[serde(default)]
-    pub default_model: Option<String>,
+    pub recommended_models: Vec<String>,
+    /// A server on this computer that setup may look for on its loopback address.
+    #[serde(default)]
+    pub local: bool,
+    /// Page where a person creates a key.
+    #[serde(default)]
+    pub key_url: Option<String>,
 }
 
 impl ProviderPreset {
@@ -120,6 +128,9 @@ pub fn find_provider_preset(id: &str) -> Option<ProviderPreset> {
 #[must_use]
 pub fn preset_table(preset: &ProviderPreset) -> Table {
     let mut t = Table::new();
+    if preset.display_name != preset.id {
+        t.insert("display_name", value(preset.display_name.as_str()));
+    }
     t.insert("dialect", value(preset.dialect.as_str()));
     t.insert("base_url", value(preset.base_url.as_str()));
     match &preset.api_key_env {
@@ -153,19 +164,6 @@ pub fn preset_table(preset: &ProviderPreset) -> Table {
     retry.insert("honor_retry_after", value(preset.retry.honor_retry_after));
     t.insert("retry", Item::Table(retry));
     t
-}
-
-/// A registry document holding only `preset` as `[providers.<id>]`, for
-/// validation through `Registry::parse`.
-#[must_use]
-pub fn preset_registry_document(preset: &ProviderPreset) -> String {
-    let mut doc = DocumentMut::new();
-    doc.insert("schema", value(1));
-    let mut providers = Table::new();
-    providers.set_implicit(true);
-    providers.insert(preset.id.as_str(), Item::Table(preset_table(preset)));
-    doc.insert("providers", Item::Table(providers));
-    doc.to_string()
 }
 
 /// Inserts `[providers.<id>]` for `preset` into `doc`, keeping everything else.
@@ -234,7 +232,6 @@ pub fn derive_model_alias(provider_id: &str, model_id: &str) -> String {
 
 /// Inserts a new immutable `[models."<alias>"]` entry into `doc`, keeping everything else.
 /// Errs when the provider is missing or the alias already exists.
-#[allow(clippy::too_many_arguments)]
 pub fn add_model_alias_to_document(
     doc: &mut DocumentMut,
     alias: &str,
@@ -242,8 +239,7 @@ pub fn add_model_alias_to_document(
     provider_id: &str,
     upstream_model: &str,
     efforts: Option<&[String]>,
-    supports_reasoning: Option<bool>,
-    max_output: Option<u32>,
+    meta: &monoharness_reason::DiscoveredModel,
 ) -> Result<(), String> {
     let provider_exists = doc
         .get("providers")
@@ -280,10 +276,22 @@ pub fn add_model_alias_to_document(
         }
         table.insert("efforts", value(arr));
     }
-    if let Some(max_out) = max_output {
+    if let Some(max_out) = meta.effective_max_output_tokens() {
         table.insert("max_output", value(i64::from(max_out)));
     }
-    if let Some(reasoning) = supports_reasoning {
+    if let Some(window) = meta.context_window.and_then(|w| i64::try_from(w).ok()) {
+        table.insert("context_window", value(window));
+    }
+    if let Some(price) = meta.price {
+        let mut costs = toml_edit::InlineTable::new();
+        costs.insert("input", price.input.into());
+        if let Some(cached) = price.cached_input {
+            costs.insert("cached_input", cached.into());
+        }
+        costs.insert("output", price.output.into());
+        table.insert("price", value(costs));
+    }
+    if let Some(reasoning) = meta.supports_reasoning {
         let mut caps = toml_edit::InlineTable::new();
         caps.insert("reasoning", reasoning.into());
         table.insert("capabilities", value(caps));
@@ -460,6 +468,8 @@ pub fn validate_custom_provider(spec: &CustomProvider) -> Result<ProviderPreset,
         extra_headers: None,
         discovery_url: None,
         model_id_prefix: None,
-        default_model: None,
+        recommended_models: Vec::new(),
+        local: false,
+        key_url: None,
     })
 }

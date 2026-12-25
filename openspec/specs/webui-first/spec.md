@@ -35,12 +35,12 @@ HTTP responses SHALL never echo secret values (secret writes return success flag
 - **WHEN** a generated HTML/SVG artifact is previewed
 - **THEN** it renders in a sandboxed iframe that cannot read the session cookie or call authenticated APIs
 
-### Requirement: TUI freeze policy
-`monoharness-tui` SHALL receive no new features under WebUI-first; it SHALL remain compiling and passing CI as the explicit `monoharness tui` fallback surface.
+### Requirement: No TUI runtime crate in workspace
+`monoharness-tui` is archived outside this repository; human-surface work lives in `monoharness-web` and `web/`. `monoharness tui` SHALL NOT exist as a CLI subcommand.
 
-#### Scenario: Frozen TUI stays green as fallback
-- **WHEN** CI builds the workspace
-- **THEN** `monoharness-tui` compiles and its tests pass unchanged, with new human-surface work landing in `monoharness-web` instead
+#### Scenario: Workspace excludes archived TUI crate
+- **WHEN** the workspace builds
+- **THEN** human-surface UI is served by `monoharness-web` without a `monoharness-tui` crate
 
 ### Requirement: Per-bot full config contract
 Per-soul config SHALL support `soul.instructions`, `plugins.<id>.{enabled,config}`, `rbac.{allow,deny}`, and `limits.{daily_token_budget,max_output_tokens,max_concurrent_turns}`. `souls.get`, `souls.list`, `souls.create`, and `souls.update` SHALL persist, return, and merge-patch these fields backward-compatibly. Field bounds: instructions ≤ 16,384 bytes with only `\n`/`\t` control chars allowed; secret-like keys inside plugin `config` reject the patch; limits are positive integers.
@@ -71,16 +71,16 @@ Per-soul `rbac.allow`/`rbac.deny` SHALL compose with global Valve policy as an i
 - **WHEN** a soul at `max_concurrent_turns` in-flight reasoning calls receives another turn
 - **THEN** the excess call returns a model failure without any provider invocation
 
-### Requirement: Deterministic delegation result_summary
-When a delegated turn completes or fails, the delegation task's `result_summary` SHALL be populated deterministically with the final assistant response (bounded to 8,192 UTF-8-safe bytes) or a concise error summary, persisted in the ledger, and returned by both `delegations.get` and `delegations.list`. Submit SHALL still return promptly with state `running`.
+### Requirement: Structured delegation TaskReport
+When a delegated turn completes or fails, the delegation task's `report` (`Option<TaskReport>`) SHALL be populated from the receiving turn's report (or deterministic `build_fallback_task_report` when absent), persisted in the ledger, and returned by both `delegations.get` and `delegations.list`. Submit SHALL still return promptly with state `running`.
 
-#### Scenario: Completed delegation reports its summary everywhere
-- **WHEN** a delegated turn produces a `chat.speak` reply
-- **THEN** `delegations.get` and `delegations.list` both return state `completed` with `result.summary` containing the reply text
+#### Scenario: Completed delegation reports its structured report everywhere
+- **WHEN** a delegated turn completes
+- **THEN** `delegations.get` and `delegations.list` both return state `completed` with `report` populated
 
-#### Scenario: Failed delegation reports a concise error summary
+#### Scenario: Failed delegation reports failure state and report
 - **WHEN** a delegated turn fails in the model call
-- **THEN** the task is `failed` with `result_summary` and error fields populated, in both get and list projections
+- **THEN** the task is `failed` with `report` and error fields populated, in both get and list projections
 
 ### Requirement: Multimodal attachment pass-through
 Plan-visible image/PDF attachments SHALL be resolved from custody after `VisibleScope` and context-door checks, MIME-sniffed, size-capped, and attached to the provider request (`image_url` data URIs in the OpenAI-compatible dialect; base64 `image`/`document` source blocks in the Messages-API dialect). Expired, missing, cross-scope, or oversized blobs SHALL degrade to text metadata and never fail the turn or leak other scopes' bytes.
@@ -120,7 +120,7 @@ The WebUI SHALL persist one local owner (`web_auth.json`, mode `0600`, atomic wr
 - **THEN** wrong attempts are 401 until the budget trips 429, a correct login issues a fresh session, and the revoked cookie no longer authenticates
 
 ### Requirement: VS Code-style plugin UI contribution points
-Plugins SHALL declare optional UI surface in a manifest `[ui]` table: `sidebar_views`, `right_panels`, `status_bar`, `settings_sections`, `commands` — unique ids, relative non-traversing `entry` paths (validated in `monoharness-gateway`). Contributions SHALL list across enabled plugins; assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP); `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
+Plugins SHALL declare optional UI surfaces in the manifest `[contributes.ui]` table with unique ids and relative, non-traversing `entry` paths, validated in `monoharness-gateway`. Contributions SHALL list across enabled plugins, and assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP). `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
 
 #### Scenario: Contributions listed and assets confined
 - **WHEN** an enabled plugin declares a sidebar view and the UI fetches its entry and a `../` traversal attempt
@@ -156,11 +156,11 @@ Authenticated register/login sessions SHALL persist to `<data_dir>/web_auth_sess
 - **THEN** the persisted cookie remains valid and both endpoints report identical `owner_registered`, `provider_configured`, and `needs_setup` flags
 
 ### Requirement: Attachment upload ceiling, custody ingest, and inline diagrams
-Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, disclose `pdf.*` on `SensorBlob` triggers and `workspace.*` on staged `.uploads/` files, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
+Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, name every file that is no picture to the assistant by its `blob_ref`, never pass such a file to the model, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
 
 #### Scenario: 50 MiB PDF upload and inline Mermaid rendering
-- **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in App Mono
-- **THEN** the attachment is ingested into custody with `pdf.*` capabilities disclosed to the turn and Mermaid diagrams render inline with preview/code toggle
+- **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in MonoHarness
+- **THEN** the attachment is ingested into custody and the assistant can read its text with `workspace.read` by its `blob_ref` and Mermaid diagrams render inline with preview/code toggle
 
 ### Requirement: Backend-owned ActiveTurnRegistry and client reload restoration
 `ActiveTurnRegistry` (keyed by `(soul_id, place)`, `TOMBSTONE_TTL = 60s`) SHALL drive turns independently of HTTP/SSE disconnects via `GET /api/turns/active` and `GET /api/turns/{turn_id}/stream`, while `GET /api/events/stream` emits `turn.started`, `turn.completed`, `approval.created`, and `approval.resolved`. The SPA SHALL persist `activeSoulId`/`activePlace` (`localStorage`) and scroll (`sessionStorage`), re-attach turns on reload/switch, and reconnect with backoff.
@@ -170,60 +170,65 @@ Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `At
 - **THEN** the client restores the active place/scroll and re-attaches via `GET /api/turns/{turn_id}/stream`
 
 ### Requirement: Cross-chat Global Pending Approval Banner and keyed-BLAKE3 OOB signing
-`GET /api/approvals` and `ChatCanvas` SHALL aggregate pending approvals across all souls and surface `global-approval-banner` when another chat or soul holds a pending action. `POST /api/approvals/{id}/resolve` SHALL accept `{ approved }`, `{ approve }`, or `{ decision }`, sign via `sign_approval_resolution` (`load_approval_secrets` + `resolve_approval_mac_key`), and pass `out_of_band_channel: true`.
+`GET /api/approvals` SHALL list pending approvals across all assistants. The chat list SHALL show every conversation with an open request under "Waiting for you", and the request itself SHALL appear joined to the composer of its conversation. `POST /api/approvals/{id}/resolve` SHALL accept `{ approved }`, sign via `sign_approval_resolution` (`load_approval_secrets` + `resolve_approval_mac_key`), and pass `out_of_band_channel: true`.
 
 #### Scenario: Background soul approval resolves out-of-band from another chat
-- **WHEN** a background soul holds an action for approval while the owner is viewing another chat
-- **THEN** `global-approval-banner` appears and resolving it sends a keyed-BLAKE3 signed `approval/resolve`
+- **WHEN** another assistant holds an action while the owner views a different chat
+- **THEN** that conversation appears under "Waiting for you", opening it shows the request, and resolving it sends a keyed-BLAKE3 signed `approval/resolve`
 
 ### Requirement: Single-emit SSE streaming, single toolbar, and streaming idle timeouts
-`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. Model requests SHALL default to `120_000 ms`, while OpenAI streaming SHALL apply `stream_idle_timeout_ms` (`45_000 ms` default) as the per-read timeout with `DeadlineReader` enforcing `MAX_STREAM_TOTAL_CAP_MS` so steady multi-minute streams succeed.
+`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. `runtime.model_timeout_ms` SHALL default to `0` (no automatic limit; explicit values up to `600_000 ms` are honored), while streaming idle stalls are detected and retried.
 
 #### Scenario: Multi-chunk stream finishes with one bubble and one toolbar
 - **WHEN** a streaming turn delivers multiple chunks longer than `2 * stream_idle_timeout_ms` total (each under the idle threshold) followed by `PreviewEvent::End`
 - **THEN** the stream completes without total-request timeout, emits the assistant reply once without duplicate `delta` text, and renders a single `MessageToolbar`
 
 ### Requirement: Persistent web turn traces, duplicate assistant dedup, and retry cancel
-`TurnDriver` SHALL persist turn traces (`turn_id`, `user_text`, `reasoning`, `tool_calls`, timestamps, terminal error metadata) atomically to `<data_dir>/web_turn_traces.json`. `messages_handler` SHALL merge traces onto matching assistant turns, synthesize error cards for failed turns without `chat.speak`, and deduplicate consecutive identical assistant echoes alongside `reattachActiveTurn`. `regenerate` SHALL cancel any active turn on that place before retrying.
+When a turn ends, the parts the client was shown and the turn's status SHALL be recorded in the soul's event log, with the origin and audience of the user's message. `messages_handler` SHALL show each ended turn as exactly one assistant message carrying those parts. A stopped turn SHALL be `interrupted` and carry no error. `regenerate` SHALL cancel any active turn on that place before retrying.
 
 #### Scenario: Reload restores thinking/errors without duplicates and retry cancels stale turns
 - **WHEN** a turn completes with reasoning or fails without `chat.speak` and the browser reloads, or the user triggers `regenerate`
-- **THEN** persisted thinking/tool calls or synthesized error cards restore without consecutive duplicate assistant bubbles, and retrying cancels any lingering active turn first
+- **THEN** the reloaded turn shows the same parts and status as the live one in a single assistant message, and retrying cancels any lingering active turn first
 
-### Requirement: Strict web:<soul_id> session scoping and draft-first bot switching
-`sessions_list_handler`, `events_stream_handler` (`turns.is_running`), and `placeBelongsToSoul` SHALL enforce strict `web:<soul_id>` place ownership across `:` and `-` separators without leaking another soul's sessions or stale `turn.started` banners. Clicking a bot row in `MultiBotSidebar` SHALL always call `startDraftSession`, expand the bot's sessions, and close mobile drawers; `WorkspaceFilesPanel` SHALL reset directory/preview state on `activeSoulId` changes.
+#### Scenario: Stopped turn after a reload
+- **WHEN** the user stops a turn while its reply is being written and then reloads
+- **THEN** the turn is shown as stopped with the partial text and the steps it had, without an error
 
-#### Scenario: Switching bots opens a clean draft and isolates sessions/files per soul
-- **WHEN** the owner clicks a bot row that already has sessions or switches `activeSoulId`
-- **THEN** `MultiBotSidebar` starts a clean draft session without cross-soul session/status bleed and `WorkspaceFilesPanel` resets its current path and preview state
+#### Scenario: Reload after Regenerate
+- **WHEN** the user regenerates a reply and reloads the chat
+- **THEN** the history shows the question once, with the new reply only
+
+#### Scenario: Forgetting a person
+- **WHEN** a hard forget erases the person who asked
+- **THEN** the recorded parts of their turns are erased with their other events
+
+### Requirement: One chat per assistant
+Every assistant SHALL have one private chat that goes on, and a channel SHALL have one chat of its own. There SHALL be no action that starts another chat with the same assistant. The server SHALL check that a place belongs to the assistant it is asked for.
+
+#### Scenario: Choosing another assistant
+- **WHEN** the owner chooses another assistant in the list
+- **THEN** the chat with that assistant opens where it was left, plugin panels receive the new context, and nothing of the previous assistant remains on screen
 
 ### Requirement: Mono Continuum Thinking UI, non-JSON/abort safety, and ephemeral artifact fallback
-`ThinkingTimeline` SHALL render the animated Mono Continuum infinity SVG (`mono-continuum-breathe`, `mono-continuum-flow`), linear `.mono-thinking-shimmer`, and a quiet left-bordered trace without pill borders or raw `phase_detail` model slugs, omitting message entrance delays. `PluginIcon` SHALL use CSS `maskImage` (`bg-current`); `request()` SHALL handle non-JSON errors; `403 artifact_writes_disabled` SHALL open an in-memory `ephemeral-*` preview (`artifactPreviewOnly` toast).
+While a turn works, the WebUI SHALL show the Mono symbol with a transform and opacity animation beside the status line, and no other loader. `PluginIcon` SHALL use CSS `maskImage` (`bg-current`), and `request()` SHALL handle non-JSON errors.
 
 #### Scenario: Continuum Thinking UI, dark-mode plugin icons, abort safety, and ephemeral artifact preview
-- **WHEN** a turn streams Thinking, `PluginIcon` renders in Dark Mode, an active stream uses `AbortController` / closes `+` menu on focus, or `Open as artifact` hits `403 artifact_writes_disabled`
-- **THEN** Thinking shows the Continuum SVG and quiet trace without model slugs, `PluginIcon` adapts to `text-fg`, aborted streams never drop silently, and the artifact opens in an ephemeral in-memory Workspace preview
+- **WHEN** a turn is working, a plugin icon renders in dark mode, or a stream is aborted
+- **THEN** one animated symbol shows, the icon follows the text colour, and the aborted stream leaves the turn in its stopped state
 
 ### Requirement: Managed provider distinction and AI Model tab/selector cleanup
-`ProvidersTab` SHALL pin `managed` providers at the top with a `Managed` badge, zero Disable/Update key/Delete controls, `1 Model` vs `{n} Models` pluralization, and auto-discovery on empty cache. `ModelTab` SHALL remove the top `Provider / Model / Thinking depth` dropdowns in favor of `Models by provider` (`enabled_in_selector`, `default_effort` `off`..`max`) and `Show advanced`; `ModelSelect` SHALL deduplicate IDs and omit duplicate `inheritedModel` rows.
+In managed mode the Models section SHALL show the available models and thinking levels without accounts, keys or provider controls. In local mode it SHALL list connected accounts, each opening its models with a switch per model. Model lists SHALL show each model once.
 
 #### Scenario: Managed providers stay locked and ModelTab/ModelSelect avoid duplicates
-- **WHEN** an owner opens Providers or AI Model settings, or opens the chat `ModelSelect`
-- **THEN** managed providers display locked styling with discovered models, `ModelTab` shows `Models by provider` + `Show advanced`, and `ModelSelect` shows each model once
+- **WHEN** a person opens Models in managed mode or the model popover in either mode
+- **THEN** managed mode offers no key or account control, and each model appears once
 
-### Requirement: App Mono naming, TimezonePicker, and grouped model selection
-User-facing UI surfaces SHALL name the workspace `"App Mono"` (avoiding `"WebUI"` or `"SaaS"`). `TimezonePicker` SHALL auto-detect the browser IANA timezone on first load with a live `Intl.DateTimeFormat` preview across Appearance, Soul settings, and New Bot modal. Chat `ModelSelect` and Model Settings SHALL group models under collapsible Provider Folders with right-aligned `ProviderLogo`, honoring `enabled_in_selector` and `default_effort`.
+### Requirement: MonoHarness naming, TimezonePicker, and grouped model selection
+User-facing text SHALL call the self-hosted product "MonoHarness" (and "Mono" when `brandVariant="mono"` is selected in the kit). `TimezonePicker` SHALL use the browser time zone on first load and show the current local time. Models SHALL be grouped by account when more than one account is connected.
 
 #### Scenario: Timezone auto-detects and models group under provider folders
-- **WHEN** an owner opens Appearance/Soul settings or opens the chat `ModelSelect`
-- **THEN** `TimezonePicker` shows the live local preview and `ModelSelect` displays enabled models grouped under provider headers with `ProviderLogo`
-
-### Requirement: Unified Workspace pane for multi-file Artifacts and File Manager
-`ArtifactSplitPane` SHALL expose a unified `"Workspace"` pane with **Artifacts** and **Files** tabs. **Artifacts** SHALL support single and multi-file `project` bundles (file tree + `buildProjectSrcDoc` inside a sandboxed `<iframe>` via `artifact.preview_info`); **Files** (`WorkspaceFilesPanel`) SHALL browse, upload, drag-drop, create folders, rename, preview/download, and delete sandbox files via `workspace.{list_dir,mkdir,rename,delete,read_binary,write_binary}`.
-
-#### Scenario: Unified Workspace previews a multi-file project and browses sandbox files
-- **WHEN** the owner opens the Workspace pane on a `project` artifact bundle or switches to the Files tab
-- **THEN** the Artifacts tab renders the bundled entry HTML/CSS/JS inside a sandboxed iframe with file tree switching, and the Files tab lists, uploads, renames, and deletes workspace files safely
+- **WHEN** the owner opens General on first use, or the model popover with two accounts connected
+- **THEN** the time zone shows the detected zone with its current time, and models are grouped by account
 
 ### Requirement: Active chat no-refresh guard and clean provider labels
 `selectSession(place, soulId)` SHALL skip clearing `messages` and skip calling `api.listMessages(place)` when the requested `(place, soulId)` is already cleanly loaded (`!loadingSessionPlace && !error`), while still clearing unread and promise alert badges for that place. `ProviderBrand` and `ScopedSettings` SHALL render `<ProviderLogo />` without a redundant `<Folder />` icon beside provider labels.
@@ -240,11 +245,11 @@ User-facing UI surfaces SHALL name the workspace `"App Mono"` (avoiding `"WebUI"
 - **THEN** spaces are inserted before `Next` and `Now`, while `app.tsx`, `v1.0`, `https://docs.amqs.net`, and `1.5` remain intact
 
 ### Requirement: Mobile sidebar zero-overlap drawer behavior
-`MultiBotSidebar` SHALL detect viewports `<= 639px` via `window.matchMedia("(max-width: 639px)")`, keep `effectiveCollapsed` false on mobile, size the mobile drawer to `"min(85vw, 300px)"`, and apply `-translate-x-full pointer-events-none invisible sm:visible sm:pointer-events-auto sm:translate-x-0` when `!mobileOpen`.
+Below 768 px the chat list SHALL be a full-width layer that is closed by default, removed from the focus order while closed, and closed again when a conversation is chosen.
 
 #### Scenario: Mobile viewport ignores desktop collapse rail
-- **WHEN** `MultiBotSidebar` renders closed on a `<= 639px` viewport with desktop `collapsed=true`
-- **THEN** the mobile drawer stays off-screen and non-interactive instead of overlapping chat content with a 56px rail
+- **WHEN** the page opens at 390 px while the desktop list was hidden or shown
+- **THEN** the chat fills the screen and the closed list takes no space and no focus
 
 ### Requirement: Compact auto-resized inline HTML previews
 `InlineDiagram` with `autoResize` SHALL inject `html,body{height:auto!important;min-height:0!important;}`, measure bounding height from `document.body.children`, start at `240px` (`minHeight: 160px`), and cap height at `560px` while verifying both `event.origin` and `event.source` on `message` events.
@@ -254,11 +259,11 @@ User-facing UI surfaces SHALL name the workspace `"App Mono"` (avoiding `"WebUI"
 - **THEN** the measured frame height fits content tightly between `160px` and `560px`
 
 ### Requirement: Consumer-grade deploymentMode ("local" | "managed") across Kit
-`MonoKitComposition` and `useStore` SHALL accept `deploymentMode?: "local" | "managed"` (defaulting to `"local"`). In `"managed"` mode, `ScopedSettings` SHALL omit `providers`/`runtime` from default `visibleTabs`, label Plugins as `Connectors`, show `Active`/`Inactive` status, and hide runtime controls, Git installs, TOML editors, and raw IDs; `ChatCanvas` SHALL show friendly errors with `[Retry]`/`[Switch Model]` and a composer `Connectors` popover.
+`MonoKitComposition` and `useStore` SHALL accept `deploymentMode?: "local" | "managed"` (defaulting to `"local"`). In `"managed"` mode, Settings SHALL omit Advanced, provider accounts, Git installs and process controls. All other screens and wording SHALL be the same in both modes.
 
 #### Scenario: Managed mode presents consumer Connectors UX and friendly errors
-- **WHEN** `deploymentMode="managed"` is active and the user opens Settings, views a failed turn, or clicks the composer Connectors trigger
-- **THEN** Settings shows Connectors with Active/Inactive toggles without runtime or TOML controls, error cards offer Retry and Switch Model, and the composer toggles connectors cleanly
+- **WHEN** `deploymentMode="managed"` is active and the user opens Settings or views a failed turn
+- **THEN** no key, account, process or raw configuration control is offered, and failure actions never lead to one
 
 ### Requirement: Hierarchical @ composer menu with Artifacts drill-down
 The `@` composer menu in `ChatCanvas` SHALL render an `Artifacts` category row with a count badge and chevron arrow alongside bots. Activating or pressing `ArrowRight` on `Artifacts` SHALL drill into a searchable artifact submenu, with `← Back`, `ArrowLeft`, or `Escape` returning to the root menu.
@@ -274,57 +279,27 @@ The `@` composer menu in `ChatCanvas` SHALL render an `Artifacts` category row w
 - **WHEN** an assistant turn references a workspace file or the user selects a file in Workspace Files
 - **THEN** an inline card or panel opens `UniversalFilePreview` with format-appropriate rendering and one-click download
 
-### Requirement: HTTP Range binary workspace file streaming endpoint
-`GET /api/workspace/file` SHALL enforce soul RBAC (`workspace.read_binary`), serve inline previews with `Content-Security-Policy: sandbox` for HTML/SVG, support `download=1` sanitized attachment downloads, and handle single-byte `Range` headers with `206 Partial Content` (`Content-Range`) and `416 Range Not Satisfiable`.
+### Requirement: HTTP Range binary plugin blob streaming endpoint
+`GET /api/plugins/{id}/blob/{handle}` SHALL serve plugin-owned blobs via Waist-2 `blob/get`, support single-byte `Range` headers with `206 Partial Content` (`Content-Range`) and `416 Range Not Satisfiable`, reject invalid handles with `400 invalid_blob_handle`, and fail closed with `503 plugin_unavailable` when the plugin is offline.
 
 #### Scenario: Range streaming returns exact byte slices with 206 Partial Content
-- **WHEN** a client sends `GET /api/workspace/file` with `Range: bytes=0-9`
+- **WHEN** a client sends `GET /api/plugins/{id}/blob/{handle}` with `Range: bytes=0-9`
 - **THEN** the server responds `206 Partial Content` with the requested 10-byte slice and matching `Content-Range` header
 
 ### Requirement: Visible Waiting Status During a Turn
-
-While an assistant turn is pending, the web chat SHALL show a clearly visible
-process status: an animated loader (static dots under reduced motion) and a
-headline naming the phase (thinking, searching, or the running tool) with
-elapsed seconds. The phase SHALL be announced to assistive technology
-without the ticking seconds.
+While a turn is active, the WebUI SHALL show exactly one status line that names the current activity with elapsed seconds. The activity SHALL be announced to assistive technology without the seconds.
 
 #### Scenario: Waiting before the first token
-- **WHEN** the user sends a message and no assistant text has arrived yet
-- **THEN** the pending assistant message shows the loader animation and the
-  "Thinking" headline with ticking elapsed seconds, and a screen reader
-  announces the thinking phase once (without per-second updates)
+- **WHEN** the user sends a message and nothing has arrived yet
+- **THEN** within one second one line shows the animated symbol, "Thinking" and the elapsed seconds, and a screen reader announces it once
 
 #### Scenario: Live reasoning on the existing channel
-- **WHEN** reasoning text streams in while the turn is running and the
-  reader has not toggled the disclosure
-- **THEN** the reasoning text is visible expanded during the turn and the
-  disclosure collapses when the turn completes
+- **WHEN** reasoning text streams in
+- **THEN** the status line stays a single line, and opening it shows the reasoning as it arrives
 
 #### Scenario: Reduced motion
 - **WHEN** the user prefers reduced motion
-- **THEN** the loader does not animate and the reasoning disclosure expand
-  animation is disabled, while the ticking headline still updates
-
-### Requirement: Sidebar Footer Hint Presentation
-
-Short sidebar footer hints (keyboard shortcuts) SHALL render as compact
-`kbd` chips. Long descriptive hints SHALL render as a readable tooltip
-bubble in the UI font with bounded width, shown on hover and keyboard
-focus, included in the button's accessible description, and not duplicated
-by a native `title` tooltip.
-
-#### Scenario: Long concierge hint
-- **WHEN** the pointer hovers or keyboard focus lands on the concierge
-  footer button
-- **THEN** a readable tooltip bubble shows the hint text beside the button
-  and the button's accessible name/description includes it, in both English
-  and Indonesian wording that keeps the confirmation information
-
-#### Scenario: Shortcut hint stays a chip
-- **WHEN** a footer button carries the "Ctrl+K" hint
-- **THEN** it still renders as the compact monospace shortcut chip and no
-  tooltip bubble appears
+- **THEN** the symbol is still, and the text and seconds still update
 
 ### Requirement: Composer Picker Shows the Inherited Effective Model
 
@@ -356,11 +331,11 @@ Server `web` SHALL hanya menerbitkan, menyimpan, dan mengalirkan event turn (ter
 - **THEN** server mengembalikan aliran event durable turn tanpa hasil fold server-side, dan klien membangun tampilan pesan menggunakan satu fungsi fold di klien
 
 ### Requirement: Reasoning ditampilkan per putaran
-WebUI SHALL menampilkan reasoning sebagai satu blok collapse per putaran model, dengan timer yang dimulai dari 0 di setiap putaran.
+WebUI SHALL menampilkan reasoning sebagai satu langkah per putaran model di dalam daftar langkah turn, dengan durasi putarannya sendiri, dan tertutup secara default.
 
 #### Scenario: Reasoning setelah tool call
 - **WHEN** model berpikir, memanggil tool, lalu berpikir lagi
-- **THEN** chat menampilkan dua blok reasoning terpisah di sekitar blok tool, masing-masing dengan durasinya sendiri
+- **THEN** daftar langkah memuat dua langkah reasoning terpisah di sekitar langkah tool, masing-masing dengan durasinya sendiri
 
 ### Requirement: WebUI dan registry tersedia sejak instalasi pertama
 MonoHarness SHALL menyajikan WebUI asli dari aset tertanam atau dari lokasi yang terdeteksi otomatis, dan SHALL menulis registry awal pada first run hanya bila belum ada.
@@ -368,3 +343,216 @@ MonoHarness SHALL menyajikan WebUI asli dari aset tertanam atau dari lokasi yang
 #### Scenario: Build dari source tanpa build web
 - **WHEN** pengguna menjalankan binary hasil `cargo build` dari checkout yang sudah punya `web/dist`
 - **THEN** WebUI asli disajikan tanpa rebuild, bukan halaman placeholder
+
+### Requirement: The chat list shows what needs attention first
+The sidebar SHALL list conversations grouped as waiting for the user, pinned, and by time. A row SHALL show at most one state in the order waiting, working, new reply, and each state MUST have a text equivalent.
+
+#### Scenario: A background conversation needs an answer
+- **WHEN** a conversation that is not open holds an approval or a question
+- **THEN** it moves to "Waiting for you" at the top, and the group disappears when nothing waits
+
+#### Scenario: One assistant
+- **WHEN** only the main assistant exists
+- **THEN** the sidebar shows no assistant tree, badge or filter
+
+### Requirement: The shell hides controls that lead nowhere
+A control SHALL be rendered only when it can do something in the current state.
+
+#### Scenario: No panel available
+- **WHEN** no plugin contributes a panel and the conversation has nothing to preview
+- **THEN** the side-panel button is absent
+
+### Requirement: The address reflects the view
+The conversation, the settings section and the open panel tab SHALL be part of the URL.
+
+#### Scenario: Reload with a panel open
+- **WHEN** the user reloads while a conversation and a panel tab are open
+- **THEN** the same conversation and tab open again
+
+### Requirement: Finished work collapses to one plain line
+A finished turn SHALL show its work as muted summary lines built from action kinds, counts and duration. Opening a line SHALL list one sentence per step, and opening a step SHALL show its raw input and output. Capability ids, symbols as counters and repeated "Completed" labels MUST NOT appear.
+
+#### Scenario: A step failed but the answer succeeded
+- **WHEN** a command exits with a non-zero code and the model then completes the task
+- **THEN** the summary adds that one step didn't work in muted text, the opened list marks that step, and its raw output shows only after the step is opened
+
+#### Scenario: Plugin without activity text
+- **WHEN** a plugin capability declares only its `kind` and `label`
+- **THEN** the step uses the generic sentence for that kind in the interface language and never the capability id
+
+### Requirement: Failures name the cause and the next step
+A failed turn SHALL keep finished text and steps, state the cause in plain language and offer one main action that addresses it. Technical details SHALL stay closed until asked for.
+
+#### Scenario: Provider stops answering after work was done
+- **WHEN** the provider connection drops after two completed steps
+- **THEN** the steps stay visible, the card says the provider stopped answering and that the work so far is saved, and Continue resumes from that point
+
+#### Scenario: Key rejected
+- **WHEN** the provider answers that the key is invalid
+- **THEN** the card names the provider and its main action opens the key field for that provider
+
+### Requirement: Stopping is a normal ending
+Stopping a turn SHALL end it without error styling, keep its text and steps after reload, and state whether anything had been changed.
+
+#### Scenario: Stop before any change
+- **WHEN** the user presses Stop while the model is working and no write or exec step has run
+- **THEN** the turn says the user stopped it and nothing was changed, offers Continue, and shows the same after a reload
+
+### Requirement: Replies stream for every model
+The server SHALL request streaming for each reply that a client is watching whenever the provider supports it, regardless of whether the model is marked as reasoning.
+
+#### Scenario: Model without reasoning support
+- **WHEN** a watched reply uses a model with no declared reasoning support
+- **THEN** text appears in the page before the provider has finished the reply
+
+### Requirement: Composer controls say what they do
+Every composer control SHALL be understandable from its visible text or a universally known icon with an accessible name. The permission control SHALL state the behaviour in words at every screen width, and its wording MUST match what the kernel enforces.
+
+#### Scenario: Phone width in Indonesian
+- **WHEN** the composer renders at 390 px in Indonesian
+- **THEN** the permission control still shows words on one line and no control is cut off
+
+### Requirement: Thinking levels come from the model
+The model popover SHALL offer only the thinking levels the selected model declares and SHALL omit the thinking control when it declares none.
+
+#### Scenario: Model without levels
+- **WHEN** the selected model declares no thinking levels
+- **THEN** the popover shows no thinking control and the request carries no thinking level
+
+#### Scenario: Popover near the screen edge
+- **WHEN** the popover opens near the bottom of the window
+- **THEN** every option is visible or reachable by scrolling inside it, and the text being written stays visible
+
+### Requirement: Unsent text is kept per conversation
+Text that has not been sent SHALL stay with its conversation when the user switches chats and after a reload, and SHALL be cleared once it is sent.
+
+#### Scenario: Switch chats and reload
+- **WHEN** the user writes in one conversation, opens another, reloads and returns
+- **THEN** the first conversation shows the unsent text and the other one does not
+
+### Requirement: The message field is one step away
+The page SHALL offer a skip link to the message field as its first focus stop, and opening a chat with a keyboard or mouse SHALL place focus in the field.
+
+#### Scenario: Keyboard user opens the app
+- **WHEN** the page loads on a desktop browser
+- **THEN** typing goes into the message field without any Tab press
+
+### Requirement: File changes can be reviewed
+A turn that changed files SHALL end with a card listing each file with added and removed lines. Opening a file SHALL show its diff in the side panel, with change markers that do not rely on colour.
+
+#### Scenario: Two files changed
+- **WHEN** a turn modifies one file and creates another
+- **THEN** the card shows both with their counts, marks the new one as new, and shows the same after a reload
+
+### Requirement: Background work stays with its conversation
+Work that continues after a reply SHALL show as working in the chat list and in the conversation's status line, and SHALL remain stoppable after the user leaves and returns.
+
+#### Scenario: Job finishes while another chat is open
+- **WHEN** a background command ends while the user views another conversation
+- **THEN** the original conversation receives the result and shows a new-reply state in the list
+
+### Requirement: Proactive messages say why they arrived
+A message that Mono starts on its own SHALL appear in the conversation that requested it, with a line naming its schedule or trigger and an action to change it.
+
+#### Scenario: Weekday summary
+- **WHEN** a weekday 09:00 schedule fires
+- **THEN** the message appears in its conversation with its schedule and a Change action, and the list marks a new reply
+
+### Requirement: Scheduled work has one page
+The Scheduled page SHALL list each schedule with its next time, conversation and state, and SHALL allow pausing, changing and removing it. Its entry SHALL appear in the sidebar once a schedule exists.
+
+#### Scenario: Pause a schedule
+- **WHEN** the user pauses a schedule
+- **THEN** it stays listed as paused and does not fire until resumed
+
+### Requirement: Notifications are offered when useful
+The WebUI SHALL offer browser notifications once, inside the conversation, the first time work moves to the background, and MUST NOT request permission before the user accepts the offer.
+
+#### Scenario: Offer declined
+- **WHEN** the user dismisses the offer
+- **THEN** it is not shown again and the setting stays available in General
+
+### Requirement: The user can see and choose where Mono works
+The composer SHALL show each plugin context of the conversation as a chip that names it and can be removed. An approval for an action of that plugin SHALL state the context in the form "In <label>".
+
+#### Scenario: Work in a project folder
+- **WHEN** the user picks "Work in a folder" in the add menu and chooses `~/projects/shop`
+- **THEN** the composer shows the folder as a chip, later approvals say "In ~/projects/shop", and both remain after a reload
+
+#### Scenario: Hosted mode
+- **WHEN** the same entry opens on a hosted server
+- **THEN** it lists folders inside the tenant workspace and shows no server path
+
+### Requirement: A message can be sent while Mono works
+While a turn is open the composer SHALL stay usable and sending SHALL reach the server at once. A message the turn takes in SHALL appear once, as the user's own message at its place in the turn. A message the turn does not take SHALL get its own answer after the turn. A message that could not be sent SHALL return to the field.
+
+#### Scenario: Correct a running task
+- **WHEN** the user writes "use the other file" while Mono works
+- **THEN** the message appears inside the running turn, before and after a reload
+
+### Requirement: Settings are organised by what people change
+Settings SHALL have the sections General, Models, Assistants, Permissions, Plugins and Advanced. The first five MUST NOT show capability ids, configuration keys, file names or wire format names. Every setting in the config schema SHALL be reachable from a section or from the search in Advanced.
+
+#### Scenario: Setting without a dedicated control
+- **WHEN** the config schema gains a key that no section shows
+- **THEN** Advanced lists it with its description and it can be found by search, without a change to the web code
+
+#### Scenario: Person permissions
+- **WHEN** the owner opens a person in Permissions
+- **THEN** abilities are listed by the label their owner declared, grouped by plugin, and exact ids appear only in Advanced
+
+### Requirement: Account state is observed, not assumed
+An account row SHALL show its state from the most recent real call or test and SHALL offer the action that fixes a problem.
+
+#### Scenario: Key stopped working
+- **WHEN** the last call to a provider was rejected because of its key
+- **THEN** the row says the key is no longer accepted and offers Update key, and a successful test clears the message
+
+### Requirement: Switches show the truth
+A switch SHALL show the value in force. When a change fails or an outside permission blocks it, the switch MUST return to the value in force and the row MUST say why.
+
+#### Scenario: Browser blocks notifications
+- **WHEN** the browser has refused notification permission
+- **THEN** the notification switches are off and unavailable, and the row says where to allow them
+
+### Requirement: Plugins have one home
+All plugin tasks SHALL be on the page that people see as "Apps": find, install, set up, pair, turn off, update and remove. Plugin `settings_sections` SHALL render on that plugin's page.
+
+#### Scenario: Plugin needs setup
+- **WHEN** an installed plugin cannot start because a required value is missing
+- **THEN** its row says what is missing in the plugin's own field label and the action opens that field
+
+### Requirement: Many tabs of one browser work side by side
+A page that has been out of sight for 15 seconds SHALL close its live streams and SHALL read what it missed when it is looked at again. One tab of a browser SHALL listen for events that concern every tab, so that eight open tabs leave connections for requests.
+
+#### Scenario: Eight tabs
+- **WHEN** eight tabs of the same installation are open and an approval arrives
+- **THEN** the tab in view shows the card and its buttons work.
+
+### Requirement: A refused step is not told as done
+A step that was not allowed, blocked or ran out of time SHALL be worded as something attempted, followed by why it did not happen. A step whose object is unknown SHALL keep its plain words and SHALL NOT show the name of the tool.
+
+#### Scenario: The owner says no
+- **WHEN** the owner refuses to install an app
+- **THEN** the step reads as installing it, followed by "not allowed".
+
+### Requirement: The page shows every turn that takes its message
+When a message joins a turn that the runtime started itself, such as that of a schedule, the page SHALL show that turn, with the message at its place in it, until it ends.
+
+#### Scenario: Writing while a schedule works
+- **WHEN** the owner writes while the assistant reads new messages for a schedule
+- **THEN** the answer appears on the page as soon as it is written.
+
+### Requirement: Words in place of a press stay in the chat
+When a person writes while a request for approval waits, the request SHALL be denied, and the words SHALL stay in the chat as their message and SHALL be answered once, in the turn that asked.
+
+#### Scenario: Another wish
+- **WHEN** the owner answers a request for a daily reminder with "Not every day, only on Monday"
+- **THEN** the chat shows that message, and one answer to it.
+
+### Requirement: Nothing moves under the finger
+A card that changes by its own button SHALL NOT scroll the chat.
+
+#### Scenario: Apply
+- **WHEN** the owner presses Apply on a card below a long answer
+- **THEN** the card changes in its place.

@@ -2,42 +2,113 @@
 
 ## Purpose
 
-Defines guest admission, RBAC authorization for guest turns, model-free command handling, and concise refusal notices.
+Says whom an assistant answers in the chats of connected apps, what it may do for people the owner has not added, and when it stays silent.
 
 ## Requirements
 
-### Requirement: Unregistered Senders Are Admitted as Guests
-When guest access is on (default on, `[valve] guest_access = true`), the inbound door SHALL admit a message from an adapter actor that is not a registered person, attesting the role named by `[roles] fallback` (default `guest`), instead of refusing it as an unknown audience; with guest access off the current refusal SHALL remain. The first message of a new guest SHALL be recorded so the guest is recognised after a restart without process memory.
+### Requirement: The Owner Decides Whether Everybody Is Answered
+With `[valve] answer_everyone = false` (the default) only the owner and registered people SHALL be answered; a message of anybody else SHALL be recorded and SHALL NOT reach a model. With `true` everybody SHALL be answered with the role named by `[roles] fallback`. Nobody who is refused SHALL get a notice. An assistant SHALL be told in its owner's chat that it answers everybody and that those people get only what its instructions say.
 
-#### Scenario: New WhatsApp sender
-- **WHEN** guest access is on and `wa:user:6285111242960@s.whatsapp.net` (no `[[person]]`) sends `halo`
-- **THEN** the inbound door verdict is allow with role `guest`, not `refuse: unknown_audience`, and after a restart the same sender is still recognised as a guest.
+#### Scenario: A customer before the owner decided
+- **WHEN** `answer_everyone` is `false` and an unknown number writes `halo`
+- **THEN** no model call is made, nothing is sent, and the owner can read the message.
 
-### Requirement: RBAC Decides Whether a Guest May Use the Agent
-Waking the agent for a message SHALL require the permission `agent.converse`, resolved by RBAC like any other permission (role allow/deny lists and `[permission_bases]`); guests SHALL NOT have it unless the owner grants it. A message refused for this reason SHALL be recorded with reason `agent_not_permitted` and SHALL NOT reach the model.
+#### Scenario: A customer afterwards
+- **WHEN** `answer_everyone` is `true` and the same number asks for a price that stands in the assistant's instructions
+- **THEN** the assistant answers with that price.
 
-#### Scenario: Guest without permission
-- **WHEN** a guest without `agent.converse` sends `halo`
-- **THEN** no model call is made and the event log shows `agent_not_permitted` for that message.
+### Requirement: Some People Are Never Answered
+`[valve] never_answer` SHALL hold numbers, ids or names. A number SHALL match however it is written (`08…`, `62…`, `+62…`, with or without separators) and SHALL NOT match a longer number that only ends the same; a name SHALL match a sender whose name contains all its words, and the full name of a group SHALL match everybody who writes in it. Their messages SHALL be recorded with reason `never_answered` and SHALL stay unread in the app.
 
-#### Scenario: Owner grants guests the agent
-- **WHEN** the owner adds `agent.converse` to the `guest` role allow list in the RBAC editor
-- **THEN** the next guest message wakes the agent and gets a reply.
+#### Scenario: A supplier
+- **WHEN** `never_answer = ["Hasan"]` and `Hasan Freon` writes
+- **THEN** nothing is sent and the owner still sees the message as unread.
 
-### Requirement: Gateway Commands Answer Guests Without the Model
-`/help`, `/whoami` and `/link` sent from an adapter SHALL be answered by the gateway with zero model calls for any admitted sender, including guests without `agent.converse`, listing only the commands and tools their permissions allow. When `[valve] guest_access` is `false`, `/whoami` for an unregistered sender SHALL report that they may NOT use the agent (`use the agent: no`).
+### Requirement: Only Named People and Groups Are Answered
+While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people and groups that are answered nevertheless, matched as in `never_answer`. They SHALL have the rights of everybody else who is answered, not those of a registered person. A group in the list SHALL count for what is written in that group only. `never_answer` SHALL come first.
 
-#### Scenario: Guest asks whoami
-- **WHEN** a guest sends `/whoami`
-- **THEN** the reply names their account, role `guest`, and whether they may use the agent, and no model call is made.
+#### Scenario: Nobody except one class group
+- **WHEN** `always_answer = ["Kelas C"]` and Budi writes in `Kelas C`, then in a private chat
+- **THEN** he is answered in the group, and his private message is recorded without an answer.
 
-#### Scenario: Guest asks whoami when guest_access is disabled
-- **WHEN** `[valve] guest_access = false` and an unregistered sender sends `/whoami`
-- **THEN** the reply reports role `guest`, `registered: no (guest)`, and `use the agent: no` with zero model calls.
+#### Scenario: A question in a named group needs no call
+- **WHEN** `always_answer` names the group and somebody asks there without calling the assistant
+- **THEN** the gateway weighs what was written together in one classify request, with the instructions of the assistant and the recent messages
+- **AND** only a message that the answer names is addressed to the assistant; the others are recorded, and so are all of them when the request fails
+- **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
 
-### Requirement: Refused Guest DM Receives a Concise Notice
-When the inbound door refuses a direct-message percept from an unregistered sender (`unknown_audience` or `agent_not_permitted`), the Gateway SHALL send a concise, rate-limited notice back to that DM via `chat.speak` with zero model calls so the sender is not met with unexplained silence.
+### Requirement: The Assistant Leaves a Chat to the Owner
+When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.
 
-#### Scenario: Guest DM refused at inbound door gets a notice
-- **WHEN** a guest without `agent.converse` (or with `guest_access = false`) sends `"Halo Mono"` in a 1:1 DM
-- **THEN** no model call is made, the refusal is recorded in the event log, and the sender receives a concise access notice in the same DM.
+#### Scenario: The owner takes over
+- **WHEN** the owner answers a customer on their phone and the customer writes back two minutes later
+- **THEN** the assistant stays silent.
+
+### Requirement: Strangers Get Talk and a Word to the Owner
+For somebody the owner has not added, only `chat.*` and `owner.tell` SHALL be offered and allowed, unless a role grants more. `owner.tell` SHALL place what that person wants, with their name, in the owner's chat with the assistant, at most twelve times an hour for each chat. The owner's files, memory and other chats SHALL NOT be readable in such a turn.
+
+#### Scenario: A complaint
+- **WHEN** a customer asks for their money back
+- **THEN** the assistant promises nothing, tells the customer that it was passed on, and the owner finds the complaint in their chat.
+
+### Requirement: One Person May Do What the Owner Says
+The owner SHALL be able to tell an assistant what one person may ask, by name and phone number. The change SHALL wait on a card and SHALL be undoable. That person SHALL get talk, a word to the owner, and exactly the looks into the owner's files that the card names, also after a restart and whatever their role allows. Everything else SHALL be passed on to the owner.
+
+#### Scenario: An employee asks for the stock and the schedule
+- **WHEN** the owner allowed Doni to ask for the stock only, and Doni asks how many capacitors are left and where the owner goes today
+- **THEN** the assistant reads the stock file and answers with the number, and passes the question about the schedule on to the owner.
+
+#### Scenario: Somebody asks for another file
+- **WHEN** a call for Doni names a file, a folder or a tool that the owner did not name
+- **THEN** it is refused, and nothing of the owner is shown.
+
+#### Scenario: A group sees what the owner allowed it
+- **WHEN** the owner allows the group `Pengurus` to read the cash book and a member asks there, then in another group of the same people
+- **THEN** the first answer comes from the cash book, and the second one does not
+- **AND** another group named `Pengurus` gets nothing, because the permission holds the id of the group
+
+#### Scenario: A person asks in a group
+- **WHEN** somebody who may see the stock asks for it in a group that the owner allowed nothing
+- **THEN** the assistant may talk there but is not shown the stock
+
+### Requirement: The Owner Sees What Is Written for Others
+When an assistant writes in another chat because the owner asked for it, the owner SHALL see the exact words and the name of the reader on a card before they are sent.
+
+#### Scenario: An appointment
+- **WHEN** the owner says `bu ratna jam 10 bisa`
+- **THEN** a card shows the message to Bu Ratna, and it is sent when the owner allows it.
+
+### Requirement: Old Messages Are Kept Apart
+Messages with `history: true` SHALL go to an archive outside the conversation log. They SHALL NOT be part of any prompt, SHALL be found by `chats.read`, and SHALL be shown above the first message of their chat.
+
+#### Scenario: Looking something up
+- **WHEN** the owner asks which air conditioner Bu Ratna has and she wrote it a year before WhatsApp was connected
+- **THEN** the assistant finds it with `chats.read` and `words`.
+
+### Requirement: Commands Are Answered Without a Model
+`/help`, `/whoami` and `/link` from a connected app SHALL be answered with no model call for every admitted sender, with only the commands and tools their permissions allow.
+
+#### Scenario: Whoami of a stranger
+- **WHEN** an unregistered sender writes `/whoami` while `answer_everyone` is `false`
+- **THEN** the reply says role `guest` and that they may not use the agent.
+
+### Requirement: Words Go Only Through the App of the Chat
+Words for a chat of a connected app SHALL be sent through that app only. While the app is not connected the call SHALL be refused with `ERR_APP_NOT_CONNECTED` before the owner is asked, and SHALL NOT be recorded as delivered.
+
+#### Scenario: The phone was unlinked
+- **WHEN** the owner asks to tell a customer something and WhatsApp is not linked
+- **THEN** no approval card appears, nothing is sent, and the assistant reads that nothing was sent.
+
+### Requirement: An Assistant Knows What It Watches
+In the chat with its owner, while an app is linked, an assistant SHALL be told in every turn which chats start a schedule with `watch`, or that no new message will wake it.
+
+#### Scenario: A promise to tell of news
+- **WHEN** the owner asks to hear of new homework in a group and no schedule watches it
+- **THEN** the assistant reads that it watches no chat and makes the schedule before it promises.
+
+### Requirement: A Number Is Copied Exactly
+A phone number in a change of settings, people or assistants that differs by one digit from a number written in the chat SHALL be refused with rule `number.mistyped` before the owner is asked.
+
+#### Scenario: One digit lost
+- **WHEN** the owner wrote `0812-3000-1111` and the call names `081230001111` without one of its digits
+- **THEN** the call is refused and the assistant reads which number was meant.

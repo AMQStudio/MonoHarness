@@ -13,11 +13,11 @@ use monoharness_protocol::{
     ThoughtAct, Time,
 };
 
-fn t(ms: u64) -> Time {
+pub(crate) fn t(ms: u64) -> Time {
     Time::from_millis(ms)
 }
 
-fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
+pub(crate) fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(id),
         description: format!("capability {id}"),
@@ -29,10 +29,11 @@ fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
-fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
+pub(crate) fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
     let mut doors = NoopDoors;
     core.step(
@@ -49,7 +50,7 @@ fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
     Ok(core)
 }
 
-fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
+pub(crate) fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("owner"),
         PlaceId::new("web:soul"),
@@ -63,7 +64,7 @@ fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
     p
 }
 
-fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
+pub(crate) fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("plugin-workspace"),
         PlaceId::new("web:soul"),
@@ -75,7 +76,7 @@ fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
     p
 }
 
-fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
+pub(crate) fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
     effects.iter().find_map(|e| match e {
         Effect::Model {
             purpose: ModelPurpose::Reason,
@@ -85,7 +86,7 @@ fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
     })
 }
 
-fn dispatches(effects: &[Effect]) -> Vec<Action> {
+pub(crate) fn dispatches(effects: &[Effect]) -> Vec<Action> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -95,7 +96,11 @@ fn dispatches(effects: &[Effect]) -> Vec<Action> {
         .collect()
 }
 
-fn act(capability: &str, payload: &[u8], used_ids: &[monoharness_protocol::EventId]) -> ThoughtAct {
+pub(crate) fn act(
+    capability: &str,
+    payload: &[u8],
+    used_ids: &[monoharness_protocol::EventId],
+) -> ThoughtAct {
     ThoughtAct::Act {
         capability_id: CapabilityId::new(capability),
         places: vec![PlaceId::new("web:soul")],
@@ -109,7 +114,7 @@ fn act(capability: &str, payload: &[u8], used_ids: &[monoharness_protocol::Event
     }
 }
 
-fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
+pub(crate) fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
     Receipt {
         action_id: action.action_id.clone(),
         capability_id: action.capability_id.clone(),
@@ -124,7 +129,7 @@ fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
     }
 }
 
-fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
+pub(crate) fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
     Receipt {
         action_id: action.action_id.clone(),
         capability_id: action.capability_id.clone(),
@@ -139,7 +144,7 @@ fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
     }
 }
 
-fn markers(core: &Core<MemStore>) -> Vec<(String, serde_json::Value)> {
+pub(crate) fn markers(core: &Core<MemStore>) -> Vec<(String, serde_json::Value)> {
     core.store()
         .read_in_order(None, usize::MAX)
         .expect("read events")
@@ -166,8 +171,59 @@ fn has_label(core: &Core<MemStore>, label: &str) -> bool {
     labels(core).iter().any(|l| l == label)
 }
 
-fn count_label(core: &Core<MemStore>, label: &str) -> usize {
+pub(crate) fn count_label(core: &Core<MemStore>, label: &str) -> usize {
     labels(core).iter().filter(|l| *l == label).count()
+}
+
+/// Finishes every open turn: delivers what is in flight and lets the model add nothing.
+pub(crate) fn finish_turns(core: &mut Core<MemStore>, ms: u64) -> Result<(), CoreError> {
+    for _ in 0..12 {
+        if !core.state().turns.values().any(|turn| turn.open) {
+            return Ok(());
+        }
+        let in_flight: Vec<_> = core.state().in_flight_actions.values().cloned().collect();
+        for action in in_flight {
+            let receipt = Receipt {
+                action_id: action.action_id,
+                capability_id: action.capability_id,
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                detail: None,
+                termination_reason: Some(TerminationReason::Normal),
+                progress: Some(1.0),
+                delivered_units: Some(1),
+                h_act: None,
+                timestamp_ms: t(ms),
+            };
+            core.step(Input::Receipt(receipt), t(ms), &mut NoopDoors)?;
+        }
+        let asked: Vec<_> = core.state().active_wake_snapshots.keys().copied().collect();
+        for request_id in asked {
+            let silence = Input::ModelResult {
+                request_id,
+                acts: Vec::new(),
+            };
+            core.step(silence, t(ms), &mut NoopDoors)?;
+        }
+    }
+    panic!("a turn is still open");
+}
+
+/// Finishes what is open and lets `actor` address the soul again. Returns the new request.
+pub(crate) fn next_wake(
+    core: &mut Core<MemStore>,
+    actor: &str,
+    place: &str,
+    ms: u64,
+) -> Result<monoharness_protocol::EventId, CoreError> {
+    finish_turns(core, ms)?;
+    let mut p = user_percept("go on", None, ms);
+    p.actor = ActorId::new(actor);
+    p.origin_actor = None;
+    p.place = PlaceId::new(place);
+    p.audience = Audience::new([ActorId::new(actor), ActorId::new("soul")]);
+    let effects = core.step(Input::Percept(Box::new(p)), t(ms), &mut NoopDoors)?;
+    Ok(wake_request(&effects).expect("a new turn"))
 }
 
 #[test]
@@ -310,8 +366,8 @@ fn explicit_final_speech_with_pending_tool_is_withheld() -> Result<(), CoreError
     Ok(())
 }
 
-struct HoldDoors {
-    hold: &'static str,
+pub(crate) struct HoldDoors {
+    pub(crate) hold: &'static str,
 }
 
 impl Doors for HoldDoors {
@@ -641,7 +697,7 @@ fn background_completion_before_receipt_is_not_lost() -> Result<(), CoreError> {
 }
 
 #[test]
-fn non_logical_background_completion_wakes_conversation_place() -> Result<(), CoreError> {
+fn channel_background_completion_wakes_conversation_place() -> Result<(), CoreError> {
     let mut core = boot(&[("chat.speak", true), ("workspace.run", false)])?;
     let mut doors = NoopDoors;
     // No turn correlation id: simulates Telegram/WhatsApp/CLI turns.
@@ -663,6 +719,15 @@ fn non_logical_background_completion_wakes_conversation_place() -> Result<(), Co
     .next()
     .expect("tool dispatch");
     let action_id = tool.action_id.as_str().to_owned();
+    let running = serde_json::json!({
+        "origin_action_id": action_id, "job_id": "bg-cli", "running": true,
+    })
+    .to_string();
+    core.step(
+        Input::Receipt(done_receipt(&tool, Some(&running), 250)),
+        t(250),
+        &mut doors,
+    )?;
     let completion = serde_json::json!({
         "kind": "bg_job_completed",
         "origin_action_id": action_id,
@@ -1449,5 +1514,124 @@ fn background_job_output_does_not_inherit_the_owner_trusted_taint() -> Result<()
     .find(|a| a.capability_id.as_str() == "workspace.run")
     .expect("follow-up run dispatch");
     assert_eq!(next.taint, Taint::Untrusted);
+    Ok(())
+}
+
+#[test]
+fn news_beside_a_later_tool_is_said_and_a_repeat_is_not() -> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true), ("workspace.read", false)])?;
+    let mut doors = NoopDoors;
+    let mut wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("fix it", Some("turn-news"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("initial wake");
+    let steps: [(&str, Option<&str>); 4] = [
+        ("I will look at the tests first.", Some("opening")),
+        ("First I will look at the tests.", None),
+        (
+            "Two of them fail because of a wrong date.",
+            Some("progress"),
+        ),
+        ("Two of them fail because of the wrong date.", None),
+    ];
+    let mut now = 200;
+    for (step, (text, role)) in steps.into_iter().enumerate() {
+        let before = count_label(&core, "turn.speech");
+        let read = format!(r#"{{"path":"{step}.txt"}}"#);
+        let batch = core.step(
+            Input::ModelResult {
+                request_id: wake,
+                acts: vec![
+                    act("chat.speak", text.as_bytes(), &[wake]),
+                    act("workspace.read", read.as_bytes(), &[wake]),
+                ],
+            },
+            t(now),
+            &mut doors,
+        )?;
+        let said: Vec<_> = markers(&core)
+            .into_iter()
+            .filter(|(label, _)| label == "turn.speech")
+            .skip(before)
+            .map(|(_, data)| data["speech_role"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(said, role.into_iter().collect::<Vec<_>>(), "{text}");
+        for action in dispatches(&batch) {
+            now += 50;
+            let effects = core.step(
+                Input::Receipt(done_receipt(&action, Some("ok"), now)),
+                t(now),
+                &mut doors,
+            )?;
+            wake = wake_request(&effects).unwrap_or(wake);
+        }
+        now += 100;
+    }
+    Ok(())
+}
+
+/// The assistant asks to write to a customer. Once the owner allowed it, the next answer has to
+/// know that it was sent, or the customer gets it twice.
+#[test]
+fn words_that_were_held_are_known_to_be_sent() -> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true)])?;
+    let mut doors = HoldDoors { hold: "chat.speak" };
+    let wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("balas dia", Some("turn-1"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("wake");
+    core.step(
+        Input::ModelResult {
+            request_id: wake,
+            acts: vec![act("chat.speak", b"It costs 260.", &[wake])],
+        },
+        t(200),
+        &mut doors,
+    )?;
+    let action_id = core
+        .state()
+        .pending_approvals
+        .keys()
+        .next()
+        .cloned()
+        .expect("held words");
+    let effects = core.step(
+        Input::Receipt(Receipt {
+            action_id: action_id.clone(),
+            capability_id: CapabilityId::new("chat.speak"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some("{}".to_owned()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: None,
+            delivered_units: None,
+            h_act: Some(monoharness_protocol::HAct::new("blake3:1")),
+            timestamp_ms: t(300),
+        }),
+        t(300),
+        &mut doors,
+    )?;
+    let plan = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("the turn goes on");
+    let read: Vec<String> = plan
+        .sections
+        .transcript
+        .iter()
+        .filter_map(|s| core.store().get(s.event_id?).ok()?)
+        .map(|e| String::from_utf8_lossy(e.payload.as_bytes()).into_owned())
+        .collect();
+    assert!(
+        read.iter().any(|text| text.contains("it was sent")),
+        "{read:?}"
+    );
     Ok(())
 }

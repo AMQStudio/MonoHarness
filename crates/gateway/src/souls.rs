@@ -9,7 +9,7 @@
 //! other registered souls stay queued with routable=false until then (never
 //! reported as delivered).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -105,6 +105,15 @@ fn canonical_json(v: &Value) -> Value {
         other => other.clone(),
     }
 }
+
+/// The pictures an assistant can have. The web app draws exactly these.
+pub const LOOK_ICONS: [&str; 8] = [
+    "mono", "lens", "book", "stack", "spark", "moon", "dots", "leaf",
+];
+/// The colours an assistant can have: green, blue, red, brown, purple, pink, olive, gray.
+pub const LOOK_COLORS: [&str; 8] = [
+    "#0c7a5b", "#0a6fc2", "#c4412a", "#8a5a08", "#7748bd", "#b02a69", "#4a6b1d", "#51596a",
+];
 
 fn merge_json_patch(target: &mut Value, patch: &Value) {
     match (target, patch) {
@@ -363,7 +372,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                 n.as_u64().is_some_and(|v| (1..=1_000).contains(&v))
             }
             (
-                "guest_access" | "cedar_abac" | "line2_scope" | "taint_blocking"
+                "answer_everyone" | "cedar_abac" | "line2_scope" | "taint_blocking"
                 | "pending_approval" | "budget_guard" | "chain_brake" | "quiet_hours"
                 | "proactive_cap",
                 Value::Bool(_),
@@ -452,6 +461,27 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             for (k, val) in map {
                 let ok = match (k.as_str(), val) {
                     ("display_name", Value::String(s)) => wellformed(s, 64, " -_'"),
+                    ("bio", Value::Null) => true,
+                    ("bio", Value::String(s)) => s.len() <= 512 && !s.chars().any(char::is_control),
+                    ("avatar_url", Value::Null) => true,
+                    ("avatar_url", Value::String(s)) => {
+                        s.len() <= 512 && !s.chars().any(char::is_control)
+                    }
+                    ("peers", Value::Bool(_)) => true,
+                    ("daily_limit", Value::Null) => true,
+                    ("daily_limit", Value::Number(n)) => n.as_f64().is_some_and(|f| f >= 0.0),
+                    ("look", Value::Null) => true,
+                    ("look", Value::Object(m)) => m.iter().all(|(key, value)| {
+                        let Some(value) = value.as_str() else {
+                            return value.is_null();
+                        };
+                        match key.as_str() {
+                            "icon" => LOOK_ICONS.contains(&value),
+                            "color" => LOOK_COLORS.contains(&value),
+                            "photo" => !value.is_empty() && value.len() <= 160,
+                            _ => false,
+                        }
+                    }),
                     ("language", Value::String(s)) => s == "en" || s == "id",
                     ("timezone", Value::String(s)) => tz_ok(s),
                     ("model", Value::String(s)) => alias_ok(s),
@@ -616,6 +646,9 @@ impl SoulRecord {
             "display_name": self.display_name,
             "bio": self.bio(),
             "avatar_url": self.avatar_url(),
+            "peers": self.peers_enabled(),
+            "look": self.look(),
+            "daily_limit": self.daily_limit_usd(),
             "is_default": self.is_default,
             "state": self.state,
             "routable": self.state == "active",
@@ -634,6 +667,31 @@ impl SoulRecord {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
     }
+
+    #[must_use]
+    pub fn peers_enabled(&self) -> bool {
+        self.config_redacted
+            .get("peers")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    /// The look somebody chose; nothing while the app picks one by itself.
+    #[must_use]
+    pub fn look(&self) -> Value {
+        self.config_redacted
+            .get("look")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    #[must_use]
+    pub fn daily_limit_usd(&self) -> Option<f64> {
+        self.config_redacted
+            .get("daily_limit")
+            .and_then(Value::as_f64)
+    }
     /// Per-soul `limits` caps parsed from config; absent fields inherit global config.
     #[must_use]
     pub fn soul_limits(&self) -> SoulLimits {
@@ -648,23 +706,6 @@ impl SoulRecord {
             max_output_tokens: get("max_output_tokens"),
             max_concurrent_turns: get("max_concurrent_turns").and_then(|v| u32::try_from(v).ok()),
         }
-    }
-    /// Per-soul RBAC narrowing patterns `(allow, deny)`; allow `None` means no allow narrowing.
-    #[must_use]
-    pub fn rbac_narrowing(&self) -> (Option<Vec<String>>, Vec<String>) {
-        let list = |k: &str| {
-            self.config_redacted
-                .pointer("/rbac")
-                .and_then(|r| r.get(k))
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-        };
-        (list("allow"), list("deny").unwrap_or_default())
     }
     /// Operator-authored `plugins.<id>.config` object (secret-like keys rejected at patch time).
     #[must_use]
@@ -711,6 +752,20 @@ pub struct GrantRecord {
     pub creates_used: u64,
 }
 
+/// Whether two questions use (nearly) the same words, whatever their order.
+fn same_words(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> BTreeSet<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let shared = a.intersection(&b).count();
+    shared > 0 && shared * 5 >= a.union(&b).count() * 4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegationTask {
     pub task_id: String,
@@ -724,6 +779,12 @@ pub struct DelegationTask {
     pub visited_souls: Vec<String>,
     pub state: String,
     pub message_text: Option<String>,
+    /// The conversation the task runs in; the terminal when it has none.
+    #[serde(default)]
+    pub place: Option<String>,
+    /// The sender had read words of others when it wrote the message.
+    #[serde(default)]
+    pub from_others: bool,
     pub report: Option<monoharness_protocol::TaskReport>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -762,17 +823,33 @@ impl DelegationTask {
     /// List projection: includes `result` (deterministic completion) but omits message text.
     pub fn view_list(&self) -> Value {
         let mut v = self.view(false);
-        if let Some(report) = &self.report
-            && let Some(obj) = v.as_object_mut()
-        {
+        if let Some(obj) = v.as_object_mut() {
+            let raw_task = self
+                .message_text
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let title: String = raw_task.chars().take(80).collect();
+            obj.insert("title".to_owned(), json!(title));
             obj.insert(
-                "report".to_owned(),
-                serde_json::to_value(report).unwrap_or(Value::Null),
+                "place".to_owned(),
+                json!(self.place.clone().unwrap_or_else(|| {
+                    crate::channels::pair_place(&self.sender_soul_id, &self.receiver_soul_id)
+                })),
             );
-            obj.insert(
-                "result".to_owned(),
-                json!({ "summary": report.result, "status": report.status, "report": report }),
-            );
+            if let Some(report) = &self.report {
+                obj.insert(
+                    "report".to_owned(),
+                    serde_json::to_value(report).unwrap_or(Value::Null),
+                );
+                obj.insert(
+                    "result".to_owned(),
+                    json!({ "summary": report.result, "status": report.status, "report": report }),
+                );
+            }
         }
         v
     }
@@ -1944,6 +2021,17 @@ impl SoulRegistry {
         self.souls.get(soul_id).cloned()
     }
 
+    /// The name people see for an assistant.
+    #[must_use]
+    pub fn name_of(&self, soul_id: &str) -> String {
+        let named = self.souls.get(soul_id).map(|r| r.display_name.trim());
+        match named.filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None if soul_id == DEFAULT_SOUL_ID => crate::config::DEFAULT_SOUL_NAME.to_owned(),
+            None => soul_id.to_owned(),
+        }
+    }
+
     /// Environment secret names a soul's plugin instances may receive.
     /// Names only — values live in the secrets file, never in registry config.
     /// Absent config means no secrets (fail-closed) for per-soul instances.
@@ -2163,6 +2251,8 @@ impl SoulRegistry {
             visited_souls: visited,
             state: "queued".to_owned(),
             message_text: message.clone(),
+            place: param_str(p, "place"),
+            from_others: p["from_others"] == true,
             report: None,
             error_code: None,
             error_message: None,
@@ -2288,6 +2378,25 @@ impl SoulRegistry {
         }
         let current = self.visible_task(&task_id, principal)?;
         Ok(current.view(false))
+    }
+
+    /// The newest finished task of `soul_id` whose first line asks for the same as `need`.
+    #[must_use]
+    pub fn finished_task_for(&self, soul_id: &str, need: &str) -> Option<DelegationTask> {
+        self.tasks
+            .values()
+            .filter(|t| t.receiver_soul_id == soul_id && t.state == "completed")
+            .filter(|t| {
+                t.report
+                    .as_ref()
+                    .is_some_and(|r| !r.result.trim().is_empty())
+            })
+            .filter(|t| {
+                let asked = t.message_text.as_deref().and_then(|m| m.lines().next());
+                asked.is_some_and(|asked| same_words(asked, need))
+            })
+            .max_by_key(|t| t.updated_at_ms)
+            .cloned()
     }
 
     /// Lists routable tasks still in `queued` state (submitted offline while no
@@ -2776,9 +2885,14 @@ mod tests {
         assert_eq!(limits.daily_token_budget, Some(5000));
         assert_eq!(limits.max_output_tokens, Some(800));
         assert_eq!(limits.max_concurrent_turns, Some(2));
-        let (allow, deny) = rec.rbac_narrowing();
-        assert_eq!(allow, Some(vec!["chat.*".to_owned()]));
-        assert_eq!(deny, vec!["tool.shell".to_owned()]);
+        assert_eq!(
+            rec.config_redacted.pointer("/rbac/allow"),
+            Some(&json!(["chat.*"]))
+        );
+        assert_eq!(
+            rec.config_redacted.pointer("/rbac/deny"),
+            Some(&json!(["tool.shell"]))
+        );
         assert_eq!(
             rec.plugin_config("docs"),
             Some(json!({"locale": "en", "depth": 2}))

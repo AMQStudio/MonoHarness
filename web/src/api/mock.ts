@@ -1,7 +1,7 @@
-import type {
+import type { RoleRule,
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
+  AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
+  ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -88,22 +88,11 @@ export const mockConfigSchema: ConfigSchema = {
   exclusions: [{ key: "gateway.bind", reason: "Managed by the gateway service, not user settings." }],
 };
 
-export const mockRbac: RbacState = {
-  roles: ["owner", "member", "guest"],
-  domains: ["chat.converse", "memory.read", "memory.write", "files.read", "files.write", "plugin-files", "plugin-channel"],
-  custom_patterns: ["notes.*"],
-  matrix: {
-    "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
-    "memory.write": { owner: "allow", member: "deny", guest: "deny" },
-    "files.write": { owner: "allow", member: "fallback", guest: "deny" },
-  },
-  actors: [
-    { id: "owner", kind: "user", roles: ["owner"] },
-    { id: "family", kind: "group", roles: ["member"] },
-  ],
-  places: [
-    { id: "web:home", roles: ["owner"] },
-    { id: "demo:family", roles: ["member"] },
+export const mockAbilities: PersonAbilities = {
+  owner: false,
+  groups: [
+    { id: "core", label: "Core", abilities: [{ id: "agent.converse", label: "Chat with the assistant", allowed: true, fixed: false }] },
+    { id: "demo", label: "Demo", abilities: [{ id: "demo.read", label: "Read files", allowed: false, fixed: false }] },
   ],
 };
 
@@ -116,7 +105,7 @@ export const mockContributionsGrouped = {
       plugin_id: "plugin-workspace",
       plugin_name: "Workspace",
       sidebar_views: [{ id: "ws-explorer", title: "Workspace Explorer", entry: "explorer.html" }],
-      right_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
+      chat_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
       status_bar: [{ id: "ws-status", title: "Workspace · 3 files" }],
       settings_sections: [{ id: "ws-settings", title: "Workspace storage", entry: "settings.html" }],
       commands: [{ id: "ws-search", title: "Workspace: Search files", entry: "search-files" }],
@@ -148,16 +137,16 @@ export const mockPeople: Record<string, unknown>[] = [
   { id: "person-family", name: "Family", places: ["demo:family"], linked: false },
 ];
 
-export const mockPromises: Record<string, unknown>[] = [
-  { id: "pr-1", text: "Send the project summary by Friday", status: "open", soul_id: "soul" },
-];
-
-export const mockJobs: ScheduleJob[] = [];
 
 export const mockActivity: Record<string, unknown>[] = [
   { id: "ev-1", type: "chat.completed", summary: "Mono answered in Welcome", created_at: "2026-12-14T09:05:00Z" },
   { id: "ev-2", type: "approval.decided", summary: "workspace.write approved (R2)", created_at: "2026-12-14T09:06:00Z" },
 ];
+
+export const mockRoles: Record<string, RoleRule> = {
+  member: { base: "member", allow: [], deny: ["memory.write"] },
+  guest: { base: "guest", allow: ["chat.*"], deny: ["files.*"] },
+};
 
 export const mockPolicy: Record<string, unknown> = {
   engine: "cedar",
@@ -173,22 +162,46 @@ let counter = 100;
 const nextId = (p: string) => `${p}-${++counter}`;
 
 export const mockSouls: Soul[] = [
-  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "muse-ember-1.1", effort: "medium", memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
-  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
+  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "muse-ember-1.1", effort: "medium", peers: true, usage: { today: 0.52, month: 6.1, limit: 0.6060606060606061 }, memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
+  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, peers: true, usage: { today: 0.07, month: 0.9, limit: null }, trouble: { code: "key_refused", provider: "openrouter" }, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
 ];
 
-export const mockSessions: Session[] = [
-  { place: "cli:terminal", soul_id: "soul", title: "Welcome", last_activity_ms: 1700000002000 },
-  { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas", last_activity_ms: 1700000001000 },
+const ago = (minutes: number) => Date.now() - minutes * 60_000;
+export const mockConversations: Conversation[] = [
+  { place: "web:soul", kind: "contact", title: "Mono", members: ["soul"], main: "soul", last_message: { text: "Hello. How can I help today?", from: "soul", timestamp_ms: ago(4) }, unread_count: 0, active_schedule_count: 1, running: [] },
+  { place: "web:sushi", kind: "contact", title: "Sushi", members: ["sushi"], main: "sushi", last_message: { text: "Shall we plan dinner?", from: "sushi", timestamp_ms: ago(1500) }, unread_count: 2, active_schedule_count: 0, running: [] },
+  { place: "web:ch-home", kind: "channel", title: "Weekend at home", members: ["soul", "sushi"], main: "soul", last_message: { text: "Soup on Saturday, then.", from: "person", timestamp_ms: ago(90) }, unread_count: 0, active_schedule_count: 0, running: [], level: "called" },
+  { place: "web:pair-soul+sushi", kind: "pair", title: "", members: ["soul", "sushi"], main: "soul", last_message: { text: "Rice for four: 320 g.", from: "sushi", timestamp_ms: ago(95) }, unread_count: 0, active_schedule_count: 0, running: [] },
+];
+
+export const mockJobs: Job[] = [
+  { id: "job-1", title: "Compare three suppliers", state: "running", soul_id: "soul", place: "web:soul", step: "Reading the second offer" },
+  { id: "job-2", title: "Shopping list for Saturday", state: "done", soul_id: "sushi", place: "web:ch-home", step: "12 items", ended_ms: ago(30) },
 ];
 
 export const mockMessages: Record<string, UiMessage[]> = {
-  "cli:terminal": [
+  "web:soul": [
     { id: "m1", role: "user", text: "Hello Mono" },
     { id: "m2", role: "assistant", text: "Hello. How can I help today?" },
   ],
-  "web:sushi-1": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
+  "web:sushi": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
+  "web:ch-home": [
+    { id: "m4", role: "user", text: "How much rice for four people?", route: { to: ["sushi"], in_turn: false, sure: true, why: "director" } },
+    { id: "m5", role: "assistant", soul_id: "sushi", text: "320 g, or a little more if somebody is hungry.", asked: [{ pair_place: "web:pair-soul+sushi", to: "soul", message_ids: ["p1", "p2"], reused: false, cost_usd: 0.0021, state: "done" }], kept: { id: "k1", text: "Four people eat on Saturday" } },
+    { id: "m6", role: "assistant", soul_id: "soul", text: "Shall I tidy up here?", proposal: { proposal_id: "pr1", title: "Change this channel", risk: "normal", rows: [{ name: "Name", from: "Weekend at home", to: "Weekend" }, { name: "They speak", from: "Only when called", to: "When it matters" }], state: "open" } },
+    { id: "m7", role: "user", text: "Soup on Saturday, then.", route: { to: ["soul"], in_turn: false, sure: false, why: "unsure" } },
+  ],
+  "web:pair-soul+sushi": [
+    { id: "p1", role: "assistant", soul_id: "sushi", text: "How many people eat on Saturday?" },
+    { id: "p2", role: "assistant", soul_id: "soul", text: "Four." },
+  ],
 };
+
+export function removeMockChat(place: string): void {
+  const i = mockConversations.findIndex((c) => c.place === place);
+  if (i >= 0) mockConversations.splice(i, 1);
+  delete mockMessages[place];
+}
 
 export const mockProviders: ProviderInfo[] = [
   { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "secrets", current: true },
@@ -210,6 +223,7 @@ export const mockPlugins: PluginInfo[] = [
     enabled: true,
     version: "0.1.0",
     assistant_scope: "all_assistants",
+    summary: { en: "Look things up on the web.", id: "Mencari di web." },
     icon_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>',
     config_toml: "# workspace\ndefault_quota_bytes = 524288000\n",
     config_schema: [
@@ -258,10 +272,6 @@ export const mockApprovals: Approval[] = [
   },
 ];
 
-export const mockDelegations: Delegation[] = [
-  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", report: { status: "completed", result: "Suggested three dinner ideas." }, created_at: "2026-12-14T09:00:00Z" },
-];
-
 export const mockCustomSkills: CustomSkill[] = [];
 export const mockPluginSkills: CustomSkill[] = [];
 export const mockLearnedSkills: LearnedSkill[] = [];
@@ -272,7 +282,7 @@ export const mockConfig: Record<string, unknown> = {
   valve: {
     mode: "partial", pending_approval: false, chain_brake: false,
     quiet_hours: false, quiet_hours_start: "22:00", quiet_hours_end: "07:00",
-    max_chain_wakes: 8, guest_access: true, cedar_abac: true, line2_scope: true,
+    max_chain_wakes: 8, answer_everyone: true, cedar_abac: true, line2_scope: true,
     taint_blocking: true, budget_guard: true, proactive_cap: true,
   },
   memory_events: 128, memory_facts: 42, memory_embeddings: 128,

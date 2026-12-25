@@ -62,6 +62,41 @@ pub trait DoorController: Doors + Send {
     /// Synchronizes Core's `state_epoch` (`HardForget` counter) into the door controller.
     fn sync_state_epoch(&mut self, _state_epoch: u64) {}
 
+    /// Lets in assistants of the same owner.
+    fn admit_assistants(&mut self, _assistants: std::collections::BTreeSet<ActorId>) {}
+
+    /// Lets in the assistant that `message` comes from when the gateway itself delivers it: such a
+    /// message is the owner's or trusted, and has another origin than its sender.
+    fn admit_assistant(&mut self, _message: &Percept) {}
+
+    /// The person that this assistant works for.
+    fn owner(&self) -> Option<ActorId> {
+        None
+    }
+
+    /// The owner, when `action` looks at one of their things for somebody they show it to, and
+    /// the assistant that has it.
+    fn shown_by(&self, _action: &Action) -> Option<crate::waist2::OnBehalf> {
+        None
+    }
+
+    /// Synchronizes automated peer loop state from Core into the door controller.
+    fn sync_peer_loop_state(
+        &mut self,
+        _automated_actors: std::collections::BTreeSet<ActorId>,
+        _consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
+    ) {
+    }
+
+    /// Sets the proactive/promise wake hints derived from the current turn's root cause.
+    fn set_wake_hint(&mut self, _hint: monoharness_valve::WakeDispatchHint) {}
+
+    /// Drains proactive notifications held for quiet hours or the daily cap so the host
+    /// persists them in Core's commitment book.
+    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
+        Vec::new()
+    }
+
     /// Reconstructs persisted approval and digest state from append-only events on startup.
     fn replay_from_store_events(&mut self, _events: &[EventRecord]) {}
 
@@ -104,13 +139,31 @@ pub trait DoorController: Doors + Send {
         None
     }
 
+    /// Actions that wait for the owner, each with the time its question runs out.
+    fn approval_deadlines(&self) -> Vec<(ActionId, Time)> {
+        Vec::new()
+    }
+
+    /// Withdraws the question about `action_id` and returns the refusal that ends the wait.
+    fn give_up_waiting(&mut self, _action_id: &ActionId, _now: Time) -> Option<Receipt> {
+        None
+    }
+
     /// Drops the held request for an action that was cancelled, so it can no longer be approved.
     fn withdraw_approval(&mut self, _action_id: &ActionId) {}
+
+    /// Gives the door the router, which knows what plugins attached to a conversation.
+    fn attach_router(&mut self, _router: crate::waist2::BodyRouter) {}
 
     /// Snapshot of currently held approvals as `(action_id, h_act)` pairs, for
     /// rebuilding the dispatcher's cross-soul ownership index after replay.
     /// Default: empty (controllers without an approval manager).
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
+        Vec::new()
+    }
+
+    /// Actions the owner already approved in the log (so restart recovery skips full-log replay).
+    fn approved_action_ids(&self) -> Vec<ActionId> {
         Vec::new()
     }
 
@@ -143,6 +196,14 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
         self.0.observe_item_audiences(items);
     }
+
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        self.0.observe_destination(action_id, readers);
+    }
+
+    fn observe_known_address(&mut self, action_id: &ActionId) {
+        self.0.observe_known_address(action_id);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -153,10 +214,15 @@ pub struct ValveDoorController {
     valve: Valve,
     pending_events: Vec<EventRecord>,
     approved_actions: BTreeMap<ActionId, Action>,
+    approved_action_ids: Vec<ActionId>,
     held_actions: BTreeMap<ActionId, Action>,
     denial_receipts: BTreeMap<ActionId, Receipt>,
+    router: Option<crate::waist2::BodyRouter>,
+    /// Conversation of the action that is judged next.
+    conversation: Option<(ActionId, Option<PlaceId>)>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
     config_persons: std::collections::BTreeSet<ActorId>,
+    written_numbers: crate::numbers::WrittenNumbers,
 }
 
 impl fmt::Debug for ValveDoorController {
@@ -186,9 +252,13 @@ impl ValveDoorController {
             valve,
             pending_events: Vec::new(),
             approved_actions: BTreeMap::new(),
+            approved_action_ids: Vec::new(),
             held_actions: BTreeMap::new(),
+            router: None,
+            conversation: None,
             denial_receipts: BTreeMap::new(),
             config_persons,
+            written_numbers: crate::numbers::WrittenNumbers::default(),
         }
     }
 
@@ -249,6 +319,8 @@ impl ValveDoorController {
 
 impl Doors for ValveDoorController {
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
+        let said = crate::runtime::extract_plain_message_text(percept.payload.as_bytes());
+        self.written_numbers.note(&said);
         self.valve.inbound(percept)
     }
 
@@ -256,11 +328,67 @@ impl Doors for ValveDoorController {
         self.valve.observe_item_audiences(items);
     }
 
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        self.valve.observe_destination(action_id, readers);
+    }
+
+    fn observe_known_address(&mut self, action_id: &ActionId) {
+        self.valve.observe_known_address(action_id);
+    }
+
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {
         self.valve.context(plan)
     }
 
+    fn observe_conversation(&mut self, action_id: &ActionId, place: Option<&PlaceId>) {
+        self.conversation = Some((action_id.clone(), place.cloned()));
+    }
+
     fn action(&mut self, action: &mut Action) -> DoorDecision {
+        if let Some(router) = &self.router {
+            match self.conversation.take() {
+                Some((id, place)) if id == action.action_id => {
+                    if let Some(place) = &place {
+                        crate::concierge::fill_place(action, place);
+                    }
+                    router.attach_context(action, place.as_ref());
+                }
+                // An approved action is judged again without its conversation.
+                _ if !router.has_current_context(action) => {
+                    return DoorDecision::Refuse {
+                        rule: "plugin.context_changed".to_owned(),
+                        reason: "the context of the conversation changed after this was asked"
+                            .to_owned(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        // Nobody should be asked about words that cannot be sent.
+        if self.router.as_ref().is_some_and(|r| !r.can_be_said(action)) {
+            return DoorDecision::Refuse {
+                rule: "app.not_connected".to_owned(),
+                reason: crate::waist2::NOT_SENT.to_owned(),
+            };
+        }
+        if let Some(reason) = crate::concierge::unknown_setting(action) {
+            return DoorDecision::Refuse {
+                rule: "config.unknown_key".to_owned(),
+                reason,
+            };
+        }
+        if crate::concierge::names_people(action)
+            && let Some((given, written)) = self
+                .written_numbers
+                .mistyped(&String::from_utf8_lossy(action.payload.as_bytes()))
+        {
+            return DoorDecision::Refuse {
+                rule: "number.mistyped".to_owned(),
+                reason: format!(
+                    "{given} is one digit off the number that was written, {written}: copy it digit by digit and call again"
+                ),
+            };
+        }
         let grants_before = self.valve.approval_manager().grants().len();
         let decision = self.valve.action(action);
         let grants_after = self.valve.approval_manager().grants().len();
@@ -283,10 +411,8 @@ impl Doors for ValveDoorController {
                     .get(&action.action_id)
                     .cloned()
                 {
-                    let is_embodied = {
-                        let lower = pending.capability_id.as_str().to_ascii_lowercase();
-                        lower.contains("actuator") || lower.contains("ros2")
-                    };
+                    let is_embodied =
+                        monoharness_valve::held_as_embodied(&pending, self.valve.config());
                     self.held_actions
                         .insert(action.action_id.clone(), action.clone());
                     let log_rec = ApprovalLogRecord::Held {
@@ -337,12 +463,99 @@ impl Doors for ValveDoorController {
     }
 }
 
+pub(crate) fn refusal(
+    action_id: &ActionId,
+    capability_id: &monoharness_protocol::CapabilityId,
+    reason: &str,
+    detail: String,
+    h_act: Option<monoharness_protocol::HAct>,
+    now: Time,
+) -> Receipt {
+    Receipt {
+        action_id: action_id.clone(),
+        capability_id: capability_id.clone(),
+        outcome: ReceiptOutcome::Refused,
+        reason_code: Some(reason.to_owned()),
+        detail: Some(detail),
+        termination_reason: Some(TerminationReason::Normal),
+        progress: Some(0.0),
+        delivered_units: Some(0),
+        h_act,
+        timestamp_ms: now,
+    }
+}
+
+/// Puts the people of the configuration into what the valve knows: who they are, what the owner lets
+/// each of them do, and the time they live by.
+pub(crate) fn put_people(
+    snap: &mut monoharness_valve::ValveSnapshot,
+    persons: &[crate::config::PersonMappingConfig],
+    timezone: &str,
+) {
+    let tz = timezone.trim();
+    snap.assistant_timezone = if tz.is_empty() { "UTC" } else { tz }.to_owned();
+    if let Some(owner) = persons.iter().rfind(|person| person.is_owner) {
+        snap.owner_actor_id = Some(owner.actor_id.clone());
+    }
+    snap.limited = persons
+        .iter()
+        .filter_map(|p| Some((p.actor_id.clone(), p.limits.as_ref()?.sees.clone())))
+        .collect();
+    let among_others: Vec<ActorId> = (snap.limited.keys())
+        .map(|actor| ActorId::new(format!("{actor}{}", crate::config::AMONG_OTHERS)))
+        .collect();
+    for actor in &among_others {
+        snap.limited.insert(actor.clone(), Vec::new());
+    }
+    let people = persons.iter().map(|person| &person.actor_id);
+    for actor in people
+        .chain(&among_others)
+        .cloned()
+        .chain(snap.owner_actor_id.clone())
+    {
+        snap.known_actors.insert(actor.clone());
+        if !tz.is_empty() {
+            snap.recipient_timezones.insert(actor, tz.to_owned());
+        }
+    }
+}
+
 impl DoorController for ValveDoorController {
     fn withdraw_approval(&mut self, action_id: &ActionId) {
         self.valve.withdraw_approval(action_id);
+        self.held_actions.remove(action_id);
+    }
+    fn approval_deadlines(&self) -> Vec<(ActionId, Time)> {
+        let pending = &self.valve.snapshot().pending_approvals;
+        self.held_actions
+            .keys()
+            // The guardrails already forgot a question that ran out.
+            .map(|id| {
+                let until = pending.get(id).map_or(Time::from_millis(0), |p| p.expires_at_ms);
+                (id.clone(), until)
+            })
+            .collect()
+    }
+    fn give_up_waiting(&mut self, action_id: &ActionId, now: Time) -> Option<Receipt> {
+        let action = self.held_actions.remove(action_id)?;
+        self.valve.withdraw_approval(action_id);
+        Some(refusal(
+            action_id,
+            &action.capability_id,
+            "approval_expired",
+            "the owner did not answer the question in time; say what is still open".to_owned(),
+            None,
+            now,
+        ))
+    }
+    fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
+        self.router = Some(router);
     }
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         self.pending_approval_pairs()
+    }
+    fn approved_action_ids(&self) -> Vec<ActionId> {
+        self.approved_action_ids.clone()
     }
     fn has_live_approval_manager(&self) -> bool {
         true
@@ -374,7 +587,9 @@ impl DoorController for ValveDoorController {
         next.max_chain_wakes = config.valve.max_chain_wakes;
         next.daily_token_budget = config.daily_token_budget;
         next.rbac = config.rbac.clone();
-        next.guest_access = config.valve.guest_access;
+        next.answer_everyone = config.valve.answer_everyone;
+        next.never_answer.clone_from(&config.valve.never_answer);
+        next.always_answer.clone_from(&config.valve.always_answer);
         self.valve.set_config(next);
         // `[[person]]` edits take effect on the next message: registered people and the owner
         // come from the configuration, so guests are everyone else.
@@ -383,25 +598,9 @@ impl DoorController for ValveDoorController {
             snap.known_actors.remove(&gone);
             snap.recipient_timezones.remove(&gone);
         }
-        let tz = config.soul.timezone.trim();
-        for person in config.persons {
-            snap.known_actors.insert(person.actor_id.clone());
-            self.config_persons.insert(person.actor_id.clone());
-            if !tz.is_empty() {
-                snap.recipient_timezones
-                    .insert(person.actor_id.clone(), tz.to_owned());
-            }
-            if person.is_owner {
-                snap.owner_actor_id = Some(person.actor_id.clone());
-                snap.known_actors.insert(person.actor_id.clone());
-            }
-        }
-        if let Some(owner) = snap.owner_actor_id.clone() {
-            snap.known_actors.insert(owner.clone());
-            if !tz.is_empty() {
-                snap.recipient_timezones.insert(owner, tz.to_owned());
-            }
-        }
+        put_people(snap, config.persons, &config.soul.timezone);
+        self.config_persons
+            .extend(config.persons.iter().map(|person| person.actor_id.clone()));
         true
     }
 
@@ -426,13 +625,60 @@ impl DoorController for ValveDoorController {
         self.valve.snapshot_mut().state_epoch = state_epoch;
     }
 
+    fn admit_assistants(&mut self, assistants: std::collections::BTreeSet<ActorId>) {
+        self.valve.snapshot_mut().known_actors.extend(assistants);
+    }
+
+    fn admit_assistant(&mut self, message: &Percept) {
+        let snapshot = self.valve.snapshot_mut();
+        let delivered = message.taint == Taint::Trusted || snapshot.is_owner(&message.actor);
+        if delivered && let Some(origin) = &message.origin_actor {
+            snapshot.known_actors.insert(origin.actor_id().clone());
+        }
+    }
+
+    fn owner(&self) -> Option<ActorId> {
+        self.valve.snapshot().owner_actor_id.clone()
+    }
+
+    fn shown_by(&self, action: &Action) -> Option<crate::waist2::OnBehalf> {
+        let share = self.valve.owner_shows(action)?;
+        Some(crate::waist2::OnBehalf {
+            person: self.owner()?,
+            holder: share.of.clone(),
+        })
+    }
+
+    fn sync_peer_loop_state(
+        &mut self,
+        automated_actors: std::collections::BTreeSet<ActorId>,
+        consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
+    ) {
+        self.valve
+            .snapshot_mut()
+            .sync_peer_loop_state(automated_actors, consecutive_by_place);
+    }
+
+    fn set_wake_hint(&mut self, hint: monoharness_valve::WakeDispatchHint) {
+        self.valve.snapshot_mut().current_wake_hint = hint;
+    }
+
+    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
+        self.valve.take_pending_digest_holds()
+    }
+
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {
         // Soul switch isolation: transient per-soul door state must not carry over.
         self.approved_actions.clear();
+        self.approved_action_ids = monoharness_valve::approved_action_ids(events);
         self.held_actions.clear();
         self.denial_receipts.clear();
         self.pending_events.clear();
         self.valve.replay_from_events(events);
+        for said in events.iter().filter(|e| e.kind == EventKind::Percept) {
+            let said = crate::runtime::extract_plain_message_text(said.payload.as_bytes());
+            self.written_numbers.note(&said);
+        }
         let (_, projected) = monoharness_valve::project_pending_approvals_from_events(
             events,
             self.valve.snapshot().owner_actor_id.as_ref(),
@@ -491,30 +737,28 @@ impl DoorController for ValveDoorController {
                 self.pending_events.push(ev);
 
                 if params.approved {
-                    if let Some(act) = outcome
-                        .action
-                        .or_else(|| self.held_actions.remove(&params.action_id))
-                    {
+                    if !self.approved_action_ids.contains(&params.action_id) {
+                        self.approved_action_ids.push(params.action_id.clone());
+                    }
+                    let held = self.held_actions.remove(&params.action_id);
+                    if let Some(act) = outcome.action.or(held) {
                         self.approved_actions.insert(params.action_id.clone(), act);
                     }
                 } else {
                     self.held_actions.remove(&params.action_id);
                     self.denial_receipts.insert(
                         params.action_id.clone(),
-                        Receipt {
-                            action_id: params.action_id.clone(),
-                            capability_id: outcome.pending.capability_id.clone(),
-                            outcome: ReceiptOutcome::Refused,
-                            reason_code: Some("approval_denied".to_owned()),
-                            detail: Some(
-                                "denied by owner via out-of-band approval/resolve".to_owned(),
+                        refusal(
+                            &params.action_id,
+                            &outcome.pending.capability_id,
+                            "approval_denied",
+                            params.reason.as_deref().map_or_else(
+                                || "denied by owner via out-of-band approval/resolve".to_owned(),
+                                |reason| format!("denied by the owner, who said: {reason}"),
                             ),
-                            termination_reason: Some(TerminationReason::Normal),
-                            progress: Some(0.0),
-                            delivered_units: Some(0),
-                            h_act: Some(params.h_act.clone()),
-                            timestamp_ms: params.resolved_at_ms,
-                        },
+                            Some(params.h_act.clone()),
+                            params.resolved_at_ms,
+                        ),
                     );
                 }
 

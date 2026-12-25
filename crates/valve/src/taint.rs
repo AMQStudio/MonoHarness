@@ -4,7 +4,7 @@ use monoharness_core::ContextPlan;
 use monoharness_protocol::{Action, Audience, Taint};
 
 use crate::approvals::RiskTier;
-use crate::snapshot::{MemoryWriteRequest, ValveSnapshot};
+use crate::snapshot::{MemoryWriteRequest, SpeaksElsewhere, ValveSnapshot};
 
 /// Shared compaction/write minimum-trust taint join delegating directly to
 /// [`monoharness_protocol::Taint::join_min`].
@@ -29,36 +29,41 @@ pub fn evaluate_context_turn_taint(snapshot_taint: Taint, plan: &ContextPlan) ->
         .iter()
         .chain(plan.sections.trigger.iter())
         .map(|s| s.taint);
-    let working = plan.sections.working_set.iter().map(|s| s.taint);
+    let transcript = plan.sections.transcript.iter().map(|s| s.taint);
     let recalled = plan.sections.recalled.iter().map(|s| s.taint);
-    let tail = plan.sections.place_tail.iter().map(|s| s.taint);
 
     Taint::join_min(
         core::iter::once(snapshot_taint)
             .chain(trigger)
-            .chain(working)
-            .chain(recalled)
-            .chain(tail),
+            .chain(transcript)
+            .chain(recalled),
     )
 }
 
-/// Returns `true` when `action.audience` attempts to reach actors outside the active context audience.
+/// Returns `true` when someone outside the audience of the running context would read `action`:
+/// its own audience label is wider than `active_audience`, or it speaks to a place whose readers
+/// are unknown or are not all part of the label.
 #[must_use]
-pub fn is_cross_audience_action(action: &Action, active_audience: Option<&Audience>) -> bool {
-    let Some(scope_aud) = active_audience else {
-        return false;
-    };
-    if scope_aud.is_empty() {
-        return false;
-    }
-    !action.audience.is_subset_of(scope_aud)
+pub fn is_cross_audience_action(
+    action: &Action,
+    active_audience: Option<&Audience>,
+    elsewhere: Option<&SpeaksElsewhere>,
+) -> bool {
+    let label_too_wide = active_audience
+        .is_some_and(|scope| !scope.is_empty() && !action.audience.is_subset_of(scope));
+    let read_by_others = elsewhere.is_some_and(|e| {
+        e.readers
+            .as_ref()
+            .is_none_or(|readers| !readers.is_subset_of(&action.audience))
+    });
+    label_too_wide || read_by_others
 }
 
 /// Verdict of the 3-door taint quarantine check on an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaintActionCheck {
     Allow,
-    /// Action requires `ApprovalGrant(H_act)` (tainted `>= R_2`, `procedure`, or owner `identity_changing`).
+    /// Action requires `ApprovalGrant(H_act)` (tainted `>= R_2` or owner `identity_changing`).
     RequireApproval,
     /// Hard refusal (cross-audience without `DeclassToken` or non-owner `identity_changing`).
     RefuseCrossAudience,
@@ -68,13 +73,11 @@ pub enum TaintActionCheck {
 ///
 /// Under `tau_turn < Trusted`:
 /// - `R_0` replies remain allowed;
-/// - `>= R_2`, cross-audience, `procedure`-writing, or `identity_changing` acts are held or
-///   refused unless an owner `ApprovalGrant(H_act)` or valid `DeclassToken` authorizes them.
+/// - `>= R_2`, cross-audience or `identity_changing` acts are held or refused unless an owner `ApprovalGrant(H_act)` or valid `DeclassToken` authorizes them.
 #[must_use]
 pub fn check_action_under_taint(
     effective_taint: Taint,
     tier: RiskTier,
-    is_procedure_write: bool,
     identity_changing: bool,
     cross_audience: bool,
     has_valid_declass: bool,
@@ -92,10 +95,8 @@ pub fn check_action_under_taint(
         return TaintActionCheck::RefuseCrossAudience;
     }
 
-    let privileged = tier >= RiskTier::R2
-        || is_procedure_write
-        || identity_changing
-        || (cross_audience && !has_valid_declass);
+    let privileged =
+        tier >= RiskTier::R2 || identity_changing || (cross_audience && !has_valid_declass);
     if !privileged {
         return TaintActionCheck::Allow;
     }

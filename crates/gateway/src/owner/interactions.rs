@@ -15,6 +15,19 @@ impl GatewayOwner {
             .ok_or_else(|| AdminError::server("user memory store unavailable"))
     }
 
+    /// Deletes a previously promoted shared user-memory fact by its event id string.
+    pub fn forget_kept_memory(&self, id: &str) -> Result<bool, String> {
+        let fact_id = id
+            .parse::<u64>()
+            .map_err(|_| format!("invalid kept memory id '{id}'"))?;
+        let um = self
+            .handle
+            .user_memory()
+            .clone()
+            .ok_or_else(|| "user memory store unavailable".to_owned())?;
+        um.forget_fact(fact_id, self.handle.clock().now().as_millis())
+    }
+
     /// Records one shared user fact (owner socket only). Provenance is
     /// mandatory: origin soul is validated against the registry when given.
     pub fn user_memory_record(&self, params: &Value) -> Result<Value, AdminError> {
@@ -102,20 +115,10 @@ impl GatewayOwner {
                 "interaction '{id}' is already closed"
             )));
         }
-        if let Some(sid) = params.get("soul_id").and_then(Value::as_str) {
-            if !self.soul_routable_known(sid) {
-                return Err(AdminError::soul_not_found(sid));
-            }
-            let session_soul = session
-                .soul_id
-                .as_deref()
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-            if sid != session_soul {
-                return Err(AdminError::new(
-                    crate::souls::ERR_SOUL_FORBIDDEN,
-                    format!("interaction '{id}' belongs to soul '{session_soul}'"),
-                ));
-            }
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && !self.soul_routable_known(sid)
+        {
+            return Err(AdminError::soul_not_found(sid));
         }
         let now_ms = self.handle.clock().now().as_millis();
         let updated = match &session.kind {
@@ -138,7 +141,9 @@ impl GatewayOwner {
                     .complete(id, format!("Saved secret '{key}' (redacted)"), None, now_ms)
                     .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
                 if let Some(pid) = session.auto_start_plugin.as_deref() {
-                    let _ = self.plugins_start(pid).await;
+                    let _ = self.plugins_restart(pid).await;
+                } else if let Some(pid) = session.plugin_id.as_deref() {
+                    self.restart_where_running(pid, None).await;
                 }
                 Some(updated)
             }

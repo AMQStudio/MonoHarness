@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Work in a folder</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="panel">
+    <h1 id="heading" class="sr-only">Work in a folder</h1>
+    <div id="recent"></div>
+    <div class="bar">
+      <button type="button" id="up"></button>
+      <h2 id="here" class="path" tabindex="-1" aria-live="polite"></h2>
+      <button type="button" id="use" class="primary"></button>
+    </div>
+    <p id="note" class="hint" role="alert"></p>
+    <ul id="list" class="list"></ul>
+  </main>
+  <script src="bridge.js"></script>
+  <script src="choose-folder.js"></script>
+</body>
+</html>

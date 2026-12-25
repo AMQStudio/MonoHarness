@@ -39,6 +39,23 @@ pub struct PluginSetupStep {
     pub params_schema: Option<serde_json::Value>,
 }
 
+impl PluginSetupStep {
+    /// The first value that the step takes: what a person can give instead of scanning.
+    #[must_use]
+    pub fn asks(&self) -> Option<crate::interactions::InteractionField> {
+        let properties = self.params_schema.as_ref()?["properties"].as_object()?;
+        let (key, about) = properties.iter().next()?;
+        let text = |name: &str| about[name].as_str().unwrap_or_default().to_owned();
+        Some(crate::interactions::InteractionField {
+            key: key.clone(),
+            label: text("title"),
+            description: text("description"),
+            options: Vec::new(),
+            default_value: None,
+        })
+    }
+}
+
 /// Result of a readiness check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readiness {
@@ -54,7 +71,7 @@ pub struct Readiness {
 }
 
 impl Readiness {
-    fn ok() -> Self {
+    pub(crate) fn ok() -> Self {
         Self {
             ready: true,
             needs: Vec::new(),
@@ -181,19 +198,18 @@ pub async fn probe_plugin_setup(config: &PluginConfig, env_ctx: &PluginEnvContex
     }
 }
 
-/// Runs the plugin's readiness check. Only stdio adapters are checked; anything else is
-/// considered ready.
+/// Whether the plugin has what it needs to start. An adapter is asked with `status --json`; a
+/// capability plugin starts when it is first used, so only what it declares is checked. Other
+/// transports are considered ready.
 pub async fn check_readiness(config: &PluginConfig, env_ctx: &PluginEnvContext) -> Readiness {
     let BodyTransportConfig::Stdio { command, args } = &config.transport else {
         return Readiness::ok();
     };
-    if config.kind != PluginKind::Adapter {
-        return Readiness::ok();
-    }
-    match run_status(config, command, args, env_ctx).await {
-        Some(r) => r,
-        None => fallback(config, env_ctx),
-    }
+    let told = match config.kind {
+        PluginKind::Adapter => run_status(config, command, args, env_ctx).await,
+        PluginKind::Capability => None,
+    };
+    told.unwrap_or_else(|| fallback(config, env_ctx))
 }
 
 async fn run_status(
@@ -229,4 +245,36 @@ async fn run_status(
         .rev()
         .find(|l| l.trim_start().starts_with('{'))?;
     serde_json::from_str::<Readiness>(line.trim()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn capability_plugin_with_missing_required_secret_is_not_ready() {
+        let cfg = PluginConfig {
+            id: "search-cap".to_owned(),
+            display_name: None,
+            kind: PluginKind::Capability,
+            enabled: true,
+            transport: BodyTransportConfig::Stdio {
+                command: "/nonexistent/plugin-bin".to_owned(),
+                args: vec!["--api-key-env".to_owned(), "MISSING_CAP_API_KEY".to_owned()],
+            },
+            dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
+            builtin: false,
+        };
+        let env_ctx = PluginEnvContext::default();
+        let res = check_readiness(&cfg, &env_ctx).await;
+        assert!(
+            !res.ready,
+            "capability plugin missing required key must not be ready"
+        );
+        assert_eq!(res.needs, vec!["secret:MISSING_CAP_API_KEY".to_owned()]);
+    }
 }

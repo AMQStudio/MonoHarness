@@ -9,7 +9,39 @@ export interface StatusResponse {
 
 export interface SetupStatus {
   needs_setup: boolean;
+  /** Why the file with the model accounts could not be read: its path and the mistake. */
+  registry_error?: string;
 }
+
+/** Whom the harness took a message to be for, and why. `null` on a message while that is being found out. */
+export interface Route { to: string[]; in_turn: boolean; sure: boolean; why: string; note?: string }
+/** One assistant asked another while it answered. */
+export interface Asked { pair_place: string; to: string; message_ids: string[]; reused: boolean; cost_usd: number; state: "running" | "done" | "stopped" | "failed"; /** A task given away: the result comes later. */ handed?: boolean }
+/** A change an assistant suggests; only the person applies it. */
+export interface Proposal {
+  proposal_id: string;
+  title: string;
+  risk: "light" | "normal" | "risky";
+  consequence?: string;
+  /** `name_id` and `consequence_id` are the words in Indonesian. */
+  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; /** Values as the server knows them. */ from?: unknown; /** Missing when the change is about the whole thing, as in a deletion. */ to?: unknown }[];
+  secret?: { name: string; hint: string };
+  state: "open" | "applied" | "cancelled" | "replaced" | "undone" | "failed";
+  /** Whether an applied change can be taken back as a whole. */
+  undoable?: boolean;
+  /** Why nothing was changed, when it failed. */
+  reason?: string;
+}
+
+/** The beginning of a message that somebody replies to; `from` is an assistant’s id, or `person`. */
+export interface Quoted { id: string; from: string; text: string }
+
+export interface FoundMessage { place: string; message_id: string; soul_id: string; text: string; timestamp_ms: number }
+
+/** What a person writes about an assistant; `null` takes a value away. */
+export type SoulBody = Partial<Omit<Soul, "bio" | "avatar_url">> & { bio?: string | null; avatar_url?: string | null };
+
+export interface Usage { today: number; month: number; limit: number | null; tokens_today?: number; tokens_month?: number; unpriced?: boolean }
 
 export interface Soul {
   id: string;
@@ -17,6 +49,16 @@ export interface Soul {
   instructions: string;
   bio?: string;
   avatar_url?: string;
+  /** Icon and colour somebody chose for it. */
+  look?: { icon: string; color: string };
+  /** Why it cannot answer at the moment. */
+  trouble?: { code: string; provider: string } | null;
+  /** What it cost, in dollars. */
+  /** What it used, in dollars and tokens. `unpriced`: part of it went to a model whose price is not known. */
+  usage?: Usage;
+  /** Whether it may ask other assistants, and be asked. */
+  peers?: boolean;
+  daily_limit?: number | null;
   is_default: boolean;
   model?: string;
   effort?: string;
@@ -35,6 +77,8 @@ export interface AuthState {
   authenticated: boolean;
   username?: string;
   needs_setup?: boolean;
+  /** `false` when this browser did not come through the link printed in the terminal. */
+  can_register?: boolean;
 }
 
 export interface AuthResult {
@@ -45,19 +89,54 @@ export interface AuthResult {
   code?: string;
 }
 
-export interface Session {
-  place: string;
-  soul_id: string;
+/** Work beside the conversation: something handed over to an assistant, or a promise it still has to keep. */
+export interface Job {
+  id: string;
   title: string;
-  created_at?: string;
-  updated_at?: string;
-  last_activity_ms?: number;
-  active_schedule_count?: number;
-  has_promise_alert?: boolean;
-  unread_count?: number;
-  manual_title?: boolean;
-  pinned?: boolean;
+  state: "running" | "later" | "done" | "failed";
+  soul_id?: string;
+  place?: string;
+  /** What it does now, or what came out. */
+  step?: string;
+  ended_ms?: number;
 }
+
+/** What people with a role may do; the patterns name abilities, `*` stands for any ending. */
+export interface RoleRule { base: string; allow: string[]; deny: string[]; label?: string }
+
+/** `app` is a chat of a connected app, such as WhatsApp. */
+export type ChatKind = "contact" | "channel" | "pair" | "app" | "other";
+
+/**
+ * A conversation: the one with an assistant (`contact`), one with several people of the house in
+ * it (`channel`), what two assistants say to each other (`pair`), or an earlier chat (`other`).
+ */
+export interface Conversation {
+  place: string;
+  kind: ChatKind;
+  title: string;
+  /** Ids of the assistants in it. */
+  members: string[];
+  /** The one who answers when nobody else is meant. */
+  main: string;
+  /** `from` is "person" or the id of an assistant. */
+  last_message: { text: string; from: string; timestamp_ms: number } | null;
+  unread_count: number;
+  active_schedule_count: number;
+  /** Assistants at work here now. */
+  running: string[];
+  /** How readily assistants speak without being called. */
+  level?: "called" | "important" | "active";
+  /** The model that finds out who is meant: "auto", "off" or a model. */
+  director?: string;
+  folder?: string;
+  /** The plugin whose app it is in. */
+  plugin?: string;
+}
+
+/** What can be set on a channel. */
+/** Without its own director (`null`) a channel follows the settings. */
+export type ChannelBody = Partial<Pick<Conversation, "title" | "members" | "main" | "level" | "folder">> & { director?: string | null };
 
 export interface CustomSkill {
   slug: string;
@@ -92,36 +171,23 @@ export interface SkillsState {
   learned_skills: LearnedSkill[];
 }
 
-export interface ScheduleJob {
+/** Something Mono does at a set time, in the chat it was asked for. */
+export interface Schedule {
   id: string;
+  soul_id: string;
+  place: string;
+  prompt: string;
   label?: string;
-  title?: string;
-  prompt?: string;
-  place?: string;
-  soul_id?: string;
+  /** Absent when it runs once. */
   cron?: string;
-  next_due_ms?: number;
-  last_run_ms?: number;
-  status?: string;
-  due_at?: string;
+  /** Runs when people write in this chat, in place of a time: a place, `wa:*`, or a part of its name. */
+  watch?: string;
+  timezone: string;
+  status: "active" | "paused" | "completed";
+  next_due_ms: number;
 }
 
-export interface CapabilityUiMeta {
-  activity_label_i18n?: Record<string, string>;
-  completed_label_i18n?: Record<string, string>;
-}
-
-export interface ToolCallInfo {
-  id: string;
-  name: string;
-  args?: unknown;
-  result?: unknown;
-  is_error?: boolean;
-  status?: string;
-  plugin_id?: string;
-  activity_label_i18n?: Record<string, string>;
-  completed_label_i18n?: Record<string, string>;
-}
+export type ScheduleChange = { action: "pause" | "resume" } | { action: "update"; label: string; prompt: string; cron?: string; run_at_ms?: number };
 
 export interface AttachmentInfo {
   handle: string;
@@ -149,14 +215,6 @@ export interface MediaDeliveryItem {
   presentation?: "inline" | "artifact";
 }
 
-export interface BgTaskInfo {
-  id: string;
-  command?: string;
-  status: "running" | "exited" | "killed" | "failed" | string;
-  exit_code?: number;
-  output_preview?: string;
-}
-
 export interface TurnTaskInfo {
   id: string;
   title: string;
@@ -169,16 +227,39 @@ export interface TurnQuestionOption {
   description?: string;
 }
 
+export interface TurnQuestionField {
+  key: string;
+  label: string;
+  description?: string;
+  options?: string[];
+  default_value?: string | null;
+}
+
 export interface TurnQuestionItem {
   id: string;
   header: string;
   question: string;
   options: TurnQuestionOption[];
+  /** Several questions on one card; `question` stands above them. */
+  fields?: TurnQuestionField[];
   multiple?: boolean;
   custom?: boolean;
+  /** The answer is a key or password: it is stored as a secret and never comes back. */
+  secret?: boolean;
+  /** The plugin it connects: a phone or a website answers it, see `Interaction`. */
+  connects?: string;
   answered?: boolean;
   dismissed?: boolean;
   answers?: string[];
+}
+
+/** What a plugin shows while it is being connected; it changes until `state` says how it ended. */
+export interface Interaction {
+  id: string;
+  kind: { kind: string; qr_data?: string; code?: string; url?: string; message?: string };
+  state: { status: "pending" | "active" | "completed" | "cancelled" | "failed" };
+  /** What the person can give instead of scanning, such as a phone number for a code to type. */
+  asks?: { key: string; label?: string };
 }
 
 export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
@@ -231,24 +312,33 @@ interface PartBase {
   t1?: number;
 }
 
+/** A typed result. `full` is the attachment with the whole text when only a part came with the turn. */
+export type DisplayItem =
+  | { type: "diff"; path: string; change: "created" | "modified" | "deleted"; patch: string; truncated?: boolean; full?: string }
+  | { type: "terminal"; command: string; exit_code?: number; output: string; truncated?: boolean; full?: string }
+  | { type: "file"; name: string; mime: string; handle: string };
+
 type PartBody =
   | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
   | { kind: "reasoning"; text: string; model_ms?: number }
   | { kind: "summary"; text: string }
+  /** What the person wrote while the turn was running. */
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[]; /** The schedule that wrote it instead of the person. */ schedule?: string }
   | {
       kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
-      is_error?: boolean; plugin_id?: string; approval_id?: string;
-      label_i18n?: Record<string, string>; completed_label_i18n?: Record<string, string>;
+      is_error?: boolean; approval_id?: string; action?: ActionText; display?: DisplayItem[]; plugin_id?: string;
     }
   | { kind: "tasks"; tasks: TurnTaskInfo[] }
-  | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string }
+  | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string; place?: string; activity?: string }
   | { kind: "question"; question: TurnQuestionItem; state: QuestionState }
-  | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest }
+  | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest; reason?: string }
   | {
       kind: "artifact"; artifact_id: string; title: string; artifact_kind: string; version: number;
       inline?: { mime: string; eligible: boolean; bytes?: number };
     }
   | { kind: "media"; items: MediaDeliveryItem[] }
+  /** What the person wrote while the turn ran. */
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[]; /** The schedule that wrote it instead of the person. */ schedule?: string }
   | { kind: "plugin_part"; part_type: string; plugin_id: string; part_kind: string; data: unknown }
   | { kind: "retry"; attempt: number; max?: number; reason: string; retry_at?: number; state: "waiting" | "resumed" | "exhausted" }
   | { kind: "notice"; level: "info" | "warn" | "error"; code?: string; text: string }
@@ -262,6 +352,8 @@ export interface TurnActivity {
   label_key: string;
   tool_name?: string;
   part_id?: string;
+  /** What the model is writing a call for, before the step itself exists. */
+  action?: ActionText;
   since_ms: number;
   last_event_ms: number;
 }
@@ -272,6 +364,8 @@ export type TurnEv =
   | { type: "part.delta"; part_id: string; field: "text"; delta: string }
   | { type: "turn.activity"; activity: TurnActivity }
   | { type: "session.title"; place: string; title: string }
+  /** The message is kept; who answers it is found out next, and that turn has a stream of its own. */
+  | { type: "route_pending"; place: string; message_id: string }
   | { type: "resync"; status: TurnStatus; reason?: ParkReason; error?: TurnError; parts: TurnPart[]; activity?: TurnActivity };
 
 /** SSE frame payload (`data:`): `seq` counts durable events only. */
@@ -292,9 +386,76 @@ export interface TurnView {
   last_seq: number;
 }
 
+/** What a turn changed in the person’s files, and whether that is in place now. */
+export interface TaskChanges {
+  state: "applied" | "restored" | "partial";
+  /** A command of the turn still works in the background. */
+  running: boolean;
+  /** One with a `handle` is still there and can be opened at the plugin. */
+  files: { path: string; kind: string; handle?: string; mime?: string }[];
+  plugin_id?: string;
+  /** Files that were left as they are. */
+  skipped: string[];
+}
+
+/** Part of a chat. `older` asks for the page before it; without it the chat begins here. */
+export interface MessagePage {
+  messages: UiMessage[];
+  older?: string;
+}
+
+/** A message as a connected app knows it. Its bytes are attachments; without them only this is known. */
+export interface AppNative {
+  type: "text" | "media" | "sticker" | "location" | "contact" | "poll_create";
+  kind?: "image" | "video" | "gif" | "voice" | "audio" | "document";
+  seconds?: number;
+  filename?: string;
+  is_animated?: boolean;
+  emoji?: string;
+  latitude?: number;
+  longitude?: number;
+  name?: string;
+  address?: string;
+  display_name?: string;
+  phone?: string;
+  question?: string;
+  options?: string[];
+  quoted_text?: string;
+  /** Written before the app was connected. */
+  history?: boolean;
+}
+
 export interface UiMessage {
+  /** Sent while a turn was open; the turn may take it in. */
+  joining?: boolean;
+  /** When this page sent it (ms); absent on a message that was loaded. */
+  sent_at?: number;
+  /** Name of the schedule that started this message instead of the person. */
+  schedule?: string;
+  /** Who wrote it in a connected app, when it was not the person who uses this one. */
+  sender?: string;
+  /** What it is in that app; set on every message that came from one. */
+  app?: AppNative;
+  reactions?: { from: string; emoji: string }[];
+  edited?: boolean;
+  revoked?: boolean;
+  route?: Route | null;
+  /** The running work a message in an assistant’s own chat was taken for. */
+  about?: { task_id: string; title: string } | null;
+  /** The earlier message this one answers. */
+  reply_to?: Quoted;
+  /** An assistant’s emoji in place of an answer that would only say “ok”. */
+  react?: { emoji: string; soul_id: string };
+  asked?: Asked[];
+  proposal?: Proposal;
+  /** What was remembered because of this message. */
+  kept?: { id: string; text: string };
+  /** The other conversation, when this line says that a message went on there. */
+  linked?: { place: string; title: string };
+  /** The assistant that said it. */
+  soul_id?: string;
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   text: string;
   turn_id?: string;
   /** Turn lifecycle status; `parts` are the single source of truth for rendering. */
@@ -362,14 +523,11 @@ export interface ConfigSchema {
 }
 
 /** RBAC matrix (`GET/PATCH /api/rbac`). Values: "allow" | "deny" | "fallback". */
-export interface RbacState {
-  roles: string[];
-  domains: string[];
-  custom_patterns: string[];
-  /** capability -> role -> decision */
-  matrix: Record<string, Record<string, string>>;
-  actors: { id: string; kind?: string; roles?: string[] }[];
-  places: { id: string; roles?: string[] }[];
+/** What one person may use, by the names of the abilities. */
+export interface PersonAbilities {
+  /** The owner may use everything. */
+  owner: boolean;
+  groups: { id: string; label: string; abilities: { id: string; label: string; allowed: boolean; /** Decided by an exact rule; a switch cannot change it. */ fixed: boolean }[] }[];
 }
 
 /** VS Code-style plugin UI contributions (`GET /api/plugins/contributions`). */
@@ -379,12 +537,13 @@ export interface PluginContribution {
   plugin_name?: string;
   title: string;
   entry?: string;
+  /** Shown inside a tab the panel already has, instead of a tab of its own. */
+  under?: "files";
   icon?: string;
 }
 
 export interface PluginContributions {
   sidebar_views: PluginContribution[];
-  right_panels: PluginContribution[];
   chat_panels: PluginContribution[];
   message_parts: PluginContribution[];
   composer_actions: PluginContribution[];
@@ -414,10 +573,9 @@ const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
  * the legacy flat top-level shape. This is the one place the grouped →
  * flat contract lives; both the live client and the mock use it.
  */
-export function flattenContributions(r: RawRecord): PluginContributions {
+export function flattenContributions(r: RawRecord, locale = "en"): PluginContributions {
   const surfaces: ContributionSurface[] = [
     "sidebar_views",
-    "right_panels",
     "chat_panels",
     "message_parts",
     "composer_actions",
@@ -427,7 +585,6 @@ export function flattenContributions(r: RawRecord): PluginContributions {
   ];
   const out: PluginContributions = {
     sidebar_views: [],
-    right_panels: [],
     chat_panels: [],
     message_parts: [],
     composer_actions: [],
@@ -441,9 +598,10 @@ export function flattenContributions(r: RawRecord): PluginContributions {
         id: asStr(c.id),
         plugin_id: asStr(c.plugin_id ?? c.pluginId ?? pluginId),
         plugin_name: pluginName ? asStr(pluginName) : c.plugin_name ? asStr(c.plugin_name) : undefined,
-        title: asStr(c.title ?? c.id),
+        title: asStr((c.titles as RawRecord | undefined)?.[locale] ?? c.title ?? c.id),
         entry: c.entry ? asStr(c.entry) : undefined,
         icon: c.icon ? asStr(c.icon) : undefined,
+        under: c.under === "files" ? "files" : undefined,
       });
     }
   };
@@ -505,6 +663,10 @@ export interface ProviderInfo {
   key_source?: "secrets" | "env";
   /** First route of the current alias goes to this provider. */
   current: boolean;
+  /** The address its calls go to, as written by the owner. */
+  address?: string;
+  /** How the last real call ended; absent before the first one. */
+  last_call?: { ok: boolean; reason?: string };
   /** `false` when the provider is switched off (`enabled = false` in the registry). */
   enabled?: boolean;
 }
@@ -518,29 +680,31 @@ export interface ProviderPreset {
   keyless: boolean;
   /** The preset's provider is already in the registry. */
   added: boolean;
+  /** Page where a person creates a key for this provider. */
+  key_url?: string;
 }
 
-/** A user-supplied custom provider (`POST /api/providers` `{custom}`). */
-export interface CustomProviderSpec {
+/** Access that already exists on the server's computer (`GET /api/setup/detect`). */
+export interface DetectedAccess {
   id: string;
-  display_name?: string;
-  dialect: string;
-  base_url: string;
-  /** Env var name holding the key; omit for a keyless provider. */
-  api_key_env?: string;
+  display_name: string;
+  source: "saved" | "env" | "local";
+}
+
+/** `POST /api/setup/connect`: a provider by id, or an endpoint by address. */
+export interface ConnectModelRequest {
+  provider_id?: string;
+  base_url?: string;
   api_key?: string;
-  nested_reasoning?: boolean;
-  response_format?: boolean;
-  named_tool_choice?: boolean;
-  parallel_tool_calls?: boolean;
-  output_limit_param?: string;
-  omit_output_limit_for_reasoning?: boolean;
+  model_id?: string;
 }
 
 /** A model alias of the registry (`GET /api/models`); upstream ids are never exposed. */
 export interface AliasModel {
   alias: string;
   display_name: string;
+  /** Provider of the first route. */
+  provider?: string;
   efforts?: string[];
   supports_reasoning?: boolean;
   floating: boolean;
@@ -585,7 +749,6 @@ export interface McpServerInfo {
   url?: string | null;
   env_keys: string[];
   header_keys: string[];
-  assistant_scope?: string | null;
 }
 
 export interface PluginInfo {
@@ -594,10 +757,13 @@ export interface PluginInfo {
   display_name?: string;
   icon_url?: string;
   icon_svg?: string;
+  /** A tool gives abilities, a link connects one account to one assistant. */
+  kind?: "tool" | "link";
   assistant_scope?: "all_assistants" | "per_assistant";
   capabilities?: string[];
-  capability_meta?: Record<string, CapabilityUiMeta>;
   config_schema?: PluginConfigField[];
+  /** What the plugin is for, by language. */
+  summary?: Record<string, string>;
   managed?: boolean;
   runtime_managed_lifecycle?: boolean;
   version?: string;
@@ -605,6 +771,8 @@ export interface PluginInfo {
   status: string; // running | stopped | error | ...
   enabled: boolean;
   config_toml?: string;
+  /** The assistants it is on for. */
+  assistants?: string[];
   /** Supervisor readiness needs (e.g. `"pairing"`, `"secret:<NAME>"`). */
   needs?: string[];
   /** True when the plugin declares a pairing need — drives the generic pairing UI. */
@@ -625,17 +793,36 @@ export interface MarketplaceEntry {
 }
 
 /** What an approval asks for, read by the host from the held action itself. */
-export interface ApprovalRequest {
+/** What a person reads about an action. */
+export interface ActionText {
   kind?: "read" | "write" | "exec" | "network";
   label: string;
+  /** What the action works on, such as the command. */
   subject?: string;
-  arguments: unknown;
+  /** Step sentences of the plugin, by language. */
+  activity?: Record<string, { running: string; done: string }>;
 }
+
+/** What a held action would run; `arguments` always has everything. */
+export interface ApprovalRequest extends ActionText {
+  arguments: unknown;
+  /** Where the plugin works: what the person chose, or the plugin's own words by language. */
+  context?: string | Record<string, string>;
+}
+
+/** What a plugin attached to a conversation, such as the folder it works in. */
+export interface PluginContextLabel { plugin_id: string; id: string; label: string }
+
+/** The whole context; `value` is only for the plugin itself. */
+export interface PluginContext { id: string; label: string; value?: unknown }
 
 export interface Approval {
   id: string;
   soul_id?: string;
   soul_name?: string;
+  /** The chat whose turn waits for the answer, when it is a chat of this app. */
+  chat?: string;
+  /** Where the action goes; not always the chat that asked. */
   places?: string[];
   action?: string;
   summary?: string;
@@ -644,6 +831,8 @@ export interface Approval {
   risk_tier?: string; // R0..R3
   h_act?: string;
   payload?: unknown;
+  /** What the person should know first, such as that the change cannot be taken back. */
+  warning?: string;
   status: string; // pending | approved | denied
   created_at?: string;
 }
@@ -664,25 +853,6 @@ export interface ApprovalResolution {
   turn_id?: string;
   place?: string;
   stream_url?: string;
-}
-
-export interface TaskReport {
-  status: "completed" | "incomplete" | "failed" | "cancelled";
-  result: string;
-  artifacts?: { id: string; kind: string; path?: string }[];
-  decisions?: string[];
-  remaining_work_or_risks?: string[];
-  lessons?: { text: string; source_event_ids: number[] }[];
-  event_refs?: number[];
-}
-
-export interface Delegation {
-  id: string;
-  from_soul: string;
-  to_soul: string;
-  status: string;
-  report?: TaskReport;
-  created_at?: string;
 }
 
 /** Stream frames are turn envelopes; the client folds them with `applyEnvelope`. */

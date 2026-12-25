@@ -2,6 +2,580 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Promises and watched chats
+
+- A message that belongs to a promise no longer wakes the assistant when nobody answers it at once;
+  the promise wakes it at its own time. Before, this could repeat without end.
+- An assistant knows which chats of connected apps it watches with a schedule, and that it learns of
+  no other new messages.
+- An assistant that wants to say nothing answers `NO_REPLY`, which is never sent; neither is a reason
+  written around it. Before, its reason for silence could reach a group.
+- After the owner allowed a held message, the assistant reads that it was sent and does not send it
+  twice.
+- A message written while the assistant works on one of its schedules shows its answer. Before, the
+  page waited for ever.
+- A request that was allowed after its app had been disconnected ends with a refusal that the
+  assistant reads and tells, instead of a turn that never ends.
+- Requests of schedules for a chat of a connected app are answered in the chat with the assistant.
+- `plugin.move` hands a connection, such as a linked WhatsApp number, to another assistant together
+  with its settings, keys and old chats. Switching an app on for another assistant alone still means
+  linking a number of its own.
+- An assistant moves its own reminders, shows the owner a form or a code to link an app, without
+  asking for permission first. A field for a secret still asks when others wrote in the turn.
+- A schedule waits until the assistant has finished in its conversation, for five minutes at most.
+  Before, several of them and a message of the owner could share one turn, and the silence of one was
+  shown as an error to the owner.
+- An app that is linked to one of your assistants speaks to that assistant. Its messages went to the
+  main one before. The app also stays linked when you change the assistant; it dropped out without a
+  word. The main assistant can read those chats too, so you can ask it about them.
+- Fixed: a request from one assistant to another is no more trusted than what the sender had read, and what comes back counts as words of others.
+- Fixed: giving somebody a role over the API no longer removes what other people are limited to.
+- Fixed in the page: a file waits in the chat it was added in, signing out leaves nothing behind, and a chat opens where it was left.
+- A file you let somebody see is read at the assistant that keeps it, whichever assistant answers there (`of` in `sees`).
+- Fixed: when one assistant asked another, neither could use the built-in tools until the question timed out.
+- Fixed: the chats of an app linked to another assistant than the main one opened empty.
+- Showing progress needs no permission, and the card for installing an app says that no account is connected by it.
+- Fixed: a question in a group was passed over in silence when it took the model long to say whether it was meant for the assistant.
+- Fixed: a question in an open group was often passed over when the same had been answered before, or when
+  the assistant should say whom to ask instead.
+- Fixed: a chat of an app that moved to another assistant could stop showing what is new.
+- An assistant that works for another one on the owner's behalf uses the owner's files.
+- Fixed: a message with a question for permission around it reached a chat as JSON.
+- A tool call that a provider passes on as text runs like any other and is not shown in the chat.
+- A schedule for another assistant runs in that assistant's own chat, not in the one where it was asked for.
+- Linking an app for one assistant switches it on for that assistant, and off for the main one when it has no link of its own.
+- WhatsApp tells of all groups as soon as it is linked, so you can name one before anybody writes there.
+- You can allow a whole group something: "the board's group may see the cash book". It counts for
+  everybody who writes in that group and nowhere else, and it is bound to the group itself, so another
+  group with the same name gets nothing. What one person may see is shown to them in a private chat
+  only, not in a group where others read along (`people.allow` with `group`, `[[person]]` accounts
+  with `body_id = "group"`).
+- In a group of a connected app that you named under "May get answers" (`valve.always_answer`), an
+  assistant answers what people ask without being called. A small request to the model weighs what
+  was said; news, thanks and what people ask each other stay without an answer. In a busy group the
+  model is asked less often: soon about what has a question mark, and twice a minute at most about
+  the rest together. In doubt the assistant waits half a minute for people to answer themselves.
+  When somebody there says "not you", it remembers that for the group.
+- **Breaking:** EmbeddingGemma 2 is what search in memory uses unless you set something else
+  (`embed.backend = "embeddinggemma2"`). It runs in the program itself, on the processor, without
+  Python. Its files (220 MB, with ONNX Runtime) are fetched once in the background and kept in
+  `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 350 MB of
+  memory. `embed.backend = "hash"` turns it off. Vectors of the hash embedder are not used by it.
+- Assistants know which apps of the catalog can be installed, and propose one instead of working around
+  it with commands. `docs/catalog.example.json` lists Web Search.
+- `people.allow` with an empty `may` takes back what a person could ask. It holds at once, without a
+  button, and also in a group that may ask it.
+- A page that an assistant made is sent to other apps as the page (`Title.html`), not as the JSON record
+  it is kept in.
+- Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so
+  its steps are described in your language.
+- After the app was away, for instance after a power cut, an open page loads its chat again. A message
+  that arrived no longer looks failed, one that did not stays there, and the AI provider is not blamed.
+- A newer change of the same thing closes the older card, which says so, instead of leaving a button
+  that would bring back the older text.
+- `harness.state` says in which connected apps each assistant answers, and a change of an assistant
+  that answers nowhere says who does. Plugins of the catalog come with their summary.
+- A question to the owner is sent at once. Before, an answer waited for one more step whenever the
+  plan was still open.
+- Words written in place of pressing a button on a request stay in the chat as a message and are
+  answered once. Before, they disappeared from the screen.
+- On screen, plugins are called "Apps"; what makes one differ from another stays in the groups
+  Links and Abilities. Files, commands and the developer documentation still say plugin.
+- A repeating schedule always runs in its own conversation with its instruction. Before, the kernel could
+  notice its time first and spend the turn on something else, without a word to the owner.
+- A model that is unavailable for a moment, or asks to try again after some seconds, is asked again
+  after that time. Before, the turn failed and the owner had to press "Try again".
+- Someone put on `valve.never_answer` gets no answer any more, also not one that is being written.
+- `chats.read` says when an answer to a chat is being written at that moment.
+- A form asks every question it was given, each with a field of its own. Before, only the first
+  question with choices was shown.
+- A form can be sent with one answer; the others may stay empty. Its fields have no `required` any more.
+
+### Built-in workspace, reversible file changes, and plugin kinds
+
+- `mono-workspace` is now built into `monoharness` as `crates/workspace` and started over Waist-2
+  stdio via a hidden subcommand (`__builtin-workspace`) with concurrent request dispatch. Old
+  installed copies matching a built-in id are ignored (logged once); installing, disabling, or
+  removing a built-in id is refused; `GET /api/plugins` and the catalog omit built-ins while all
+  manifest contributions remain active.
+- File-changing workspace tool steps and shell commands record reversible per-task change sets in a
+  content-addressed history store (default 500 MiB per assistant, oldest evicted first) with
+  `.gitignore`-aware shell diffing, move detection, atomic per-file restore/reapply, conflict
+  detection (`409 { conflicts }`), single-writer folder locking, and symlink/escape rejection.
+  Added `GET /api/tasks/{id}/changes`, `POST /api/tasks/{id}/restore`, and
+  `POST /api/tasks/{id}/reapply` routed generically through `[contributes.changes]`.
+- `GET /api/plugins` now includes `kind: "tool" | "link"`, `assistants_scope`, and per-assistant
+  config with `inherited: bool` per field (plus `account` and `answering_assistant` for links).
+  Connecting the same account to two assistants on a link plugin is refused.
+- Breaking: messages from non-owners refused by the inbound door through a link are now silently
+  ignored with no refusal notice reply sent (the setting stays, default refused).
+### Conversations: contacts, channels, pairs, routing, and proposals (breaking)
+
+- Added gateway-owned `channels.json` store (`ChannelStore`) for multi-assistant channels
+  (`web:ch-<id>`) and read-only assistant pairs (`web:pair-<a>+<b>`).
+- Added `GET /api/conversations` (`{contacts, channels, pairs, other}`), `POST/PATCH/DELETE /api/channels`,
+  `POST /api/channels/from-message`, `GET /api/search?q=&limit=` over hot + archived FTS5 shards,
+  `POST /api/messages/{id}/route`, `POST /api/proposals/{id}`, `DELETE /api/messages/{id}/kept`, and
+  `GET /api/places/{place}/quiet`.
+- Added deterministic + stateless `ModelPurpose::Classify` channel routing, `@Name` in an answer
+  as the way to call another member, autonomous peer exchange limits with main summary (no `chain_stopped` or
+  `/continue`), level-aware speak gating (no raising of hands or `/hand`), and event retraction
+  (`message.retracted` verdict).
+- Added built-in `assistant.ask` and `assistant.hand_over` capabilities over the delegation queue
+  with `peers` toggle (`peers_off`). `to` takes a name or an id; a question that was answered before
+  in nearly the same words is answered from there, unless `fresh` is set.
+- An assistant that handed a task over is told in its own conversation when it is over, and tells the
+  person. `asked[]` items carry `handed: true` for such a task and `state: "failed"` when it did not work.
+- With `@all` the others answer at once and the main assistant answers last, having seen them. Members
+  named in an order, with or without `@`, answer one after the other, each when the one before is done.
+- `last_message.from` of a pair is the assistant that asked, not `person`.
+- Every assistant counts tokens beside dollars (`usage.tokens_today`, `tokens_month`, `unpriced`), kept in
+  `soul_usage.json`. Where a model has no known price the page shows tokens and says that a limit in money
+  cannot stop it.
+- `CapabilityDescriptor` has an optional `parameters`: the JSON Schema of the arguments. The model gets it
+  with the tool. MCP tools and the workspace tools use it instead of a sentence in the description.
+- When there are more tools than fit, pinned ones stay and every plugin keeps some; before, the last ones
+  by alphabet were cut, which took reading, writing and running away from the assistant.
+- The plan of a task (`working_memory.update`) is offered whenever a plugin declares a tool of kind `exec`
+  or `network`; before, only tools with certain names counted.
+- A server that answers 5xx is asked again for about two and a half minutes, like a busy account.
+- There are three approval modes. The mode that also stopped long chains is gone; `valve.chain_brake` stays a setting.
+- The `icon` of a plugin page is shown (`folder`, `layers`, `chart`, `calendar` and others).
+- A model that is switched on takes its context size and price from the account (`context_window` and
+  `price = { input, cached_input, output }` per million tokens in `models.toml`). `[model.prices]` still
+  comes first. Cached input is counted at its own price.
+- A conversation is summarised at 80% of the model's window and at 160,000 tokens at the latest; a model
+  whose window is not known counts as one with 128,000. Before, such a model was never summarised in time.
+- Accounts of every dialect list their models and thinking levels by themselves. A listing is read again
+  after ten minutes, and 30 seconds after a failure; what was known before stays until then.
+- A suggested change says with `undoable` whether it can be taken back as a whole. A deletion names only
+  what goes. The card appears as soon as the answer is done.
+- Added `action_registry` covering every `config_schema` key and domain action, non-`Light`
+  proposal enforcement, secret-store routing for proposal secrets, and `title`/`place` fields on
+  `GET /api/delegations` rows. The card names what it changes (`of`) and shows only what differs.
+- Breaking: the model, approval mode, character, time zone and language of the main assistant are
+  the app's own `[model]`, `[valve]` and `[soul]`; `souls.update` writes them there. An assistant's
+  record no longer keeps a copy that had no effect.
+- Breaking: `look.icon` and `look.color` accept only the eight icons and eight colours that the web
+  app draws; `look` is `null` until somebody chooses one.
+- `config.apply` puts the settings file back when a change is refused, for example an unknown model.
+- The event `preference` tells open pages that an assistant changed the theme or the language.
+- Breaking: deleting a contact (`web:<soul>`) returns `409 main_conversation`; posting to or
+  deleting a pair returns `409 read_only`; auto-title generation is skipped on contacts, channels,
+  and pairs; default assistant name changed from `"MonoHarness"` to `"Mono"`; web app display name
+  in prompts and receipts changed from `"App Mono"` to `"MonoHarness"` (`WEB_APP_NAME`).
+
+### Memory and busy providers
+
+- The gist that sleep makes of an episode is kept again. It carried the number of the first message of the
+  episode, whose turn is over, so every gist was dropped after it was paid for. A sleep run asks under
+  its own number, for one episode at a time; an episode without an answer waits longer each time.
+  Memory requests no longer carry the tool list. The daily cost cap of sleep is gone: it compared
+  against a cost that was always 0.
+- A provider that answers 429 and has no fallback is asked again with growing pauses, up to eight times
+  (about two and a half minutes), instead of failing the turn. `registry.fallback.max_retries = 0`
+  switches this off.
+- `GET /api/tasks/{id}/changes` answers `200` with empty lists for a turn that changed no file (was `404`).
+
+### Tool calls in the conversation
+
+- A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw
+  results without the calls that led to them, and repeated calls it had already made. Existing logs are not rewritten.
+
+### Chats of connected apps (breaking)
+
+- `valve.guest_access` is now `valve.answer_everyone`, and it is off by default. `valve.never_answer` names
+  people who are never answered. Who is refused gets no notice any more.
+- Somebody the owner has not added gets only `chat.*` and the new `owner.tell`, and a prompt of its own; what
+  they may be told stands in the assistant's instructions.
+- The owner tells an assistant what one person may do, such as family or staff: `people.allow` with a name, a
+  number, the owner's words and the files the assistant may read for them (`[[person]]` has `may` and `sees`).
+  Such a person gets nothing else, whatever their role says. An account with the body id `*` is a phone number.
+- Tools get in `_meta.person` whose things a call is about. The file tools no longer take it from the call's own
+  values (`_who`, `actor`).
+- An assistant stays silent for an hour in a chat where the owner writes.
+- A connected app that stops by itself, such as a phone that removed the device, is told to the owner in the
+  assistant's own chat, with what to say to connect it again.
+- The name and logo of an app appear as soon as it is connected, without opening the page again.
+- A schedule that reports in the app is made without a question, also after the assistant read messages of others; its
+  turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
+  that others began.
+- The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- Words for a chat of a connected app go only through that app. While it is away they are refused, before a card asks for
+  them; they were taken as delivered by the app itself.
+- An assistant knows what the person did with its last cards: applied, refused, taken back or still open.
+- A note in the list of changes opens as it reads; its difference is the second button.
+- The model reads one clock: `<now>`, message times, plans and `chats.read` are in the time zone of the assistant, with today
+  and tomorrow by name. `monoharness_reason::format_when` replaces `format_local_datetime`.
+- A phone number that is one digit off the one somebody wrote is refused before a card asks for it.
+- A late answer stays above one that has not been written yet; a plugin installed a moment ago names its settings on cards.
+- Several tabs no longer block each other: a tab nobody looks at lets its connections go and catches up when it is seen
+  again; one of them keeps listening for notifications.
+- The Scheduled page shows a schedule that waits for messages in a chat. Runs that ended without a word are left out of
+  the chat. An opened step names the exact tool.
+- `system.schedule_manage` has `update`: an assistant changes a schedule in one step, and only what it names.
+- `valve.never_answer` also takes the full name of a group. New `valve.always_answer`: nobody is answered except the
+  people and groups named there; `never_answer` comes first.
+- A setting that does not exist is refused before the owner is asked. A plugin is shown by its name on cards and in steps,
+  also before it is installed, and its settings by the names on its own page.
+- Installing a plugin tells the assistant its settings (`config_schema` of `status --json`), so that a number can be
+  set to read only before it is linked.
+- `chats.read` gives the phone number of who wrote (`phone`, from the plugin's `sender_phone`), so that no
+  assistant has to read it out of an id.
+- A request for approval goes into a connected app only when the owner alone reads that chat (it could reach the
+  chat of a customer). A turn that the owner stops leaves no error message there.
+- An assistant can write in another chat (`chat.speak` with `places`); the owner sees the words first.
+- Messages from before the app was connected (`history: true`) go to `app_archive.db`; `chats.read` finds
+  them with `words`.
+- `GET /api/conversations` has the kind `app` with `plugin`. Messages of such chats have `sender`, `app`,
+  `reactions`, `edited` and `revoked`.
+- Enabled plugins start with the app; `monoharness web --with-plugins` is gone.
+- The model sees tool results up to 16 KiB at once (it was 4 KiB).
+- `soul.character` applies at once and can be undone.
+
+### A messenger for assistants
+
+- An assistant reads a file that was sent to it, or one in its workspace, in one step: `workspace.read` takes a `blob_ref` as well as a `path`, and gives the text of PDF, Word, Excel, OpenDocument and PowerPoint files. No other program is needed.
+- PDF files are never passed to the model as they are, because many providers refuse them. A picture that a model refuses is replaced by words, so that the chat goes on. A refused request has its own message (`request_rejected`).
+- PDF files from browsers and word processors, which number the letters of their fonts themselves, are read correctly.
+- A slow provider can be connected: when the key was good for the list of models, a test answer that takes longer than 20 seconds no longer stops it.
+- When a group is opened, its rules change or its app moves to another assistant, the messages of the last ten minutes that nobody answered are weighed again.
+- A group named in `valve.always_answer` is kept with its id, as `Board (wa:group:…)`, and only that group counts. A name that two groups have is refused.
+- The main assistant can write in the chats of an app that another assistant holds. The owner is asked first, as for every message to another chat.
+- The model reads the name of the group it answers in, not only its id.
+- `harness.change` shows which rights still hold (`still_holds`) when the instructions of an assistant change, and `may` names subjects, not answers.
+
+- Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of
+  assistants. Conversations from before are under "Other chats".
+- The side panel has Tasks, Files and Profile of the open conversation. Model, thinking, approvals, plugins and use
+  belong to an assistant and are in its Profile; the message field has none of them.
+- An assistant has an icon and a colour, or a photo. Its colour is on its picture and on what is said to it.
+- The message field takes attachments, emoji (`:name`), `@` for assistants and plugins, and `/` for commands.
+- Search also finds messages and opens the chat at the message found.
+- What was finished while nobody was here is said once, above the list.
+- A plugin can be used by some assistants only, each with values of its own.
+- **Breaking:** the sign-in cookie carries the port (`mono_session_<port>`), so two installations on one computer no
+  longer sign each other out. Sign in once more after the update.
+- **Breaking:** the web client reads `GET /api/conversations` instead of the list of sessions of each assistant.
+
+### Always in reach
+
+- Scheduled and the panels of plugins are always in the sidebar, and the side panel button always in the header. The
+  views of a plugin that runs from any folder are found beside its program.
+- Browser notifications for scheduled messages are on by default, are offered once something is scheduled, and are not
+  held back a second time in quiet hours.
+
+### First visit
+
+- The self-hosted product is called MonoHarness throughout; `brandVariant="mono"` of the kit names it Mono.
+
+- An account can be connected with any configuration: one that names no model registry uses `models.toml` beside it.
+- The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from
+  the address it asks, and that address must be loopback.
+- An error on the sign-in page names its reason and no longer moves the button.
+### Shutdown, plugin readiness, and notices
+
+- Open SSE streams (`/api/events/stream`, `/api/turns/{turn_id}/stream`) now close on a server
+  shutdown watch signal alongside graceful HTTP shutdown so stopping the web server ends streams
+  cleanly without waiting for timeouts.
+- A capability plugin with a missing required key waits in `needs_setup` and names the key, as adapters do.
+- `LICENSE` now lists all bundled web build font and icon licenses (Figtree, JetBrains Mono,
+  KaTeX, and Lucide).
+- `core::turn::actions::handle_model_result_input` is split into one handler function per
+  `ThoughtAct` arm with identical events and ordering.
+
+### Short-lived workers (`ephemeral-workers`)
+
+- Added `task.start {title, goal, context, tools?}` and `task.report` so an assistant can hand a
+  self-contained side task to an ordinary turn of itself in a private `task:<action id>` place. Up
+  to three workers run at once per assistant; further tasks wait in queue order.
+- A worker only receives the parent turn's tools intersected with `tools`, never speech, owner
+  questions, or `task.*`. A worker inherits the parent's trust level and passes its lowest trust
+  level back on the report receipt.
+- Guests permitted to call `task.start` may disclose and execute `task.report` inside their worker
+  turn without needing a separate role grant.
+- When a daily token limit is configured, a worker gets one quarter of the remaining daily budget
+  at its first model call and receives one final step offering only `task.report` when spent.
+  Without a daily limit, workers have no budget share.
+- Plain words from a worker become its `task.report`. Ending without a report produces an
+  `incomplete` report from recorded events.
+- Added built-in activity sentences (EN/ID), labels, `read` kind, and `title` subject for
+  `task.start` and `task.report`.
+- Web shows each side task as one background job line (`job:<action id>`) with title, state,
+  current activity, elapsed time, and a Stop control; opening it shows the report. Held actions
+  inside a worker ask for approval on the parent's turn. Internal `task:*` places are hidden from
+  the session list, readable at `GET /api/sessions/{place}/messages`, and stoppable via
+  `POST /api/sessions/{place}/cancel`.
+- **Breaking:** Named-soul delegation now settles directly from the receiving turn's report
+  (`Core::turn_report` / `GatewayHandle::turn_ended`) instead of polling the receiver's event log on
+  a timer, and cancelling a delegation stops the receiving turn.
+### Work that can be followed (`ui-work`)
+
+- A turn that changed files ends with a card that lists them with their added and removed lines. A
+  file opens as a diff in the side panel; Alt+Up and Alt+Down go to the previous and next one.
+  Command output has its own view with the exit code. Plugins return both as `display`; the model does
+  not read it.
+- A plugin can attach a context to a conversation (`mono:set_context`). The composer shows it as a
+  chip, approvals say "In …", and it comes back in `_meta.context` of each call. Changing it ends
+  waiting approvals of that plugin. New: `GET /api/sessions/{place}/contexts`,
+  `GET` and `PUT /api/plugins/{id}/context`, `[contributes.context]`.
+- The chat list and the side panel can be resized by dragging or with the arrow keys; the width is kept
+  in the browser.
+- "Scheduled" is a page in the sidebar once something is scheduled: pause, change and remove
+  (`PATCH` and `DELETE /api/schedules/{id}`). A message that a schedule started names it and has a
+  Change button.
+- Fixed: a schedule made in a conversation without naming a place wrote to a conversation of its own.
+  It now writes to the one that asked, with the assistant of that conversation.
+- Browser notifications are offered once, when work first goes on in the background.
+- **Breaking:** the notification for scheduled messages is off until it is switched on.
+- **Breaking:** a message sent while Mono works goes to the server at once. The page keeps no queue.
+- **Breaking:** `GET /api/schedules` returns only `schedules`. The bell in the header is gone.
+- Movement in the WebUI follows three springs and can be turned round at any moment. On a phone a dialog
+  closes by dragging it down, and the chat list opens and closes with a swipe. The library `motion` is gone.
+- UI contributions can have a `titles` table with the label by language.
+### Per-place working memory, proactive delivery, side calls, and hello budget
+
+- **Breaking:** `CoreState.working_memory` is now `BTreeMap<PlaceId, WorkingMemoryState>` (one active
+  plan per place instead of one per assistant), and `SNAPSHOT_VERSION` is bumped to `19` with no
+  migration. Empty or finished plans (all plan steps `Done`) are dropped from state; `HardForget`
+  clears only places whose audience or `last_event_id` matches. Long-term memory stays shared by the
+  assistant.
+- Proactive delivery (`proactive-delivery`): the gateway derives `WakeDispatchHint` strictly from
+  the turn's root cause (no wordlists) and syncs peer-loop state from `CoreState`. Held messages
+  under quiet hours or the daily cap are stored as `digest:` commitments in Core's commitment book
+  with DST-safe `jiff` scheduling in the assistant's timezone, delivered once per `(place, audience)`
+  group after restart or missed digest slots, and removed on `HardForget`. Removed the separate
+  `DigestQueue`, `replay_peer_loop_from_events`, and unused `ValveSnapshot` fields
+  (`physical_presences`, `embodied_places`, `current_urgency`, `action_urgencies`,
+  `active_recipient`).
+- Side calls (chat titles and non-`Reason` wakes) now use `lowest_side_call_effort_for_soul` (the
+  lowest effort level declared by the route, omitted when unknown), with no fixed `256`-token cap on
+  title generation. Failed titles are logged once and not retried.
+- **Breaking:** trimmed duplicate timezone/local-time lines in `[TEMPORAL]`/`[RUNTIME]` and omitted
+  empty `[PROCEDURES]`, `[COMMITMENTS]`, and `[RECALLED]` blocks to keep hello prompts under 4,500
+  tokens; golden prompts updated accordingly.
+- Read actions (`list`, `status`, `discover`, `inspect`) on any `*_manage` capability no longer
+  require mandatory owner approval (one shared rule in `valve::approvals`; missing/unknown actions
+  and mutations still hold, and non-owners remain hard-refused). Updated `system.people_manage`'s
+  catalogue description to state it is only for owner-requested account/link management.
+- **Breaking:** `model.daily_token_budget` is now `Option<u64>` with no default limit (absent/`null`
+  means unlimited; the `100_000` default is removed from `core`, `valve`, and `gateway`).
+  Status/config/settings APIs report `null` when unset, and the prompt omits `pillar_3_budget` when
+  there is no limit (`CoreSelfCard.budget_headroom_ratio` and
+  `SelfCardRecalibrated.budget_headroom_ratio` are now `Option<f64>`). Context-door refusals now
+  record the door's reason on `turn.failed` instead of `context_refused`, surfaced by web and chat
+  channels as the existing budget notice. `receipt.read` now defaults to 32 KB (larger on request)
+  and reads without an explicit 120-line cutoff.
+
+### Settings and plugins (`ui-settings-and-plugins`)
+
+- A plugin says in one sentence what it is for: `summary` of each language in `plugin-metadata.json` shows in the list and on the page of the plugin.
+- Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and
+  Advanced. Everyday settings use plain words; exact keys, usage, health, activity and rules are
+  under Advanced, where every key of the configuration can be found by search. A switch saves at
+  once; when saving fails it goes back and says why.
+- An account shows how its last real call ended, and a rejected key can be replaced from its row
+  (`last_call` and `address` in `GET /api/providers`). A server without a name shows its address as
+  it was written.
+- One person's abilities can be changed by name: `GET` and `PATCH /api/people/{actor}/abilities`.
+- Notifications have one switch each for "Mono needs your answer", "long work finished" and
+  "scheduled message", and say when the browser blocks them.
+- A plugin can be switched off for one assistant, the main one included. `GET /api/plugins` lists in
+  `assistants` for whom each plugin is on.
+- `GET /api/config` returns the parsed file in `values`.
+- Fixed: a `per_assistant` plugin was started for every assistant. It now works only for those that
+  switched it on.
+- Fixed: one plugin setting of an assistant hid all other plugins from it.
+- **Breaking:** an `all_assistants` plugin that is off in general is off for every assistant. An
+  assistant can only switch it off for itself. An assistant other than the main one can only use
+  tools that a connected plugin or app offers, as the main one always did.
+- Fixed: assistants other than the main one were offered no tools at all.
+- Fixed: the model was still offered the tools of a plugin that was switched off or removed.
+- Fixed: a plugin switched on for one assistant started only with that assistant's next message, also
+  after a restart. It starts at once now, and follows changes of the general switch.
+- Fixed: a plugin saw a saved key only after a restart of the server.
+- **Breaking:** a key entered for one assistant is kept in `souls/<id>/secrets.toml` and given only to
+  its plugins. It used to replace the shared one. Plugins for all assistants get the secrets that
+  they declare in `config_schema` in every assistant.
+- `POST /api/plugins/{id}/pair` answers with the first step of a card as JSON (`interaction_id`, what it
+  shows and asks) instead of a stream; `POST /api/interactions/{id}/again` starts it anew with other
+  answers, such as a phone number for a code instead of a QR. `soul_id` names the assistant.
+- Fixed: clearing memory from the WebUI was always refused. The text now says that all assistants
+  forget.
+- Fixed: people sent with `PATCH /api/rbac` were written under a key nothing reads.
+- Fixed: Advanced showed defaults instead of the values in force.
+- Fixed: a chat was named after the reply when the model answered instead of writing a title. It now
+  keeps the first message.
+- Fixed: the last thoughts of a turn could be missing from the live view and after a reload.
+- **Breaking:** `mcp_servers.<id>.assistant_scope` is removed; it never had an effect.
+- **Breaking:** settings ids in the store and the address are `general`, `models`, `assistants`,
+  `permissions`, `plugins` and `advanced`, with an optional `item`.
+- **Breaking:** `@monoharness/kit` exports `Settings` and `SETTINGS_SECTIONS` instead of
+  `ModelSelect`, `fuzzyScore` (now `matchScore`), `RbacState`, `ToolCallInfo`,
+  `ScopedSettings`, `PluginsDirectoryPage`, `RuntimeHub`, `RbacMatrix`, `LightbulbGuide`,
+  `ResetModal`, `GLOBAL_SETTINGS_TABS` and `BOT_SETTINGS_TABS`; `SchemaForm` takes only `query`, and
+  `visibleSettingsTabs` is `visibleSettingsSections`.
+### Append-only conversation transcript (`conversation-transcript`)
+
+- Each reasoning request now has three fixed parts in order: stable instructions and tools
+  (`system`), the place's visible append-only transcript (`user` / `assistant` messages in
+  ascending log sequence order, never rewritten or converted to references), and one volatile
+  "now" block (`user`, always last) with time, runtime, a single `[NOTES]` slot for short
+  runtime notes (restart notice, truncation notice, receipt cues), the current trigger, and
+  `[RECALLED]` items not already in the transcript.
+- Every transcript entry and `context.compacted` summary passes `VisibleScope` and hard-forget
+  checks: new members do not see earlier narrower-audience items, linked accounts do not see
+  pre-link cross-place items (or summaries citing them), summaries carry the intersection of
+  their sources' audiences, and hard-forgetting any source event removes the derived summary.
+- Compaction runs when the last measured prompt exceeds 80% of the route's `context_window` or
+  when the provider rejects a request as too long, keeping the newest user messages (up to
+  20,000 tokens) word for word and retrying without surfacing an error. If summarizing fails,
+  the oldest slice is omitted and `[NOTES]` reports `transcript_truncated`.
+- **Breaking:** `[WORKING_SET]` and `[PLACE_TAIL]` are replaced by the append-only transcript
+  messages and `[NOTES]`. Golden prompts updated.
+### One turn that listens, checks itself and works in parallel (`loop-behaviour`)
+
+- A message sent while the assistant works joins the running turn: the model sees it in its next step.
+  A turn does not end while a message waits. In a group only the person who started the turn joins it.
+- Every channel uses the same turn. Several tool calls in one step lead to one next step on Telegram
+  and WhatsApp too, as in the WebUI. Opening and progress lines are sent there as well.
+- After three failures of one capability the prompt names it, the number of failures and the last
+  error, and asks for another approach. From the third identical call with an identical result, the
+  result says so; the call still runs, so polling keeps working.
+- When a turn is about to end and an action failed without a later success, the plan has open steps, or
+  the reply announced work without calling a tool, the model gets exactly one more step with these
+  facts. A final reply that ignored a failure is held back until then. The check uses recorded events
+  only, so it works in any language.
+- A turn that gives up tells the person so and names the last error, on every channel.
+- Reads of one step run at the same time. A capability can name what it works on with `resource`, a JSON
+  pointer into its payload; writes to the same resource run one after the other. Results are shown
+  as they arrive, each with a reference to its call. A plugin declares `_meta.concurrent = true` in `body/discover` to get
+  several requests at once. Others get the next request when they have answered the last one.
+- New conformance check `B-MAY-03` for requests that are sent without waiting.
+- Fixed: following a turn in the WebUI used a whole processor core without end when the gateway stopped during
+  the turn. The frames of a turn now always arrive in the order in which things happened.
+- **Breaking:** the gateway no longer retries a reply because of its wording; the English and
+  Indonesian phrase list is gone.
+- **Breaking:** the WebUI does not queue a second message. `POST /api/sessions/{place}/chat` during a
+  turn answers with the frames of the turn that takes the message, and that turn shows it as a new part
+  `kind = "message"` (`text`, `attachments`).
+- **Breaking:** `Core::refresh_place_tail` is replaced by `Core::refresh_waiting_plan`, and
+  `ContextSections` has `turn_note`.
+- A turn that waits for an approval, an answer or a background job no longer holds up its chat: the
+  next message is answered live beside it, and neither shows the text of the other. It waits
+  without a time limit, also after a reload or a restart.
+
+### Cheaper short messages (`prompt-cost`)
+
+- The model gets the same tool list and system text for every message of a conversation, so a
+  provider's prompt cache is used from the second turn. Each tool is described once.
+- Tools that are rarely needed, among them most `system.*` tools, are listed as one line each. The
+  model reads one with `tool.describe` and runs it with `tool.call`; Guardrails, approval cards and
+  receipts show the real capability and payload.
+- A capability can declare `on_demand` to be listed that way. At most 24 are listed as tools.
+- **Breaking:** tool schemas no longer carry `places`, `people`, `motivation`, `confidence_0_20` and
+  `used_ids` on every tool. `chat.speak` keeps `people`, and asks for `motivation` and
+  `confidence_0_20` only when the turn was not addressed to the assistant; `human_prompt` stays on
+  tools that change something. Values sent anyway are still accepted.
+- **Breaking:** tools are no longer ranked by the message: `ToolSelectionBudget` has no dynamic cap,
+  `ContextPlan` has `turn_allocated`, and `ModelRequest` has `on_demand_tools`.
+- **Breaking:** with native tool calls the prompt has no `[STATIC_CORE_CAPABILITIES]` or
+  `[DYNAMIC_CAPABILITIES]` section; on-demand tools are in `[ON_DEMAND_CAPABILITIES]`.
+
+### Connecting a model (`ui-onboarding`)
+
+- First run is one step after the account: the WebUI shows what already works on this computer (a
+  key in the server environment, an account saved earlier, or a local model server) and connects it
+  with one click, or asks for one key. The account is saved only after a real completion succeeds,
+  and the model that answered is selected, so the first message gets a reply.
+- Added `GET /api/setup/detect` and `POST /api/setup/connect`. A failed connection answers `422`
+  with a typed `code` (`key_missing`, `key_rejected`, `no_credit`, `rate_limited`, `unreachable`,
+  `timeout`, `no_models`), the models of the account and the provider's text without the key;
+  nothing is written. An account that lost its key is turned off when another one is connected, so it
+  no longer blocks the change. Detection never returns key material and asks only loopback addresses.
+- Fixed: adding the first provider to a fresh install failed with HTTP 500 because no model was
+  selected yet. The first enabled model is now selected.
+- Fixed: setup counted as finished, and the health check passed, as soon as any provider had a key.
+  Both now require a selected model that can answer.
+- Fixed: enabling a model failed when another account already had a model with the same name. The
+  second one is now shown as `name (account)`.
+- The account screen asks for the password once, with a button to show it. A browser that did not
+  come through the terminal link is told to open it instead of getting a form that cannot work
+  (`can_register` in `GET /api/auth/state`).
+- After "Skip for now" the chat shows a card to connect a model, and Send stays off until then.
+- **Breaking:** removed `POST /api/setup/complete`. Use `POST /api/setup/connect`.
+- **Breaking:** `@monoharness/kit` exports `ConnectModel` instead of `SetupWizard`; the prop
+  `hideSetupWizard` is `hideSetup`, and the store fields are `connectModelOpen` and
+  `setConnectModelOpen`. The welcome tour is gone.
+- **Breaking:** the preset field `default_model` is replaced by `recommended_models`; presets also
+  carry `local` and `key_url`.
+
+### Guardrails (`guardrail-wires`)
+
+- A message to another conversation is checked against who reads that conversation. When someone
+  there would learn something they are not part of, or nobody knows who reads it, the owner gets one
+  approval card with the place and the text; anyone else is refused.
+- Plugin hooks work: a plugin that declares `guardrails.before_action` is asked through the new
+  Waist-2 method `hook/decide` before an allowed action is sent, and can stop it. All hooks on one
+  action are asked at once, each within its `timeout_ms`. `on_failure = "allow" | "deny"` says what
+  happens without an answer.
+- Fixed: an account linked without `retroactive_merge` could see what its person said elsewhere
+  before the link.
+- Capabilities can declare `handles_credentials_or_money`; the owner approves every use.
+- **Breaking:** risk follows only what a capability declares, never its name. A capability without a
+  `kind` counts as changing state, so it needs approval in a turn that contains outside text. Plugins
+  should declare `kind = "read"` on tools that only read. The `kind` in `mono.plugin.toml` now reaches
+  Guardrails; leaving it out no longer means `read`.
+- **Breaking:** the 30-second approval applies to capabilities with a `sensed_effect` or an embodied
+  place, no longer to names containing `actuator` or `ros2`.
+- **Breaking:** a plugin whose `[contributes]` does not parse (for example an unknown hook event) fails
+  to start and shows the reason. It was ignored before.
+- **Breaking:** removed `SecondaryDoorHook`, `ActionRiskMetadata`, `narrow_hook_decision`, the reason
+  `hook_widening_overridden` and `IdentityResolver::can_access_historical_actor_item`.
+
+### New look and shell (`ui-foundation`)
+
+- One chat list for all assistants, grouped as "Waiting for you", "Pinned", "Today", "Last 7 days"
+  and "Older". A row shows one state: waiting, working or new reply. With two or more assistants a
+  filter appears above the list, and a new chat lets you choose the assistant in its header.
+- One side panel with tabs shows plugin panels (`chat_panels`), plugin sidebar views and file
+  previews. On phones it covers the chat. Its button is there only when there is something to show.
+- The open chat, the settings section and the panel tab are part of the address. Reloading brings
+  them back, and the browser's Back button closes the panel or settings.
+- A lost connection shows a notice above the composer. The permanent status line is gone.
+- New colours for light and dark (tested for contrast), one set of buttons, fields, switches, tabs,
+  menus and dialogs with keyboard support, and JetBrains Mono for code.
+- The global event stream announces `question.created` when an assistant asks something.
+- Fixed: deleting an assistant in the WebUI failed with HTTP 400.
+- Fixed: a reply read while it was written came back as a new reply after a reload.
+- A manifest that cannot be read is reported in the server output instead of being skipped silently.
+- **Breaking:** the plugin surface `right_panels` is gone; declare `chat_panels`. A manifest with an
+  unknown `[contributes.ui]` surface is refused, and the error names that surface.
+- **Breaking:** the token names sent in `mono:theme` are `canvas`, `sidebar`, `surface`, `surface2`,
+  `hover`, `fg`, `fg2`, `mutedfg`, `border`, `borderstrong`, `control`, `accent`, `accentfg`, `ok`,
+  `warn`, `err`, `diffadd` and `diffremove`.
+- **Breaking:** `@monoharness/kit` no longer exports `NewBotModal`, `EditBotModal` (use
+  `AssistantForm`), `Modal` (use `Dialog`), `DelegationsDrawer` from the barrel, `BotIdenticon`,
+  `BrandSymbolForTheme`, the brand constants, the motion presets, `./kit/PluginSurfaces` (`Chat` renders
+  the panel) or the `Button` variants `secondary` and `link`.
+### Unused code removal (`remove-unused-code`)
+
+- Removed unused functions across the runtime crates along with their dead helpers, fields, and
+  tests that only exercised them; moved tests asserting user-visible behaviour to production paths.
+- Connected on-demand plugin activation (`PluginSupervisor::should_activate_for` / `activate_for`)
+  for `on_capability`, `on_place`, and `on_ui` events (starts enabled stopped plugins once per
+  concurrent burst, after Guardrails/approval, with a bounded wait; ignores disabled, unmatched, and
+  crashed-out plugins; refuses once on failure or timeout without queueing).
+- Verified sealed shard `blake3` checksums (`verify_shard_checksum`) once per
+  `(canonical_path, blake3_hex)` per process before first read; a mismatch reports the damaged
+  shard by name instead of reading silently.
+- **Breaking:** configuration files containing role `settings` (`[roles.<name>.settings]`) are now
+  refused with `ConfigError::RemovedKey` naming `roles.<name>.settings`.
+- **Breaking:** removed `InteractionSession.soul_id` and `InteractionManager::set_soul` (nothing in
+  production ever set it; interaction handlers use the default soul).
+- Kept `ModelCallFailure::output_format_record` and `ModelCallFailure::to_core_input` (still called
+  by `crates/lab`); `add_secondary_hook` was already absent.
+
 ### CI & Developer Experience (`line-budget-report`)
 
 - Turned `scripts/check-line-budget.py` into a non-blocking production line-count report comparing
@@ -33,6 +607,24 @@
 - Fixed: the model menu shows the provider logo for aliases that start with the vendor, such as
   `z-ai-glm-5.3-free`. Brands are matched on whole tokens, so a name that only contains a brand
   name no longer gets its logo.
+
+### Restarting in the middle of a turn (`resume-turns-after-restart`)
+
+- Fixed: when the process stopped during a turn, the turn never ended and never answered. It now goes
+  on by itself at the next start, in the same conversation, and the chat shows it running. A message
+  that was recorded but not handled yet is answered too.
+- Actions that were running are never sent again. Their plugin is asked once (`state/query`, 5 s); if
+  nobody can tell, the receipt is `unknown` with reason `interrupted_by_restart`, the prompt says that
+  the process restarted, and the model decides. Turns that wait for an approval or an answer keep
+  waiting.
+- A turn interrupted twice without progress ends as failed with reason `restart_loop`.
+- **Breaking:** core has `Input::ResumeTurns` and `Effect::AskOutcome`; `RecoveryReport` has
+  `interrupted`, and `Core::open` no longer marks unanswered addressed messages as processed. The
+  outcome of a turn's action can be `unknown` in its `turn.settled` marker (it was `failed`).
+- Stop and stored turn views find their turn without reading the whole event log.
+- A model server that ignores `stream: true` and sends one ordinary answer is no longer asked twice:
+  the answer is used. If it is longer than 4 KiB the first call is repeated once without streaming,
+  and later calls to that endpoint do not ask for a stream.
 
 ### Stopping a turn (`stop-reaches-plugins`)
 
@@ -72,6 +664,36 @@
   `turn_cancel_soul`/`cancel_turn_for_soul` take an optional place, and
   `TurnRegistry::cancel_reasoning_for_soul` is now `cancel_reasoning_for`.
 
+### The turn and the composer (`ui-turn`, `ui-composer`)
+
+- A working turn has one quiet status line that names what happens now. Finished steps fold into one
+  line ("Read 3 items, ran 2 commands · 1 didn't work"); a click shows each step, the exact command
+  and its raw output. The plan sits at the composer while the turn works and in the turn afterwards.
+- A request to approve is joined to the composer and shows the exact command, never cut, and every
+  other argument. Enter alone never allows. Typing an answer denies the request and sends the text
+  as a message. The approvals and handoffs drawers are gone.
+- A failure names its cause and the next step (update the key, change the model, continue). Stopping
+  is not an error: the turn says whether something was changed and offers to continue.
+- Messages written while the assistant works are queued per chat and sent one by one after an
+  answer; "Send now" stops the turn first. Unsent text is kept per chat, also after a reload.
+- One popover for the model, grouped by account, with only the thinking levels the model declares.
+  The permission button says what the server does in each mode.
+- Capability manifests can name the `subject` argument and their step sentences per language
+  (`activity.<locale> = { running, done }`).
+- An action refused by a rule before it started is now a step of its turn, marked as blocked.
+- Fixed: a wrong key sent the message twice, and the history kept both.
+- Fixed: without a time limit, a model call later in a turn (after a background job, for example)
+  panicked and was retried.
+- Fixed: a request showed in the wrong chat, or nowhere, when the action's target was not a chat.
+  `GET /api/approvals` now returns the asking `chat`. The internal place `cap:…` is no longer listed
+  as a chat.
+- **Breaking:** `POST /api/approvals/{id}/resolve` from the web client sends `{ approved, reason? }`;
+  `approval/resolve` (Waist-2) takes an optional `reason`.
+- **Breaking:** `/api/plugins` no longer returns `capability_meta`, and tool parts carry `action`
+  (`kind`, `label`, `subject`, `activity`) instead of `label_i18n` and `completed_label_i18n`.
+- **Breaking:** `@monoharness/kit` no longer exports `ApprovalsDrawer`, `SourcePills`,
+  `ContinuumLoader`, `sourceDomains`, `useElapsedSeconds` and the entry `./kit/Drawers`.
+
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
 - **Settings → AI Providers** now renders each provider as a collapsible folder with a provider
@@ -101,6 +723,17 @@
   distinct English and Indonesian messages instead of always showing "Invalid username or password".
 
 ### Breaking changes
+
+- Commands of an assistant (`workspace.run`) run confined where the computer can do it (Linux with `bwrap`): they write only in their folder, see neither credentials nor the data of MonoHarness, and have no network. Their changes can be undone, so they run without a question. `workspace.run_online` has network and `.git`. `environment_mode` is now `sandbox` by default and does what it says; `local` keeps commands without limits.
+- `system.plugin_catalog` is gone: `harness.state` and `system.plugin_manage` name the plugins that can be had, by id only, so that the words of a catalog never steer an assistant.
+- A new installation starts with "Approve for me": assistants do what they are asked without a question at each step. They ask for big things such as a new plugin, and before a risky step that comes after reading a page, a file or a message; risky requests of other people stay blocked. Choose "Strict" in the profile of an assistant to be asked. Existing settings stay as they are.
+- `POST /api/sessions/{place}/welcome` lets the main assistant speak first to somebody who just arrived, and takes over the language and the time zone of the device.
+- A group chooses who answers from what was said before: one, several, all or nobody. The route of a message can have `why: "nobody"` with an empty `to`, and there is no upper limit of three.
+- An assistant is reminded of messages word for word only from the same group, or from private chats when it is in one. Other groups give it only their summaries. `RecallQuery` has the new field `verbatim`.
+- A plugin names the files it stores: `blob/put` takes `filename` and `mime_type` in `headers.meta`, and the attachment keeps both.
+- The Workspace plugin has one tab, "Workspace"; what an assistant made is listed in the tab "Files". A panel view can say `under = "files"`.
+- `GET /api/sessions/{place}/messages` gives the last page of a chat, not the whole chat. `older` in the answer goes back as `before` to get the page before it.
+- The default assistant is called "Mono" (`soul.name`); a home that names it keeps its name.
 
 Plugin catalog from URL (`plugin-catalog-url`):
 
@@ -471,4 +1104,41 @@ Web sign-in:
 
 ### Fixed
 
+- The plugin catalog could not be loaded in a running gateway: the page "Plugin" and the assistant waited until the time was over. An assistant can now install a plugin of the catalog and set it up by itself.
+- A file that is in the chat already is not sent a second time when the assistant tries again. A file waits ten minutes to be sent, not one.
+- Reminders came at the wrong hour until the time zone was set by hand: a new installation now takes the time zone of the device.
+- Assistants speak in plain words, ask about the person before they offer anything, and keep records themselves instead of making sheets to fill in.
+- A long answer is shown from its beginning instead of its end.
+- Files of programs, such as installed packages, no longer count as changes of the assistant.
+- An assistant can read what was said in connected chats (`chats.read`) and be woken by a schedule with `watch` when something new is written there; it is told how much is new, never the words of other people.
+- What an assistant says beside its tools while it works, such as a finding, now stays in the chat. Before, it appeared for a moment and went again. Repeats are still left out.
+- The request card lists what will change as plain lines instead of JSON.
+- A plugin that runs starts again by itself when its settings or its key change, from the settings page as well as by an assistant. An assistant can now also change the settings of a plugin for one assistant only (`soul_id`); before, that was ignored.
+- Channels: `@semua` works like `@all`; two messages sent quickly get one answer when it is not clear whom they are for; a message that was sent no longer stays in the text field.
+- An assistant no longer asks before it edits a file or an artifact in its own folder after it has read something. Such changes can be undone. Attaching a file to the chat and searching a PDF do not ask either. Files inside `.git` and files that are too large to keep for Undo are refused instead. Plugins can declare the same for their tools with `undoable`.
+- "Working…" stays until the task ends; news in between no longer clears it, and a message counts once as unread.
+- While the model writes a long step, such as a page, the chat says what it is ("Saving…") instead of "Thinking", and the time next to it counts from the start of that step. A page that is opened midway shows the text written so far.
+- A chat that is opened while an answer is being written no longer shows that answer twice and hides your message.
+- A chat stays fast and small however long it gets. A message no longer reads the whole history again: a chat of 14,000 events now opens in a tenth of a second instead of two, and the program needs a tenth of the memory.
+- The card that asks for permission begins with the question of the assistant, says in one line what happens, and keeps the exact values under Details. The plan of a turn stands in the chat, no longer on top of the message box.
+- The list of open approvals no longer reads the whole history of an assistant after each step.
+- A greeting to a whole group is answered by everybody, several assistants can be asked at once under "Who is it for", and a message between people stays without an answer. A slow choice is asked a second time and the first result counts.
+- An assistant no longer takes up the matter of another group, and a summary without content leaves no memory. `memory.search` lets it look into its own earlier chats when the owner asks.
+- A file sent to the chat keeps its name and type, and a file without a known type is shown as text when it reads as text. Before, it opened as "application/octet-stream".
+- The card of changed files opens the file itself and leaves out what was made and deleted again. A file tab can be closed.
+- A provider that keeps a connection open but sends no part of the answer for five minutes is asked again. Before, the chat could say "Thinking" for hours.
+- Long tasks: the summary of a conversation is only written again when there is enough new to add, and it has a length limit. Before, a long task could summarise its own summary at every step, which took more time than the work.
+- **Security:** a key that you type in a card of the assistant goes to the secrets file only. Before, it was taken as an ordinary answer: it stood in the chat and its log, was sent to the model, and was not saved as a secret. The field now also hides what you type. Change keys that you gave this way.
+- A message that you write while a card waits stays a message in the chat; before, it went into the card. A card for a key is skipped then. Cards of an earlier run of the app no longer get in the way of new ones.
+- An answer that had to wait for you, while the chat went on, now comes at the end of the chat and quotes its question. Before, it changed far above, where nobody saw it.
+- Looking at settings never asks you for approval, also after a web page was read.
+- A request for approval waits a day for your answer instead of 15 minutes. When it runs out, the assistant goes on and says what is still open. Before, the chat kept showing that it waited for you, with nothing to answer.
+- Reading the settings of a plugin does not ask for approval, and the assistant keeps its own notes without asking after it read a web page.
+- The limit on questions counts only those since your last message, and a turn that reaches it says that questions wait for an answer. It named the daily limit before.
+- After reading a web page, the assistant opens addresses that a person or a web result named without asking. Addresses it wrote itself still need approval, since they could carry private data out.
+- A message sent while the call to the model fails gets its own attempt. It was dropped without an answer.
+- A message to a channel no longer shows twice when another member wrote it down before the main assistant.
+- An answer no longer shows a second, unfinished copy of itself when its last streamed words arrive together with the finished answer.
+- "Today" and "this month" in the usage of an assistant, and its daily limit, begin at midnight in the time zone of the owner.
+- The folder picker of the workspace is no longer offered to the model.
 - WebUI no longer silently serves the placeholder page. At runtime `monoharness web` serves built assets from `MONOHARNESS_WEB_DIR`, then a `web` directory next to the executable, then the embedded build; the build and startup print a warning when only the placeholder is embedded, and the source installers (`install.sh`, `install.ps1`) build `web/` first when Node.js is available.

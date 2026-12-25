@@ -15,7 +15,6 @@ use monoharness_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::blake3;
-use crate::config::CoreConfig;
 use crate::consolidation::{SimModelCondition, SimProblemEntry};
 use crate::event::{EventRecord, LogSeq};
 use crate::expectations::max_matching_cosine;
@@ -73,15 +72,6 @@ pub struct PrincipleDescriptor {
     pub owner_sig_hash: [u8; 32],
 }
 
-/// Deliberative audit verdict recorded alongside candidate actions (`R-48`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrincipleAuditVerdict {
-    Aligned,
-    TensionResolved,
-    HardConflict,
-}
-
 /// Spotlighting trust delimiter class carried on each context segment (`R-43`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,9 +114,8 @@ pub enum ContextSlotKind {
     SourceCards,
     Commitments,
     WorkingMemory,
-    WorkingSet,
     Recalled,
-    PlaceTail,
+    Transcript,
     Task,
     Temporal,
     Trigger,
@@ -153,6 +142,60 @@ pub struct ContextSegment {
     pub label: String,
 }
 
+/// A capability that failed in a turn, with the receipt that holds the last error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingCapability {
+    pub capability: CapabilityId,
+    pub failures: u32,
+    pub last_receipt: EventId,
+}
+
+/// What is unresolved at the moment the model wants to end its turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeforeEnd {
+    /// Actions that failed last time, with nothing that succeeded on their target since.
+    pub failed: Vec<FailingCapability>,
+    pub plan_open: bool,
+    /// The reply announced work, but no tool was called.
+    pub announced: bool,
+    pub reply_held_back: bool,
+}
+
+/// What does not go well in a turn, taken from its recorded events. The core does not read
+/// content, so this names events and numbers; the renderer looks up the texts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnNote {
+    /// Capabilities that keep failing.
+    pub failing: Vec<FailingCapability>,
+    /// Answers in a row with neither a reply nor a tool call.
+    pub empty_answers: u32,
+    pub before_end: Option<BeforeEnd>,
+    /// This prompt is for a task that the assistant gave itself; it ends with a report.
+    pub in_task: bool,
+    /// The task has to report now.
+    pub report_now: bool,
+    /// Tasks that this conversation started and that have not reported yet.
+    pub running_tasks: Vec<RunningTask>,
+}
+
+/// A task that has not reported yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningTask {
+    pub title: String,
+    pub activity: TaskActivity,
+}
+
+/// What a task does right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActivity {
+    /// Other tasks run first.
+    Queued,
+    Thinking,
+    Using(CapabilityId),
+    WaitingForApproval,
+}
+
 /// Record of an item evicted from [`ContextSections`] due to byte/token budget constraints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DroppedContextItem {
@@ -177,8 +220,8 @@ pub struct CoreSelfCard {
     pub calibration_auroc_2: f64,
     pub calibration_meta_d_prime: f64,
     pub calibration_bias: f64,
-    /// Pillar 3: operational budget headroom `(1 - used / limit)` in `[0, 1]`.
-    pub budget_headroom_ratio: f64,
+    /// Pillar 3: operational budget headroom `(1 - used / limit)` in `[0, 1]`, or `None` when no limit is set.
+    pub budget_headroom_ratio: Option<f64>,
     /// Pillar 4: claim/principle consistency Beta and recorded contradiction flags.
     pub principle_alpha: f64,
     pub principle_beta: f64,
@@ -301,31 +344,29 @@ impl SimLessonContextItem {
     }
 }
 
-/// Selection budgets for progressive `Tool RAG` disclosure (`R-38`).
+/// Selection budgets for disclosure (`R-38`). Capabilities have none: every one the actor may use
+/// is disclosed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSelectionBudget {
     pub max_static_core: usize,
-    pub k_cap: usize,
     pub k_proc: usize,
 }
 
-impl ToolSelectionBudget {
-    /// Builds selection budget from `config`.
-    #[must_use]
-    pub fn from_config(config: &CoreConfig, available_caps: usize) -> Self {
+impl Default for ToolSelectionBudget {
+    fn default() -> Self {
         Self {
             max_static_core: 4,
-            k_cap: available_caps.clamp(1, config.max_recalled_memories.clamp(4, 8)),
             k_proc: 4,
         }
     }
+}
 
-    /// Exact neutral ablation budget (`k_cap = |C_avail|, k_proc = 0`).
+impl ToolSelectionBudget {
+    /// Exact neutral ablation budget (`k_proc = 0`).
     #[must_use]
-    pub const fn neutral(available_capabilities: usize) -> Self {
+    pub const fn neutral() -> Self {
         Self {
             max_static_core: 4,
-            k_cap: available_capabilities,
             k_proc: 0,
         }
     }
@@ -341,8 +382,9 @@ pub struct SelectedToolSet {
     pub excluded_hidden_items: usize,
 }
 
-/// Selects up to `max_static_core` (`<= 4`) static `OwnerSigned` core tools, top-`k_cap` dynamic
-/// capabilities, and top-`k_proc` schema-valid procedures filtered strictly by `VisibleScope ∩ ActiveCaps`.
+/// Selects up to `max_static_core` (`<= 4`) static `OwnerSigned` core tools, every other capability
+/// ordered by id, and top-`k_proc` schema-valid procedures filtered strictly by
+/// `VisibleScope ∩ ActiveCaps`.
 #[must_use]
 pub fn select_tools_for_context(
     query_terms: &[String],
@@ -434,57 +476,25 @@ pub fn select_tools_for_context_with_ucb(
         }
     }
 
-    let norm_terms = normalize_tokens(query_terms);
-    let mut scored_caps: Vec<(bool, f64, &CapabilityCatalogEntry)> = dynamic_candidates
-        .iter()
-        .map(|cap| {
-            let place_eligible = cap.descriptor.places.is_empty()
-                || visible_scope
-                    .target_place
-                    .as_ref()
-                    .is_none_or(|p| cap.descriptor.places.contains(p));
-            let text_score = bm25_like_score(
-                &norm_terms,
-                cap.descriptor.id.as_str(),
-                &cap.descriptor.description,
-            );
-            let vec_score = cap
-                .embedding
-                .as_ref()
-                .and_then(|emb| max_matching_cosine(query_embeddings, core::slice::from_ref(emb)))
-                .map_or(0.0, |c| c.max(0.0));
-            let pin_bonus = if cap.descriptor.flags.pin_static_core {
-                0.25
-            } else {
-                0.0
-            };
-            let score = 0.5 * text_score + 0.5 * vec_score + pin_bonus;
-            (place_eligible, score, *cap)
+    // Every other capability is disclosed, ordered by id: the text of a message decides neither
+    // which tools the model sees nor where they stand.
+    dynamic_candidates.sort_by(|a, b| {
+        a.descriptor.id.cmp(&b.descriptor.id).then_with(|| {
+            a.descriptor
+                .capability_schema_hash
+                .cmp(&b.descriptor.capability_schema_hash)
         })
-        .collect();
-    scored_caps.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.total_cmp(&a.1))
-            .then_with(|| a.2.descriptor.id.cmp(&b.2.descriptor.id))
-            .then_with(|| {
-                a.2.descriptor
-                    .capability_schema_hash
-                    .cmp(&b.2.descriptor.capability_schema_hash)
-            })
     });
-
-    let mut dynamic_caps: Vec<CapabilityDescriptor> = scored_caps
+    let mut dynamic_caps: Vec<CapabilityDescriptor> = dynamic_candidates
         .into_iter()
-        .take(budget.k_cap)
-        .map(|(_, _, c)| c.descriptor.clone())
+        .map(|c| c.descriptor.clone())
         .collect();
-    // Maintain deterministic capability metadata canonicalization on the selected set?
-    // Keep ranked order or sorted? Capability descriptors have sorted places.
     for d in &mut dynamic_caps {
         d.places.sort();
         d.places.dedup();
     }
 
+    let norm_terms = normalize_tokens(query_terms);
     let mut excluded_stale_procedures = 0usize;
     let mut valid_procs: Vec<(f64, f64, &ProcedureEntry)> = Vec::new();
     for proc_item in procedures {
@@ -558,7 +568,7 @@ fn procedure_schema_matches_active_caps(
     crate::consolidation::compute_procedure_schema_hash(pairs) == *procedure_hash
 }
 
-fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
+pub(crate) fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for term in terms {
         for tok in term
@@ -571,7 +581,7 @@ fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
     out
 }
 
-fn bm25_like_score(query_tokens: &BTreeSet<String>, id: &str, text: &str) -> f64 {
+pub(crate) fn bm25_like_score(query_tokens: &BTreeSet<String>, id: &str, text: &str) -> f64 {
     if query_tokens.is_empty() {
         return 0.0;
     }
@@ -720,6 +730,231 @@ impl ModelTask {
     }
 }
 
+/// Event label on `EventKind::Verdict` marking a recorded place-transcript summary.
+pub const CONTEXT_COMPACTED_LABEL: &str = "context.compacted";
+/// Prompt usage ratio (`80%`) above which compaction runs before the next request.
+pub const COMPACTION_THRESHOLD_NUM: u64 = 4;
+pub const COMPACTION_THRESHOLD_DEN: u64 = 5;
+/// A longer prompt is summarised also when the model could take more.
+pub const COMPACTION_MAX_PROMPT_TOKENS: u64 = 160_000;
+/// The window of a model whose account does not say it.
+pub const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
+/// Recent user message token budget kept verbatim across compaction (matches Codex).
+pub const COMPACTION_KEEP_RECENT_TOKENS: usize = 20_000;
+/// Fixed transcript byte budget used when the active model's context window is unknown
+/// and `CoreConfig.max_context_bytes` is unbounded (`usize::MAX`): ~128k tokens.
+pub const DEFAULT_TRANSCRIPT_MAX_BYTES: usize = 512_000;
+/// Runtime note added when older turns were omitted to stay inside the transcript budget.
+pub const NOTE_TRANSCRIPT_TRUNCATED: &str = "transcript_truncated: older turns were omitted because the conversation exceeded the model context window.";
+
+/// Returns the transcript byte budget for a wake given optional model `context_window`
+/// (in tokens) and `config_max_bytes`.
+///
+/// Compaction order:
+/// 1. Gateway proactive summary at 80% of `context_window` (measured on real provider
+///    `prompt_tokens`) runs first.
+/// 2. Gateway reactive summary on provider length rejection (`400`/`413`) runs second.
+/// 3. This Core byte budget (`window * 6` bytes when `context_window` is known, safely above
+///    `window * 4` even for dense code/JSON plus per-event overhead) is the last resort for a
+///    prompt that cannot even be assembled or sent.
+#[must_use]
+pub fn transcript_budget_bytes(context_window: Option<u64>, config_max_bytes: usize) -> usize {
+    let from_window = context_window.filter(|&w| w > 0).map(|w| {
+        let bytes = u128::from(w) * 6;
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    });
+    match (from_window, config_max_bytes) {
+        (Some(w), usize::MAX) => w,
+        (Some(w), cfg) => w.min(cfg),
+        (None, usize::MAX) => DEFAULT_TRANSCRIPT_MAX_BYTES,
+        (None, cfg) => cfg,
+    }
+}
+
+/// Compaction metadata for one item in a chronological transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionItem {
+    /// True only for the root event that started a logical turn (never for joined messages).
+    pub is_turn_root: bool,
+    /// True when cutting immediately before this item leaves no tool call open.
+    pub safe_before: bool,
+    /// True when this item is a person message belonging to the running turn (root or joined).
+    pub is_turn_message: bool,
+    /// Estimated token (or byte) cost of this item.
+    pub cost: usize,
+}
+
+/// Index partition produced by [`split_indices_for_compaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionSplit {
+    /// Indices to summarise or drop (everything before `recent_start` except `kept`).
+    pub older: Vec<usize>,
+    /// Indices kept verbatim despite lying before `recent_start` (root + joined messages).
+    pub kept: Vec<usize>,
+    /// First index of the verbatim recent tail (`items[recent_start..]`).
+    pub recent_start: usize,
+}
+
+/// Single shared compaction rule used by both Core's last-resort cut and Gateway's summary
+/// compaction: a turn starts only at its root event, and when compacting inside a running turn,
+/// EVERY person message of that turn (the root and all that joined it) stays verbatim in `kept`.
+#[must_use]
+pub fn split_indices_for_compaction(
+    items: &[CompactionItem],
+    keep_recent_cost: usize,
+) -> Option<CompactionSplit> {
+    if items.is_empty() {
+        return None;
+    }
+    let total_cost: usize = items.iter().map(|i| i.cost).sum();
+    let turn_starts: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| (item.safe_before && item.is_turn_root).then_some(i))
+        .collect();
+    let running = turn_starts.last().copied().or_else(|| {
+        items
+            .iter()
+            .position(|item| item.is_turn_message && item.safe_before)
+    })?;
+
+    let split_before = || -> Option<CompactionSplit> {
+        let (&last, earlier) = turn_starts.split_last()?;
+        let cut = earlier
+            .iter()
+            .rev()
+            .copied()
+            .take_while(|&start| {
+                items[start..].iter().map(|i| i.cost).sum::<usize>() <= keep_recent_cost
+            })
+            .last()
+            .unwrap_or(last);
+        if cut == 0 {
+            return None;
+        }
+        let mut kept = Vec::new();
+        let mut older = Vec::new();
+        for (i, item) in items.iter().enumerate().take(cut) {
+            if item.is_turn_message {
+                kept.push(i);
+            } else {
+                older.push(i);
+            }
+        }
+        (!older.is_empty()).then_some(CompactionSplit {
+            older,
+            kept,
+            recent_start: cut,
+        })
+    };
+
+    let split_inside = || -> Option<CompactionSplit> {
+        if total_cost <= keep_recent_cost {
+            return None;
+        }
+        let is_kept_before =
+            |idx: usize, cut: usize| idx < cut && (idx == running || items[idx].is_turn_message);
+        let fits = |cut: usize| {
+            let kept_cost: usize = (0..cut)
+                .filter(|&i| is_kept_before(i, cut))
+                .map(|i| items[i].cost)
+                .sum();
+            let recent_cost: usize = items[cut..].iter().map(|i| i.cost).sum();
+            kept_cost.saturating_add(recent_cost) <= keep_recent_cost
+        };
+        // Only split inside the running turn when at least one finished step sits between
+        // `running` and `cut`; otherwise `split_before` keeps the running turn whole.
+        let search_from = running.saturating_add(2).min(items.len());
+        let cuts = || (search_from..items.len()).filter(|&i| items[i].safe_before);
+        let cut = cuts().find(|&i| fits(i)).or_else(|| cuts().next_back())?;
+        let mut kept = Vec::new();
+        let mut older = Vec::new();
+        for i in 0..cut {
+            if is_kept_before(i, cut) {
+                kept.push(i);
+            } else {
+                older.push(i);
+            }
+        }
+        (!older.is_empty()).then_some(CompactionSplit {
+            older,
+            kept,
+            recent_start: cut,
+        })
+    };
+
+    let running_cost: usize = items[running..].iter().map(|i| i.cost).sum();
+    if running_cost > keep_recent_cost && running_cost.saturating_mul(2) > total_cost {
+        split_inside().or_else(split_before)
+    } else {
+        split_before().or_else(split_inside)
+    }
+}
+
+/// Whether a prompt is so long that the older part of the conversation is summarised: at 80% of
+/// the model's window, and at [`COMPACTION_MAX_PROMPT_TOKENS`] at the latest, because every step
+/// sends the whole prompt again. A model whose window is not known counts as a common one.
+#[must_use]
+pub fn should_compact(prompt_tokens: usize, context_window: Option<u64>) -> bool {
+    let window = context_window
+        .filter(|&w| w > 0)
+        .unwrap_or(ASSUMED_CONTEXT_WINDOW);
+    let share = window / COMPACTION_THRESHOLD_DEN * COMPACTION_THRESHOLD_NUM;
+    prompt_tokens as u64 > share.min(COMPACTION_MAX_PROMPT_TOKENS)
+}
+
+/// Returns `true` when a typed provider failure indicates the request exceeded context length.
+///
+/// Requires both an invalid-request classification (or HTTP `400`/`413`) and a specific
+/// context-length error code/phrase so rate limits and `max_tokens` misconfigurations never match.
+#[must_use]
+pub fn is_context_too_long_error(
+    status_code: Option<u16>,
+    is_invalid_request: bool,
+    reason: &str,
+) -> bool {
+    if !(is_invalid_request || matches!(status_code, Some(400 | 413))) {
+        return false;
+    }
+    let lower = reason.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context length exceeded",
+        "maximum context length",
+        "prompt is too long",
+        "prompt_too_long",
+        "input is too long",
+        "exceeds the context window",
+        "token count exceeds",
+        "request_too_large",
+        "too_many_tokens",
+        "string_above_max_length",
+        "reduce the length of the messages",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Computes the audience allowed to read a compacted summary: the exact intersection
+/// of all summarised sources' audiences (empty when any source is missing or disjoint).
+#[must_use]
+pub fn compaction_summary_audience<'a>(
+    sources: impl IntoIterator<Item = &'a Audience>,
+) -> Audience {
+    let mut iter = sources.into_iter();
+    let Some(first) = iter.next() else {
+        return Audience::default();
+    };
+    let mut common: std::collections::BTreeSet<ActorId> = first.members.iter().cloned().collect();
+    for aud in iter {
+        common.retain(|actor| aud.contains(actor));
+        if common.is_empty() {
+            break;
+        }
+    }
+    Audience::new(common)
+}
+
 /// Ordered, budgeted sections of [`crate::ports::ContextPlan`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ContextSections {
@@ -738,17 +973,34 @@ pub struct ContextSections {
     pub self_card: CoreSelfCard,
     pub source_cards: Vec<SourceLedgerCard>,
 
-    // --- Commitments, working memory, working set, recall, place tail, temporal, trigger ---
+    // --- Commitments, working memory, append-only transcript, recall, temporal, trigger ---
     pub commitments: Vec<CommitmentSlotItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_memory: Option<WorkingMemoryState>,
-    pub working_set: Vec<ContextSegment>,
+    /// Append-only visible transcript of the active place: optional summary followed by
+    /// messages, tool calls, and tool results in ascending `LogSeq` order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript: Vec<ContextSegment>,
     pub working_set_cues: Vec<String>,
     pub recalled: Vec<ContextSegment>,
-    pub place_tail: Vec<ContextSegment>,
+    /// Short runtime notes placed in the "now" block (truncation notice, progress note, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Root event ids of logical turns present in `transcript` (only these start a turn).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub turn_root_ids: std::collections::BTreeSet<EventId>,
+    /// Person message event ids belonging to the running turn (root + all that joined it).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub running_turn_message_ids: std::collections::BTreeSet<EventId>,
     pub now_ms: Time,
     pub knowledge_cutoff: Option<String>,
     pub anchor_check_due: bool,
+    /// The process restarted during the turn of this wake.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_restarted: bool,
+    /// What does not go well in the turn of this wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_note: Option<TurnNote>,
     pub trigger: Option<ContextSegment>,
     /// Additional coalesced trigger segments when multiple rapid messages are batched into one
     /// wake, ordered chronologically before `trigger`. Empty for single-message wakes.
@@ -957,10 +1209,9 @@ pub fn segment_from_recalled(item: &RecalledItem, soul_id: &ActorId) -> ContextS
 }
 
 /// Enforces `budget_bytes` over volatile sections of `sections`.
-///
-/// Drops lowest-ranked `recalled` items first, then oldest `place_tail` events, then compacts
-/// older non-soul `working_set` observations to references. Never drops Slot 0 (`IdentityAnchor`,
-/// `PrincipleDescriptor`s), `trigger`, or fired/overdue `commitments`.
+/// Drops lowest-ranked `recalled` items first, then oldest `transcript` items, then passive
+/// `commitments`, then `sim_lessons`. Never drops Slot 0 (`IdentityAnchor`, `PrincipleDescriptor`s),
+/// `trigger`, or fired/overdue `commitments`.
 pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedContextItem> {
     let mut dropped = Vec::new();
     let compute_total = |s: &ContextSections| -> usize {
@@ -968,9 +1219,8 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
             .working_memory
             .as_ref()
             .map_or(0, WorkingMemoryState::estimated_bytes);
-        let ws: usize = s.working_set.iter().map(|x| x.estimated_bytes).sum();
+        let tr: usize = s.transcript.iter().map(|x| x.estimated_bytes).sum();
         let rec: usize = s.recalled.iter().map(|x| x.estimated_bytes).sum();
-        let tail: usize = s.place_tail.iter().map(|x| x.estimated_bytes).sum();
         let comm: usize = s.commitments.iter().map(|x| x.estimated_bytes).sum();
         let trig: usize = s.trigger.as_ref().map_or(0, |t| t.estimated_bytes)
             + s.coalesced_triggers
@@ -979,7 +1229,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
                 .sum::<usize>();
         let cards: usize = s.source_cards.len() * 64 + 128;
         let sim: usize = s.sim_lessons.iter().map(|x| x.estimated_bytes).sum();
-        wm + ws + rec + tail + comm + trig + cards + sim
+        wm + tr + rec + comm + trig + cards + sim
     };
 
     let mut total = compute_total(sections);
@@ -996,57 +1246,24 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
         }
     }
 
-    // 2. Evict oldest place_tail items from head, evicting off-thread items before
-    //    trigger-thread siblings (`place_tail_thread`) to preserve thread continuity.
-    while total > sections.budget_bytes && !sections.place_tail.is_empty() {
+    // 2. Evict oldest non-summary transcript items when an explicit byte budget is exceeded.
+    while total > sections.budget_bytes && !sections.transcript.is_empty() {
         let evict_idx = sections
-            .place_tail
+            .transcript
             .iter()
-            .position(|seg| seg.label != "place_tail_thread")
+            .position(|seg| seg.label != "transcript_summary")
             .unwrap_or(0);
-        let evicted = sections.place_tail.remove(evict_idx);
+        let evicted = sections.transcript.remove(evict_idx);
         total = total.saturating_sub(evicted.estimated_bytes);
         dropped.push(DroppedContextItem {
-            slot: ContextSlotKind::PlaceTail,
+            slot: ContextSlotKind::Transcript,
             event_id: evicted.event_id,
             estimated_bytes: evicted.estimated_bytes,
             reason: "budget_exceeded".to_owned(),
         });
     }
 
-    // 3. Compact older non-soul working_set observations into references, then drop if needed.
-    if total > sections.budget_bytes {
-        for seg in &mut sections.working_set {
-            if seg.segment_kind == TrustSegmentKind::UntrustedQuoted && !seg.is_reference_only {
-                let saved = seg.estimated_bytes.saturating_sub(64);
-                seg.is_reference_only = true;
-                seg.estimated_bytes = 64;
-                total = total.saturating_sub(saved);
-                if total <= sections.budget_bytes {
-                    break;
-                }
-            }
-        }
-    }
-    while total > sections.budget_bytes {
-        let idx = sections
-            .working_set
-            .iter()
-            .position(|s| s.segment_kind == TrustSegmentKind::UntrustedQuoted);
-        let Some(pos) = idx else {
-            break;
-        };
-        let evicted = sections.working_set.remove(pos);
-        total = total.saturating_sub(evicted.estimated_bytes);
-        dropped.push(DroppedContextItem {
-            slot: ContextSlotKind::WorkingSet,
-            event_id: evicted.event_id,
-            estimated_bytes: evicted.estimated_bytes,
-            reason: "budget_exceeded".to_owned(),
-        });
-    }
-
-    // 4. Evict only non-fired/non-overdue passive commitments if still over budget.
+    // 3. Evict only non-fired/non-overdue passive commitments if still over budget.
     while total > sections.budget_bytes {
         let idx = sections
             .commitments
@@ -1065,7 +1282,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
         });
     }
 
-    // 5. Evict lowest-ranked SIM lessons from tail if still over budget.
+    // 4. Evict lowest-ranked SIM lessons from tail if still over budget.
     while total > sections.budget_bytes && !sections.sim_lessons.is_empty() {
         if let Some(evicted) = sections.sim_lessons.pop() {
             total = total.saturating_sub(evicted.estimated_bytes);
@@ -1106,6 +1323,7 @@ mod tests {
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
                 sensed_effect: None,
+                parameters: None,
             },
             is_static_core: false,
             owner_signed: true,
@@ -1163,7 +1381,7 @@ mod tests {
             Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
             Some(PlaceId::new("room:1")),
         );
-        let budget = ToolSelectionBudget::from_config(&CoreConfig::default(), caps.len());
+        let budget = ToolSelectionBudget::default();
         let selected = select_tools_for_context(
             &["step1".to_owned()],
             &[],
@@ -1239,7 +1457,6 @@ mod tests {
         let scope = VisibleScope::new(aud, Some(PlaceId::new("room:1")));
         let budget = ToolSelectionBudget {
             max_static_core: 4,
-            k_cap: 4,
             k_proc: 2,
         };
         let selected = select_tools_for_context_with_ucb(
@@ -1294,7 +1511,6 @@ mod tests {
 
         let budget = ToolSelectionBudget {
             max_static_core: 4,
-            k_cap: 4,
             k_proc: 2,
         };
         let selected = select_tools_for_context(
@@ -1351,6 +1567,7 @@ mod tests {
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-custom"),
                     sensed_effect: None,
+                    parameters: None,
                 },
                 CapabilityDescriptor {
                     id: CapabilityId::new("chat.speak"),
@@ -1367,6 +1584,7 @@ mod tests {
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-unflagged"),
                     sensed_effect: None,
+                    parameters: None,
                 },
             ],
             timestamp_ms: Time::from_millis(500),

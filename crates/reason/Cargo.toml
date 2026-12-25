@@ -12,13 +12,16 @@ genai = "0.7"
 jiff = "0.2.46"
 monoharness-core = { workspace = true }
 monoharness-protocol = { workspace = true, features = ["schema"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"] }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "time", "net"] }
 toml = "0.9"
 
 [dev-dependencies]
+tokio = { version = "1.54", features = ["macros", "test-util"] }
 jsonschema = "0.61"
 tempfile = { workspace = true }
 

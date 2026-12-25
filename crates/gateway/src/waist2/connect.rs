@@ -2,17 +2,6 @@
 use super::*;
 
 impl BodyRouter {
-    /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout`, runs
-    /// `body/discover` under `hook_timeout_ms`, and registers it into routing and Core.
-    pub async fn connect_stdio_process(
-        &self,
-        command: &str,
-        args: &[String],
-    ) -> Result<BodyId, BodyRpcError> {
-        self.connect_stdio_process_with_env(command, args, &[])
-            .await
-    }
-
     /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout` with extra
     /// injected environment variables (e.g. `MONOHARNESS_PLUGIN_CONFIG`), runs `body/discover`
     /// under `hook_timeout_ms`, and registers it into routing and Core.
@@ -148,6 +137,8 @@ impl BodyRouter {
             run_nonce: self.run_nonce,
             places: Vec::new(),
             capabilities: Vec::new(),
+            concurrent: false,
+            resources: BTreeMap::new(),
             outbound_tx: outbound_tx.clone(),
             pending_rpcs: Arc::clone(&pending_rpcs),
             next_rpc_id: Arc::clone(&next_rpc_id),
@@ -249,6 +240,8 @@ impl BodyRouter {
             run_nonce: self.run_nonce,
             places: discover.places.clone(),
             capabilities: caps.clone(),
+            concurrent: discover_val["_meta"]["concurrent"] == true,
+            resources: BTreeMap::new(),
             outbound_tx,
             pending_rpcs,
             next_rpc_id,
@@ -280,10 +273,7 @@ impl BodyRouter {
                     .insert(body_id.clone(), declared_cap_labels);
             }
             if let Some(visual) = declared_visual_meta
-                && (visual.icon_svg.is_some()
-                    || visual.assistant_scope != crate::plugins::AssistantScope::AllAssistants
-                    || !visual.config_schema.is_empty()
-                    || !visual.capability_meta.is_empty())
+                && !visual.is_empty()
             {
                 st.body_visual_metadata.insert(body_id.clone(), visual);
             } else {
@@ -389,6 +379,8 @@ impl BodyRouter {
             run_nonce: self.run_nonce,
             places: discover.places.clone(),
             capabilities: caps.clone(),
+            concurrent: false,
+            resources: BTreeMap::new(),
             outbound_tx,
             pending_rpcs,
             next_rpc_id,

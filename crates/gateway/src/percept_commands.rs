@@ -18,7 +18,7 @@ pub struct CommandContext {
     pub rbac: Option<RbacConfig>,
     /// Actors of `[[person]]` entries (everyone else is a guest).
     pub registered: BTreeSet<ActorId>,
-    pub guest_access: bool,
+    pub answer_everyone: bool,
     pub soul_name: String,
     pub soul_language: String,
     pub soul_timezone: String,
@@ -35,7 +35,7 @@ pub struct CommandRuntimeSnapshot {
     pub model_id: String,
     pub model_context_window: Option<u64>,
     pub daily_tokens_used: u64,
-    pub daily_token_limit: u64,
+    pub daily_token_limit: Option<u64>,
     pub connected_bodies: Vec<String>,
     pub last_wake: Option<crate::provider::LastWakeContextStats>,
 }
@@ -53,7 +53,7 @@ impl CommandContext {
             owner: Some(owner),
             rbac: cfg.rbac.clone(),
             registered: cfg.persons.iter().map(|p| p.actor_id.clone()).collect(),
-            guest_access: cfg.valve.guest_access,
+            answer_everyone: cfg.valve.answer_everyone,
             soul_name: cfg.soul.name.clone(),
             soul_language: cfg.soul.language.clone(),
             soul_timezone: cfg.soul.timezone.clone(),
@@ -70,7 +70,9 @@ impl CommandContext {
     #[must_use]
     pub fn is_reserved_actor(&self, actor: &ActorId) -> bool {
         let id = actor.as_str();
-        id == "soul" || id == "core" || id.starts_with("per_") || self.is_registered(actor)
+        matches!(id, "owner" | "person" | "soul" | "core")
+            || id.starts_with("per_")
+            || self.is_registered(actor)
     }
 }
 
@@ -130,11 +132,11 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
         actor,
         Some(place),
         registered,
-        ctx.guest_access,
+        ctx.answer_everyone,
     );
     let use_agent_str = if may {
         "yes"
-    } else if !registered && !ctx.guest_access {
+    } else if !registered && !ctx.answer_everyone {
         "no (guest access disabled)"
     } else {
         "no (agent.converse not granted)"
@@ -165,7 +167,7 @@ fn status_text(
 ) -> String {
     let is_owner = ctx.owner.as_ref() == Some(actor);
     let soul_name = if ctx.soul_name.trim().is_empty() {
-        "MonoHarness"
+        crate::config::DEFAULT_SOUL_NAME
     } else {
         ctx.soul_name.as_str()
     };
@@ -206,9 +208,10 @@ fn status_text(
 
 fn usage_parity_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
     match runtime {
-        Some(rt) if rt.daily_token_limit > 0 => format!(
+        Some(rt) if rt.daily_token_limit.is_some_and(|l| l > 0) => format!(
             "Usage today: {} / {} tokens",
-            rt.daily_tokens_used, rt.daily_token_limit
+            rt.daily_tokens_used,
+            rt.daily_token_limit.unwrap_or(0)
         ),
         Some(_) => "Usage today: no daily token limit set.".to_owned(),
         None => "usage unavailable".to_owned(),
@@ -252,7 +255,8 @@ fn doctor_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
             },
             rt.connected_bodies.len(),
             rt.daily_tokens_used,
-            rt.daily_token_limit,
+            rt.daily_token_limit
+                .map_or_else(|| "unlimited".to_owned(), |l| l.to_string()),
         ),
         None => "doctor unavailable".to_owned(),
     }
@@ -295,19 +299,6 @@ pub fn answer(
         capabilities,
     )?;
     format_outcome(ctx, percept, text, outcome, None)
-}
-
-/// Descriptor-aware variant of [`answer`] that filters `identity_changing` capabilities from
-/// non-owner `/help` replies.
-#[must_use]
-pub fn answer_with_descriptors(
-    registry: &CommandRegistry,
-    ctx: &CommandContext,
-    percept: &Percept,
-    text: &str,
-    capabilities: &[CapabilityDescriptor],
-) -> Option<String> {
-    answer_with_runtime(registry, ctx, percept, text, capabilities, None)
 }
 
 /// Runtime-telemetry-aware variant powering zero-LLM `/status` and owner-only `/context`.

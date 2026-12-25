@@ -3,13 +3,12 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, normProvider, parseEnvelope } from "../api/client";
 import { Chat } from "./ChatCanvas";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
-import { ScopedSettings } from "./ScopedSettings";
+import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
-import { mockApi } from "../test-utils/mockApi";
+import { chat, renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -19,7 +18,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false },
     ],
-    sessionsBySoul: { soul: [{ place: "cli:terminal", soul_id: "soul", title: "Welcome" }] },
+    conversations: [chat({ kind: "other", place: "cli:terminal", title: "Welcome" })],
     activeSoulId: "soul",
     activePlace: "cli:terminal",
     messages: [],
@@ -29,14 +28,9 @@ beforeEach(() => {
     contributions: null,
     auth: { registered: true, authenticated: true, username: "owner" },
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
-    settingsQuery: "",
     quickSearchOpen: false,
-    drawer: null,
     resolvedLocale: "en",
     localeSetting: "auto",
-    composerModel: "",
   });
   document.documentElement.classList.remove("dark");
 });
@@ -81,20 +75,6 @@ describe("structured SSE errors (audit #4)", () => {
     expect(parseEnvelope(env)).toEqual(env);
   });
 
-  it("renders a Technical details disclosure in the inline error card", async () => {
-    useStore.setState({
-      messages: [
-        { id: "u1", role: "user", text: "Hello" },
-        { id: "a1", role: "assistant", text: "", error: "Request failed", error_code: "upstream_429", error_upstream_status: 429, error_detail: "rate limited: retry after 30s" },
-      ],
-    });
-    renderWithStore(<Chat />);
-    const alert = await screen.findByTestId("chat-inline-error");
-    expect(alert).toHaveTextContent(/Request failed/i);
-    expect(within(alert).getByText(/Technical details/i)).toBeInTheDocument();
-    expect(alert.textContent).toContain("upstream_429");
-    expect(alert.textContent).toContain("rate limited: retry after 30s");
-  });
 });
 
 describe("model aliases (GET /api/models)", () => {
@@ -117,23 +97,25 @@ describe("model aliases (GET /api/models)", () => {
 });
 
 describe("composer popovers and mentions (audit #6, #8)", () => {
-  it("keeps Add and Model popovers mutually exclusive and closes on Escape", async () => {
+  it("keeps the menus of the message field mutually exclusive and closes on Escape", async () => {
     useStore.setState({
       models: [{ alias: "gpt-4o-2024", display_name: "GPT-4o", floating: false, retired: false, current: true }],
     });
     renderWithStore(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
+    // A press outside closes the open menu, the click that follows opens the next one.
+    fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
-    expect(await screen.findByRole("listbox", { name: /^Model$/i })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("listbox", { name: /^Model$/i })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Emoji" }));
+    expect(await screen.findByTestId("emoji-picker")).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("emoji-picker")).not.toBeInTheDocument());
   });
 
-  it("shows the exact plugin status in @ mentions", async () => {
+  it("says in @ mentions which plugin needs attention", async () => {
     useStore.setState({
-      plugins: [{ id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true }],
+      plugins: [{ id: "plugin-whatsapp", name: "WhatsApp", status: "error", enabled: true }],
     });
     renderWithStore(<Chat />);
     const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
@@ -141,27 +123,10 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     fireEvent.change(input, { target: { value: "Ask @", selectionStart: 5 } });
     const menu = await screen.findByTestId("composer-mention-popover");
     expect(menu).toHaveTextContent(/WhatsApp/i);
-    expect(within(menu).getByText(/Stopped/i)).toBeInTheDocument();
+    expect(within(menu).getByText(DICTS.en.needsAttention)).toBeInTheDocument();
   });
 });
 
-describe("settings search (audit #11)", () => {
-  it("clears settingsQuery when Settings closes", () => {
-    useStore.setState({ settingsQuery: "quiet", settingsOpen: true });
-    useStore.getState().setSettings(false);
-    expect(useStore.getState().settingsQuery).toBe("");
-  });
-
-  it("shows cross-tab matches with a tab badge and jumps to that tab", async () => {
-    useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", settingsQuery: "tokens" });
-    renderWithStore(<ScopedSettings />);
-    const results = await screen.findByTestId("settings-search-results");
-    expect(within(results).getByText(/Max output tokens/i)).toBeInTheDocument();
-    expect(within(results).getAllByText(/AI Model/i).length).toBeGreaterThan(0);
-    fireEvent.click(within(results).getByText(/Max output tokens/i).closest("button") as HTMLElement);
-    await waitFor(() => expect(useStore.getState().settingsTab).toBe("model"));
-  });
-});
 
 describe("modal focus (audit #9)", () => {
   it("moves focus into the dialog and restores it on close", async () => {
@@ -170,10 +135,10 @@ describe("modal focus (audit #9)", () => {
       return (
         <div>
           <button type="button" onClick={() => setOpen(true)}>Launch dialog</button>
-          <Modal open={open} onClose={() => setOpen(false)} title="Focusable">
+          <Dialog open={open} onClose={() => setOpen(false)} title="Focusable">
             <p>Dialog body</p>
             <button type="button" onClick={() => setOpen(false)}>Done</button>
-          </Modal>
+          </Dialog>
         </div>
       );
     }
@@ -188,55 +153,12 @@ describe("modal focus (audit #9)", () => {
   });
 });
 
-describe("plugins tab (audit #15)", () => {
-  it("disables Restart for stopped plugins and pairs inline inside the card", async () => {
-    const pluginList = [
-      { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped" as const, enabled: true, needs: ["pairing"], needs_pairing: true },
-    ];
-    const spy = mockApi({ listPlugins: pluginList }).listPlugins;
-    try {
-      useStore.setState({ plugins: pluginList, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      renderWithStore(<ScopedSettings />);
-      const nameEl = await screen.findByText("WhatsApp");
-      expect(screen.getByRole("button", { name: /^Restart$/i })).toBeDisabled();
-      // Generic pairing gate: shown because the plugin declares a pairing
-      // need, with a product-neutral label (no hardcoded brand).
-      fireEvent.click(screen.getByRole("button", { name: /Pair plugin/i }));
-      const card = nameEl.closest("div[class*=\"rounded-xl\"]") as HTMLElement;
-      expect(card).not.toBeNull();
-      expect(within(card).getByText(/Plugin is stopped/i)).toBeInTheDocument();
-      expect(within(card).getByRole("button", { name: /Start & Pair/i })).toBeInTheDocument();
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("marks installed catalog entries as Installed instead of an Install button", async () => {
-    const pluginsSpy = mockApi({ listPlugins: [] }).listPlugins;
-    const marketSpy = mockApi({
-      listMarketplace: [
-        { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram", installed: true },
-      ],
-    }).listMarketplace;
-    try {
-      useStore.setState({ plugins: [], marketplace: [], settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      renderWithStore(<ScopedSettings />);
-      expect(await screen.findByText("Telegram")).toBeInTheDocument();
-      expect(screen.getByText(/^Installed$/i)).toBeInTheDocument();
-      const catalogCard = screen.getByText("Telegram").closest("div[class*=\"rounded-xl\"]") as HTMLElement;
-      expect(within(catalogCard).queryByRole("button", { name: /^Install$/i })).not.toBeInTheDocument();
-    } finally {
-      pluginsSpy.mockRestore();
-      marketSpy.mockRestore();
-    }
-  });
-});
 
 describe("command palette (audit #12)", () => {
   it("hides settings schema rows until a query is typed", async () => {
-    useStore.setState({ quickSearchOpen: true, settingsQuery: "" });
+    useStore.setState({ quickSearchOpen: true });
     renderWithStore(<QuickSearch />);
-    const input = await screen.findByPlaceholderText(/Search chats, settings/i);
+    const input = await screen.findByPlaceholderText(/Search assistants, messages/i);
     expect(screen.queryByText(/Max output tokens/i)).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: "tokens" } });
     expect(await screen.findByText(/Max output tokens/i)).toBeInTheDocument();

@@ -313,11 +313,11 @@ async fn approvals_list_surfaces_human_prompt_and_soul_name() {
         json!("May I write the summary to notes.md?")
     );
     assert_eq!(prompted["soul_id"], json!("soul"));
-    assert_eq!(prompted["soul_name"], json!("MonoHarness"));
+    assert_eq!(prompted["soul_name"], json!("Mono"));
     let plain = by_id("act-wa-2");
     assert_eq!(plain["human_prompt"], Value::Null);
     assert_eq!(plain["soul_id"], json!("soul"));
-    assert_eq!(plain["soul_name"], json!("MonoHarness"));
+    assert_eq!(plain["soul_name"], json!("Mono"));
     env.rt.shutdown().await;
 }
 
@@ -370,6 +370,7 @@ async fn resolve(
         resolved_at_ms: now,
         signature: Some(sig),
         out_of_band_channel: true,
+        reason: None,
     };
     call(
         c,
@@ -719,9 +720,8 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     .expect("cold config parses");
     let owner = ActorId::new("per_owner");
     // Use 00:00:01 UTC so quiet hours (23:00-07:00 UTC) are deterministically active when enabled.
-    let mut cold_snap =
+    let cold_snap =
         build_valve_snapshot(cold_cfg.policy_sections(), &owner, Time::from_millis(1_000));
-    cold_snap.active_recipient = Some(owner.clone());
     let cold_valve = tokio::task::block_in_place(|| {
         Valve::with_default_policies(build_valve_config(cold_cfg.policy_sections()), cold_snap)
     })
@@ -739,11 +739,8 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     // 2. Live hot-reload via `config.apply` updates both `policy.get` and the running Valve
     //    controller for the very next turn.
     let env = boot(|_| {}, true).await;
-    std::fs::write(
-        env.dir.path().join("monoharness.toml"),
-        "version = 1\n[model]\nalias = \"mock\"\n",
-    )
-    .expect("write initial monoharness.toml");
+    std::fs::write(env.dir.path().join("monoharness.toml"), "version = 1\n")
+        .expect("write initial monoharness.toml");
 
     let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
     let before = call(&mut c, "policy.get", Value::Null).await.unwrap();

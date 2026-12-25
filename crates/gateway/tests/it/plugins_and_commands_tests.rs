@@ -77,9 +77,6 @@ base = "trusted"
 approval = "strict"
 label = "Trusted Member"
 context = "verified friend"
-[roles.trusted.settings]
-daily_quota = 50
-can_search = true
 
 [places."tg:group:100"]
 allow = ["tg.send", "command.help"]
@@ -154,8 +151,6 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     assert_eq!(trusted_role.approval, Some(ApprovalMode::Strict));
     assert_eq!(trusted_role.label.as_deref(), Some("Trusted Member"));
     assert_eq!(trusted_role.context.as_deref(), Some("verified friend"));
-    assert_eq!(trusted_role.settings.get("daily_quota"), Some(&json!(50)));
-    assert_eq!(trusted_role.settings.get("can_search"), Some(&json!(true)));
 
     let place_rule = rbac
         .places
@@ -194,6 +189,7 @@ fn dummy_plugin(id: &str, enabled: bool, deps: &[&str], opt_deps: &[&str]) -> Pl
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -275,6 +271,7 @@ sleep 2"#;
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
         PluginConfig {
             id: "echo-plugin".to_owned(),
@@ -290,6 +287,7 @@ sleep 2"#;
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
     ];
 
@@ -300,13 +298,27 @@ sleep 2"#;
         ..Default::default()
     };
 
-    let report = handle.connect_configured_plugins(&plugins, &env_ctx).await;
-    assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].id, "broken-missing-dep");
-    assert!(report.failed.is_empty());
-    assert_eq!(report.connected.len(), 1);
-    assert_eq!(report.connected[0].config_id, "echo-plugin");
-    assert_eq!(report.connected[0].result, Ok(BodyId::new("env-echo-body")));
+    let runlog = monoharness_gateway::RunLog::new(
+        Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+        monoharness_gateway::DiagnosticSink::default(),
+        None,
+    );
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        plugins,
+    );
+    sup.start_enabled().await;
+    assert_eq!(
+        sup.info("broken-missing-dep").expect("broken slot").state,
+        monoharness_gateway::PluginState::Failed
+    );
+    let echo_info = sup.info("echo-plugin").expect("echo slot");
+    assert_eq!(echo_info.state, monoharness_gateway::PluginState::Running);
+    assert_eq!(echo_info.body_id.as_deref(), Some("env-echo-body"));
 
     let caps = handle.router().all_capabilities();
     let echo_cap = caps
@@ -324,6 +336,7 @@ sleep 2"#;
     );
     assert_eq!(echo_cap.description, expected_desc);
 
+    sup.shutdown().await;
     rt.shutdown().await;
 }
 
@@ -594,9 +607,10 @@ EMPTY_IGNORED = "   "
         "process env key '{existing_env_key}' must take precedence over secrets.toml [env]"
     );
 
-    // Spawn a stdio plugin via `connect_configured_plugins` and verify both env forwarding and redaction.
+    // Spawn a stdio plugin via `PluginSupervisor::start_enabled` and verify both env forwarding and redaction.
     let (rt, clock, diagnostics) = start_test_gateway().await;
     let handle = rt.handle();
+    diagnostics.register_secret_values(env_ctx.plugin_env.values().map(SecretString::expose));
     let script = r#"IFS= read -r _line
 printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"tg-env-body","protocol_version":{"major":1,"minor":0},"capabilities":[{"id":"tg.env.check","description":"tok=%s","places":["tg:chat:1"],"flags":{"communicative":false,"identity_changing":false,"irreversible":false},"typical_latency_ms":5,"capability_schema_hash":"h1"}],"places":["tg:chat:1"]}}\n' "$TELEGRAM_BOT_TOKEN"
 sleep 2"#;
@@ -614,11 +628,27 @@ sleep 2"#;
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }];
 
-    let report = handle.connect_configured_plugins(&plugins, &env_ctx).await;
-    assert_eq!(report.connected.len(), 1);
-    assert!(report.failed.is_empty());
+    let runlog = monoharness_gateway::RunLog::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        diagnostics.clone(),
+        None,
+    );
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        plugins,
+    );
+    sup.start_enabled().await;
+    assert_eq!(
+        sup.info("telegram").expect("telegram slot").state,
+        monoharness_gateway::PluginState::Running
+    );
 
     let caps = handle.router().all_capabilities();
     let check_cap = caps
@@ -639,6 +669,7 @@ sleep 2"#;
     assert!(!last.message.contains("tvly-secret-67890"));
     assert!(last.message.contains("[REDACTED]"));
 
+    sup.shutdown().await;
     rt.shutdown().await;
 }
 
@@ -678,11 +709,13 @@ where
                 irreversible: false,
                 pin_static_core: cid == "chat.speak",
                 gateway_internal: cid == "approval.prompt",
+                handles_credentials_or_money: cid == "wallet.pay",
                 ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
             sensed_effect: None,
+            parameters: None,
         })
         .collect();
 
@@ -823,13 +856,6 @@ account_id = "tg:user:123"
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
 
@@ -982,6 +1008,7 @@ account_id = "tg:user:123"
             capability_id: CapabilityId::new("wallet.pay"),
             target_places: vec![PlaceId::new("tg:chat:1")],
             summary: "Approve wallet.pay?".to_owned(),
+            warning: None,
             expires_at_ms: Time::from_millis(5_300_000),
         };
 
@@ -1041,6 +1068,7 @@ account_id = "tg:user:123"
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(sig.clone()),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         ep_prompt
@@ -1067,6 +1095,7 @@ account_id = "tg:user:123"
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(sig),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         ep_prompt
@@ -1167,4 +1196,575 @@ command = "body-matrix"
         runtime.shutdown().await;
         let _ = ep.task.await;
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_lazy_plugin(
+    dir: &std::path::Path,
+    plugin_id: &str,
+    body_id: &str,
+    cap_id: &str,
+    place: &str,
+    activation_events: &[&str],
+    spawn_log: Option<&std::path::Path>,
+    exec_log: Option<&std::path::Path>,
+) -> PluginConfig {
+    let pdir = dir.join(plugin_id);
+    std::fs::create_dir_all(&pdir).expect("plugin dir");
+    let acts = activation_events
+        .iter()
+        .map(|e| format!("\"{e}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let manifest = format!(
+        "id = \"{plugin_id}\"\nversion = \"0.1.0\"\n[contributes]\nactivation_events = [{acts}]\n"
+    );
+    std::fs::write(pdir.join("manifest.toml"), manifest).expect("manifest");
+    let bin = pdir.join("run.sh");
+    let spawn_stmt = spawn_log
+        .map(|p| format!("echo spawn >> '{}'\n", p.display()))
+        .unwrap_or_default();
+    let exec_stmt = exec_log
+        .map(|p| format!("echo exec >> '{}'\n", p.display()))
+        .unwrap_or_default();
+    let script = format!(
+        r#"#!/bin/sh
+{spawn_stmt}while IFS= read -r line; do
+  case "$line" in
+    *'"method":"body/discover"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"body_id":"{body_id}","protocol_version":{{"major":1,"minor":0}},"capabilities":[{{"id":"{cap_id}","description":"lazy","places":["{place}"],"flags":{{"communicative":false,"identity_changing":false,"irreversible":false}},"typical_latency_ms":5,"capability_schema_hash":"h1"}}],"places":["{place}"]}}}}\n' "$id"
+      ;;
+    *'"method":"action/execute"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      aid=$(printf '%s' "$line" | sed -n 's/.*"action_id":"\([^"]*\)".*/\1/p')
+      {exec_stmt}printf '{{"jsonrpc":"2.0","id":%s,"result":{{"accepted":true,"receipt":{{"action_id":"%s","capability_id":"{cap_id}","outcome":"done","termination_reason":"normal","detail":"ok","timestamp_ms":1000}}}}}}\n' "$id" "$aid"
+      ;;
+    *'"method":"body/shutdown"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"ok":true}}}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done
+"#
+    );
+    std::fs::write(&bin, script).expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+    }
+    PluginConfig {
+        id: plugin_id.to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Capability,
+        transport: BodyTransportConfig::Stdio {
+            command: bin.display().to_string(),
+            args: Vec::new(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
+        builtin: false,
+    }
+}
+
+fn test_action(id: &str, cap_id: &str, place: &str) -> monoharness_protocol::Action {
+    monoharness_protocol::Action {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        action_id: monoharness_protocol::ActionId::new(id),
+        capability_id: CapabilityId::new(cap_id),
+        places: vec![PlaceId::new(place)],
+        audience: Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+        origin_actor: monoharness_protocol::OriginActor::new(ActorId::new("soul")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(b"{}"),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: Time::from_millis(1_000),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_capability_and_place() {
+    let tmp = TempDir::new().expect("tempdir");
+    let exec_cap = tmp.path().join("cap.exec");
+    let exec_place = tmp.path().join("place.exec");
+    let cap_cfg = write_lazy_plugin(
+        tmp.path(),
+        "lazy-cap",
+        "lazy-cap-body",
+        "lazy.ping",
+        "lazy:cap",
+        &["on_capability:lazy.ping"],
+        None,
+        Some(&exec_cap),
+    );
+    let place_cfg = write_lazy_plugin(
+        tmp.path(),
+        "lazy-place",
+        "lazy-place-body",
+        "place.ping",
+        "lazy:room",
+        &["on_place:lazy:"],
+        None,
+        Some(&exec_place),
+    );
+
+    let (rt, clock, diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let runlog = monoharness_gateway::RunLog::new(Arc::clone(&clock) as Arc<dyn Clock>, diag, None);
+    let env_ctx = PluginEnvContext {
+        data_dir: Some(tmp.path().join("data")),
+        ..Default::default()
+    };
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![cap_cfg, place_cfg],
+    );
+    sup.start_enabled().await;
+    assert_eq!(
+        sup.info("lazy-cap").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+    assert_eq!(
+        sup.info("lazy-place").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle
+            .router()
+            .dispatch_action_for_soul(test_action("act-cap", "lazy.ping", "web:soul"), None),
+    )
+    .await
+    .expect("capability dispatch timed out");
+    assert_eq!(
+        sup.info("lazy-cap").unwrap().state,
+        monoharness_gateway::PluginState::Running
+    );
+    assert!(
+        exec_cap.exists(),
+        "capability call must execute after start"
+    );
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle
+            .router()
+            .dispatch_action_for_soul(test_action("act-pl", "place.ping", "lazy:room"), None),
+    )
+    .await
+    .expect("place dispatch timed out");
+    assert_eq!(
+        sup.info("lazy-place").unwrap().state,
+        monoharness_gateway::PluginState::Running
+    );
+    assert!(exec_place.exists(), "place call must execute after start");
+
+    sup.shutdown().await;
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_concurrent_actions_start_once() {
+    let tmp = TempDir::new().expect("tempdir");
+    let spawn_log = tmp.path().join("spawn.log");
+    let exec_log = tmp.path().join("exec.log");
+    let cfg = write_lazy_plugin(
+        tmp.path(),
+        "lazy-once",
+        "lazy-once-body",
+        "once.ping",
+        "once:place",
+        &["on_capability:once.ping"],
+        Some(&spawn_log),
+        Some(&exec_log),
+    );
+    let (rt, clock, diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let runlog = monoharness_gateway::RunLog::new(Arc::clone(&clock) as Arc<dyn Clock>, diag, None);
+    let env_ctx = PluginEnvContext {
+        data_dir: Some(tmp.path().join("data")),
+        ..Default::default()
+    };
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![cfg],
+    );
+    sup.start_enabled().await;
+    assert_eq!(
+        sup.info("lazy-once").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+
+    let r1 = handle.router().clone();
+    let r2 = handle.router().clone();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        tokio::join!(
+            r1.dispatch_action_for_soul(test_action("act-c1", "once.ping", "once:place"), None),
+            r2.dispatch_action_for_soul(test_action("act-c2", "once.ping", "once:place"), None),
+        )
+    })
+    .await
+    .expect("concurrent dispatch timed out");
+
+    let spawns = std::fs::read_to_string(&spawn_log).unwrap_or_default();
+    assert_eq!(
+        spawns.lines().count(),
+        1,
+        "must start once, got: {spawns:?}"
+    );
+    let execs = std::fs::read_to_string(&exec_log).unwrap_or_default();
+    assert_eq!(
+        execs.lines().count(),
+        2,
+        "both actions must execute, got: {execs:?}"
+    );
+
+    sup.shutdown().await;
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_for_the_assistant_that_calls_it() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (rt, clock, diag) = start_test_gateway().await;
+    let router = rt.handle().router().clone();
+    let mut assistants = Vec::new();
+    for soul in ["first", "second"] {
+        let dir = tmp.path().join(soul);
+        std::fs::create_dir_all(&dir).expect("soul dir");
+        let execs = dir.join("exec.log");
+        let cfg = write_lazy_plugin(
+            &dir,
+            "lazy-own",
+            "lazy-own-body",
+            "own.ping",
+            "own:place",
+            &["on_capability:own.ping"],
+            None,
+            Some(&execs),
+        );
+        let sup = monoharness_gateway::PluginSupervisor::new_for_soul_with_router(
+            router.clone(),
+            PluginEnvContext {
+                data_dir: Some(dir.join("data")),
+                ..Default::default()
+            },
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            monoharness_gateway::RunLog::new(
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                diag.clone(),
+                None,
+            ),
+            monoharness_gateway::RestartPolicy::default(),
+            vec![cfg],
+            soul.to_owned(),
+        );
+        sup.start_enabled().await;
+        assistants.push((soul, sup, execs));
+    }
+
+    // The assistant whose plugins were set up first still reaches its own, and only its own.
+    let call = router.dispatch_action_for_soul(
+        test_action("act-own", "own.ping", "own:place"),
+        Some("first"),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), call)
+        .await
+        .expect("dispatch timed out");
+    assert!(assistants[0].2.exists(), "the caller's plugin ran");
+    assert!(!assistants[1].2.exists(), "the other one did not");
+    assert_eq!(
+        assistants[1].1.info("lazy-own").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+
+    for (_, sup, _) in assistants {
+        sup.shutdown().await;
+    }
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_ignores_disabled_unmatched_and_crashed() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut disabled = write_lazy_plugin(
+        tmp.path(),
+        "lazy-disabled",
+        "lazy-disabled-body",
+        "dis.ping",
+        "dis:place",
+        &["on_capability:dis.ping"],
+        None,
+        None,
+    );
+    disabled.enabled = false;
+    let unmatched = write_lazy_plugin(
+        tmp.path(),
+        "lazy-other",
+        "lazy-other-body",
+        "unmatched.ping",
+        "unmatched:place",
+        &["on_capability:something.else"],
+        None,
+        None,
+    );
+    let broken_dir = tmp.path().join("lazy-crashed");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    std::fs::write(
+        broken_dir.join("manifest.toml"),
+        "id = \"lazy-crashed\"\nversion = \"0.1.0\"\n[contributes]\nactivation_events = [\"on_capability:crash.ping\"]\n",
+    )
+    .unwrap();
+    let broken_bin = broken_dir.join("missing.sh");
+    let crashed = PluginConfig {
+        id: "lazy-crashed".to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Capability,
+        transport: BodyTransportConfig::Stdio {
+            command: broken_bin.display().to_string(),
+            args: Vec::new(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
+        builtin: false,
+    };
+    let (rt, clock, diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let runlog = monoharness_gateway::RunLog::new(Arc::clone(&clock) as Arc<dyn Clock>, diag, None);
+    let env_ctx = PluginEnvContext {
+        data_dir: Some(tmp.path().join("data")),
+        ..Default::default()
+    };
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![disabled, unmatched, crashed],
+    );
+    sup.start_enabled().await;
+    // Crash the broken plugin once so it enters Failed state.
+    let _ = sup.start("lazy-crashed").await;
+    assert_eq!(
+        sup.info("lazy-crashed").unwrap().state,
+        monoharness_gateway::PluginState::Failed
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        handle
+            .router()
+            .dispatch_action_for_soul(test_action("act-dis", "dis.ping", "dis:place"), None)
+            .await;
+        handle
+            .router()
+            .dispatch_action_for_soul(
+                test_action("act-unm", "unmatched.ping", "unmatched:place"),
+                None,
+            )
+            .await;
+        handle
+            .router()
+            .dispatch_action_for_soul(test_action("act-cr", "crash.ping", "crash:place"), None)
+            .await;
+    })
+    .await
+    .expect("ignored dispatch timed out");
+
+    assert_eq!(
+        sup.info("lazy-disabled").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+    assert_eq!(
+        sup.info("lazy-other").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+    assert_eq!(
+        sup.info("lazy-crashed").unwrap().state,
+        monoharness_gateway::PluginState::Failed
+    );
+    let mut refused_ids = Vec::new();
+    for _ in 0..50 {
+        let events = handle.read_events().await.expect("events");
+        refused_ids = events
+            .iter()
+            .filter_map(|e| match &e.detail {
+                Some(monoharness_core::EventDetail::Receipt {
+                    action_id,
+                    outcome: monoharness_protocol::ReceiptOutcome::Refused,
+                    ..
+                }) => Some(action_id.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        if ["act-dis", "act-unm", "act-cr"]
+            .iter()
+            .all(|exp| refused_ids.iter().any(|r| r == exp))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    for expected in ["act-dis", "act-unm", "act-cr"] {
+        assert!(
+            refused_ids.iter().any(|r| r == expected),
+            "expected refusal receipt for {expected}, got {refused_ids:?}"
+        );
+    }
+
+    sup.shutdown().await;
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_fail_refuses_once() {
+    let tmp = TempDir::new().expect("tempdir");
+    let pdir = tmp.path().join("lazy-fail");
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(
+        pdir.join("manifest.toml"),
+        "id = \"lazy-fail\"\nversion = \"0.1.0\"\n[contributes]\nactivation_events = [\"on_capability:fail.ping\"]\n",
+    )
+    .unwrap();
+    let bin = pdir.join("fail.sh");
+    std::fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+    }
+    let cfg = PluginConfig {
+        id: "lazy-fail".to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Capability,
+        transport: BodyTransportConfig::Stdio {
+            command: bin.display().to_string(),
+            args: Vec::new(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
+        builtin: false,
+    };
+
+    let (rt, clock, diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let runlog = monoharness_gateway::RunLog::new(Arc::clone(&clock) as Arc<dyn Clock>, diag, None);
+    let env_ctx = PluginEnvContext {
+        data_dir: Some(tmp.path().join("data")),
+        ..Default::default()
+    };
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![cfg],
+    );
+    sup.start_enabled().await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle
+            .router()
+            .dispatch_action_for_soul(test_action("act-fail", "fail.ping", "fail:place"), None),
+    )
+    .await
+    .expect("fail dispatch timed out");
+
+    let mut matching_receipts = 0;
+    for _ in 0..50 {
+        let events = handle.read_events().await.expect("events");
+        matching_receipts = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    &e.detail,
+                    Some(monoharness_core::EventDetail::Receipt {
+                        action_id,
+                        outcome: monoharness_protocol::ReceiptOutcome::Refused,
+                        ..
+                    }) if action_id.as_str() == "act-fail"
+                )
+            })
+            .count();
+        if matching_receipts > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(matching_receipts, 1, "action must be refused exactly once");
+
+    sup.shutdown().await;
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_starts_on_demand_ui_event() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg = write_lazy_plugin(
+        tmp.path(),
+        "lazy-ui",
+        "lazy-ui-body",
+        "ui.ping",
+        "ui:place",
+        &["on_ui:lazy-ui"],
+        None,
+        None,
+    );
+    let (rt, clock, diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let runlog = monoharness_gateway::RunLog::new(Arc::clone(&clock) as Arc<dyn Clock>, diag, None);
+    let env_ctx = PluginEnvContext {
+        data_dir: Some(tmp.path().join("data")),
+        ..Default::default()
+    };
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle,
+        env_ctx,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        runlog,
+        monoharness_gateway::RestartPolicy::default(),
+        vec![cfg],
+    );
+    sup.start_enabled().await;
+    assert_eq!(
+        sup.info("lazy-ui").unwrap().state,
+        monoharness_gateway::PluginState::Stopped
+    );
+    assert!(sup.activate_for(&["on_ui:lazy-ui".to_owned()]).await);
+    assert_eq!(
+        sup.info("lazy-ui").unwrap().state,
+        monoharness_gateway::PluginState::Running
+    );
+    sup.shutdown().await;
+    rt.shutdown().await;
 }

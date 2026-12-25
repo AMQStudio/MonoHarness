@@ -1,4 +1,6 @@
-//! Delegating tasks from one assistant to another and watching them to completion.
+//! Delegating tasks from one assistant to another. The turn that works on a task settles it.
+use monoharness_protocol::{TaskReport, TaskReportStatus};
+
 use super::*;
 
 impl GatewayOwner {
@@ -29,6 +31,26 @@ impl GatewayOwner {
             .unwrap_or_else(|| task.view(true)))
     }
 
+    /// One task as the registry knows it.
+    #[must_use]
+    pub(crate) fn delegation(&self, task_id: &str) -> Option<crate::souls::DelegationTask> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .task_routable(task_id)
+    }
+
+    /// See [`crate::souls::SoulRegistry::finished_task_for`].
+    #[must_use]
+    pub(crate) fn finished_task_for(
+        &self,
+        soul_id: &str,
+        need: &str,
+    ) -> Option<crate::souls::DelegationTask> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .finished_task_for(soul_id, need)
+    }
+
     /// Claims and dispatches one queued delegation task. The claim
     /// (`queued -> dispatched`) is journaled under the registry lock first,
     /// so boot-time draining can never double-dispatch a live submission.
@@ -42,76 +64,139 @@ impl GatewayOwner {
             return Ok(());
         };
         let text = task.message_text.clone().unwrap_or_default();
-        let baseline = self
-            .soul_events(&task.receiver_soul_id)
-            .await
-            .map_or(0, |events| events.len());
-        match self
-            .turn_submit_delegated_to_soul(&text, &task.sender_soul_id, &task.receiver_soul_id)
-            .await
-        {
-            Ok(_) => {
-                {
-                    let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-                    reg.set_task_state(
-                        &task.task_id,
-                        "running",
-                        self.handle.clock().now().as_millis(),
-                        None,
-                        None,
-                        None,
-                    )?;
+        let started = self
+            .turn_submit_delegated_to_soul(
+                &text,
+                &task.sender_soul_id,
+                &task.receiver_soul_id,
+                task.place.as_deref(),
+                if task.from_others {
+                    monoharness_protocol::Taint::Untrusted
+                } else {
+                    monoharness_protocol::Taint::Trusted
+                },
+            )
+            .await;
+        let refused = match started {
+            Ok(outcome) => match outcome["turn_id"].as_str() {
+                Some(turn_id) => {
+                    self.set_running(&task.task_id)?;
+                    self.settle_when_turn_ends(&task, turn_id.to_owned());
+                    return Ok(());
                 }
-                let now = self.handle.clock().now();
-                let timeout_ms = self
-                    .runtime_settings()
-                    .model_timeout_ms
-                    .max(120_000)
-                    .saturating_mul(2);
-                let exp_id = self
-                    .handle
-                    .open_commitment(
-                        Some(&task.sender_soul_id),
-                        monoharness_protocol::PlaceId::new(format!("delegation:{}", task.task_id)),
-                        monoharness_protocol::ExpectKind::Wait,
-                        now.saturating_add_ms(timeout_ms),
-                        now.saturating_add_ms(timeout_ms),
-                        format!("delegation:{}", task.task_id),
-                        None,
-                    )
-                    .await
-                    .ok()
-                    .filter(|&id| id > 0);
-                self.spawn_delegation_watcher(
-                    &task.task_id,
-                    &task.sender_soul_id,
-                    &task.receiver_soul_id,
-                    baseline,
-                    exp_id,
-                );
-            }
-            Err(e) => {
-                let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-                let report = monoharness_protocol::TaskReport {
-                    status: monoharness_protocol::TaskReportStatus::Failed,
-                    result: crate::souls::bounded_result_summary(&e.message),
-                    artifacts: Vec::new(),
-                    decisions: Vec::new(),
-                    remaining_work_or_risks: vec!["delivery_failed".to_owned()],
-                    lessons: Vec::new(),
-                    event_refs: Vec::new(),
-                };
-                reg.set_task_state(
-                    &task.task_id,
-                    "failed",
-                    self.handle.clock().now().as_millis(),
-                    Some(report),
-                    Some("delivery_failed".to_owned()),
-                    Some(e.message.clone()),
-                )?;
-            }
-        }
+                None => (
+                    "not_started",
+                    "the assistant did not take the task".to_owned(),
+                ),
+            },
+            Err(e) => ("delivery_failed", e.message),
+        };
+        let (code, message) = refused;
+        let report = failed_report(code, &message);
+        settle(
+            &self.souls,
+            self.handle.clock().now(),
+            &task.task_id,
+            report,
+            Some((code, message)),
+        );
         Ok(())
+    }
+
+    fn set_running(&self, task_id: &str) -> Result<(), AdminError> {
+        let now = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .set_task_state(task_id, "running", now, None, None, None)
+    }
+
+    /// Settles `task` with the report of the turn that works on it, as soon as that turn ends.
+    fn settle_when_turn_ends(&self, task: &crate::souls::DelegationTask, turn_id: String) {
+        let souls = Arc::clone(&self.souls);
+        let handle = self.handle.clone();
+        let clock = Arc::clone(self.handle.clock());
+        let (task_id, sender) = (task.task_id.clone(), task.sender_soul_id.clone());
+        let receiver = task.receiver_soul_id.clone();
+        self.delegated_turns
+            .lock_unpoisoned("delegated turns lock")
+            .insert(task_id.clone(), (receiver.clone(), turn_id.clone()));
+        let turns = Arc::clone(&self.delegated_turns);
+        let channels = Arc::clone(self.handle.channels());
+        let hook = Arc::clone(&self.channels_changed_hook);
+        let receiver_clone = receiver.clone();
+        let owner_cost_handle = handle.clone();
+        let owner_actor = self.owner_actor.clone();
+        let receiver_name = self.soul_display_name(&receiver);
+        let title = task
+            .message_text
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .unwrap_or_default()
+            .to_owned();
+        tokio::spawn(async move {
+            let cost_before = owner_cost_handle.total_cost_usd_for_soul(&receiver_clone);
+            let (report, error) = match handle.turn_ended(&receiver, &turn_id).await {
+                Ok(report) => (report, None),
+                Err(e) => {
+                    let message = e.to_string();
+                    let report = failed_report("turn_failed", &message);
+                    (report, Some(("turn_failed", message)))
+                }
+            };
+            let turn_cost =
+                (owner_cost_handle.total_cost_usd_for_soul(&receiver_clone) - cost_before).max(0.0);
+            if !report.lessons.is_empty() {
+                let _ = handle
+                    .ingest_task_report_lessons(Some(&sender), report.clone())
+                    .await;
+            }
+            let failed = error.is_some() || matches!(report.status, TaskReportStatus::Failed);
+            let final_state = if failed { "failed" } else { "done" };
+            let settled_place = channels
+                .lock_unpoisoned("channels store lock")
+                .update_asked_by_task(&task_id, final_state, vec![json!(turn_id)], turn_cost)
+                .ok()
+                .flatten();
+            let handed = channels
+                .lock_unpoisoned("channels store lock")
+                .get_asked_by_task(&task_id)
+                .is_some_and(|asked| asked.handed);
+            if let Some(src_place) = settled_place.as_deref().filter(|_| handed) {
+                let result = crate::runtime::extract_plain_message_text(report.result.as_bytes());
+                let outcome = match &error {
+                    Some((_, message)) => Err(message.as_str()),
+                    None if failed => Err(result.as_str()),
+                    None => Ok(result.as_str()),
+                };
+                let note = crate::concierge::finished_note(&receiver_name, &title, outcome);
+                let percept = super::turns::delegated_percept(
+                    owner_actor,
+                    clock.now(),
+                    &note,
+                    &receiver,
+                    &sender,
+                    Some(src_place),
+                    // The other one may have read anything meanwhile.
+                    monoharness_protocol::Taint::Untrusted,
+                );
+                let _ = handle
+                    .submit_and_wait_to_soul(&sender, Input::Percept(Box::new(percept)))
+                    .await;
+            }
+            if let Some(src_place) = settled_place
+                && let Some(h) = hook.lock_unpoisoned("channels changed hook lock").clone()
+            {
+                h(json!({
+                    "type": "message_changed",
+                    "place": src_place,
+                    "message_id": format!("asked-{src_place}"),
+                }));
+            }
+            settle(&souls, clock.now(), &task_id, report, error);
+            turns
+                .lock_unpoisoned("delegated turns lock")
+                .remove(&task_id);
+        });
     }
 
     /// Drains delegations that were queued offline (no gateway running at
@@ -144,295 +229,73 @@ impl GatewayOwner {
             .list_tasks(params, "owner")
     }
 
-    /// Spawns the bounded completion watcher for a dispatched delegation: it
-    /// scans receiver events past `baseline` and persists the deterministic
-    /// `result_summary` on completion/failure (restart reconciles leftovers
-    /// to `unknown`, as before).
-    fn spawn_delegation_watcher(
-        &self,
-        task_id: &str,
-        sender: &str,
-        receiver: &str,
-        baseline: usize,
-        wait_expectation_id: Option<u64>,
-    ) {
-        let souls = Arc::clone(&self.souls);
-        let handle = self.handle.clone();
-        let clock = Arc::clone(self.handle.clock());
-        let task_id = task_id.to_owned();
-        let sender = sender.to_owned();
-        let receiver = receiver.to_owned();
-        tokio::spawn(async move {
-            watch_delegation_completion(
-                souls,
-                handle,
-                clock,
-                task_id,
-                sender,
-                receiver,
-                baseline,
-                wait_expectation_id,
-            )
-            .await;
-        });
-    }
-
+    /// Cancels a delegation: one that waits is dropped, and the turn of a running one is stopped,
+    /// which settles it.
     pub fn delegations_cancel(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
-        self.souls
+        let view = self
+            .souls
             .lock_unpoisoned("souls registry lock")
-            .cancel_task(params, "owner", now_ms)
-    }
-}
-
-fn delegation_task_terminal(state: &str) -> bool {
-    matches!(state, "completed" | "failed" | "cancelled" | "unknown")
-}
-
-/// Bounded watcher finalizing one delegation from receiver events (see
-/// `spawn_delegation_watcher`); first terminal signal wins.
-#[allow(clippy::too_many_arguments)]
-async fn watch_delegation_completion(
-    souls: Arc<Mutex<crate::souls::SoulRegistry>>,
-    handle: GatewayHandle,
-    clock: Arc<dyn crate::clock::Clock>,
-    task_id: String,
-    sender: String,
-    receiver: String,
-    mut scanned: usize,
-    wait_expectation_id: Option<u64>,
-) {
-    fn finalize(
-        souls: &Arc<Mutex<crate::souls::SoulRegistry>>,
-        clock: &Arc<dyn crate::clock::Clock>,
-        task_id: &str,
-        state: &str,
-        summary: Option<String>,
-        error_code: Option<String>,
-        error_message: Option<String>,
-    ) {
-        let mut reg = souls.lock_unpoisoned("souls registry lock");
-        let Some(current) = reg.task_routable(task_id) else {
-            return;
-        };
-        if delegation_task_terminal(&current.state) {
-            return;
-        }
-        let (state, summary) = if current.cancel_requested && state == "completed" {
-            ("cancelled", summary)
-        } else {
-            (state, summary)
-        };
-        let report = summary.map(|s| monoharness_protocol::TaskReport {
-            status: match state {
-                "completed" => monoharness_protocol::TaskReportStatus::Completed,
-                "cancelled" => monoharness_protocol::TaskReportStatus::Cancelled,
-                "failed" => monoharness_protocol::TaskReportStatus::Failed,
-                _ => monoharness_protocol::TaskReportStatus::Incomplete,
-            },
-            result: crate::souls::bounded_result_summary(&s),
-            artifacts: Vec::new(),
-            decisions: Vec::new(),
-            remaining_work_or_risks: Vec::new(),
-            lessons: Vec::new(),
-            event_refs: Vec::new(),
+            .cancel_task(params, "owner", now_ms)?;
+        let turn = view["task_id"].as_str().and_then(|task_id| {
+            let turns = self.delegated_turns.lock_unpoisoned("delegated turns lock");
+            turns.get(task_id).cloned()
         });
-        let _ = reg.set_task_state(
-            task_id,
-            state,
-            clock.now().as_millis(),
-            report,
-            error_code,
-            error_message,
-        );
+        if let Some((receiver, turn_id)) = turn {
+            let handle = self.handle.clone();
+            tokio::spawn(async move {
+                let correlation_id = monoharness_protocol::CorrelationId::new(turn_id);
+                let _ = handle
+                    .submit_and_wait_to_soul(&receiver, Input::CancelTurn { correlation_id })
+                    .await;
+            });
+        }
+        Ok(view)
     }
+}
 
-    let mut last_speak: Option<String> = None;
-    let mut silent_since: Option<(std::time::Instant, monoharness_core::DecisionOutcome)> = None;
-    let settle_wait = |handle: &GatewayHandle, sender: &str, state: &'static str| {
-        let handle = handle.clone();
-        let sender = sender.to_owned();
-        let souls = Arc::clone(&souls);
-        let task_id = task_id.clone();
-        async move {
-            if let Some(eid) = wait_expectation_id {
-                let next = match state {
-                    "completed" => monoharness_core::ExpectationLifecycleState::Answered,
-                    "cancelled" => monoharness_core::ExpectationLifecycleState::Cancelled,
-                    _ => monoharness_core::ExpectationLifecycleState::Expired,
-                };
-                let _ = handle
-                    .update_commitment(
-                        Some(&sender),
-                        monoharness_protocol::EventId::new(eid),
-                        Some(next),
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-            }
-            let report = souls
-                .lock_unpoisoned("souls registry lock")
-                .task_routable(&task_id)
-                .and_then(|t| t.report.clone());
-            if let Some(report) = report
-                && !report.lessons.is_empty()
-            {
-                let _ = handle
-                    .ingest_task_report_lessons(Some(&sender), report)
-                    .await;
-            }
-        }
-    };
-    loop {
-        if let Some(eid) = wait_expectation_id
-            && let Ok(waits) = handle
-                .list_commitments(
-                    Some(&sender),
-                    Some(monoharness_protocol::ExpectKind::Wait),
-                    true,
-                )
-                .await
-            && let Some(w) = waits.into_iter().find(|w| w.expectation_id == eid)
-        {
-            if w.state == monoharness_core::ExpectationLifecycleState::Cancelled {
-                finalize(&souls, &clock, &task_id, "cancelled", None, None, None);
-                return;
-            }
-            if w.overdue || w.state == monoharness_core::ExpectationLifecycleState::Expired {
-                finalize(
-                    &souls,
-                    &clock,
-                    &task_id,
-                    "unknown",
-                    Some(last_speak.unwrap_or_else(|| {
-                        "delegation timed out waiting for receiver turn".to_owned()
-                    })),
-                    Some("completion_timeout".to_owned()),
-                    Some("receiver turn did not complete within the delegation window".to_owned()),
-                );
-                settle_wait(&handle, &sender, "failed").await;
-                return;
-            }
-        }
-        let terminal_action = {
-            let reg = souls.lock_unpoisoned("souls registry lock");
-            match reg.task_routable(&task_id) {
-                None => Some("cancelled"),
-                Some(current) if delegation_task_terminal(&current.state) => {
-                    Some(match current.state.as_str() {
-                        "completed" => "completed",
-                        "cancelled" => "cancelled",
-                        _ => "failed",
-                    })
-                }
-                Some(_) => None,
-            }
-        };
-        if let Some(st) = terminal_action {
-            settle_wait(&handle, &sender, st).await;
-            return;
-        }
-        let events = if receiver == crate::souls::DEFAULT_SOUL_ID {
-            handle.read_events().await.unwrap_or_default()
-        } else {
-            handle
-                .read_events_for_soul(Some(&receiver))
-                .await
-                .unwrap_or_default()
-        };
-        let fresh: Vec<&EventRecord> = events.iter().skip(scanned).collect();
-        scanned = events.len();
-        for ev in fresh {
-            match &ev.detail {
-                Some(EventDetail::Action { capability_id, .. })
-                    if capability_id.as_str() == "chat.speak" =>
-                {
-                    if let Some(text) = chat_text_of_event(ev) {
-                        finalize(
-                            &souls,
-                            &clock,
-                            &task_id,
-                            "completed",
-                            Some(text),
-                            None,
-                            None,
-                        );
-                        settle_wait(&handle, &sender, "completed").await;
-                        return;
-                    }
-                }
-                Some(EventDetail::Failure {
-                    component, detail, ..
-                }) => {
-                    finalize(
-                        &souls,
-                        &clock,
-                        &task_id,
-                        "failed",
-                        Some(format!("{component}: {detail}")),
-                        Some("turn_failed".to_owned()),
-                        Some(detail.clone()),
-                    );
-                    settle_wait(&handle, &sender, "failed").await;
-                    return;
-                }
-                Some(EventDetail::Decision { outcome, .. })
-                    if matches!(
-                        outcome,
-                        monoharness_core::DecisionOutcome::Silent
-                            | monoharness_core::DecisionOutcome::DoorBlocked
-                    ) =>
-                {
-                    silent_since.get_or_insert_with(|| (std::time::Instant::now(), *outcome));
-                }
-                _ if ev.kind == EventKind::Thought => {
-                    if let Some(text) = chat_text_of_event(ev) {
-                        last_speak = Some(text);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some((since, outcome)) = silent_since
-            && since.elapsed() >= std::time::Duration::from_millis(500)
-        {
-            if outcome == monoharness_core::DecisionOutcome::DoorBlocked {
-                finalize(
-                    &souls,
-                    &clock,
-                    &task_id,
-                    "failed",
-                    Some(last_speak.unwrap_or_else(|| {
-                        "door_blocked: receiver door refused the delegated turn".to_owned()
-                    })),
-                    Some("door_blocked".to_owned()),
-                    Some("receiver door refused the delegated percept".to_owned()),
-                );
-            } else {
-                finalize(
-                    &souls,
-                    &clock,
-                    &task_id,
-                    "completed",
-                    Some(last_speak.unwrap_or_default()),
-                    None,
-                    None,
-                );
-            }
-            settle_wait(
-                &handle,
-                &sender,
-                if outcome == monoharness_core::DecisionOutcome::DoorBlocked {
-                    "failed"
-                } else {
-                    "completed"
-                },
-            )
-            .await;
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+fn failed_report(code: &str, message: &str) -> TaskReport {
+    TaskReport {
+        status: TaskReportStatus::Failed,
+        result: message.to_owned(),
+        artifacts: Vec::new(),
+        decisions: Vec::new(),
+        remaining_work_or_risks: vec![code.to_owned()],
+        lessons: Vec::new(),
+        event_refs: Vec::new(),
     }
+}
+
+/// Writes the outcome of a delegation once; a task that has one keeps it.
+fn settle(
+    souls: &Mutex<crate::souls::SoulRegistry>,
+    now: monoharness_protocol::Time,
+    task_id: &str,
+    mut report: TaskReport,
+    error: Option<(&str, String)>,
+) {
+    let mut reg = souls.lock_unpoisoned("souls registry lock");
+    let Some(current) = reg.task_routable(task_id) else {
+        return;
+    };
+    if matches!(
+        current.state.as_str(),
+        "completed" | "failed" | "cancelled" | "unknown"
+    ) {
+        return;
+    }
+    if current.cancel_requested {
+        report.status = TaskReportStatus::Cancelled;
+    }
+    report.result = crate::souls::bounded_result_summary(&report.result);
+    let state = match report.status {
+        TaskReportStatus::Completed | TaskReportStatus::Incomplete => "completed",
+        TaskReportStatus::Failed => "failed",
+        TaskReportStatus::Cancelled => "cancelled",
+    };
+    let error =
+        error.or_else(|| (state == "failed").then(|| ("turn_failed", report.result.clone())));
+    let (code, message) = error.unzip();
+    let code = code.map(ToOwned::to_owned);
+    let _ = reg.set_task_state(task_id, state, now.as_millis(), Some(report), code, message);
 }

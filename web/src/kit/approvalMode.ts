@@ -1,19 +1,21 @@
-export type ApprovalPreset = "yolo" | "auto" | "request" | "strict";
-type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
+import type { Dictionary } from "../i18n";
+
+export type ApprovalPreset = "never_ask" | "auto" | "request";
+type ValvePresetPatch = { mode: string; pending_approval: boolean };
 
 /**
- * The four UI presets compiled to the server's real `[valve]` section
- * keys (`valve.mode` ∈ enforcing|partial|off, `valve.pending_approval`,
- * `valve.chain_brake`). The previous flat `approval_mode`/`hitl_r*` keys
- * do not exist server-side and every save 400'd. Sent nested via
- * `patchConfig` (dotted keys expand the same way for schema saves).
+ * Presets of the `[valve]` section. A held action asks only while `pending_approval` is on; without
+ * it a risky step that comes from untrusted content is refused, and every other step runs. With
+ * `mode = "off"` nothing is checked at all.
  */
 export const APPROVAL_PRESETS: Record<ApprovalPreset, ValvePresetPatch> = {
-  yolo: { mode: "off", pending_approval: false, chain_brake: false },
-  auto: { mode: "partial", pending_approval: false, chain_brake: false },
-  request: { mode: "enforcing", pending_approval: true, chain_brake: false },
-  strict: { mode: "enforcing", pending_approval: true, chain_brake: true },
+  never_ask: { mode: "off", pending_approval: false },
+  auto: { mode: "partial", pending_approval: false },
+  request: { mode: "enforcing", pending_approval: true },
 };
+
+/** The modes a person chooses from. */
+export const OFFERED_PRESETS = ["request", "auto", "never_ask"] as const;
 
 /** Reads one valve value from live config (nested `valve{}` or flat dotted). */
 export function valveValue(config: Record<string, unknown>, key: string): unknown {
@@ -28,11 +30,19 @@ export function valveValue(config: Record<string, unknown>, key: string): unknow
 export function detectPreset(config: Record<string, unknown>): ApprovalPreset | null {
   const mode = valveValue(config, "mode");
   const pending = valveValue(config, "pending_approval");
-  const chain = valveValue(config, "chain_brake");
   if (typeof mode !== "string") return null;
-  for (const id of ["yolo", "auto", "request", "strict"] as const) {
+  for (const id of OFFERED_PRESETS) {
     const p = APPROVAL_PRESETS[id];
-    if (mode === p.mode && pending === p.pending_approval && chain === p.chain_brake) return id;
+    if (mode === p.mode && pending === p.pending_approval) return id;
   }
   return null;
+}
+
+/** The words for each preset; they must stay true to what the preset does. */
+export function presetText(t: Dictionary): Record<ApprovalPreset, { label: string; short: string; hint: string }> {
+  return {
+    request: { label: t.permAsk, short: t.permAskShort, hint: t.permAskHint },
+    auto: { label: t.permBlock, short: t.permBlockShort, hint: t.permBlockHint },
+    never_ask: { label: t.permNever, short: t.permNeverShort, hint: t.permNeverHint },
+  };
 }

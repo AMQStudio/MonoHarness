@@ -148,12 +148,6 @@ impl<T> ThreeClassQueue<T> {
         self.buf(class).len()
     }
 
-    /// Remaining capacity in `class`.
-    #[must_use]
-    pub fn remaining_capacity(&self, class: QueueClass) -> usize {
-        class.capacity().saturating_sub(self.class_len(class))
-    }
-
     fn buf(&self, class: QueueClass) -> &VecDeque<T> {
         match class {
             QueueClass::A => &self.class_a,

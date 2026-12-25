@@ -46,11 +46,14 @@ export const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly code?: string;
-  constructor(message: string, status: number, code?: string) {
+  /** The whole error body, for endpoints that send more than a message. */
+  readonly data?: Raw;
+  constructor(message: string, status: number, code?: string, data?: Raw) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 

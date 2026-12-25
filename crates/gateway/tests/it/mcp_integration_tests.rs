@@ -43,7 +43,6 @@ esac
         url: None,
         env: BTreeMap::new(),
         headers: BTreeMap::new(),
-        assistant_scope: None,
     }
 }
 
@@ -57,7 +56,6 @@ fn dead_server() -> McpServerConfig {
         url: None,
         env: BTreeMap::new(),
         headers: BTreeMap::new(),
-        assistant_scope: None,
     }
 }
 
@@ -90,6 +88,7 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         mcp_servers: vec![stdio_fixture_server(), dead_server()],
         ..GatewayConfig::default()
     };
+    cfg.valve.answer_everyone = true;
     let mut roles = BTreeMap::new();
     roles.insert(
         "member".to_owned(),
@@ -101,7 +100,6 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
             approval: None,
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();
@@ -202,11 +200,12 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         .iter()
         .find(|c| c.id.as_str() == "mcp.notes.search")
         .expect("mcp.notes.search registered in BodyRouter");
-    assert!(
-        search_cap.description.contains("Search notes") && search_cap.description.contains("\"q\""),
-        "capability description must include tool description and input schema: {}",
-        search_cap.description
-    );
+    assert_eq!(search_cap.description, "Search notes");
+    let schema = search_cap
+        .parameters
+        .as_ref()
+        .expect("the schema of the server");
+    assert!(schema["properties"]["q"].is_object(), "{schema}");
     assert!(
         handle
             .router()
@@ -239,7 +238,10 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         valve.action(&mut allow_action),
         DoorDecision::Allow
     ));
-    handle.router().dispatch_action(allow_action).await;
+    handle
+        .router()
+        .dispatch_action_for_soul(allow_action, None)
+        .await;
 
     let mut found = None;
     for _ in 0..50 {

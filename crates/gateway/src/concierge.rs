@@ -18,8 +18,8 @@ use std::path::Path;
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
     BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
-    CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId, Receipt, ReceiptOutcome,
-    StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
+    CapabilityFlags, CapabilityId, CapabilityKind, CapabilitySchemaHash, PlaceId, Receipt,
+    ReceiptOutcome, StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
 };
 use monoharness_valve::{ApprovalMode, RoleTier, flatten_config_patch_keys};
 use serde_json::{Map, Value, json};
@@ -35,22 +35,30 @@ use crate::owner::{AdminError, GatewayOwner};
 use crate::readiness::env_names_from_args;
 use crate::secrets::{SecretPresence, env_secret_presence, secret_presence_map};
 use crate::supervisor::PluginState;
+pub mod chats;
 mod config_inspect;
 mod config_set;
+mod harness_change;
 mod interaction_request;
+mod open_groups;
 mod people_manage;
-mod plugin_catalog;
+pub use people_manage::persons_patch_json;
+mod peer_contact;
+pub use self::peer_contact::PEER_NOTE_PREFIX;
+pub(crate) use self::peer_contact::finished_note;
 mod plugin_config;
 mod plugin_manage;
 mod rbac_manage;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
-pub use self::schedule_manage::list_schedules;
+pub(crate) use self::config_set::unknown_setting;
+pub(crate) use self::schedule_manage::fill_place;
+pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
-    config_inspect::*, config_set::*, interaction_request::*, people_manage::*, plugin_catalog::*,
-    plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*, soul_manage::*,
-    subscription_info::*,
+    config_inspect::*, config_set::*, harness_change::*, interaction_request::*, peer_contact::*,
+    people_manage::*, plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*,
+    soul_manage::*, subscription_info::*,
 };
 
 /// Canonical Waist-2 `BodyId` for the built-in Gateway config concierge.
@@ -71,7 +79,6 @@ pub const CAP_CONFIG_SET: &str = "system.config_set";
 /// Readiness-aware plugin lifecycle management capability (`identity_changing = true`).
 pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
 /// Read-only installable plugin catalog discovery (`official-catalog.json` + online presets).
-pub const CAP_PLUGIN_CATALOG: &str = "system.plugin_catalog";
 /// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
 pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
 /// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
@@ -86,7 +93,7 @@ pub const CAP_PEOPLE_MANAGE: &str = "system.people_manage";
 /// Multi-assistant (soul) lifecycle management (`list`, `create`, `update`, `delete`).
 pub const CAP_SOUL_MANAGE: &str = "system.soul_manage";
 
-/// Timezone-aware recurring cron & one-shot schedule management (`list`, `create`, `pause`, `resume`, `delete`).
+/// Timezone-aware recurring cron & one-shot schedule management (`list`, `create`, `update`, `pause`, `resume`, `delete`).
 pub const CAP_SCHEDULE_MANAGE: &str = "system.schedule_manage";
 
 /// Strictly read-only plan, usage, and quota explainer (never mutates billing/subscription).
@@ -95,11 +102,53 @@ pub const CAP_SUBSCRIPTION_INFO: &str = "system.subscription_info";
 /// Read-only on-demand loader for enabled `SKILL.md` / learned SOP instructions.
 pub const CAP_SKILL_READ: &str = "skill.read";
 
+/// Ask another assistant one scoped question (checks reusable answers first, else delegates).
+pub const CAP_ASSISTANT_ASK: &str = "assistant.ask";
+
+/// Hand over a scoped task with explicit material to another assistant over the delegation queue.
+pub const CAP_ASSISTANT_HAND_OVER: &str = "assistant.hand_over";
+
+/// Propose one or more registry-backed configuration/management changes as a single card.
+pub const CAP_HARNESS_CHANGE: &str = "harness.change";
+
+/// Inspect live changeable values and plain descriptions across the action registry.
+pub const CAP_HARNESS_STATE: &str = "harness.state";
+
+/// What was said in the other conversations of the assistant that asks.
+pub const CAP_MEMORY_SEARCH: &str = "memory.search";
+/// Reads what people wrote in the chats of connected apps.
+pub const CAP_CHATS_READ: &str = "chats.read";
+pub use monoharness_valve::CAP_OWNER_TELL;
+
+/// Whether the harness must say who called a capability and from which conversation.
+pub(crate) fn needs_provenance(capability_id: &str) -> bool {
+    matches!(
+        capability_id,
+        CAP_HARNESS_CHANGE
+            | CAP_ASSISTANT_ASK
+            | CAP_ASSISTANT_HAND_OVER
+            | CAP_MEMORY_SEARCH
+            | CAP_CHATS_READ
+            | CAP_OWNER_TELL
+    )
+}
+
+/// How long a capability may take when the general limit for actions is too short for it.
+pub(crate) fn time_limit_ms(capability_id: &str) -> Option<u64> {
+    match capability_id {
+        // Another assistant needs a whole turn for its answer.
+        CAP_ASSISTANT_ASK => Some(600_000),
+        // A plugin is downloaded.
+        CAP_PLUGIN_MANAGE | CAP_HARNESS_CHANGE => Some(180_000),
+        _ => None,
+    }
+}
+
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
 
 impl ConciergeBody {
-    /// Returns the deterministic list of 6 Waist-2 [`CapabilityDescriptor`]s advertised by
+    /// Returns the deterministic list of Waist-2 [`CapabilityDescriptor`]s advertised by
     /// `builtin-concierge`.
     #[must_use]
     pub fn capabilities() -> Vec<CapabilityDescriptor> {
@@ -119,7 +168,7 @@ fn schema_hash_for(cap_id: &str, description: &str) -> CapabilitySchemaHash {
 fn make_descriptor(
     id: &str,
     description: &str,
-    identity_changing: bool,
+    changes_configuration: bool,
     typical_latency_ms: u64,
 ) -> CapabilityDescriptor {
     CapabilityDescriptor {
@@ -127,23 +176,25 @@ fn make_descriptor(
         description: description.to_owned(),
         places: vec![PlaceId::new(CONCIERGE_PLACE_ID)],
         flags: CapabilityFlags {
-            communicative: false,
-            identity_changing,
-            irreversible: false,
-            pin_static_core: false,
-            gateway_internal: false,
+            identity_changing: changes_configuration,
+            kind: Some(if changes_configuration {
+                CapabilityKind::Write
+            } else {
+                CapabilityKind::Read
+            }),
             ..CapabilityFlags::default()
         },
         typical_latency_ms,
         capability_schema_hash: schema_hash_for(id, description),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
 /// Returns the 6 built-in Gateway config concierge [`CapabilityDescriptor`]s.
 #[must_use]
 pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
-    vec![
+    let mut capabilities = vec![
         make_descriptor(
             CAP_CONFIG_INSPECT,
             "Inspect current non-secret Gateway settings merged with config.schema labels, descriptions, types, apply modes, and secret configured status (never plaintext secrets). JSON payload: {\"section\"?: \"soul|model|valve|rbac|people|providers|plugins|runtime|embeddings|identity\", \"key\"?: \"dotted.key\", \"include_advanced\"?: bool}.",
@@ -158,25 +209,19 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_CONFIG_SET,
-            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
+            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"<setting>\": <value>, \"<setting>\": <value>}: everything that belongs together in one call, so that the person is asked once.",
             true,
             150,
         ),
         make_descriptor(
-            CAP_PLUGIN_CATALOG,
-            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
-            false,
-            50,
-        ),
-        make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Discover, register/install, unregister/remove/uninstall, run self-described setup steps, enable, disable, start, stop, restart, or pair any plugin (respects managed locks and assistant_scope / soul_id). JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            "Connect an app such as WhatsApp or Telegram, or manage any plugin (on the person's screen the page and the word are \"Apps\", so call them apps): install (from the catalog, by plugin_id alone; the answer has its settings, and only then is known what it can do, so never say before that it cannot do something; all chats of the account come in and stay on this computer, private ones too, so never promise that some are not read), set what the person asked for with system.plugin_config, then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). Respects managed locks and assistant_scope / soul_id. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"explain\"?: \"<for setup: one or two sentences on the card, in the language of the person: where in the app to scan or type the code>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
             true,
             150,
         ),
         make_descriptor(
             CAP_PLUGIN_CONFIG,
-            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
+            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). A running plugin starts again with the new settings by itself. JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
             true,
             150,
         ),
@@ -194,7 +239,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PEOPLE_MANAGE,
-            "Manage known people, platform accounts (preserving single-owner invariant), and live bilateral identity links. JSON payload: {\"action\": \"list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink\", ...}.",
+            "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation. JSON payload: {\"action\": \"list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink\", ...}.",
             true,
             150,
         ),
@@ -206,13 +251,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_SCHEDULE_MANAGE,
-            "List, create, pause, resume, or delete timezone-aware recurring cron or one-shot schedules with target place/channel routing. JSON payload: {\"action\": \"list|create|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"...\"}.",
+            "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt). JSON payload: {\"action\": \"list|create|update|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"label\": \"short name in the owner's language, always when creating: the owner sees it\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"watch\"?: \"chat id, wa:* for all of WhatsApp, or part of a name\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"what to do, in the owner's language and words: they read it, so no tool names\"}.",
             true,
             150,
         ),
         make_descriptor(
             CAP_SUBSCRIPTION_INFO,
-            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in App Mono for any subscription or billing changes. JSON payload: {}.",
+            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in MonoHarness for any subscription or billing changes. JSON payload: {}.",
             false,
             50,
         ),
@@ -222,7 +267,67 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             false,
             60,
         ),
-    ]
+        make_descriptor(
+            CAP_ASSISTANT_ASK,
+            "Ask another assistant one question and get its answer. A question it answered before is not asked again unless fresh is true; look at source_date. JSON payload: {\"to\": \"<name or soul_id>\", \"need\": \"the question in one line\", \"known\"?: \"what you know already\", \"decision\"?: \"what the answer decides\", \"fresh\"?: true}.",
+            false,
+            120,
+        ),
+        make_descriptor(
+            CAP_ASSISTANT_HAND_OVER,
+            "Give a task to another assistant, which works on it alone while you go on; you are told when it is over. It knows only what you write here. JSON payload: {\"to\": \"<name or soul_id>\", \"task\": \"title in the first line, then what to do\", \"material\"?: \"everything it needs\"}.",
+            false,
+            120,
+        ),
+        make_descriptor(
+            CAP_HARNESS_CHANGE,
+            "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. Say it in the words of the app: names, never ids. JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}]}.",
+            false,
+            120,
+        ),
+        make_descriptor(
+            CAP_HARNESS_STATE,
+            "What can be changed in this app, with the present values and the ids for harness.change. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
+            false,
+            60,
+        ),
+        make_descriptor(
+            CAP_MEMORY_SEARCH,
+            "Look up what was said word for word in your chats, also in other channels, when the person refers to something that is not in this conversation. JSON payload: {\"words\": \"one to three words that were said\", \"limit\"?: 10}.",
+            false,
+            60,
+        ),
+        CapabilityDescriptor {
+            parameters: Some(json!({
+                "type": "object",
+                "required": ["what"],
+                "properties": { "what": {
+                    "type": "string",
+                    "description": "One to three short sentences in the owner's language, as you would say it to them: what is wanted, where and when, and what you need to know from the owner."
+                } }
+            })),
+            ..make_descriptor(
+                CAP_OWNER_TELL,
+                "Pass something on to the owner, who reads it in your own chat with them. Above it stands who wrote and when; do not repeat the name, the number or the time, and name no files.",
+                false,
+                60,
+            )
+        },
+        make_descriptor(
+            CAP_CHATS_READ,
+            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected; \"at\" is when each was written, and \"tomorrow\" or \"this week\" in it counts from that day. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",
+            false,
+            60,
+        ),
+    ];
+    // Administration is rare: listed by name, so it does not cost every message.
+    for capability in &mut capabilities {
+        capability.flags.on_demand = !matches!(
+            capability.id.as_str(),
+            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ
+        );
+    }
+    capabilities
 }
 
 /// Spawns the in-process `builtin-concierge` Waist-2 body over a `tokio::io::duplex` stream and
@@ -237,7 +342,8 @@ pub(crate) fn spawn_concierge_body(
 ) {
     let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
     let (gw_read, gw_write) = tokio::io::split(gw_stream);
-    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (body_read, body_write) = tokio::io::split(body_stream);
+    let body_write = std::sync::Arc::new(tokio::sync::Mutex::new(body_write));
 
     let router = owner.handle().router().clone();
     let sched_owner = owner.clone_without_guard();
@@ -245,6 +351,13 @@ pub(crate) fn spawn_concierge_body(
     tokio::spawn(async move {
         run_schedule_pump(sched_owner, sched_shutdown).await;
     });
+    let unaddressed = router.take_unaddressed();
+    let groups = open_groups::run_open_groups(
+        owner.clone_without_guard(),
+        unaddressed,
+        shutdown_rx.clone(),
+    );
+    tokio::spawn(groups);
     let body_owner = owner;
 
     // 1. In-process Waist-2 NDJSON server loop for `builtin-concierge`.
@@ -285,6 +398,18 @@ pub(crate) fn spawn_concierge_body(
             };
             let params = req.get("params").cloned().unwrap_or(Value::Null);
 
+            if method == "action/execute" {
+                // Runs beside the others: an assistant that waits for another one holds up nobody.
+                let (owner, out) = (
+                    body_owner.clone_without_guard(),
+                    std::sync::Arc::clone(&body_write),
+                );
+                tokio::spawn(async move {
+                    let answer = execute_request(&owner, params).await;
+                    let _ = answer_request(&out, rpc_id, answer).await;
+                });
+                continue;
+            }
             let (response_payload, should_stop) = match method {
                 "body/discover" => {
                     let mut val = serde_json::to_value(BodyDiscoverResult {
@@ -301,37 +426,6 @@ pub(crate) fn spawn_concierge_body(
                         );
                     }
                     (Ok(val), false)
-                }
-                "action/execute" => {
-                    let res = match serde_json::from_value::<ActionExecuteParams>(params) {
-                        Ok(exec_params) => {
-                            let (outcome, reason_code, detail_json) = execute_concierge_action(
-                                &body_owner,
-                                exec_params.capability_id.as_str(),
-                                exec_params.payload.as_bytes(),
-                            )
-                            .await;
-                            let receipt = Receipt {
-                                action_id: exec_params.action_id,
-                                capability_id: exec_params.capability_id,
-                                outcome,
-                                reason_code,
-                                detail: Some(detail_json.to_string()),
-                                termination_reason: Some(TerminationReason::Normal),
-                                progress: None,
-                                delivered_units: None,
-                                h_act: exec_params.h_act,
-                                timestamp_ms: body_owner.handle().clock().now(),
-                            };
-                            Ok(serde_json::to_value(ActionExecuteResult {
-                                accepted: true,
-                                receipt: Some(receipt),
-                            })
-                            .expect("ActionExecuteResult serializes"))
-                        }
-                        Err(err) => Err((-32602, format!("invalid action/execute params: {err}"))),
-                    };
-                    (res, false)
                 }
                 "action/cancel" => (
                     Ok(serde_json::to_value(ActionCancelResult {
@@ -363,23 +457,11 @@ pub(crate) fn spawn_concierge_body(
                 _ => (Err((-32601, format!("method not found: {method}"))), false),
             };
 
-            if let Some(id) = rpc_id {
-                let frame = match response_payload {
-                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    Err((code, message)) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": code, "message": message }
-                    }),
-                };
-                if let Ok(mut encoded) = serde_json::to_string(&frame) {
-                    encoded.push('\n');
-                    if body_write.write_all(encoded.as_bytes()).await.is_err()
-                        || body_write.flush().await.is_err()
-                    {
-                        break;
-                    }
-                }
+            if answer_request(&body_write, rpc_id, response_payload)
+                .await
+                .is_err()
+            {
+                break;
             }
 
             if should_stop {
@@ -405,6 +487,72 @@ pub(crate) fn spawn_concierge_body(
     let _ = ready_tx.send(true);
 }
 
+type RpcAnswer = Result<Value, (i32, String)>;
+
+/// Writes the answer to one request; a request without an id gets none.
+async fn answer_request(
+    out: &tokio::sync::Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+    id: Option<Value>,
+    answer: RpcAnswer,
+) -> std::io::Result<()> {
+    let Some(id) = id else { return Ok(()) };
+    let mut frame = match answer {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    }
+    .to_string();
+    frame.push('\n');
+    let mut out = out.lock().await;
+    out.write_all(frame.as_bytes()).await?;
+    out.flush().await
+}
+
+/// Runs one `action/execute` request.
+async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
+    let call = serde_json::from_value::<ActionExecuteParams>(params)
+        .map_err(|err| (-32602, format!("invalid action/execute params: {err}")))?;
+    let prov = owner
+        .handle()
+        .router()
+        .take_action_provenance(&call.action_id);
+    let (outcome, reason_code, detail) = execute_concierge_action_with_provenance(
+        owner,
+        call.capability_id.as_str(),
+        call.payload.as_bytes(),
+        prov.as_ref(),
+    )
+    .await;
+    let receipt = Receipt {
+        action_id: call.action_id,
+        capability_id: call.capability_id,
+        outcome,
+        reason_code,
+        detail: Some(detail.to_string()),
+        termination_reason: Some(TerminationReason::Normal),
+        progress: None,
+        delivered_units: None,
+        h_act: call.h_act,
+        timestamp_ms: owner.handle().clock().now(),
+    };
+    Ok(serde_json::to_value(ActionExecuteResult {
+        accepted: true,
+        receipt: Some(receipt),
+    })
+    .expect("ActionExecuteResult serializes"))
+}
+
+/// Whether a call can say which people have which rights, by their phone numbers.
+pub(crate) fn names_people(action: &monoharness_protocol::Action) -> bool {
+    matches!(
+        action.capability_id.as_str(),
+        CAP_CONFIG_SET | CAP_HARNESS_CHANGE | CAP_PEOPLE_MANAGE
+    )
+}
+
 /// Executes one built-in concierge capability against `owner`, returning `(ReceiptOutcome,
 /// optional reason_code, structured JSON detail)`.
 pub async fn execute_concierge_action(
@@ -412,20 +560,44 @@ pub async fn execute_concierge_action(
     capability_id: &str,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
+    execute_concierge_action_with_provenance(owner, capability_id, payload, None).await
+}
+
+async fn execute_concierge_action_with_provenance(
+    owner: &GatewayOwner,
+    capability_id: &str,
+    payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
+) -> (ReceiptOutcome, Option<String>, Value) {
     match capability_id {
+        CAP_HARNESS_CHANGE => handle_harness_change(owner, payload, prov).await,
+        CAP_HARNESS_STATE => handle_harness_state(owner, payload).await,
+        CAP_MEMORY_SEARCH => handle_memory_search(owner, payload, prov).await,
+        CAP_CHATS_READ => chats::handle_chats_read(owner, payload, prov).await,
+        CAP_OWNER_TELL => chats::handle_owner_tell(owner, payload, prov).await,
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
-        CAP_PLUGIN_CATALOG => handle_plugin_catalog(owner, payload),
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
         CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
-        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload),
-        CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
+        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload).await,
+        CAP_SCHEDULE_MANAGE => {
+            let taint = prov.map_or(monoharness_protocol::Taint::Trusted, |p| p.taint);
+            handle_schedule_manage(owner, payload, taint).await
+        }
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         CAP_SKILL_READ => handle_skill_read(owner, payload).await,
+        CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER => {
+            let payload: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            if capability_id == CAP_ASSISTANT_ASK {
+                handle_assistant_ask(owner, &payload, prov).await
+            } else {
+                handle_assistant_hand_over(owner, &payload, prov).await
+            }
+        }
         other => refuse(
             "UNKNOWN_CAPABILITY",
             json!({

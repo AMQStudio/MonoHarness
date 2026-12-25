@@ -44,6 +44,8 @@ pub struct SessionsMeta {
     pub last_read_event_id: BTreeMap<String, u64>,
     /// place -> true once the owner manually renamed the chat title
     pub manual_titles: BTreeMap<String, bool>,
+    /// place -> true when pinned by the owner
+    pub pinned: BTreeMap<String, bool>,
 }
 
 impl SessionsMeta {
@@ -102,6 +104,15 @@ impl SessionsMeta {
                     .collect()
             })
             .unwrap_or_default();
+        let pinned = v
+            .get("pinned")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, val)| val.as_bool().map(|b| (k.clone(), b)))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             path: Some(path),
             titles,
@@ -110,6 +121,7 @@ impl SessionsMeta {
             activity,
             last_read_event_id,
             manual_titles,
+            pinned,
         }
     }
 
@@ -124,6 +136,7 @@ impl SessionsMeta {
                 "activity": self.activity,
                 "last_read_event_id": self.last_read_event_id,
                 "manual_titles": self.manual_titles,
+                "pinned": self.pinned,
             }),
         );
     }
@@ -253,14 +266,37 @@ impl SessionsMeta {
     pub fn add_session(&mut self, soul_id: &str, place: &str, title: Option<&str>) -> Value {
         self.hidden.retain(|h| h != place);
         let ts = now_ms();
+        let clean_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != place);
+        let manual = clean_title.is_some();
+        if let Some(t) = clean_title {
+            self.titles.insert(place.to_owned(), t.to_owned());
+            self.manual_titles.insert(place.to_owned(), true);
+        }
         let entry = json!({
             "place": place, "soul_id": soul_id,
-            "title": title.unwrap_or(place), "created_at_ms": ts,
+            "title": clean_title.unwrap_or(place), "created_at_ms": ts,
+            "manual_title": manual,
         });
         self.extra.insert(place.to_owned(), entry.clone());
         self.activity.insert(place.to_owned(), ts);
         self.save();
         entry
+    }
+
+    pub fn set_pinned(&mut self, place: &str, pinned: bool) {
+        if pinned {
+            self.pinned.insert(place.to_owned(), true);
+        } else {
+            self.pinned.remove(place);
+        }
+        self.save();
+    }
+
+    #[must_use]
+    pub fn is_pinned(&self, place: &str) -> bool {
+        self.pinned.get(place).copied().unwrap_or(false)
     }
 
     #[must_use]

@@ -1,121 +1,46 @@
-import { memo, useMemo } from "react";
+import { memo, type ReactNode } from "react";
 import type { Soul } from "../api/types";
+import { lookOf, personColor, type Icon } from "../lib/look";
 import { cn } from "../lib/utils";
-import { BrandSymbol } from "./Brand";
 
-const IDENTICON_PALETTE = [
-  "#4F8A6E",
-  "#5B7DB1",
-  "#C07850",
-  "#8C6BB1",
-  "#3F8E9B",
-  "#B56576",
-  "#6B8E4E",
-  "#C48B3B",
-];
+const ICON: Record<Icon, ReactNode> = {
+  mono: <svg viewBox="-2 -2 178.9 96.9" fill="currentColor"><path d="M97.25 24.81C106.03 16.67 114.30 7.62 125.60 2.91C142.26 -4.03 158.39 2.09 167.26 17.55C179.67 39.16 178.08 76.99 153.09 89.15C144.81 93.18 135.74 93.54 126.98 90.83C111.53 86.07 99.50 73.02 88.86 61.45C85.21 57.48 81.98 53.40 77.50 50.31C74.79 53.47 71.96 56.52 69.25 59.69C56.82 74.27 35.45 99.62 13.91 87.40C8.50 84.33 4.39 79.44 2.16 73.65C-7.02 49.88 15.33 16.20 36.11 5.18C46.12 -0.13 58.60 -1.43 69.20 2.74C80.47 7.17 87.97 16.43 96.68 24.36Z" /></svg>,
+  lens: <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="5.5"><circle cx="20" cy="20" r="15" /><circle cx="20" cy="20" r="5" fill="currentColor" stroke="none" /></svg>,
+  book: <svg viewBox="0 0 40 40" fill="currentColor"><path d="M2 6h9a8 8 0 0 1 8 8v20a8 8 0 0 0-8-6H2zM38 6h-9a8 8 0 0 0-8 8v20a8 8 0 0 1 8-6h9z" /></svg>,
+  stack: <svg viewBox="0 0 40 40" fill="currentColor"><rect x="4" y="5" width="32" height="8" rx="4" /><rect x="4" y="16" width="24" height="8" rx="4" /><rect x="4" y="27" width="32" height="8" rx="4" /></svg>,
+  spark: <svg viewBox="0 0 40 40" fill="currentColor"><path d="M20 1c2 12 7 17 19 19-12 2-17 7-19 19-2-12-7-17-19-19C13 18 18 13 20 1z" /></svg>,
+  moon: <svg viewBox="0 0 40 40" fill="currentColor"><path d="M25 3a17.5 17.5 0 1 0 12 23A15 15 0 0 1 25 3z" /></svg>,
+  dots: <svg viewBox="0 0 40 40" fill="currentColor"><circle cx="11" cy="11" r="8" /><circle cx="29" cy="11" r="8" /><circle cx="11" cy="29" r="8" /><circle cx="29" cy="29" r="8" /></svg>,
+  leaf: <svg viewBox="0 0 40 40" fill="currentColor"><circle cx="11" cy="20" r="9" /><circle cx="29" cy="20" r="9" /></svg>,
+};
 
-function hashSeed(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-/** Deterministic 5×5 GitHub-style symmetric identicon SVG for non-Mono bots without an uploaded photo. */
-export const BotIdenticon = memo(function BotIdenticon({
-  seed,
-  size = 32,
-  className,
-}: {
-  seed: string;
+/** The face of an assistant: its photo, or its icon on its colour. Memoised for the rows of the list. */
+export const BotAvatar = memo(function BotAvatar({ soul, size = 32, className }: {
+  soul: Pick<Soul, "name" | "avatar_url" | "is_default" | "look"> & { id?: string };
   size?: number;
   className?: string;
 }) {
-  const { color, cells } = useMemo(() => {
-    const h = hashSeed(seed || "bot");
-    const chosen = IDENTICON_PALETTE[h % IDENTICON_PALETTE.length];
-    const grid: { x: number; y: number }[] = [];
-    for (let row = 0; row < 5; row += 1) {
-      for (let col = 0; col < 3; col += 1) {
-        const bit = ((h >>> (row * 3 + col)) & 1) === 1;
-        if (bit) {
-          grid.push({ x: col, y: row });
-          if (col !== 2) {
-            grid.push({ x: 4 - col, y: row });
-          }
-        }
-      }
-    }
-    if (grid.length === 0) {
-      grid.push({ x: 2, y: 1 }, { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 3, y: 2 }, { x: 2, y: 3 });
-    }
-    return { color: chosen, cells: grid };
-  }, [seed]);
-
+  const look = lookOf(soul);
   return (
-    <svg
-      viewBox="0 0 7 7"
-      width={size}
-      height={size}
+    <span
       aria-hidden="true"
-      data-testid="bot-identicon"
-      style={{ width: size, height: size }}
-      className={cn(
-        "shrink-0 rounded-lg border border-border bg-surface2",
-        className,
-      )}
+      data-testid="bot-avatar"
+      className={cn("grid shrink-0 place-items-center overflow-hidden rounded-[32%] text-white [&>svg]:size-[58%]", className)}
+      style={{ width: size, height: size, background: look.color }}
     >
-      {cells.map((cell) => (
-        <rect
-          key={`${cell.x}-${cell.y}`}
-          x={cell.x + 1}
-          y={cell.y + 1}
-          width={1}
-          height={1}
-          rx={0.18}
-          fill={color}
-        />
-      ))}
-    </svg>
+      {soul.avatar_url ? <img src={soul.avatar_url} alt="" className="size-full object-cover" draggable={false} /> : ICON[look.icon]}
+    </span>
   );
 });
 
-/**
- * Bot avatar: uploaded photo when present, Mono symbol for default soul,
- * or deterministic GitHub-style identicon for custom bots. Memoized so
- * sidebar rows skip re-renders while typing in the composer.
- */
-export const BotAvatar = memo(function BotAvatar({
-  soul, size = 32, className,
-}: {
-  soul: Pick<Soul, "name" | "avatar_url" | "is_default"> & { id?: string };
-  size?: number;
-  className?: string;
-}) {
-  if (soul.avatar_url) {
-    return (
-      <img
-        src={soul.avatar_url}
-        alt=""
-        aria-hidden="true"
-        width={size}
-        height={size}
-        className={cn("shrink-0 rounded-full object-cover", className)}
-        style={{ width: size, height: size }}
-        draggable={false}
-      />
-    );
-  }
-  if (soul.is_default) {
-    return <BrandSymbol size={size} className={cn("shrink-0", className)} />;
-  }
-  return <BotIdenticon seed={soul.id || soul.name} size={size} className={className} />;
-});
+/** Somebody who writes from a connected app: round, with the first letters of the name. */
+export function PersonAvatar({ name, size = 32 }: { name: string; size?: number }) {
+  const letters = name.split(/\s+/).map((word) => word.match(/[\p{L}\p{N}]/u)?.[0] ?? "").join("").slice(0, 2).toUpperCase();
+  return <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-full font-semibold text-white" style={{ width: size, height: size, fontSize: size * 0.38, background: personColor(name) }}>{letters || "?"}</span>;
+}
 
 /**
- * Resize an uploaded image to a ≤256×256 data URI (client-side).
+ * The middle square of a picture, at most 256×256, as a data URI.
  * Falls back to the raw file data URI when canvas decoding is unavailable
  * (e.g. jsdom) — the server stores either form.
  */
@@ -130,16 +55,14 @@ export async function resizeAvatar(file: File, maxPx = 256): Promise<string> {
   };
   try {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, maxPx / Math.max(bitmap.width, bitmap.height));
-    if (scale >= 1 && bitmap.width <= maxPx) return await readRaw();
+    const side = Math.min(bitmap.width, bitmap.height);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
+    canvas.width = canvas.height = Math.min(side, maxPx);
     const ctx = canvas.getContext("2d");
     if (!ctx) return await readRaw();
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
     bitmap.close?.();
-    return canvas.toDataURL("image/png");
+    return canvas.toDataURL("image/webp", 0.85);
   } catch {
     return readRaw();
   }

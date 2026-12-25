@@ -2,7 +2,10 @@
 
 ## Purpose
 
-Defines the pure-Rust Waist-2 capability plugins (`plugin-web-search`, `plugin-workspace`, `plugin-pdf-reader`, and `plugin-soul-tuning`), their self-managed configuration and state contracts, security boundaries, and opt-in extensions such as the managed SearXNG sidecar.
+Defines the built-in workspace plugin (`crates/workspace`, started via hidden `__builtin-workspace`
+over Waist-2 stdio for files, commands, reversible change sets, artifacts, and PDF search) and
+external pure-Rust Waist-2 capability plugins (such as `plugin-web-search` with opt-in managed
+SearXNG sidecar), their self-managed configuration and state contracts, and security boundaries.
 
 ## Requirements
 
@@ -14,15 +17,12 @@ The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-web-searc
 - **THEN** `plugin-web-search` refuses the request with a typed error without issuing an outbound request
 - **AND** valid `web.search` and public `web.fetch` requests return normalized text and structured results within `max_chars` / `max_results` bounds.
 
-### Requirement: Sandboxed Per-Actor Workspace Capability Plugin (`plugin-workspace`)
-The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-workspace` declaring `workspace.read`, `workspace.write`, `workspace.edit`, `workspace.grep`, `workspace.glob`, and bounded `workspace.run`, strictly containing all file operations within each actor's sandbox directory, enforcing file-size and optional RBAC role quotas, managing its own `workspace.toml`, and passing `monoharness-conformance body --level should`.
+### Requirement: Built-In Sandboxed Workspace (`crates/workspace`)
+The system SHALL ship the workspace plugin inside `monoharness` as `crates/workspace`, started over Waist-2 stdio via the hidden `__builtin-workspace` subcommand, declaring `workspace.*`, `artifact.*`, and `pdf.*` capabilities (including `workspace.read`, `workspace.write`, `workspace.edit`, `workspace.grep`, `workspace.glob`, confined `workspace.run`, networked `workspace.run_online`, and `pdf.index`/`pdf.search`/`pdf.read_page`/`pdf.list`/`pdf.delete`), containing file operations within the actor's folder, recording reversible per-task change sets (`[contributes.changes]`, default 500 MiB per assistant), managing `workspace.toml`, and passing `monoharness-conformance body --level should`. Old installed copies matching the built-in id are ignored; installing, disabling, or removing a built-in id is refused.
 
 #### Scenario: Path traversal is rejected and workspace operations stay isolated per actor
 - **WHEN** an actor attempts `workspace.read` or `workspace.write` with `../` traversal outside their root or exceeds their configured quota
-- **THEN** `plugin-workspace` refuses the action cleanly while valid read/write/edit/grep/glob/run actions execute deterministically inside the actor's directory.
-
-### Requirement: RAG-First PDF Reader Capability Plugin (`plugin-pdf-reader`)
-The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-pdf-reader` declaring `pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, and `pdf.delete`, extracting per-page text via `lopdf`, persisting overlapping page-cited chunks in `MONOHARNESS_PLUGIN_STATE_DIR`, retrieving top-K relevant chunks via BM25 (and hybrid cosine RRF when an embedding endpoint is configured), managing its own `pdf-reader.toml`, and passing `monoharness-conformance body --level should`.
+- **THEN** the built-in workspace refuses the action cleanly while valid operations execute deterministically inside the actor's folder.
 
 #### Scenario: Indexing a multi-page PDF enables page-cited RAG search without dumping raw document text
 - **WHEN** `pdf.index` ingests a multi-page PDF and `pdf.search` queries a topic appearing on a specific page

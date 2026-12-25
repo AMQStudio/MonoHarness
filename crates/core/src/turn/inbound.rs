@@ -1,8 +1,8 @@
 //! Inbound percept, identity, body-state, and actor-facts turn execution.
 
 use monoharness_protocol::{
-    ActorId, Audience, CURRENT_PROTOCOL_VERSION, ChannelId, EventId, ExpectKind, OpaquePayload,
-    OriginActor, PlaceId, Taint, Time,
+    ActorId, Audience, CURRENT_PROTOCOL_VERSION, ChannelId, EventId, ExpectKind, HistoryStart,
+    OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
 
 use crate::event::{
@@ -16,10 +16,7 @@ use crate::rng::SeededRng;
 use crate::state::{encode_actor_facts_from_msg, encode_body_status, encode_identity_payload};
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{
-    append_and_apply, build_classify_plan, record_classify_refusal,
-    wake_reasoning_for_event_with_extra,
-};
+use super::context_emit::{append_and_apply, build_classify_plan, record_classify_refusal};
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_SILENCE_SAMPLE_RATE: f64 = 0.20;
@@ -27,7 +24,7 @@ const DEFAULT_PATIENCE_MS: u64 = 2_000;
 
 pub(super) fn handle_percept_input<S: Store>(
     core: &mut Core<S>,
-    mut percept: Box<monoharness_protocol::Percept>,
+    percept: Box<monoharness_protocol::Percept>,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -38,6 +35,13 @@ pub(super) fn handle_percept_input<S: Store>(
         .is_some_and(|channel| channel.as_str() == "core:background")
     {
         return super::logical::background(core, &percept, now, doors);
+    }
+    // Nobody talks in the place of a task.
+    if percept.place.task().is_some() {
+        return Ok(Vec::new());
+    }
+    if let Some(stored) = recorded_unaddressed(core, &percept)? {
+        return answer_recorded_percept(core, &stored, percept, now, doors);
     }
 
     let origin = percept
@@ -55,6 +59,10 @@ pub(super) fn handle_percept_input<S: Store>(
         repair: percept.repair,
         continued_attention: percept.continued_attention,
         slots: Vec::new(),
+    };
+    let history_start = match percept.linked_since {
+        Some(at) => Some(history_start_at(core, &percept.place, at)?),
+        None => None,
     };
     let mut root = EventRecord::new_root(
         EventKind::Percept,
@@ -77,6 +85,7 @@ pub(super) fn handle_percept_input<S: Store>(
             answered: 0.0,
             channel: percept.channel.clone(),
             peer_expertise_margin: percept.peer_expertise_margin,
+            history_start,
         }),
     );
     if let Some(reply_to) = percept.reply_to {
@@ -86,6 +95,47 @@ pub(super) fn handle_percept_input<S: Store>(
     // Record-first guarantee: append BEFORE touching state or calling doors.
     let stored = append_and_apply(core, root)?;
 
+    answer_recorded_percept(core, &stored, percept, now, doors)
+}
+
+/// How many messages of a place are searched for one that came before.
+const SEARCHED: usize = 200;
+
+/// A message that the log holds without an addressee, and that now comes with one because it is to
+/// be answered after all. It is not written a second time.
+fn recorded_unaddressed<S: Store>(
+    core: &Core<S>,
+    percept: &monoharness_protocol::Percept,
+) -> Result<Option<EventRecord>, CoreError> {
+    // Only chats of connected apps are weighed; the owner's own always have an addressee.
+    if percept.addressees.is_empty() || percept.place.as_str().starts_with("web:") {
+        return Ok(None);
+    }
+    let there =
+        (core.store()).read_place_tail(&percept.place, &[EventKind::Percept], None, SEARCHED)?;
+    for mut event in there.into_iter().rev() {
+        let is_same = event.timestamp_ms == percept.timestamp_ms
+            && event.actor == percept.actor
+            && event.payload == percept.payload;
+        if let Some(EventDetail::PerceptMeta { addressees, .. }) = &mut event.detail
+            && is_same
+            && addressees.is_empty()
+        {
+            addressees.clone_from(&percept.addressees);
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
+/// Decides what to do about `percept`, which the log already holds as `stored`.
+pub(super) fn answer_recorded_percept<S: Store>(
+    core: &mut Core<S>,
+    stored: &EventRecord,
+    mut percept: Box<monoharness_protocol::Percept>,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
     // Step 3: inbound door (only reached after append succeeded). Record-first means the percept
     // is already stored, so core cannot redact it in place: a door that strips or rewrites the
     // percept stops this turn instead, and the verdict keeps the ids the door named.
@@ -108,7 +158,7 @@ pub(super) fn handle_percept_input<S: Store>(
     let blocked = verdict.is_some();
     if let Some((rule, verdict, removed_ids)) = verdict {
         let verdict_rec = EventRecord::derived_from(
-            &stored,
+            stored,
             EventKind::DoorVerdict,
             now,
             ActorId::new("core"),
@@ -130,15 +180,30 @@ pub(super) fn handle_percept_input<S: Store>(
     }
 
     use super::logical;
-    if let Some(turn) = logical::find_requested(core, &stored)? {
+    let addressed = percept.addressees.contains(&core.state().soul_actor_id);
+    // In group channels and pairs, unaddressed messages are recorded for reading only:
+    // no gate decision, no jitter, no OpenWait, no judged silence.
+    let place_s = stored.place.as_str();
+    let is_group_place = place_s.starts_with("web:ch-") || place_s.starts_with("web:pair-");
+    if is_group_place && !addressed {
+        return Ok(Vec::new());
+    }
+    let named = logical::started_by(core, stored)?;
+    let is_named = named.is_some();
+    let running = match named {
+        Some(turn) => Some(turn),
+        None if addressed && !blocked => logical::running_for(core, stored)?,
+        None => None,
+    };
+    if let Some(turn) = running {
         let progress = turn.read(core)?;
-        if progress.terminal {
+        if progress.terminal || turn.root.id == stored.id {
             return Ok(Vec::new());
         }
         if !blocked && let Some(question_id) = progress.question {
             let marker = turn.record(
                 core,
-                &stored,
+                stored,
                 logical::QUESTION_RESOLVED,
                 crate::mini_json::obj(vec![
                     (
@@ -154,23 +219,28 @@ pub(super) fn handle_percept_input<S: Store>(
             )?;
             return turn.wake(core, &marker, now, doors);
         }
-        return Ok(Vec::new());
+        if is_named {
+            return if blocked {
+                Ok(Vec::new())
+            } else {
+                turn.join(core, stored, now, doors)
+            };
+        }
     }
 
     // Cancel any matching open patience `wait`s if a third party answered first (A-08),
     // and check agency (`self_caused`), response predictions, judged silence, and free-text conditions.
     let mut extra_classify_effects: Vec<Effect> = Vec::new();
     let mut matched_resp_id: Option<EventId> = None;
-    let content_miss_event_id: Option<EventId> = None;
     if !blocked {
         // Agency check (R-09, R-36): self-caused match suppresses appraisal and reasoning.
         if let Some(eff_id) = core
             .state()
             .expectation_book
-            .match_self_caused_effect(&stored, &core.state().soul_actor_id)
+            .match_self_caused_effect(stored, &core.state().soul_actor_id)
         {
             let eff_kept = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::ExpectationChanged,
                 now,
                 ActorId::new("core"),
@@ -190,7 +260,7 @@ pub(super) fn handle_percept_input<S: Store>(
             );
             append_and_apply(core, eff_kept)?;
             let self_dec = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::Decision,
                 now,
                 ActorId::new("core"),
@@ -219,12 +289,12 @@ pub(super) fn handle_percept_input<S: Store>(
             .state()
             .open_waits
             .values()
-            .filter(|w| w.matches_third_party_reply(&stored, &core.state().soul_actor_id))
+            .filter(|w| w.matches_third_party_reply(stored, &core.state().soul_actor_id))
             .cloned()
             .collect();
         for wait in matching_waits {
             let cancel_exp = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::ExpectationChanged,
                 now,
                 ActorId::new("core"),
@@ -245,7 +315,7 @@ pub(super) fn handle_percept_input<S: Store>(
             append_and_apply(core, cancel_exp)?;
 
             let withheld_rec = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::Withheld,
                 now,
                 ActorId::new("core"),
@@ -274,7 +344,7 @@ pub(super) fn handle_percept_input<S: Store>(
                 reason: DecisionReason::Yielded,
             };
             let yield_dec = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::Decision,
                 now,
                 ActorId::new("core"),
@@ -299,9 +369,9 @@ pub(super) fn handle_percept_input<S: Store>(
         }
 
         // Link incoming percepts that belong to an active Goal chain (reply_to / caused_by).
-        if let Some(goal_id) = core.state().expectation_book.matches_goal_chain(&stored) {
+        if let Some(goal_id) = core.state().expectation_book.matches_goal_chain(stored) {
             let link_ev = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::ExpectationChanged,
                 now,
                 ActorId::new("core"),
@@ -324,16 +394,12 @@ pub(super) fn handle_percept_input<S: Store>(
         matched_resp_id = core
             .state()
             .expectation_book
-            .matches_any_response_prediction(
-                &stored,
-                &core.state().soul_actor_id,
-                percept.reply_to,
-            );
+            .matches_any_response_prediction(stored, &core.state().soul_actor_id, percept.reply_to);
 
         // Check existing judged silences (answered by another participant OR re-ask by sender).
         process_judged_silences_on_percept(
             core,
-            &stored,
+            stored,
             &percept,
             now,
             &mut extra_classify_effects,
@@ -342,7 +408,7 @@ pub(super) fn handle_percept_input<S: Store>(
         // Check open free-text conditions and unlinked Goal similarity.
         process_free_text_conditions_on_percept(
             core,
-            &stored,
+            stored,
             &percept,
             now,
             &mut extra_classify_effects,
@@ -368,7 +434,7 @@ pub(super) fn handle_percept_input<S: Store>(
             trace: None,
         }
     } else {
-        let gate = core.state().appraise_percept_record(&stored);
+        let gate = core.state().appraise_percept_record(stored);
         if let Some(reason_tag) = gate.trace.silence_audit_reason() {
             let raw_conf = (gate.probability * 20.0).round().clamp(0.0, 20.0) as u8;
             audit_withheld = Some((raw_conf, gate.probability, 0.0, reason_tag));
@@ -388,7 +454,7 @@ pub(super) fn handle_percept_input<S: Store>(
     };
 
     let dec = EventRecord::derived_from(
-        &stored,
+        stored,
         EventKind::Decision,
         now,
         ActorId::new("core"),
@@ -404,7 +470,7 @@ pub(super) fn handle_percept_input<S: Store>(
 
     if let Some((raw_conf, cal_conf, thr, reason_tag)) = audit_withheld {
         let withheld_rec = EventRecord::derived_from(
-            &stored,
+            stored,
             EventKind::Withheld,
             now,
             ActorId::new("core"),
@@ -428,7 +494,7 @@ pub(super) fn handle_percept_input<S: Store>(
     // Finalize any matched Response prediction directly as Answered.
     if let Some(resp_id) = matched_resp_id {
         let ans_rec = EventRecord::derived_from(
-            &stored,
+            stored,
             EventKind::ExpectationChanged,
             now,
             ActorId::new("core"),
@@ -479,7 +545,7 @@ pub(super) fn handle_percept_input<S: Store>(
                     .unwrap_or_else(|| ChannelId::new(percept.actor.as_str()));
                 let silence_window_ms = DEFAULT_PATIENCE_MS;
                 let silence_open = EventRecord::derived_from(
-                    &stored,
+                    stored,
                     EventKind::ExpectationOpened,
                     now,
                     ActorId::new("core"),
@@ -573,7 +639,7 @@ pub(super) fn handle_percept_input<S: Store>(
             );
             let due_ms = now.saturating_add_ms(gate.wait_delta_ms.saturating_add(jitter_ms));
             let wait_rec = EventRecord::derived_from(
-                &stored,
+                stored,
                 EventKind::ExpectationOpened,
                 now,
                 ActorId::new("core"),
@@ -610,24 +676,22 @@ pub(super) fn handle_percept_input<S: Store>(
                         .map(|o| o.score)
                 })
                 .unwrap_or(0.0);
-            let turn_allocated = (percept.addressees.contains(&core.state().soul_actor_id)
+            let turn_allocated = (addressed
                 || f64::from(deg_soul) >= crate::state::DEFAULT_DEG_ALLOC_THRESHOLD)
                 && !suppress_peer_turn_alloc;
             core.state_mut()
                 .turn_allocated_by_trigger
                 .insert(stored.id, turn_allocated);
 
-            if logical::requested_id(&stored).is_some() {
-                logical::start(core, &stored, now)?;
-            }
-
-            let mut wake_effects = wake_reasoning_for_event_with_extra(
-                core,
-                &stored,
-                content_miss_event_id.as_slice(),
-                now,
-                doors,
-            )?;
+            let running = if addressed && !suppress_peer_turn_alloc {
+                logical::running_for(core, stored)?
+            } else {
+                None
+            };
+            let mut wake_effects = match running {
+                Some(turn) => turn.join(core, stored, now, doors)?,
+                None => logical::start(core, stored, now, doors)?,
+            };
             wake_effects.extend(extra_classify_effects);
             return Ok(wake_effects);
         }
@@ -730,6 +794,32 @@ pub(super) fn handle_body_state_input<S: Store>(
     append_and_apply(core, dec)?;
     flush_recalibration_if_pending(core, &stored, "body_state_capability_change", now, doors)?;
     Ok(Vec::new())
+}
+
+/// First event a sender linked at `at` may read, looked up once per place and link.
+fn history_start_at<S: Store>(
+    core: &Core<S>,
+    place: &PlaceId,
+    at: Time,
+) -> Result<HistoryStart, CoreError> {
+    if let Some(known) = core.state().place_history_start.get(place)
+        && known.at_ms == at
+    {
+        return Ok(*known);
+    }
+    let first = core
+        .store()
+        .read_in_order(None, usize::MAX)?
+        .into_iter()
+        .find(|event| event.timestamp_ms >= at)
+        .map_or_else(
+            || EventId::new(core.state().last_seq.as_u64().saturating_add(1)),
+            |event| event.id,
+        );
+    Ok(HistoryStart {
+        at_ms: at,
+        event: first,
+    })
 }
 
 pub(super) fn handle_actor_facts_input<S: Store>(

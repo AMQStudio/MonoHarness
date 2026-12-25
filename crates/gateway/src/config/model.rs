@@ -189,9 +189,10 @@ fn validate_model(raw: RawModel, model: &mut ModelConfig) -> Result<(), ConfigEr
         let output_per_mtok = check(price.output_per_mtok)?;
         model.prices.insert(
             name,
-            ModelPrice {
-                input_per_mtok,
-                output_per_mtok,
+            Price {
+                input: input_per_mtok,
+                cached_input: None,
+                output: output_per_mtok,
             },
         );
     }
@@ -206,13 +207,13 @@ fn validate_model(raw: RawModel, model: &mut ModelConfig) -> Result<(), ConfigEr
         model.model = alias.trim().to_owned();
     }
     if let Some(budget) = raw.daily_token_budget {
-        model.daily_token_budget = check_u64_range(
+        model.daily_token_budget = Some(check_u64_range(
             "model.daily_token_budget",
             budget,
             1,
             100_000_000,
             "1..=100000000",
-        )?;
+        )?);
     }
     if let Some(max_tok) = raw.max_output_tokens {
         let v = check_u64_range(

@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use monoharness_core::Input;
+use monoharness_core::{Input, OpenAction};
 use monoharness_protocol::{
     Action, ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult,
     ActionId, ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams,
@@ -20,8 +20,8 @@ use monoharness_protocol::{
     BodyHeartbeatParams, BodyHeartbeatResult, BodyId, BodyState, BodyStatus,
     CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityId, MAX_INLINE_ATTACHMENT_BYTES,
     PerceptEmitParams, PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId,
-    StateQueryParams, StateQueryResult, TerminationReason, Time, Waist2Error, Waist2Headers,
-    Waist2Method, Waist2Request, Waist2Response, check_version, sort_capabilities,
+    StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason, Time, Waist2Error,
+    Waist2Headers, Waist2Method, Waist2Request, Waist2Response, check_version, sort_capabilities,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -40,7 +40,10 @@ use crate::percept_commands::{self, CommandContext};
 use crate::runtime::{ControlCommand, IngressQueue};
 use crate::seams::GatewaySeams;
 mod connect;
+mod display;
+pub(crate) mod hooks;
 mod inbound;
+mod turnstile;
 
 /// Capability ID for generic adapter-rendered approval prompts (`approval.prompt` -> `approval/resolve`).
 pub const CAPABILITY_APPROVAL_PROMPT: &str = "approval.prompt";
@@ -54,6 +57,8 @@ pub struct ApprovalPromptRequest {
     pub capability_id: CapabilityId,
     pub target_places: Vec<PlaceId>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub expires_at_ms: Time,
 }
 
@@ -106,6 +111,9 @@ impl fmt::Display for BodyRpcError {
 
 impl std::error::Error for BodyRpcError {}
 
+/// How long a body has to say what became of an action after a restart.
+const RESTART_ANSWER_MS: u64 = 5_000;
+
 #[derive(Debug)]
 struct PendingActionEntry {
     body_id: BodyId,
@@ -148,10 +156,12 @@ impl ActionSettlementTracker {
             .insert(action_id.clone(), false);
     }
 
-    fn unqueue(&self, action_id: &ActionId) {
+    /// Forgets an announced action. `true` when it never reached a body and was not withdrawn.
+    fn unqueue(&self, action_id: &ActionId) -> bool {
         self.queued
             .lock_unpoisoned("queued actions lock")
-            .remove(action_id);
+            .remove(action_id)
+            == Some(false)
     }
 
     /// Gives up on an action that Core settled itself: one still queued is never sent, and a
@@ -184,17 +194,36 @@ impl ActionSettlementTracker {
         soul_id: Option<String>,
         cue_guard: Option<WaitCueGuard>,
     ) -> Option<Arc<Notify>> {
+        self.register(
+            action.action_id.clone(),
+            action.capability_id.clone(),
+            action.h_act.clone(),
+            body_id,
+            soul_id,
+            cue_guard,
+        )
+    }
+
+    fn register(
+        &self,
+        action_id: ActionId,
+        capability_id: CapabilityId,
+        h_act: Option<monoharness_protocol::HAct>,
+        body_id: BodyId,
+        soul_id: Option<String>,
+        cue_guard: Option<WaitCueGuard>,
+    ) -> Option<Arc<Notify>> {
         let mut queued = self.queued.lock_unpoisoned("queued actions lock");
-        if queued.remove(&action.action_id) == Some(true) {
+        if queued.remove(&action_id) == Some(true) {
             return None;
         }
         let notify = Arc::new(Notify::new());
         self.pending.lock_unpoisoned("settlement lock").insert(
-            action.action_id.clone(),
+            action_id,
             PendingActionEntry {
                 body_id,
-                capability_id: action.capability_id.clone(),
-                h_act: action.h_act.clone(),
+                capability_id,
+                h_act,
                 soul_id,
                 cue_guard,
                 settled_notify: Arc::clone(&notify),
@@ -305,6 +334,10 @@ pub struct BodyConnection {
     run_nonce: u64,
     places: Vec<PlaceId>,
     capabilities: Vec<CapabilityDescriptor>,
+    /// The plugin takes several requests at once.
+    concurrent: bool,
+    /// Per capability, the JSON pointer to what it works on in its payload.
+    resources: BTreeMap<String, String>,
     outbound_tx: mpsc::Sender<String>,
     pending_rpcs: PendingRpcMap,
     next_rpc_id: Arc<AtomicI64>,
@@ -451,11 +484,20 @@ impl BodyConnection {
     }
 }
 
+pub(crate) type PluginActivator = Arc<
+    dyn Fn(Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Gateway registry routing `PlaceId -> BodyConnection` and dispatching bounded actions.
 #[derive(Clone)]
 pub struct BodyRouter {
     inner: Arc<Mutex<RouterState>>,
+    /// Starts stopped plugins on demand: one per assistant, and one (`None`) for shared plugins.
+    activators: Arc<RwLock<BTreeMap<Option<String>, PluginActivator>>>,
     settlement: ActionSettlementTracker,
+    turnstile: turnstile::Turnstile,
     commands: Arc<Mutex<CommandRegistry>>,
     command_ctx: Arc<RwLock<CommandContext>>,
     command_runtime: Arc<Mutex<Option<CommandRuntimeHandles>>>,
@@ -466,6 +508,7 @@ pub struct BodyRouter {
     clock: Arc<dyn Clock>,
     control_tx: Arc<Mutex<Option<mpsc::Sender<ControlCommand>>>>,
     run_nonce: u64,
+    lost_plugins: tokio::sync::broadcast::Sender<crate::supervisor::LostPlugin>,
     next_direct_reply_seq: Arc<AtomicU64>,
     next_typing_cue_seq: Arc<AtomicU64>,
     next_capability_invoke_seq: Arc<AtomicU64>,
@@ -486,6 +529,25 @@ pub(crate) struct CommandRuntimeHandles {
     pub promises: Arc<Mutex<Vec<crate::runtime::PromiseListItem>>>,
 }
 
+/// For whom an action is carried out.
+#[derive(Debug, Clone)]
+pub struct OnBehalf {
+    pub person: monoharness_protocol::ActorId,
+    /// The assistant whose things it looks at, when that is not the one that asked.
+    pub holder: Option<String>,
+}
+
+/// Kernel-verified caller provenance for one dispatched action (never taken from model payload).
+#[derive(Debug, Clone)]
+pub(crate) struct ActionProvenance {
+    pub taint: monoharness_protocol::Taint,
+    pub origin_actor: monoharness_protocol::ActorId,
+    pub soul_id: String,
+    pub place: String,
+    pub turn_id: Option<String>,
+    pub from_person_turn: bool,
+}
+
 #[derive(Default)]
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
@@ -495,8 +557,13 @@ struct RouterState {
     body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
+    approval_warnings: BTreeMap<ActionId, String>,
+    action_provenance: BTreeMap<ActionId, ActionProvenance>,
+    /// What the manifest of a connected plugin says about its capabilities.
+    manifest_capabilities: BTreeMap<BodyId, BTreeMap<String, crate::plugins::PluginCapabilityMeta>>,
     body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
     attested_oob_bodies: BTreeSet<BodyId>,
+    action_hooks: crate::waist2::hooks::ActionHooks,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
@@ -504,12 +571,40 @@ struct RouterState {
     /// Optional persistence path so background completion correlation survives a
     /// gateway/server restart while the plugin job is still running.
     background_origins_path: Option<std::path::PathBuf>,
+    /// The plugin each body belongs to.
+    body_plugins: BTreeMap<BodyId, String>,
+    /// What each body calls its actions' place when no context is set, by language.
+    context_defaults: BTreeMap<BodyId, BTreeMap<String, String>>,
+    contexts: crate::plugin_context::PluginContexts,
+    looks: crate::plugin_looks::PluginLooks,
+    archive: Option<Arc<crate::app_archive::AppArchive>>,
+    /// Who weighs what nobody in a group addressed to an assistant.
+    unaddressed: Option<mpsc::UnboundedSender<Unaddressed>>,
 }
 
 /// Registers `body_id`'s declared places without letting a per-soul plugin instance
 /// clobber the canonical owner for a shared place (e.g. `saas:workspace`). The
 /// unbound/global body stays canonical; per-soul instances still declare and receive
 /// percepts for the shared place.
+/// What an assistant reads when it wrote in a chat whose app is away.
+pub(crate) const NOT_SENT: &str = "nothing was sent: the app of this chat is not connected";
+
+/// Whether an action puts something into a chat of a connected app. Only that app can do it; any
+/// other one would take the words and nobody would read them.
+fn is_said(action: &Action) -> bool {
+    action.capability_id.as_str().starts_with("chat.")
+        && (action.places.first())
+            .is_some_and(|p| crate::concierge::chats::is_connected_app(p.as_str()))
+}
+
+/// Whether one of `places` belongs to the app of `conn`: `wa:dm:62…` to the one with `wa:…` places.
+fn has_app_of(conn: &BodyConnection, places: &[PlaceId]) -> bool {
+    let app = |place: &PlaceId| place.as_str().split(':').next().map(str::to_owned);
+    places
+        .iter()
+        .any(|place| conn.places.iter().any(|own| app(own) == app(place)))
+}
+
 fn register_body_places(st: &mut RouterState, body_id: &BodyId, places: &[PlaceId]) {
     let new_bound = st.body_soul.contains_key(body_id);
     for place in places {
@@ -555,6 +650,31 @@ fn remove_body_places(st: &mut RouterState, body_id: &BodyId) {
     }
 }
 
+fn plugin_of<'a>(st: &'a RouterState, capability_id: &str) -> Option<&'a str> {
+    let offers = |conn: &BodyConnection| {
+        let mut capabilities = conn.capabilities().iter();
+        capabilities.any(|c| c.id.as_str() == capability_id)
+    };
+    st.body_plugins
+        .iter()
+        .find(|(body, _)| st.bodies.get(*body).is_some_and(offers))
+        .map(|(_, plugin)| plugin.as_str())
+}
+
+/// Headers of a call; the context of the conversation travels in `_meta.context`.
+fn call_headers(
+    key: String,
+    context: Option<crate::plugin_context::PluginContext>,
+) -> Waist2Headers {
+    let mut headers = Waist2Headers::new(key);
+    let shown =
+        context.map(|c| serde_json::json!({ "id": c.id, "value": c.value, "set_by": c.set_by }));
+    if let Some(meta) = shown.and_then(|c| serde_json::from_value(c).ok()) {
+        headers.meta.insert("context".to_owned(), meta);
+    }
+    headers
+}
+
 fn persist_background_origins(st: &RouterState) {
     let Some(path) = &st.background_origins_path else {
         return;
@@ -581,6 +701,9 @@ fn persist_background_origins(st: &RouterState) {
         let _ = std::fs::rename(&tmp, path);
     }
 }
+
+/// A message that names nobody, with the assistant that its app is linked to; `None` is the main one.
+pub(crate) type Unaddressed = (Option<String>, monoharness_protocol::Percept);
 
 /// Receipts settled for a crashed/disconnected body with their origin souls.
 type CrashedSettlements = Vec<(Receipt, Option<String>)>;
@@ -612,7 +735,9 @@ impl BodyRouter {
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(RouterState::default())),
+            activators: Arc::default(),
             settlement: ActionSettlementTracker::new(),
+            turnstile: turnstile::Turnstile::default(),
             commands: Arc::new(Mutex::new(CommandRegistry::new())),
             command_ctx: Arc::new(RwLock::new(CommandContext::default())),
             command_runtime: Arc::new(Mutex::new(None)),
@@ -623,6 +748,7 @@ impl BodyRouter {
             clock,
             control_tx: Arc::new(Mutex::new(None)),
             run_nonce: generate_run_nonce(),
+            lost_plugins: tokio::sync::broadcast::channel(16).0,
             next_direct_reply_seq: Arc::new(AtomicU64::new(1)),
             next_typing_cue_seq: Arc::new(AtomicU64::new(1)),
             next_capability_invoke_seq: Arc::new(AtomicU64::new(1)),
@@ -632,6 +758,14 @@ impl BodyRouter {
             working_cue_ms,
             progress_note_ms,
         }
+    }
+
+    /// Installs what starts the stopped plugins of `soul_id` (`None`: the shared ones) when an
+    /// action needs one.
+    pub(crate) fn set_activator(&self, soul_id: Option<String>, activator: PluginActivator) {
+        self.activators
+            .write_unpoisoned("router activators lock")
+            .insert(soul_id, activator);
     }
 
     /// Enables persistence of background-origin correlation records at `path` and
@@ -654,6 +788,118 @@ impl BodyRouter {
         st.background_origins_path = Some(path);
     }
 
+    /// Reads what plugins attached to conversations from `path` and keeps it there.
+    pub(crate) fn open_contexts(&self, path: std::path::PathBuf) {
+        self.inner.lock_unpoisoned("router lock").contexts =
+            crate::plugin_context::PluginContexts::open(path);
+    }
+
+    /// Reads the names and logos of plugins from `path` and keeps them there.
+    pub(crate) fn open_looks(&self, path: std::path::PathBuf) {
+        self.inner.lock_unpoisoned("router lock").looks =
+            crate::plugin_looks::PluginLooks::open(path);
+    }
+
+    /// The name and logo that a plugin declared when it last ran.
+    pub(crate) fn plugin_look(&self, plugin_id: &str) -> Option<crate::plugin_looks::PluginLook> {
+        let state = self.inner.lock_unpoisoned("router lock");
+        state.looks.of(plugin_id).cloned()
+    }
+
+    pub(crate) fn remember_plugin_look(
+        &self,
+        plugin_id: &str,
+        look: crate::plugin_looks::PluginLook,
+    ) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember(plugin_id, look);
+    }
+
+    /// Keeps the settings that plugin `plugin_id` has, so that they have names before it first runs.
+    pub(crate) fn remember_plugin_settings(&self, plugin_id: &str, schema: &serde_json::Value) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember_settings(plugin_id, schema);
+    }
+
+    /// Connected apps that stop working from now on.
+    #[must_use]
+    pub fn lost_plugins(&self) -> tokio::sync::broadcast::Receiver<crate::supervisor::LostPlugin> {
+        self.lost_plugins.subscribe()
+    }
+
+    pub(crate) fn report_lost_plugin(&self, lost: crate::supervisor::LostPlugin) {
+        let _ = self.lost_plugins.send(lost);
+    }
+
+    /// Hands what apps bring without an addressee to the receiver, which passes it on.
+    pub(crate) fn take_unaddressed(&self) -> mpsc::UnboundedReceiver<Unaddressed> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.inner.lock_unpoisoned("router lock").unaddressed = Some(tx);
+        rx
+    }
+
+    pub(crate) fn set_archive(&self, archive: Arc<crate::app_archive::AppArchive>) {
+        self.inner.lock_unpoisoned("router lock").archive = Some(archive);
+    }
+
+    /// What was written in connected apps before they were connected.
+    #[must_use]
+    pub fn archive(&self) -> Option<Arc<crate::app_archive::AppArchive>> {
+        self.inner.lock_unpoisoned("router lock").archive.clone()
+    }
+
+    /// The contexts of the conversation `place`, by plugin.
+    #[must_use]
+    pub fn contexts_at(
+        &self,
+        place: &str,
+    ) -> BTreeMap<String, crate::plugin_context::PluginContext> {
+        self.inner.lock_unpoisoned("router lock").contexts.at(place)
+    }
+
+    /// Sets or removes the context of `plugin` in the conversation `place`.
+    pub fn set_context(
+        &self,
+        plugin: &str,
+        place: &str,
+        context: Option<crate::plugin_context::PluginContext>,
+    ) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        st.contexts.set(plugin, place, context)
+    }
+
+    /// Gives the conversation `to` the contexts of `from`.
+    pub fn copy_contexts(&self, from: &str, to: &str) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        let contexts = st.contexts.at(from);
+        st.contexts.replace(to, contexts)
+    }
+
+    /// Removes everything attached to a conversation that is deleted.
+    pub fn forget_contexts(&self, place: &str) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        st.contexts.replace(place, BTreeMap::new())
+    }
+
+    /// The plugin that offers `capability_id`.
+    #[must_use]
+    pub fn plugin_of(&self, capability_id: &str) -> Option<String> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        plugin_of(&st, capability_id).map(str::to_owned)
+    }
+
+    pub(crate) fn attach_context(&self, action: &mut Action, conversation: Option<&PlaceId>) {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let plugin = plugin_of(&st, action.capability_id.as_str());
+        st.contexts.attach(action, plugin, conversation);
+    }
+
+    pub(crate) fn has_current_context(&self, action: &Action) -> bool {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let plugin = plugin_of(&st, action.capability_id.as_str());
+        st.contexts.is_current(action, plugin)
+    }
+
     /// Returns the shared [`CommandRegistry`] populated from built-ins and `body/discover` `_meta.commands`.
     #[must_use]
     pub fn command_registry(&self) -> Arc<Mutex<CommandRegistry>> {
@@ -663,12 +909,6 @@ impl BodyRouter {
     /// Replaces the facts adapter slash commands are answered from.
     pub fn set_command_context(&self, ctx: CommandContext) {
         *self.command_ctx.write_unpoisoned("command ctx lock") = ctx;
-    }
-
-    /// Returns a snapshot of the live adapter slash-command context.
-    #[must_use]
-    pub fn command_context(&self) -> CommandContext {
-        self.command_ctx.read_unpoisoned("command ctx lock").clone()
     }
 
     /// Attaches live runtime handles so zero-LLM `/status` and `/context` commands report
@@ -902,14 +1142,6 @@ impl BodyRouter {
             .insert(body_id);
     }
 
-    /// Revokes out-of-band control status for `body_id`.
-    pub fn unregister_out_of_band_control_body(&self, body_id: &BodyId) {
-        self.inner
-            .lock_unpoisoned("router lock")
-            .attested_oob_bodies
-            .remove(body_id);
-    }
-
     /// Returns the shared [`ActionSettlementTracker`].
     #[must_use]
     pub fn settlement(&self) -> &ActionSettlementTracker {
@@ -969,6 +1201,14 @@ impl BodyRouter {
             .collect()
     }
 
+    /// Whether what `action` says can arrive: the app of its chat is connected. True for all that is
+    /// not said in a chat.
+    pub(crate) fn can_be_said(&self, action: &Action) -> bool {
+        !is_said(action)
+            || (self.inner.lock_unpoisoned("router lock").bodies.values())
+                .any(|conn| conn.is_alive() && has_app_of(conn, &action.places))
+    }
+
     /// The body that owns `place`, if one is connected.
     #[must_use]
     pub fn body_of_place(&self, place: &PlaceId) -> Option<BodyId> {
@@ -1024,6 +1264,33 @@ impl BodyRouter {
             .clone()
     }
 
+    /// How to describe an action of `capability_id` to a person.
+    #[must_use]
+    pub fn capability_text(&self, capability_id: &str) -> crate::capabilities::CapabilityText {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let offered = st.bodies.iter().find_map(|(body, conn)| {
+            let offers = |c: &&CapabilityDescriptor| c.id.as_str() == capability_id;
+            Some((body, conn.capabilities().iter().find(offers)?.flags.kind))
+        });
+        let manifest = offered.and_then(|(body, _)| {
+            let declared = st.manifest_capabilities.get(body)?;
+            declared.get(capability_id).cloned()
+        });
+        let context_default = offered
+            .and_then(|(body, _)| st.context_defaults.get(body))
+            .cloned()
+            .unwrap_or_default();
+        let advertised_label =
+            offered.and_then(|(body, _)| st.body_capability_labels.get(body)?.get(capability_id));
+        crate::capabilities::CapabilityText::new(
+            capability_id,
+            offered.and_then(|(_, kind)| kind),
+            advertised_label.map(String::as_str),
+            manifest.unwrap_or_default(),
+            context_default,
+        )
+    }
+
     /// Returns plugin-declared visual metadata (`_meta.icon_svg`, `_meta.assistant_scope`,
     /// `_meta.config_schema` from `body/discover`) keyed by [`BodyId`].
     #[must_use]
@@ -1045,11 +1312,7 @@ impl BodyRouter {
                 match by_id.get_mut(&cap.id) {
                     Some(existing) => {
                         existing.places.extend(cap.places.iter().cloned());
-                        existing.flags.communicative |= cap.flags.communicative;
-                        existing.flags.identity_changing |= cap.flags.identity_changing;
-                        existing.flags.irreversible |= cap.flags.irreversible;
-                        existing.flags.pin_static_core |= cap.flags.pin_static_core;
-                        existing.flags.gateway_internal |= cap.flags.gateway_internal;
+                        existing.flags = existing.flags.combined_with(cap.flags);
                         if existing.description.trim().is_empty()
                             && !cap.description.trim().is_empty()
                         {
@@ -1122,37 +1385,6 @@ impl BodyRouter {
         }
     }
 
-    /// Removes a crashed/disconnected body from routing, logs the failure for the owner,
-    /// settles all its pending actions ONCE as `unknown`, and notifies Core (`BodyStatus::Stopped`).
-    pub fn handle_body_disconnect(&self, body_id: &BodyId, reason: &str) {
-        if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
-            for (receipt, soul_id) in unknown_receipts {
-                let action_id = receipt.action_id.clone();
-                if let Err(err) =
-                    self.ingress
-                        .try_submit_for_soul(soul_id, Input::Receipt(receipt), None)
-                {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Error,
-                        "gateway.receipt",
-                        &format!(
-                            "failed to submit crash unknown receipt for action '{action_id}': {err}"
-                        ),
-                    );
-                }
-            }
-            if let Err(err) = self.ingress.try_submit(Input::BodyState(stopped)) {
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Error,
-                    "gateway.body",
-                    &format!("failed to submit BodyState::Stopped for '{body_id}': {err}"),
-                );
-            }
-        }
-    }
-
     fn prepare_body_disconnect(
         &self,
         body_id: &BodyId,
@@ -1204,14 +1436,23 @@ impl BodyRouter {
     }
 
     /// Spawns a bounded async task to dispatch `action` to the body owning its primary place,
-    /// settling in Core AT MOST ONCE under `action_timeout_ms`.
-    pub fn spawn_dispatch_action(&self, action: Action, soul_id: Option<String>) {
+    /// settling in Core AT MOST ONCE under `action_timeout_ms`. The body gets `turn_id` as
+    /// `_meta.task_id`, and in `_meta.person` whose things the action is about.
+    pub fn spawn_dispatch_action(
+        &self,
+        action: Action,
+        soul_id: Option<String>,
+        turn_id: Option<String>,
+        on_behalf: Option<OnBehalf>,
+    ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
+        let holder = on_behalf.as_ref().and_then(|on| on.holder.as_deref());
+        let ticket = self.enter(&action, holder.or(soul_id.as_deref()));
         tokio::spawn(async move {
             router
-                .dispatch_action_for_soul(action, soul_id.as_deref())
+                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, on_behalf, ticket)
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1266,6 +1507,151 @@ impl BodyRouter {
                 );
             }
         });
+    }
+
+    /// Settles `action` as refused before any body sees it.
+    async fn refuse_action(
+        &self,
+        action: &Action,
+        code: &str,
+        detail: String,
+        soul_id: Option<&str>,
+    ) {
+        let receipt = make_terminal_receipt(
+            action.action_id.clone(),
+            action.capability_id.clone(),
+            action.h_act.clone(),
+            ReceiptOutcome::Refused,
+            Some(code.to_owned()),
+            detail,
+            TerminationReason::Normal,
+            self.clock.now(),
+        );
+        self.submit_receipt_tagged(
+            Input::Receipt(receipt),
+            soul_id.map(str::to_owned),
+            &format!(
+                "failed to submit refusal receipt for action '{}'",
+                action.action_id
+            ),
+        )
+        .await;
+    }
+
+    /// Finds out what became of `actions` that were running when the previous process stopped,
+    /// and submits one final receipt for each, in their order. No action is sent again.
+    pub fn spawn_ask_outcome(&self, actions: Vec<OpenAction>, soul_id: String) {
+        for action in &actions {
+            self.settlement.queue(&action.action_id);
+        }
+        let router = self.clone();
+        tokio::spawn(async move {
+            let answers: Vec<_> = actions
+                .into_iter()
+                .map(|action| {
+                    let (router, soul_id) = (router.clone(), soul_id.clone());
+                    tokio::spawn(async move { router.outcome_of(action, &soul_id).await })
+                })
+                .collect();
+            for answer in answers {
+                let Ok(receipt) = answer.await else { continue };
+                let action_id = receipt.action_id.clone();
+                if router.settlement.unqueue(&action_id) {
+                    let context = format!("failed to submit the outcome of action '{action_id}'");
+                    router
+                        .submit_receipt_tagged(
+                            Input::Receipt(receipt),
+                            Some(soul_id.clone()),
+                            &context,
+                        )
+                        .await;
+                } else {
+                    router.settle_and_submit(&action_id, receipt).await;
+                }
+            }
+        });
+    }
+
+    /// Asks the bodies that offer the capability of `action` what became of it. A body that is
+    /// not connected yet, or still runs the action, has [`RESTART_ANSWER_MS`] to give a result.
+    async fn outcome_of(&self, action: OpenAction, soul_id: &str) -> Receipt {
+        const POLL_MS: u64 = 100;
+        let deadline = self.clock.now().saturating_add_ms(RESTART_ANSWER_MS);
+        let bodies = loop {
+            let bodies = self.bodies_offering(&action.capability_id, soul_id);
+            if !bodies.is_empty() || self.clock.now() >= deadline {
+                break bodies;
+            }
+            let next = self.clock.now().saturating_add_ms(POLL_MS);
+            self.clock.sleep_until(next).await;
+        };
+        for (n, body_id) in bodies.into_iter().enumerate() {
+            // Stop, a crash of the body and the body's own late receipt all settle it as usual.
+            if n > 0 && !self.settlement.is_pending(&action.action_id) {
+                break;
+            }
+            let Some(settled) = self.settlement.register(
+                action.action_id.clone(),
+                action.capability_id.clone(),
+                None,
+                body_id.clone(),
+                Some(soul_id.to_owned()),
+                None,
+            ) else {
+                break;
+            };
+            let answer = self
+                .query_body_state(&body_id, action.action_id.clone())
+                .await;
+            match answer.map(|a| a.status) {
+                Ok(StateQueryStatus::Terminal { receipt })
+                    if receipt.action_id == action.action_id && receipt.validate().is_ok() =>
+                {
+                    return Receipt {
+                        capability_id: action.capability_id,
+                        ..receipt
+                    };
+                }
+                Ok(StateQueryStatus::InFlight { .. }) => {
+                    let notified = settled.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.settlement.is_pending(&action.action_id) {
+                        tokio::select! {
+                            () = notified => {}
+                            () = self.clock.sleep_until(deadline) => {}
+                        }
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        make_terminal_receipt(
+            action.action_id,
+            action.capability_id,
+            None,
+            ReceiptOutcome::Unknown,
+            Some(monoharness_core::OUTCOME_LOST_IN_RESTART.to_owned()),
+            "the process restarted while this action ran; it may or may not have happened"
+                .to_owned(),
+            TerminationReason::Normal,
+            self.clock.now(),
+        )
+    }
+
+    /// Live bodies that offer `capability_id` to `soul_id`.
+    fn bodies_offering(&self, capability_id: &CapabilityId, soul_id: &str) -> Vec<BodyId> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        st.bodies
+            .iter()
+            .filter(|(id, conn)| {
+                conn.is_alive()
+                    && conn.capabilities().iter().any(|c| &c.id == capability_id)
+                    && st.body_soul.get(*id).is_none_or(|bound| bound == soul_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Soul this body was bound to at connect time (`"{plugin}@{soul}"` ids), if any.
@@ -1327,6 +1713,40 @@ impl BodyRouter {
         bound.or(unbound)
     }
 
+    /// Records an approval preflight warning (e.g. non-restorable oversized file) for an action.
+    pub fn record_approval_warning(&self, action_id: &ActionId, warning: String) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .approval_warnings
+            .insert(action_id.clone(), warning);
+    }
+
+    /// Reads any approval preflight warning stored for `action_id`.
+    #[must_use]
+    pub fn approval_warning(&self, action_id: &str) -> Option<String> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .approval_warnings
+            .get(&ActionId::new(action_id))
+            .cloned()
+    }
+
+    /// Records kernel-verified provenance for a dispatched action (consumed by in-process bodies).
+    pub(crate) fn record_action_provenance(&self, action_id: ActionId, prov: ActionProvenance) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .action_provenance
+            .insert(action_id, prov);
+    }
+
+    /// Pops kernel-verified provenance for `action_id` inside an in-process body handler.
+    pub(crate) fn take_action_provenance(&self, action_id: &ActionId) -> Option<ActionProvenance> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .action_provenance
+            .remove(action_id)
+    }
+
     /// Returns `true` if any currently connected, alive Waist-2 body advertises `capability_id`
     /// for `soul_id` (matching a soul-bound body or a gateway-level body).
     #[must_use]
@@ -1338,6 +1758,7 @@ impl BodyRouter {
     /// Directly invokes a capability on a live connected Waist-2 body via `action/execute`
     /// and awaits its settled [`Receipt`] under `action_timeout_ms`.
     ///
+    /// The call carries `_meta.from = "view"`: a person asked for it, not the model.
     /// Returns `Ok(None)` when no connected body advertises `capability_id` (fail-closed).
     pub async fn invoke_capability(
         &self,
@@ -1345,10 +1766,80 @@ impl BodyRouter {
         payload: Value,
         audience: monoharness_protocol::Audience,
         soul_id: Option<&str>,
+        conversation: Option<&str>,
     ) -> Result<Option<Receipt>, BodyRpcError> {
+        let context = conversation.and_then(|place| {
+            let st = self.inner.lock_unpoisoned("router lock");
+            let plugin = plugin_of(&st, capability_id)?;
+            st.contexts.get(plugin, place).cloned()
+        });
         let Some((conn, places)) = self.find_live_capability_body(capability_id, soul_id) else {
             return Ok(None);
         };
+        self.dispatch_direct_on_conn(conn, places, capability_id, payload, audience, context)
+            .await
+    }
+
+    /// Invokes a manifest-declared internal capability (not advertised in model tool schemas)
+    /// directly on the live connected body matching `body_id` (preferring soul-bound instance).
+    pub async fn invoke_internal_on_body(
+        &self,
+        body_id: &str,
+        capability_id: &str,
+        payload: Value,
+        audience: monoharness_protocol::Audience,
+        soul_id: Option<&str>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
+        let target_soul = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let found = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            let mut bound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+            let mut unbound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+            for conn in st.bodies.values() {
+                if !conn.is_alive() {
+                    continue;
+                }
+                let bid = conn.body_id().as_str();
+                if bid != body_id && !bid.starts_with(&format!("{body_id}@")) {
+                    continue;
+                }
+                let places = if let Some(first) = conn.places().first() {
+                    vec![first.clone()]
+                } else {
+                    vec![PlaceId::new("gateway:capability")]
+                };
+                match st.body_soul.get(&conn.body_id) {
+                    Some(b) if b.as_str() == target_soul => {
+                        if bound.is_none() {
+                            bound = Some((conn.clone(), places));
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        if unbound.is_none() {
+                            unbound = Some((conn.clone(), places));
+                        }
+                    }
+                }
+            }
+            bound.or(unbound)
+        };
+        let Some((conn, places)) = found else {
+            return Ok(None);
+        };
+        self.dispatch_direct_on_conn(conn, places, capability_id, payload, audience, None)
+            .await
+    }
+
+    async fn dispatch_direct_on_conn(
+        &self,
+        conn: BodyConnection,
+        places: Vec<PlaceId>,
+        capability_id: &str,
+        payload: Value,
+        audience: monoharness_protocol::Audience,
+        context: Option<crate::plugin_context::PluginContext>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
         let n = self
             .next_capability_invoke_seq
             .fetch_add(1, Ordering::SeqCst);
@@ -1364,7 +1855,12 @@ impl BodyRouter {
             .insert(action_id.clone(), (conn.body_id().clone(), tx));
 
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("exec-{id}")),
+            headers: {
+                let mut headers = call_headers(format!("exec-{id}"), context);
+                let view = monoharness_protocol::MetaValue::String("view".to_owned());
+                headers.meta.insert("from".to_owned(), view);
+                headers
+            },
             action_id: action_id.clone(),
             capability_id: CapabilityId::new(capability_id),
             places,
@@ -1430,62 +1926,42 @@ impl BodyRouter {
     }
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
-    ///
-    /// Routing prefers a connected body owning `action.places.first()` that declares
-    /// `action.capability_id`, then any other place in `action.places` whose owning body declares
-    /// `action.capability_id`, and finally a unique connected body declaring `action.capability_id`
-    /// (rewriting `params.places` to that body's declared places for the capability so tool plugins
-    /// like `web.search` work even when invoked from a chat place like `cli:terminal`).
-    pub async fn dispatch_action(&self, action: Action) {
-        self.dispatch_action_for_soul(action, None).await;
-    }
-
-    async fn auto_resolve_send_media_paths(&self, action: &mut Action, _soul_id: Option<&str>) {
-        let Ok(mut payload_val) = serde_json::from_slice::<Value>(action.payload.as_bytes()) else {
-            return;
-        };
-        let Some(items) = payload_val
-            .get_mut("attachments")
-            .and_then(Value::as_array_mut)
-        else {
-            return;
-        };
-        let changed = false;
-        for item in items.iter_mut() {
-            let Some(obj) = item.as_object_mut() else {
-                continue;
-            };
-            let has_blob = obj
-                .get("blob_ref")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_content = obj
-                .get("content")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            let Some(raw_path) = obj
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-            else {
-                continue;
-            };
-            if has_blob || has_content {
-                continue;
-            }
-            let _ = raw_path;
-        }
-        if changed && let Ok(bytes) = serde_json::to_vec(&payload_val) {
-            action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);
-        }
-    }
-
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
+        let ticket = self.enter(&action, soul_id);
+        self.dispatch_in_turn(action, soul_id, None, None, ticket)
+            .await;
+    }
+
+    async fn dispatch_in_turn(
+        &self,
+        mut action: Action,
+        soul_id: Option<&str>,
+        turn_id: Option<String>,
+        on_behalf: Option<OnBehalf>,
+        mut ticket: turnstile::Ticket,
+    ) {
+        // Hooks of other plugins, and the plugin's own arguments, never contain it.
+        let context = crate::plugin_context::detach(&mut action.payload);
+        if let Some(reason) = self.stopped_by_hook(&action, soul_id).await {
+            self.refuse_action(&action, "plugin_hook_denied", reason, soul_id)
+                .await;
+            return;
+        }
+        // The plugin is chosen after the wait: it may have stopped meanwhile.
+        ticket.ready().await;
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
-        let (target_conn, refusal_reason) = {
+        // Whose plugins run it. The result still goes to the assistant that asked.
+        let holder = (on_behalf.as_ref().and_then(|on| on.holder.clone()))
+            .or_else(|| soul_id.map(str::to_owned));
+        let holder = holder.as_deref();
+        let is_for_owner = self
+            .command_ctx
+            .read_unpoisoned("command ctx lock")
+            .owner
+            .as_ref()
+            == Some(action.origin_actor.actor_id());
+        let find_target = |effective_places: &mut Vec<PlaceId>| {
             let st = self.inner.lock_unpoisoned("router lock");
             let body_supports = |conn: &BodyConnection| {
                 conn.is_alive()
@@ -1494,13 +1970,22 @@ impl BodyRouter {
                         .iter()
                         .any(|c| c.id == action.capability_id)
             };
-            let soul_ok = |conn: &BodyConnection| match soul_id {
+            let is_own = |conn: &BodyConnection| match holder {
                 None => true,
                 Some(s) => st
                     .body_soul
                     .get(&conn.body_id)
                     .is_none_or(|bound| bound.as_str() == s),
             };
+            // The main assistant looks after the others: what the owner has it say to a chat of an
+            // app that only another assistant has goes out there.
+            let speaks_for_another = is_said(&action)
+                && is_for_owner
+                && holder.is_none_or(|soul| soul == crate::souls::DEFAULT_SOUL_ID)
+                && !(st.bodies.values()).any(|conn| {
+                    body_supports(conn) && is_own(conn) && has_app_of(conn, &action.places)
+                });
+            let soul_ok = |conn: &BodyConnection| speaks_for_another || is_own(conn);
             let place_match = action.places.iter().find_map(|p| {
                 let mut bound: Option<BodyConnection> = None;
                 let mut unbound: Option<BodyConnection> = None;
@@ -1512,11 +1997,11 @@ impl BodyRouter {
                         continue;
                     }
                     match st.body_soul.get(&conn.body_id) {
-                        Some(b) if soul_id == Some(b.as_str()) => {
+                        Some(b) if holder == Some(b.as_str()) => {
                             bound = Some(conn.clone());
                         }
-                        Some(_) => {}
-                        None => {
+                        Some(_) if !speaks_for_another => {}
+                        _ => {
                             if unbound.is_none() {
                                 unbound = Some(conn.clone());
                             }
@@ -1533,6 +2018,7 @@ impl BodyRouter {
                     .bodies
                     .values()
                     .filter(|conn| body_supports(conn) && soul_ok(conn))
+                    .filter(|conn| !is_said(&action) || has_app_of(conn, &action.places))
                     .cloned()
                     .collect();
                 // Dynamic-place adapter fallback (e.g. `wa:dm:...` -> body declaring `wa:system`,
@@ -1553,7 +2039,7 @@ impl BodyRouter {
                     }
                 });
                 let bound_conn: Option<BodyConnection> =
-                    if namespace_match.is_none() && providers.len() != 1 && soul_id.is_some() {
+                    if namespace_match.is_none() && providers.len() != 1 && holder.is_some() {
                         let mut bound_iter = providers
                             .iter()
                             .filter(|c| st.body_soul.contains_key(&c.body_id));
@@ -1577,9 +2063,11 @@ impl BodyRouter {
                         .find(|c| c.id == action.capability_id)
                         && !cap.places.is_empty()
                     {
-                        effective_places = cap.places.clone();
+                        *effective_places = cap.places.clone();
                     }
                     (Some(conn), None)
+                } else if providers.is_empty() && is_said(&action) {
+                    (None, Some(("ERR_APP_NOT_CONNECTED", NOT_SENT.to_owned())))
                 } else if providers.is_empty() {
                     let place_owned = primary_place
                         .as_ref()
@@ -1628,6 +2116,28 @@ impl BodyRouter {
                 }
             }
         };
+        let (mut target_conn, mut refusal_reason) = find_target(&mut effective_places);
+        if target_conn.is_none() {
+            let activators: Vec<PluginActivator> = {
+                let all = self.activators.read_unpoisoned("router activators lock");
+                let own = holder.and_then(|id| all.get(&Some(id.to_owned())));
+                own.into_iter().chain(all.get(&None)).cloned().collect()
+            };
+            if !activators.is_empty() {
+                let mut events = vec![format!("on_capability:{}", action.capability_id.as_str())];
+                for p in &action.places {
+                    events.push(format!("on_place:{}", p.as_str()));
+                }
+                for activate in activators {
+                    if activate(events.clone()).await {
+                        (target_conn, refusal_reason) = find_target(&mut effective_places);
+                    }
+                    if target_conn.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
 
         let Some(conn) = target_conn else {
             let (code, detail) = refusal_reason.unwrap_or_else(|| {
@@ -1636,27 +2146,10 @@ impl BodyRouter {
                     "no connected body owns target place".to_owned(),
                 )
             });
-            let receipt = make_terminal_receipt(
-                action.action_id.clone(),
-                action.capability_id.clone(),
-                action.h_act.clone(),
-                ReceiptOutcome::Refused,
-                Some(code.to_owned()),
-                detail,
-                TerminationReason::Normal,
-                self.clock.now(),
-            );
-            let action_id = receipt.action_id.clone();
-            self.submit_receipt_tagged(
-                Input::Receipt(receipt),
-                soul_id.map(str::to_owned),
-                &format!("failed to submit refusal receipt for action '{action_id}'"),
-            )
-            .await;
+            self.refuse_action(&action, code, detail, soul_id).await;
             return;
         };
 
-        let mut action = action;
         let body_id = conn.body_id().clone();
         {
             // Record the authenticated body + originating soul for every dispatched
@@ -1676,20 +2169,9 @@ impl BodyRouter {
                 persist_background_origins(&state);
             }
         }
-        if action.capability_id.as_str() == "chat.send_media" && body_id.as_str() != "builtin-web" {
-            self.auto_resolve_send_media_paths(&mut action, soul_id)
-                .await;
-        }
-        let cap_limit_ms = conn
-            .capabilities()
-            .iter()
-            .find(|c| c.id == action.capability_id)
-            .map(|c| c.typical_latency_ms);
-        // Spec D2: T_act = min(action_timeout_ms, body_limit) when body specifies a bound,
-        // otherwise action_timeout_ms. Wait: typical_latency_ms is an estimate, not a hard timeout,
-        // so keep action_timeout_ms as the hard cap unless explicitly overridden.
-        let _ = cap_limit_ms;
-        let timeout_ms = self.action_timeout_ms.max(1);
+        let timeout_ms = crate::concierge::time_limit_ms(action.capability_id.as_str())
+            .unwrap_or(self.action_timeout_ms)
+            .max(1);
 
         let cue_guard = spawn_wait_cue_monitor(
             Arc::clone(&self.clock),
@@ -1708,8 +2190,17 @@ impl BodyRouter {
             return;
         };
 
+        let mut headers = call_headers(format!("exec-{}", action.action_id), context);
+        if let Some(turn_id) = turn_id {
+            let turn_id = monoharness_protocol::MetaValue::String(turn_id);
+            headers.meta.insert("task_id".to_owned(), turn_id);
+        }
+        if let Some(on) = on_behalf {
+            let person = monoharness_protocol::MetaValue::String(on.person.as_str().to_owned());
+            headers.meta.insert("person".to_owned(), person);
+        }
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("exec-{}", action.action_id)),
+            headers,
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
             places: effective_places,
@@ -1722,15 +2213,16 @@ impl BodyRouter {
         let started_at = self.clock.now();
         let deadline = started_at.saturating_add_ms(timeout_ms);
 
-        match conn
+        let answer = conn
             .call::<ActionExecuteParams, ActionExecuteResult>(
                 Waist2Method::ActionExecute,
                 params,
                 timeout_ms,
                 self.clock.as_ref(),
             )
-            .await
-        {
+            .await;
+        ticket.answered();
+        match answer {
             Ok(exec_res) => {
                 if let Some(receipt) = exec_res.receipt {
                     self.settle_and_submit(&action.action_id, receipt).await;
@@ -1876,12 +2368,26 @@ impl BodyRouter {
     /// keep the legacy ingress retag path.
     async fn submit_receipt_tagged(
         &self,
-        input: Input,
+        mut input: Input,
         soul_id: Option<String>,
         context: &str,
     ) -> bool {
         const INGRESS_SUBMIT_MAX_RETRIES: usize = 10;
         const INGRESS_SUBMIT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+        if let Input::Receipt(receipt) = &mut input {
+            let dropped = display::check_display(receipt);
+            if dropped > 0 {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.receipt",
+                    &format!(
+                        "{dropped} display item(s) of '{}' are not valid and are not shown",
+                        receipt.capability_id
+                    ),
+                );
+            }
+        }
         match self
             .ingress
             .submit_with_retry_for_soul(
@@ -1986,7 +2492,7 @@ impl BodyRouter {
         Ok(res.accepted)
     }
 
-    /// Queries crash-recovery state (`state/query`) on a connected body (`<= 5000 ms`).
+    /// Asks a connected body what it knows of an action (`state/query`).
     pub async fn query_body_state(
         &self,
         body_id: &BodyId,
@@ -2002,10 +2508,11 @@ impl BodyRouter {
         conn.call(
             Waist2Method::StateQuery,
             StateQueryParams {
-                headers: Waist2Headers::new(format!("query-{action_id}")),
+                // A body replays its answer to a key it has seen: every process asks anew.
+                headers: Waist2Headers::new(format!("query-{:016x}-{action_id}", self.run_nonce)),
                 action_id,
             },
-            5_000,
+            RESTART_ANSWER_MS,
             self.clock.as_ref(),
         )
         .await

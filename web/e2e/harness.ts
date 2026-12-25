@@ -163,10 +163,12 @@ export class TapeBackend {
         return json({ version: "0.0.0-e2e", csrf_token: "e2e-csrf", default_soul_id: tape.soul.id, needs_setup: false, gateway_online: true, pending_approvals: 0 });
       case "/api/souls":
         return json([{ id: tape.soul.id, name: tape.soul.name, is_default: true }]);
-      case `/api/souls/${encodeURIComponent(tape.soul.id)}/sessions`:
-        return json([{ place: tape.place, soul_id: tape.soul.id, title: tape.title, last_activity_ms: tape.startedAtMs }]);
+      case "/api/conversations":
+        return json(conversations(tape));
+      case `/api/sessions/${encodeURIComponent(`web:${tape.soul.id}`)}/messages`:
+        return json({ messages: [] });
       case `/api/sessions/${encodeURIComponent(tape.place)}/messages`:
-        return json(this.messages());
+        return json({ messages: this.messages() });
       case "/api/turns/active":
         return json({ turns: this.activeTurns() });
       // Real shapes of the registry endpoints (aliases only, key state only); empty registry by default.
@@ -261,11 +263,22 @@ export class TapeBackend {
  * Serves `tape`, opens the app and waits for the shell. `routes` registers extra handlers after
  * the tape's, so they take precedence over its defaults.
  */
+/** `GET /api/conversations`: the assistant's own chat and the chat of the tape among the earlier ones. */
+export function conversations(tape: Tape, other: object[] = [{ place: tape.place, title: tape.title, last_message: { text: tape.userText, from: "person", timestamp_ms: tape.startedAtMs } }]) {
+  const base = { members: [tape.soul.id], main: tape.soul.id, last_message: null, unread_count: 0, active_schedule_count: 0, running: [] };
+  return {
+    contacts: [{ ...base, place: `web:${tape.soul.id}`, kind: "contact", title: tape.soul.name }],
+    channels: [],
+    pairs: [],
+    other: other.map((c) => ({ ...base, kind: "other", ...c })),
+  };
+}
+
 export async function openChat(page: Page, tape: Tape, routes?: () => Promise<void>): Promise<TapeBackend> {
   const backend = new TapeBackend(page, tape);
   await backend.install();
   await routes?.();
-  await page.goto("/");
+  await page.goto(`/?place=${encodeURIComponent(tape.place)}`);
   await expect(page.getByTestId("app-shell")).toBeVisible();
   return backend;
 }
@@ -280,7 +293,7 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
-const TRANSIENT = new Set(["streaming-caret", "waiting-elapsed", "assistant-live-region", "continuum-loader"]);
+const TRANSIENT = new Set(["turn-elapsed", "assistant-live-region"]);
 
 /** Normalizes durations/clock times so live and reload snapshots are comparable. */
 export function normalizeText(text: string): string {
@@ -315,11 +328,11 @@ export async function snapshotParts(page: Page): Promise<string[]> {
 /** Live DOM must equal the DOM rebuilt from GET /messages after a reload. */
 export async function expectLiveEqualsReload(page: Page, backend: TapeBackend): Promise<void> {
   expect(backend.isFinished, "tape must be fully replayed before the reload comparison").toBe(true);
-  await expect(page.getByTestId("ordered-turn-status")).toHaveCount(0);
+  await expect(page.getByTestId("turn-status")).toHaveCount(0);
   const live = await threadOutline(page);
   const liveParts = await snapshotParts(page);
   await page.reload();
-  await expect(page.getByTestId("ordered-turn-parts").first()).toBeVisible();
+  await expect(page.getByTestId("turn").first()).toBeVisible();
   // Wait on state, not a single early sample: poll until the rebuilt DOM stops changing
   // (or matches live); a mismatch still fails on the explicit assertions below.
   let reloaded: string[] = [];

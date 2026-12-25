@@ -4,7 +4,6 @@ import { contributionVisibilityKey, type ContributionSurface, type PluginContrib
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
   "sidebar_views",
-  "right_panels",
   "chat_panels",
   "message_parts",
   "composer_actions",
@@ -23,7 +22,6 @@ export function filterHiddenContributions(
   const hiddenSet = new Set(hidden);
   const out: PluginContributions = {
     sidebar_views: [],
-    right_panels: [],
     chat_panels: [],
     message_parts: [],
     composer_actions: [],

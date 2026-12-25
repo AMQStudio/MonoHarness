@@ -48,31 +48,38 @@ fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
     trimmed_str(value.as_object()?, "human_prompt")
 }
 
-/// The subject and the arguments of a held action as the owner sees them. `None` when the payload
+/// Longest text the owner can pass on with a denial.
+const MAX_DENIAL_REASON_CHARS: usize = 4000;
+
+/// The subject and the arguments of a held action as the owner sees them: the argument the
+/// manifest names, or the action itself when it is nothing but one text. `None` when the payload
 /// is unknown or cannot be shown exactly; such an action must not be allowed.
-fn shown_payload(payload_utf8: &str) -> Option<(Option<String>, Value)> {
+fn shown_payload(
+    payload_utf8: &str,
+    subject_name: Option<&str>,
+) -> Option<(Option<String>, Value, Option<String>)> {
     if payload_utf8.trim().is_empty() || payload_utf8.contains(char::REPLACEMENT_CHARACTER) {
         return None;
     }
     let mut arguments = serde_json::from_str::<Value>(payload_utf8)
         .unwrap_or_else(|_| Value::String(payload_utf8.to_owned()));
+    let mut context = None;
     if let Some(fields) = arguments.as_object_mut() {
+        context = monoharness_gateway::plugin_context::take_label(fields);
         // The model's own sentence is not part of what runs.
         fields.remove("human_prompt");
     }
     let subject = match &arguments {
-        Value::String(text) => Some(text.clone()),
-        Value::Object(fields) => {
-            let mut texts = fields.values().filter_map(Value::as_str);
-            texts
-                .next()
-                .filter(|_| texts.next().is_none())
-                .map(str::to_owned)
-        }
+        Value::String(text) => Some(text.as_str()),
+        Value::Object(fields) => subject_name
+            .and_then(|name| fields.get(name))
+            .or_else(|| fields.values().next().filter(|_| fields.len() == 1))
+            .and_then(Value::as_str),
         _ => None,
     }
-    .filter(|text| !text.trim().is_empty());
-    Some((subject, arguments))
+    .filter(|text| !text.trim().is_empty())
+    .map(str::to_owned);
+    Some((subject, arguments, context))
 }
 
 /// Describes a held action from the payload that will run; `None` as in [`shown_payload`].
@@ -81,28 +88,26 @@ pub(super) fn approval_request(
     capability_id: &str,
     payload_utf8: &str,
 ) -> Option<ApprovalRequest> {
-    let (subject, arguments) = shown_payload(payload_utf8)?;
-    let router = owner.handle().router();
-    let declared = router
-        .capabilities_by_body()
-        .into_iter()
-        .find_map(|(body, caps)| {
-            let cap = caps.into_iter().find(|c| c.id.as_str() == capability_id)?;
-            let label = router
-                .body_capability_labels()
-                .get(&body)
-                .and_then(|labels| labels.get(capability_id).cloned());
-            Some((cap.flags.kind, label))
-        });
-    let (kind, label) = declared.unwrap_or_default();
+    let text = owner.handle().router().capability_text(capability_id);
+    let (subject, arguments, chosen) = shown_payload(payload_utf8, text.subject.as_deref())?;
+    // A plugin is shown by its name, not by its id.
+    let subject = subject.map(|id| match text.subject.as_deref() {
+        Some("plugin_id") => owner.plugin_name(&id),
+        _ => id,
+    });
+    let text = text.for_call(capability_id, Some(&arguments));
+    let context = chosen.map(ContextText::Chosen).or_else(|| {
+        (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))
+    });
     Some(ApprovalRequest {
-        kind,
-        label: monoharness_gateway::friendly_capability_label_with_declared(
-            capability_id,
-            label.as_deref(),
-        ),
-        subject,
+        action: ActionText {
+            kind: text.kind,
+            label: text.label,
+            subject,
+            activity: text.activity,
+        },
         arguments,
+        context,
     })
 }
 
@@ -176,6 +181,15 @@ pub(super) fn parse_approval_decision(body: &Value) -> Result<bool, &'static str
     Ok(false)
 }
 
+/// Where a request is answered that no turn on a page waits for, such as one of a schedule: words
+/// for a chat of a connected app, which nobody can answer there, in the chat with the assistant.
+fn own_chat(soul_id: &str, places: &[String]) -> Option<String> {
+    places
+        .iter()
+        .any(|place| monoharness_gateway::concierge::chats::is_connected_app(place))
+        .then(|| format!("web:{soul_id}"))
+}
+
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
     match all_pending_approvals(&s).await {
         Ok(entries) => {
@@ -195,7 +209,9 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "expires_at_ms": e.expires_at_ms,
                         "soul_id": soul_id, "soul_name": soul_name,
                         "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
+                        "warning": s.owner.handle().router().approval_warning(&e.action_id),
                         "displayable": request.is_some(),
+                        "chat": s.turns.chat_waiting_for(&e.action_id).or_else(|| own_chat(&soul_id, &e.places)),
                     });
                     if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
                         for (key, value) in fields {
@@ -237,6 +253,16 @@ pub async fn approval_resolve_handler(
     {
         return err_json(StatusCode::CONFLICT, "approval_not_displayable");
     }
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !approved && !text.is_empty())
+        .map(|text| {
+            text.chars()
+                .take(MAX_DENIAL_REASON_CHARS)
+                .collect::<String>()
+        });
     let h_act = body
         .get("h_act")
         .and_then(Value::as_str)
@@ -265,7 +291,7 @@ pub async fn approval_resolve_handler(
         approved,
         resolved_at_ms,
     );
-    let params = monoharness_protocol::ApprovalResolveParams {
+    let mut params = monoharness_protocol::ApprovalResolveParams {
         headers: Waist2Headers::new(format!("web-{}", &crate::auth::random_hex_32()[..16])),
         action_id,
         h_act: h_act_typed,
@@ -275,6 +301,7 @@ pub async fn approval_resolve_handler(
         resolved_at_ms,
         signature: Some(signature),
         out_of_band_channel: true,
+        reason,
     };
     let (mut soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
     let mut place = entry
@@ -283,46 +310,37 @@ pub async fn approval_resolve_handler(
         .find(|p| p.starts_with("web:"))
         .cloned()
         .unwrap_or_else(|| entry.places.first().cloned().unwrap_or_default());
-    let pre_events = all_events_for_soul(&s.owner, &soul_id)
-        .await
-        .unwrap_or_default();
-    if !place.starts_with("web:")
-        && let Some(ev_place) = pre_events.iter().rev().find_map(|ev| {
-            let kind = event_kind(ev);
-            if !matches!(kind.as_str(), "receipt" | "action") {
-                return None;
-            }
-            let aid = detail_field(ev, "action_id").and_then(Value::as_str)?;
-            let evp = event_place(ev);
-            (aid == id && evp.starts_with("web:")).then(|| evp.to_owned())
-        })
-    {
-        place = ev_place;
-        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
-            soul_id = resolved_soul;
-        }
-    }
     let origin = s.turns.pending_origin(&soul_id, "approval", &id);
     if let Some((sid, p, _)) = &origin {
         soul_id.clone_from(sid);
         place.clone_from(p);
+    } else if !place.starts_with("web:")
+        && let Some((chat, _)) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
+    {
+        place = chat;
+        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
+            soul_id = resolved_soul;
+        }
     }
+    // Words in place of a press are a message of the chat: it stays there and is answered.
+    if params.reason.is_some()
+        && let Some(words) = body["reason"].as_str().map(str::trim)
+        && let Some((chat, record)) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
+        && (s.owner.turn_submit_answer(words, &chat, &soul_id, record))
+            .await
+            .is_ok()
+    {
+        params.reason = None;
+    }
+    let unsent = params.reason.clone();
     match s.owner.approvals_resolve(params).await {
         Ok(mut v) => {
             let followup_turn_id = origin.map(|(_, _, tid)| tid);
             if let Some(tid) = &followup_turn_id
                 && v["applied"].as_bool().unwrap_or(true)
             {
-                s.turns.publish(
-                    tid,
-                    TurnEvent::ApprovalResolved {
-                        action_id: id.clone(),
-                        approved,
-                    },
-                    now_ms(&s.owner),
-                );
                 s.turns
-                    .notify_approval_resolved(&soul_id, &place, approved, now_ms(&s.owner));
+                    .approval_resolved(tid, &id, approved, unsent, now_ms(&s.owner));
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("turn_id".into(), json!(tid));
                     obj.insert("place".into(), json!(place));
@@ -369,20 +387,25 @@ mod tests {
 
     #[test]
     fn a_request_shows_what_runs_or_cannot_be_shown_at_all() {
-        let (subject, arguments) =
-            shown_payload(r#"{"command":"rm -rf build","human_prompt":"May I clean up?"}"#)
-                .expect("displayable");
+        let (subject, arguments, context) = shown_payload(
+            r#"{"command":"rm -rf build","human_prompt":"May I clean up?","mono:context":{"place":"p","id":"folder","label":"shop","value":{"secret":1},"set_by":"o"}}"#,
+            None,
+        )
+        .expect("displayable");
         assert_eq!(subject.as_deref(), Some("rm -rf build"));
         assert_eq!(arguments, json!({ "command": "rm -rf build" }));
+        assert_eq!(context.as_deref(), Some("shop"));
 
-        // Two texts: neither may stand for the whole action.
-        let (subject, arguments) =
-            shown_payload(r#"{"path":"a.txt","content":"x"}"#).expect("displayable");
+        // Two texts: only the manifest can say which one the action works on.
+        let two = r#"{"path":"a.txt","content":"x"}"#;
+        let named = shown_payload(two, Some("path")).expect("displayable");
+        assert_eq!(named.0.as_deref(), Some("a.txt"));
+        let (subject, arguments, _) = shown_payload(two, None).expect("displayable");
         assert_eq!(subject, None);
         assert_eq!(arguments, json!({ "path": "a.txt", "content": "x" }));
 
         for unknown in ["", "  ", "{\"command\":\"rm \u{fffd}\"}"] {
-            assert_eq!(shown_payload(unknown), None, "{unknown:?}");
+            assert_eq!(shown_payload(unknown, None), None, "{unknown:?}");
         }
     }
 }

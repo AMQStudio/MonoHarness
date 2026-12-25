@@ -12,6 +12,10 @@ pub(super) fn spawn_background_session_titler(
     user_prompt: String,
     assistant_text: Option<String>,
 ) {
+    // Contacts (`web:<soul>`), channels (`web:ch-*`), and pairs (`web:pair-*`) never take auto-titles.
+    if place == format!("web:{soul_id}") || monoharness_gateway::is_group_place(&place) {
+        return;
+    }
     tokio::spawn(async move {
         let owner_bg = Arc::clone(&owner);
         let sid = soul_id.clone();
@@ -258,114 +262,4 @@ pub(super) fn project_safe_detail(
         }
     }
     (!safe.is_empty()).then_some(Value::Object(safe))
-}
-
-pub(super) fn build_cap_ui_meta_map(state: &AppState) -> HashMap<String, CapUiEntry> {
-    let mut out = HashMap::new();
-    let listed = state.owner.plugins_list();
-    if let Some(arr) = listed.get("plugins").and_then(Value::as_array) {
-        for p in arr {
-            let Some(plugin_id) = p.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let visual = crate::plugin_ui::resolve_plugin_visual_in_state(state, plugin_id);
-            for (cap_id, meta) in &visual.capability_meta {
-                out.insert(
-                    cap_id.clone(),
-                    CapUiEntry {
-                        plugin_id: plugin_id.to_owned(),
-                        activity_label_i18n: (!meta.activity_label_i18n.is_empty())
-                            .then(|| meta.activity_label_i18n.clone()),
-                        completed_label_i18n: (!meta.completed_label_i18n.is_empty())
-                            .then(|| meta.completed_label_i18n.clone()),
-                    },
-                );
-            }
-            if let Some(caps) = p.get("capabilities").and_then(Value::as_array) {
-                for c in caps {
-                    let Some(cap_id) = c.as_str() else {
-                        continue;
-                    };
-                    out.entry(cap_id.to_owned()).or_insert_with(|| CapUiEntry {
-                        plugin_id: plugin_id.to_owned(),
-                        activity_label_i18n: None,
-                        completed_label_i18n: None,
-                    });
-                }
-            }
-        }
-    }
-    for (cap_id, activity_en, activity_id, completed_en, completed_id) in [
-        (
-            "skill.read",
-            "Reading skill",
-            "Membaca skill",
-            "Read skill",
-            "Membaca skill",
-        ),
-        (
-            "receipt.read",
-            "Reading artifact",
-            "Membaca artefak",
-            "Read artifact",
-            "Membaca artefak",
-        ),
-        (
-            "system.interaction_request",
-            "Asking for input",
-            "Menanyakan klarifikasi",
-            "Asked for input",
-            "Menanyakan klarifikasi",
-        ),
-        (
-            "system.soul_manage",
-            "Managing assistant",
-            "Mengelola asisten",
-            "Managed assistant",
-            "Mengelola asisten",
-        ),
-        (
-            "system.schedule_manage",
-            "Managing schedule",
-            "Mengelola jadwal",
-            "Managed schedule",
-            "Mengelola jadwal",
-        ),
-        (
-            "system.status_diagnose",
-            "Diagnosing status",
-            "Mendiagnosis status",
-            "Diagnosed status",
-            "Mendiagnosis status",
-        ),
-        (
-            "system.config_inspect",
-            "Inspecting settings",
-            "Memeriksa pengaturan",
-            "Inspected settings",
-            "Memeriksa pengaturan",
-        ),
-        (
-            "system.config_set",
-            "Updating settings",
-            "Memperbarui pengaturan",
-            "Updated settings",
-            "Memperbarui pengaturan",
-        ),
-    ] {
-        out.entry(cap_id.to_owned()).or_insert_with(|| {
-            let mut activity = BTreeMap::new();
-            activity.insert("en".to_owned(), activity_en.to_owned());
-            activity.insert("id".to_owned(), activity_id.to_owned());
-            let mut completed = BTreeMap::new();
-            completed.insert("en".to_owned(), completed_en.to_owned());
-            completed.insert("id".to_owned(), completed_id.to_owned());
-            CapUiEntry {
-                plugin_id: "gateway".to_owned(),
-                activity_label_i18n: Some(activity),
-                completed_label_i18n: Some(completed),
-            }
-        });
-    }
-    out
 }

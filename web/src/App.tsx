@@ -3,40 +3,46 @@ import {
   AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
-import { PluginSurfaces } from "./kit/PluginSurfaces";
+import { syncUrlState } from "./lib/urlState";
+import { DICTS, setBrand } from "./i18n";
+import { Stay } from "./kit/ui/stay";
 import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
-const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ default: m.ScopedSettings })));
-const PluginsDirectoryPage = lazy(() => import("./kit/PluginsDirectoryPage").then((m) => ({ default: m.PluginsDirectoryPage })));
-const ApprovalsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.ApprovalsDrawer })));
-const DelegationsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.DelegationsDrawer })));
-const SetupWizard = lazy(() => import("./kit/SetupWizard").then((m) => ({ default: m.SetupWizard })));
+const Settings = lazy(() => import("./kit/settings/Settings").then((m) => ({ default: m.Settings })));
+const ConnectModel = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectModel })));
 const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
+
+const ConnectDialog = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectDialog })));
 
 /**
  * MonoHarness local app shell. All reusable UI lives in src/kit; this file
  * only wires composition (provider, layout, auth gate, setup gate,
- * global shortcuts, plugin panel host).
+ * global shortcuts, address).
  */
 export default function App({
-  hideSetupWizard = false,
+  hideSetup = false,
   hideAuthGate = false,
-  visibleSettingsTabs,
+  visibleSettingsSections,
   deploymentMode = "local",
+  brandVariant = "harness",
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
   onShare,
 }: MonoKitComposition = {}) {
+  setBrand(brandVariant);
   const needsSetup = useStore((s) => s.needsSetup);
   const bootReady = useStore((s) => s.bootReady);
-  const setupWizardOpen = useStore((s) => s.setupWizardOpen);
-  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const connectModelOpen = useStore((s) => s.connectModelOpen);
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const theme = useStore((s) => s.theme);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
   const auth = useStore((s) => s.auth);
   const setDeploymentMode = useStore((s) => s.setDeploymentMode);
+  const finishSetup = useStore((s) => s.finishSetup);
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const skipSetup = useStore((s) => s.skipSetup);
 
   useEffect(() => {
     setDeploymentMode(deploymentMode);
@@ -63,12 +69,16 @@ export default function App({
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "Comma" || e.key === "," || e.key === "<")) {
         e.preventDefault();
         const s = useStore.getState();
-        s.setSettings(true, s.settingsScope === "global" ? "global" : s.settingsScope, s.settingsTab);
+        s.setSettings(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setQuickSearchOpen]);
+
+  useEffect(() => syncUrlState(), []);
+  // Settings and plugins cover the whole window; nothing behind them may take focus.
+  const covered = useStore((s) => s.settingsOpen);
 
   if (!bootReady) {
     return (
@@ -87,15 +97,11 @@ export default function App({
     );
   }
 
-  if (needsSetup === true && !hideSetupWizard) {
+  if (needsSetup === true && !hideSetup) {
     return (
       <MonoClientProvider>
         <Suspense fallback={null}>
-          <SetupWizard
-            onComplete={() => {
-              void useStore.getState().init();
-            }}
-          />
+          <ConnectModel onConnected={() => void finishSetup()} onSkip={() => void skipSetup()} />
         </Suspense>
         <Toasts />
       </MonoClientProvider>
@@ -104,23 +110,24 @@ export default function App({
 
   return (
     <MonoClientProvider>
-      <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell">
+      <div className="mono-page relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg md:p-2.5 md:pl-0" data-testid="app-shell" inert={covered}>
+        <button
+          type="button"
+          className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-accent focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-accentfg"
+          onClick={() => document.getElementById("message")?.focus()}
+        >
+          {t.skipToMessage}
+        </button>
         <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
         <Chat onShare={onShare} />
       </div>
       <Suspense fallback={null}>
-        <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
-        <PluginsDirectoryPage deploymentMode={deploymentMode} />
-        <ApprovalsDrawer />
-        <DelegationsDrawer />
+        <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <QuickSearch />
       </Suspense>
-      {setupWizardOpen ? (
-        <Suspense fallback={null}>
-          <SetupWizard onClose={() => setSetupWizardOpen(false)} />
-        </Suspense>
-      ) : null}
-      <PluginSurfaces />
+      <Suspense fallback={null}>
+        <Stay>{connectModelOpen ? <ConnectDialog provider={typeof connectModelOpen === "string" ? connectModelOpen : undefined} onClose={() => setConnectModelOpen(false)} /> : null}</Stay>
+      </Suspense>
       <Toasts />
     </MonoClientProvider>
   );

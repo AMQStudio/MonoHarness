@@ -433,6 +433,7 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
                                 typical_latency_ms: 50,
                                 capability_schema_hash: CapabilitySchemaHash::new("h-ext"),
                                 sensed_effect: None,
+                                parameters: None,
                             }],
                         };
                         let resp = Waist2Response::ok(
@@ -746,7 +747,7 @@ async fn receipt_submission_retries_on_backpressure_and_logs_error_on_shutdown()
         h_act: None,
         timestamp_ms: Time::from_millis(5_000),
     };
-    router.dispatch_action(unknown_action).await;
+    router.dispatch_action_for_soul(unknown_action, None).await;
 
     let errors: Vec<_> = diagnostics
         .records()
@@ -768,7 +769,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
 
     let mut cfg = mock_config("budget-mock");
 
-    cfg.model.daily_token_budget = 1_000;
+    cfg.model.daily_token_budget = Some(1_000);
 
     let invalid_act = json!({
         "protocol_version": { "major": 1, "minor": 0 },
@@ -869,7 +870,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(handle.budget().snapshot(clock.now()), (40, 1_000));
+        assert_eq!(handle.budget().snapshot(clock.now()), (40, Some(1_000)));
 
         // Simulate out-of-band TUI titler Classify call via metered_classify_route().
         let (titler_provider, titler_model) = handle.metered_classify_route();
@@ -881,7 +882,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             "title this",
         );
         titler_provider.invoke(&req).expect("classify call");
-        assert_eq!(handle.budget().snapshot(clock.now()), (70, 1_000));
+        assert_eq!(handle.budget().snapshot(clock.now()), (70, Some(1_000)));
 
         rt.shutdown().await;
     }
@@ -908,7 +909,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
         .expect("start boot 2");
 
         let handle2 = rt2.handle();
-        assert_eq!(handle2.budget().snapshot(clock2.now()), (70, 1_000));
+        assert_eq!(handle2.budget().snapshot(clock2.now()), (70, Some(1_000)));
         let rows = handle2.budget().usage_snapshot(clock2.now());
         assert_eq!(
             rows.iter().find(|r| r.purpose == "reason").map(|r| (
@@ -944,7 +945,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(handle2.budget().snapshot(clock2.now()), (90, 1_000));
+        assert_eq!(handle2.budget().snapshot(clock2.now()), (90, Some(1_000)));
         rt2.shutdown().await;
     }
 
@@ -964,7 +965,10 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
     )
     .await
     .expect("start boot 3");
-    assert_eq!(rt3.handle().budget().snapshot(clock3.now()), (0, 1_000));
+    assert_eq!(
+        rt3.handle().budget().snapshot(clock3.now()),
+        (0, Some(1_000))
+    );
     rt3.shutdown().await;
 }
 
@@ -1036,6 +1040,7 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                             },
                         )).unwrap()),

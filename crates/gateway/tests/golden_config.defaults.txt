@@ -7,7 +7,7 @@ GatewayConfig {
     data_dir: None,
     plugin_catalog_url: "",
     soul: SoulConfig {
-        name: "MonoHarness",
+        name: "Mono",
         language: "en",
         timezone: "UTC",
         seed: 1,
@@ -27,7 +27,7 @@ GatewayConfig {
     },
     model: ModelConfig {
         model: "",
-        daily_token_budget: 100000,
+        daily_token_budget: None,
         max_output_tokens: None,
         output_limits: OutputLimitProfile {
             reason: 16384,
@@ -52,8 +52,8 @@ GatewayConfig {
         prices: {},
     },
     embed: EmbedConfig {
-        backend: Hash,
-        model_ver: "hash-blake3-v1",
+        backend: EmbeddingGemma2,
+        model_ver: "egemma2-256",
         dim_d: 256,
         timeout_ms: 2000,
         model_path: None,
@@ -65,7 +65,9 @@ GatewayConfig {
     valve: ValveSectionConfig {
         mode: "enforcing",
         max_chain_wakes: 8,
-        guest_access: true,
+        answer_everyone: false,
+        never_answer: [],
+        always_answer: [],
         cedar_abac: true,
         line2_scope: true,
         taint_blocking: true,
@@ -87,6 +89,12 @@ GatewayConfig {
     web: WebConfig {
         dictation: true,
     },
+    channels: ChannelsConfig {
+        director: "auto",
+        exchange_max_answers: 12,
+        exchange_cost_share: 0.25,
+        timing_pause_ms: 20000,
+    },
     persons: [],
     bodies: [],
     plugins: [],
@@ -107,7 +115,7 @@ GatewayConfig {
   "data_dir": null,
   "plugin_catalog_url": "",
   "soul": {
-    "name": "MonoHarness",
+    "name": "Mono",
     "language": "en",
     "timezone": "UTC",
     "seed": 1,
@@ -128,7 +136,9 @@ GatewayConfig {
   "valve": {
     "mode": "enforcing",
     "max_chain_wakes": 8,
-    "guest_access": true,
+    "answer_everyone": false,
+    "never_answer": [],
+    "always_answer": [],
     "cedar_abac": true,
     "line2_scope": true,
     "taint_blocking": true,
@@ -141,8 +151,8 @@ GatewayConfig {
     "proactive_cap": true
   },
   "embed": {
-    "backend": "hash",
-    "model_ver": "hash-blake3-v1",
+    "backend": "embeddinggemma2",
+    "model_ver": "egemma2-256",
     "dim_d": 256,
     "timeout_ms": 2000,
     "model_path": null,
@@ -161,12 +171,18 @@ GatewayConfig {
   "web": {
     "dictation": true
   },
+  "channels": {
+    "director": "auto",
+    "exchange_max_answers": 12,
+    "exchange_cost_share": 0.25,
+    "timing_pause_ms": 20000
+  },
   "roles": {
     "fallback": null
   },
   "model": {
     "alias": "",
-    "daily_token_budget": 100000,
+    "daily_token_budget": null,
     "temperature": null,
     "reasoning_effort": "auto",
     "max_output_tokens": null,

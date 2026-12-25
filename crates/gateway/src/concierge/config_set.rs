@@ -38,11 +38,40 @@ fn secret_write_refusal(key: &str) -> (ReceiptOutcome, Option<String>, Value) {
     )
 }
 
+/// The settings a call names, each by its full name.
+fn wanted_settings(
+    payload: &[u8],
+) -> Result<std::collections::BTreeMap<String, Value>, &'static str> {
+    let mut flattened = flatten_config_patch_keys(payload)?;
+    // Agents often send the hours of rest without their section.
+    for (bare, canonical) in [
+        ("quiet_hours", "valve.quiet_hours"),
+        ("quiet_hours_start", "valve.quiet_hours_start"),
+        ("quiet_hours_end", "valve.quiet_hours_end"),
+    ] {
+        if let Some(v) = flattened.remove(bare) {
+            flattened.entry(canonical.to_owned()).or_insert(v);
+        }
+    }
+    Ok(flattened)
+}
+
+/// Why this call cannot work, known before the owner is asked: a setting that does not exist.
+pub(crate) fn unknown_setting(action: &monoharness_protocol::Action) -> Option<String> {
+    if action.capability_id.as_str() != CAP_CONFIG_SET {
+        return None;
+    }
+    let wanted = wanted_settings(action.payload.as_bytes()).ok()?;
+    let unknown = (wanted.keys())
+        .find(|key| find_setting(key).is_none() && !is_secret_key_for_concierge(key))?;
+    Some(format!("unknown configuration key '{unknown}'"))
+}
+
 pub(super) async fn handle_config_set(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let flattened = match flatten_config_patch_keys(payload) {
+    let flattened = match wanted_settings(payload) {
         Ok(map) => map,
         Err(reason) => {
             return refuse(
@@ -54,26 +83,6 @@ pub(super) async fn handle_config_set(
             );
         }
     };
-
-    // Belt-and-braces meta strip + quiet-hours alias normalization.
-    // `human_prompt` must never reach validation/persistence, and agents commonly
-    // send bare `quiet_hours_start`/`quiet_hours_end`/`quiet_hours` keys — map them
-    // onto their canonical valve.* settings so the values actually persist.
-    let mut flattened = flattened;
-    flattened.retain(|key, _| {
-        !key.rsplit('.')
-            .next()
-            .is_some_and(|last| last.eq_ignore_ascii_case("human_prompt"))
-    });
-    for (bare, canonical) in [
-        ("quiet_hours", "valve.quiet_hours"),
-        ("quiet_hours_start", "valve.quiet_hours_start"),
-        ("quiet_hours_end", "valve.quiet_hours_end"),
-    ] {
-        if let Some(v) = flattened.remove(bare) {
-            flattened.entry(canonical.to_owned()).or_insert(v);
-        }
-    }
 
     if flattened.is_empty() {
         return refuse(
@@ -115,16 +124,24 @@ pub(super) async fn handle_config_set(
     let applied_keys: Vec<String> = flattened.keys().cloned().collect();
 
     match owner.config_apply(&nested_patch).await {
-        Ok(report) => done(json!({
-            "ok": true,
-            "applied_keys": applied_keys,
-            "reloaded": {
-                "valve": report.valve,
-                "provider": report.provider,
-                "plugins": report.plugins,
-            },
-            "restart_required": report.restart_required,
-        })),
+        Ok(report) => {
+            let mut answer = json!({
+                "ok": true,
+                "applied_keys": applied_keys,
+                "reloaded": {
+                    "valve": report.valve,
+                    "provider": report.provider,
+                    "plugins": report.plugins,
+                },
+                "restart_required": report.restart_required,
+            });
+            let is_about_answers =
+                |key: &String| key.starts_with("valve.") && key.contains("answer");
+            if applied_keys.iter().any(is_about_answers) {
+                answer["who_is_answered"] = json!(owner.who_is_answered());
+            }
+            done(answer)
+        }
         Err(err) => refuse(
             "CONFIG_APPLY_FAILED",
             json!({

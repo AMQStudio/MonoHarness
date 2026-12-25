@@ -10,12 +10,15 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
+
+use super::registry::{Dialect, Price, ProviderDef};
 
 /// Default HTTP timeout for a single provider `/models` discovery request.
 pub const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Per-model metadata extracted from a provider's `/models` response.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DiscoveredModel {
     pub id: String,
     /// Per-model reasoning effort levels advertised by the provider, when present.
@@ -26,6 +29,10 @@ pub struct DiscoveredModel {
     pub default_max_output_tokens: Option<u32>,
     /// Provider-reported maximum output tokens, when present.
     pub max_output_tokens: Option<u32>,
+    /// How many tokens fit into one request, when present.
+    pub context_window: Option<u64>,
+    /// What it costs, when present.
+    pub price: Option<Price>,
 }
 
 impl DiscoveredModel {
@@ -44,14 +51,23 @@ impl DiscoveredModel {
     }
 }
 
-/// In-memory cache of provider `/models` discovery results, keyed by provider id.
+/// How long a listing counts as new. A provider that could not be read is asked again sooner.
+const FRESH: Duration = Duration::from_secs(600);
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct Listing {
+    ask_again: Instant,
+    models: BTreeMap<String, DiscoveredModel>,
+}
+
+/// What each provider lists under `/models`, by provider id.
 ///
-/// Cleared on registry reload so updated provider URLs, keys, or upstream catalogs
-/// are picked up on the next listing.
+/// Cleared on registry reload, so that a new address or key counts at once.
 #[derive(Debug)]
 pub struct DiscoveryCache {
     client: reqwest::Client,
-    entries: RwLock<BTreeMap<String, BTreeMap<String, DiscoveredModel>>>,
+    entries: RwLock<BTreeMap<String, Listing>>,
 }
 
 impl Default for DiscoveryCache {
@@ -80,31 +96,53 @@ impl DiscoveryCache {
         }
     }
 
-    /// Returns cached discovery results for `provider_id`, or fetches
-    /// `GET {base_url}/models` once and caches the parsed result.
-    ///
-    /// Network errors, non-2xx responses, and unknown response shapes are cached as
-    /// an empty map so repeated picker loads do not stall on unsupported endpoints.
+    /// The models of a provider: those known when they are fresh, else asked for now. When the
+    /// provider cannot be read, the ones known before stay, and it is left alone for a moment.
     pub async fn get_or_fetch(
         &self,
-        provider_id: &str,
-        base_url: &str,
+        provider: &ProviderDef,
         api_key: Option<&str>,
     ) -> BTreeMap<String, DiscoveredModel> {
-        if let Some(cached) = self.entries.read().await.get(provider_id) {
-            return cached.clone();
+        if let Some(known) = self.entries.read().await.get(&provider.id)
+            && Instant::now() < known.ask_again
+        {
+            return known.models.clone();
         }
-        let fetched = fetch_models(&self.client, base_url, api_key).await;
-        let mut guard = self.entries.write().await;
-        guard.insert(provider_id.to_owned(), fetched.clone());
-        fetched
+        let listed = list_models(
+            &self.client,
+            provider.dialect,
+            &provider.base_url,
+            api_key,
+            &BTreeMap::new(),
+        )
+        .await
+        .map(by_id)
+        .unwrap_or_default();
+        let mut entries = self.entries.write().await;
+        let listing = if listed.is_empty() {
+            Listing {
+                ask_again: Instant::now() + RETRY_AFTER,
+                models: entries
+                    .remove(&provider.id)
+                    .map(|known| known.models)
+                    .unwrap_or_default(),
+            }
+        } else {
+            Listing {
+                ask_again: Instant::now() + FRESH,
+                models: listed,
+            }
+        };
+        let models = listing.models.clone();
+        entries.insert(provider.id.clone(), listing);
+        models
     }
 
     /// Synchronously returns a previously cached model entry without blocking.
     #[must_use]
     pub fn get_cached(&self, provider_id: &str, model_id: &str) -> Option<DiscoveredModel> {
         let guard = self.entries.try_read().ok()?;
-        guard.get(provider_id)?.get(model_id).cloned()
+        guard.get(provider_id)?.models.get(model_id).cloned()
     }
 
     /// Clears all cached provider discovery entries (called on registry reload).
@@ -113,30 +151,71 @@ impl DiscoveryCache {
     }
 }
 
-async fn fetch_models(
+/// Why a provider's model listing could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelListError {
+    /// The provider answered with a non-success HTTP status.
+    Status { code: u16, body: String },
+    /// No answer arrived in time.
+    Timeout,
+    /// The address could not be reached.
+    Unreachable,
+}
+
+/// Asks a provider for its models, in the provider's own order. The key travels only in a
+/// header; `extra_headers` come from the provider preset. An answer without a model list yields an empty vector.
+///
+/// # Errors
+/// [`ModelListError`] when the provider refuses, times out or cannot be reached.
+pub async fn list_models(
     client: &reqwest::Client,
+    dialect: Dialect,
     base_url: &str,
     api_key: Option<&str>,
-) -> BTreeMap<String, DiscoveredModel> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return BTreeMap::new();
+    extra_headers: &BTreeMap<String, String>,
+) -> Result<Vec<DiscoveredModel>, ModelListError> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(ModelListError::Unreachable);
     }
-    let url = format!("{trimmed}/models");
-    let mut req = client.get(&url);
+    // Without a size these two list only the first page.
+    let page = match dialect {
+        Dialect::OpenAiChat => "",
+        Dialect::MessagesApi => "?limit=1000",
+        Dialect::GenerateContentApi => "?pageSize=1000",
+    };
+    let mut req = client.get(format!("{base}/models{page}"));
+    for (name, value) in extra_headers {
+        req = req.header(name, value);
+    }
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        req = req.bearer_auth(key);
+        req = match dialect {
+            Dialect::OpenAiChat => req.bearer_auth(key),
+            Dialect::MessagesApi => req.header("x-api-key", key),
+            Dialect::GenerateContentApi => req.header("x-goog-api-key", key),
+        };
     }
-    let Ok(resp) = req.send().await else {
-        return BTreeMap::new();
+    let transport = |e: reqwest::Error| {
+        if e.is_timeout() {
+            ModelListError::Timeout
+        } else {
+            ModelListError::Unreachable
+        }
     };
-    if !resp.status().is_success() {
-        return BTreeMap::new();
+    let resp = req.send().await.map_err(transport)?;
+    let status = resp.status();
+    let body = resp.text().await.map_err(transport)?;
+    if !status.is_success() {
+        return Err(ModelListError::Status {
+            code: status.as_u16(),
+            body,
+        });
     }
-    let Ok(body) = resp.text().await else {
-        return BTreeMap::new();
-    };
-    parse_models_response(&body)
+    Ok(parse_model_list(&body))
+}
+
+fn by_id(models: Vec<DiscoveredModel>) -> BTreeMap<String, DiscoveredModel> {
+    models.into_iter().map(|m| (m.id.clone(), m)).collect()
 }
 
 /// Parses an OpenAI-compatible `/models` JSON body into a map keyed by model id.
@@ -149,31 +228,55 @@ async fn fetch_models(
 /// Unknown JSON shapes return an empty map so callers fall back to family/registry defaults.
 #[must_use]
 pub fn parse_models_response(body: &str) -> BTreeMap<String, DiscoveredModel> {
+    by_id(parse_model_list(body))
+}
+
+/// Like [`parse_models_response`], keeping the provider's order. Also reads the
+/// `{"models": [{"name": "models/<id>"}]}` shape of the generate-content dialect.
+fn parse_model_list(body: &str) -> Vec<DiscoveredModel> {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return BTreeMap::new();
+        return Vec::new();
     };
-    let Some(items) = value.get("data").and_then(Value::as_array) else {
-        return BTreeMap::new();
+    let Some(items) = value
+        .get("data")
+        .or_else(|| value.get("models"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
     };
-    let mut out = BTreeMap::new();
+    let mut out = Vec::new();
     for item in items {
         let Some(id) = item
             .get("id")
+            .or_else(|| item.get("name"))
             .and_then(Value::as_str)
+            .map(|id| id.strip_prefix("models/").unwrap_or(id))
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
             continue;
         };
-        let mut efforts = extract_string_list(item.get("reasoning_efforts")).or_else(|| {
-            extract_string_list(
-                item.get("capabilities")
-                    .and_then(|c| c.get("reasoning_efforts")),
-            )
-        });
+        // The generate-content dialect also lists models that cannot chat.
+        if item
+            .get("supportedGenerationMethods")
+            .and_then(Value::as_array)
+            .is_some_and(|can| !can.iter().any(|m| m == "generateContent"))
+        {
+            continue;
+        }
+        let mut efforts = extract_string_list(item.get("reasoning_efforts"))
+            .or_else(|| {
+                extract_string_list(
+                    item.get("capabilities")
+                        .and_then(|c| c.get("reasoning_efforts")),
+                )
+            })
+            .or_else(|| supported_efforts(item));
         let cap_reasoning = item
             .get("capabilities")
             .and_then(|c| c.get("reasoning"))
+            .or_else(|| item.pointer("/capabilities/thinking/supported"))
+            .or_else(|| item.get("thinking"))
             .and_then(Value::as_bool);
 
         let supports_reasoning = if let Some(params) =
@@ -203,6 +306,11 @@ pub fn parse_models_response(body: &str) -> BTreeMap<String, DiscoveredModel> {
                 )
             });
         let max_output_tokens = extract_positive_u32(item.get("max_output_tokens"))
+            .or_else(|| extract_positive_u32(item.get("outputTokenLimit")))
+            .or_else(|| {
+                item.pointer("/capabilities/effort")
+                    .and_then(|_| extract_positive_u32(item.get("max_tokens")))
+            })
             .or_else(|| {
                 extract_positive_u32(
                     item.get("top_provider")
@@ -216,18 +324,66 @@ pub fn parse_models_response(body: &str) -> BTreeMap<String, DiscoveredModel> {
                 )
             });
 
-        out.insert(
-            id.to_owned(),
-            DiscoveredModel {
-                id: id.to_owned(),
-                efforts,
-                supports_reasoning,
-                default_max_output_tokens,
-                max_output_tokens,
-            },
-        );
+        out.push(DiscoveredModel {
+            id: id.to_owned(),
+            efforts,
+            supports_reasoning,
+            default_max_output_tokens,
+            max_output_tokens,
+            context_window: [
+                "context_window",
+                "context_length",
+                "max_input_tokens",
+                "inputTokenLimit",
+                "max_model_len",
+            ]
+            .iter()
+            .find_map(|key| item.get(key).and_then(Value::as_u64).filter(|&n| n > 0)),
+            price: listed_price(item),
+        });
     }
     out
+}
+
+/// The price of a listed model: per million tokens (`input_per_1m_usd`) or per token (`prompt`),
+/// as a number or as text.
+fn listed_price(item: &Value) -> Option<Price> {
+    let listed = item.get("pricing")?;
+    let read = |key: &str, factor: f64| {
+        let value = listed.get(key)?;
+        let number = value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))?;
+        (number.is_finite() && number >= 0.0).then_some(number * factor)
+    };
+    let of = |input: &str, cached: &str, output: &str, factor| {
+        Some(Price {
+            input: read(input, factor)?,
+            cached_input: read(cached, factor),
+            output: read(output, factor)?,
+        })
+    };
+    of(
+        "input_per_1m_usd",
+        "cached_input_per_1m_usd",
+        "output_per_1m_usd",
+        1.0,
+    )
+    .or_else(|| of("prompt", "input_cache_read", "completion", 1e6))
+}
+
+/// Levels from the `capabilities.effort.<level>.supported` shape of the messages dialect.
+fn supported_efforts(item: &Value) -> Option<Vec<String>> {
+    let supported = |path: &str| item.pointer(path).and_then(Value::as_bool) == Some(true);
+    let mut levels: Vec<String> = ["low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| supported(&format!("/capabilities/effort/{level}/supported")))
+        .map(ToOwned::to_owned)
+        .collect();
+    if !levels.is_empty() && supported("/capabilities/thinking/types/disabled/supported") {
+        levels.insert(0, "off".to_owned());
+    }
+    (!levels.is_empty()).then_some(levels)
 }
 
 fn extract_positive_u32(value: Option<&Value>) -> Option<u32> {

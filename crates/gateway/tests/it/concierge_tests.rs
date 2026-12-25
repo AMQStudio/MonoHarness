@@ -10,18 +10,17 @@ use std::time::Duration;
 use monoharness_core::{EventDetail, EventKind, EventRecord, Input, LogSeq, ModelPurpose};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
-    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
-    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
-    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, GatewayConfig,
-    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
-    OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig, PluginConfig,
-    PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog, ValveDoorController,
-    VirtualClock, build_valve_config, build_valve_snapshot, friendly_capability_label,
-    write_default_config,
+    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
+    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
+    CONCIERGE_PLACE_ID, Clock, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
+    GatewaySeams, IdentityResolver, InteractionState, OwnerMode, OwnerParams, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
+    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
+    build_valve_snapshot, friendly_capability_label, write_default_config,
 };
 use monoharness_protocol::{
-    ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
-    ReceiptOutcome, Taint, Time, Waist2Headers,
+    ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityKind, OpaquePayload,
+    Percept, PlaceId, ReceiptOutcome, Taint, Time, Waist2Headers,
 };
 use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
@@ -51,6 +50,9 @@ fn test_dir(prefix: &str) -> TempDir {
 struct QueueScriptedProvider {
     rules: StdMutex<Vec<ScriptedRule>>,
     captured: Arc<StdMutex<Vec<ModelRequest>>>,
+    thinks_ms: std::sync::atomic::AtomicU64,
+    /// What it says when it is asked to classify something.
+    classifies: StdMutex<Option<String>>,
 }
 
 struct ScriptedRule {
@@ -69,6 +71,8 @@ impl QueueScriptedProvider {
         Self {
             rules: StdMutex::new(Vec::new()),
             captured,
+            thinks_ms: Default::default(),
+            classifies: Default::default(),
         }
     }
 
@@ -151,6 +155,8 @@ impl ModelProvider for QueueScriptedProvider {
     }
 
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let thinks = self.thinks_ms.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(thinks));
         self.captured
             .lock()
             .expect("captured")
@@ -176,6 +182,8 @@ impl ModelProvider for QueueScriptedProvider {
                     None
                 }
             })
+        } else if request.purpose == ModelPurpose::Classify {
+            self.classifies.lock().expect("classifies").clone()
         } else {
             None
         };
@@ -249,7 +257,6 @@ fn build_rbac_with_guest_and_admin(
             approval: Some(ApprovalMode::Default),
             label: Some("Guest".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -262,7 +269,6 @@ fn build_rbac_with_guest_and_admin(
             approval: Some(ApprovalMode::Default),
             label: Some("Admin".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();
@@ -315,6 +321,7 @@ impl ConciergeHarness {
                     account_id: "owner-cli".to_owned(),
                 }],
                 roles: Vec::new(),
+                limits: None,
             });
         }
         cfg.plugins = plugins.clone();
@@ -489,7 +496,9 @@ impl ConciergeHarness {
         }
     }
 
+    /// Sends a message once no turn works any more: one sent earlier would join that turn.
     async fn submit_percept(&self, actor: &str, place: &str, taint: Taint, text: &str) {
+        crate::settled_events(self.owner.handle()).await;
         let actor_id = ActorId::new(actor);
         let mut p = Percept::minimal(
             actor_id.clone(),
@@ -561,13 +570,8 @@ impl ConciergeHarness {
             .filter(|e| e.kind == EventKind::Receipt)
             .count();
 
-        self.provider.when_prompt_emit_act(
-            prompt,
-            cap_id,
-            CONCIERGE_PLACE_ID,
-            &[OWNER_ID],
-            payload,
-        );
+        self.provider
+            .when_turn_emit_act(prompt, cap_id, CONCIERGE_PLACE_ID, &[OWNER_ID], payload);
         self.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
             .await;
 
@@ -646,6 +650,13 @@ impl ConciergeHarness {
     async fn approve_latest_pending(
         &self,
     ) -> monoharness_gateway::governance::PendingApprovalEntry {
+        self.answer_latest_pending(true).await
+    }
+
+    async fn answer_latest_pending(
+        &self,
+        approved: bool,
+    ) -> monoharness_gateway::governance::PendingApprovalEntry {
         let pending = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let list = self
@@ -670,7 +681,7 @@ impl ConciergeHarness {
             &action_id,
             &h_act,
             pending.state_epoch,
-            true,
+            approved,
             resolved_at,
         );
         let res = tokio::time::timeout(
@@ -680,10 +691,11 @@ impl ConciergeHarness {
                 action_id,
                 h_act,
                 state_epoch: pending.state_epoch,
-                approved: true,
+                approved,
                 resolver: ActorId::new(OWNER_ID),
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
+                reason: None,
                 signature: Some(sig),
             }),
         )
@@ -710,7 +722,7 @@ impl ConciergeHarness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_context_filtering() {
     let mut cfg = GatewayConfig::default();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
@@ -731,13 +743,12 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 13, "expected 13 concierge capabilities");
+    assert_eq!(caps.len(), 19, "expected 19 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
         CAP_CONFIG_INSPECT,
         CAP_STATUS_DIAGNOSE,
-        CAP_PLUGIN_CATALOG,
         CAP_SUBSCRIPTION_INFO,
         CAP_SKILL_READ,
     ] {
@@ -816,7 +827,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 13);
+    assert_eq!(group_caps.len(), 19);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -915,7 +926,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     cfg.soul.language = "en".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
     cfg.valve.mode = "enforcing".to_owned();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.quiet_hours = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
@@ -936,6 +947,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(cfg, Some(&secrets_toml), vec![unready_telegram]).await;
@@ -1032,19 +1044,25 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         "expected actionable setup guidance: {guidance}"
     );
     assert_eq!(diag_json["valve"]["mode"], "enforcing");
-    assert_eq!(diag_json["valve"]["guest_access"], true);
+    assert_eq!(diag_json["valve"]["answer_everyone"], true);
     assert_eq!(diag_json["valve"]["rule_toggles"]["quiet_hours"], true);
     assert_eq!(diag_json["valve"]["rule_toggles"]["taint_blocking"], true);
     assert_eq!(diag_json["rbac"]["fallback_role"], "guest");
     assert_eq!(diag_json["rbac"]["guest_can_converse"], true);
     assert_eq!(diag_json["soul"]["name"], "ConciergeSoul");
     assert_eq!(diag_json["soul"]["timezone"], "Asia/Jakarta");
+    // Default config has no daily token limit (null); a configured limit is reported as set.
     assert!(
-        diag_json["budget"]["daily_token_limit"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
+        diag_json["budget"]["daily_token_limit"].is_null(),
+        "default budget limit should be null: {}",
+        diag_json["budget"]
     );
+    h.owner.handle().budget().set_limit(Some(50_000));
+    let (outcome_lim, _, diag_lim) = h
+        .run_owner_concierge_turn(CAP_STATUS_DIAGNOSE, &json!({}), "check status with limit")
+        .await;
+    assert_eq!(outcome_lim, ReceiptOutcome::Done, "{diag_lim}");
+    assert_eq!(diag_lim["budget"]["daily_token_limit"], 50_000);
 
     // 4. Verify ZERO canary secret bytes anywhere in the event log.
     let events = h.owner.handle().read_events().await.expect("events");
@@ -1098,6 +1116,19 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     );
     assert_eq!(h.owner.config_snapshot().runtime.action_timeout_ms, 45_000);
 
+    // A change to who is answered comes back with what that means, groups included.
+    let (_, _, res) = h
+        .run_owner_concierge_turn_approved(
+            CAP_CONFIG_SET,
+            &json!({ "valve.never_answer": ["Members"] }),
+            "never answer Members",
+        )
+        .await;
+    let means = res["who_is_answered"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"));
+    assert!(means.contains("only when somebody calls you") && means.contains("Members"));
+
     let before_invalid_toml = std::fs::read_to_string(&h.config_path).expect("read toml");
 
     // 3. Out-of-bounds numeric key fails closed without modifying `monoharness.toml`.
@@ -1136,18 +1167,18 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     );
     h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "set unknown key")
         .await;
-    let _ = h.approve_latest_pending().await;
-    let events = h.wait_for_receipt_count(before_receipts + 2).await;
+    // Known before the owner is asked, so nobody presses a button for nothing.
+    let events = h.wait_for_receipt_count(before_receipts + 1).await;
     let last_receipt = events
         .iter()
         .rfind(|e| e.kind == EventKind::Receipt)
-        .expect("receipt after approval");
+        .expect("receipt");
     let Some(EventDetail::Receipt { outcome, .. }) = &last_receipt.detail else {
         panic!("expected receipt detail");
     };
-    let (code, _) = parse_receipt_payload(last_receipt.payload.as_bytes());
     assert_eq!(*outcome, ReceiptOutcome::Refused);
-    assert_eq!(code.as_deref(), Some("UNKNOWN_CONFIG_KEY"));
+    let pending = h.owner.approvals_pending().await.expect("pending");
+    assert!(pending.is_empty(), "{pending:?}");
     assert_eq!(
         std::fs::read_to_string(&h.config_path).expect("read toml"),
         before_invalid_toml
@@ -1246,7 +1277,7 @@ async fn role_deletion_checks_the_assignment_just_saved_by_people_manage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settlement() {
     let mut cfg = GatewayConfig::default();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.taint_blocking = true;
     cfg.rbac = Some(build_rbac_with_guest_and_admin(&[]));
 
@@ -1267,6 +1298,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(cfg, None, vec![unready_telegram]).await;
@@ -1411,6 +1443,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
                 resolver: ActorId::new(OWNER_ID),
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
+                reason: None,
                 signature: Some(sig),
             })
             .await
@@ -1420,7 +1453,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     // only its own receipts.
     let _ = h.wait_for_receipt_count(before_receipts + 2).await;
 
-    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.guest_access`) ->
+    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.answer_everyone`) ->
     //    Held as PendingApproval -> attested `approvals_resolve` -> executes & reloads live!
     let before_receipts = h
         .owner
@@ -1438,7 +1471,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         &[OWNER_ID],
         &json!({
             "valve.taint_blocking": false,
-            "valve.guest_access": true
+            "valve.answer_everyone": true
         }),
     );
     h.submit_percept(
@@ -1462,7 +1495,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     };
     assert_eq!(*outcome, ReceiptOutcome::Done);
     assert!(!h.owner.config_snapshot().valve.taint_blocking);
-    assert!(h.owner.config_snapshot().valve.guest_access);
+    assert!(h.owner.config_snapshot().valve.answer_everyone);
 
     // 5. `system.rbac_manage`: Held -> approved -> creates role + refuses deleting referenced role!
     let before_receipts = events
@@ -2018,7 +2051,8 @@ exit 0
         .iter()
         .filter(|e| e.kind == EventKind::Receipt)
         .count();
-    h.provider.when_prompt_emit_act(
+    // The turn that asked for the secret still waits, and this message continues it.
+    h.provider.when_turn_emit_act(
         "unregister demo robot",
         CAP_PLUGIN_MANAGE,
         CONCIERGE_PLACE_ID,
@@ -2144,6 +2178,43 @@ async fn plugin_manage_not_installed_points_to_install() {
     );
     assert!(configured(&h, "sample-plugin").is_none());
 
+    // What the catalog offers is read from the network in the middle of a turn.
+    let shop = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!(
+        "http://{}/catalog.json",
+        shop.local_addr().expect("address")
+    );
+    std::thread::spawn(move || {
+        let body = json!({ "schema_version": 2, "entries": [{
+            "id": "sample-plugin", "repo": "acme/sample-plugin", "kind": "adapter",
+            "display_name": { "en": "Sample" }, "summary": { "en": "A sample." },
+        }]})
+        .to_string();
+        for stream in shop.incoming() {
+            use std::io::{Read as _, Write as _};
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.read(&mut [0; 2048]);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all((head + &body).as_bytes());
+        }
+    });
+    h.owner
+        .config_apply(&json!({ "plugin_catalog_url": url }))
+        .await
+        .expect("catalog address");
+    let (outcome, _, found) =
+        run_approved_turn(&h, "what can be had", json!({ "action": "discover" })).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{found}");
+    assert!(
+        found["plugins"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|p| p["id"] == "sample-plugin" && p["installed"] == false)),
+        "{found}"
+    );
+
     // enable on an uninstalled plugin refuses with NOT_INSTALLED and carries its reason code.
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
@@ -2184,6 +2255,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
             account_id: "owner-cli".to_owned(),
         }],
         roles: Vec::new(),
+        limits: None,
     };
     let alice_person = PersonMappingConfig {
         actor_id: ActorId::new("per_alice"),
@@ -2191,6 +2263,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
         is_owner: false,
         accounts: Vec::new(),
         roles: Vec::new(),
+        limits: None,
     };
     let cfg = GatewayConfig {
         persons: vec![owner_person, alice_person],
@@ -2328,7 +2401,7 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
+async fn soul_schedule_subscription_and_managed_plugin_locks() {
     let managed_plug = PluginConfig {
         id: "managed-plug".to_owned(),
         display_name: None,
@@ -2343,25 +2416,12 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         sandbox: false,
         managed: true,
         runtime_managed_lifecycle: true,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(GatewayConfig::default(), None, vec![managed_plug]).await;
 
-    // 1. `system.plugin_catalog` returns catalog entries enriched with `assistant_scope` + `managed`.
-    let (outcome, _, cat_val) = h
-        .run_owner_concierge_turn(
-            CAP_PLUGIN_CATALOG,
-            &json!({}),
-            "list installable plugin catalog",
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Done, "{cat_val}");
-    assert!(
-        cat_val.get("entries").and_then(Value::as_array).is_some(),
-        "{cat_val}"
-    );
-
-    // 2. `system.plugin_manage` refuses mutating lifecycle on a `managed = true` plugin.
+    // `system.plugin_manage` refuses mutating lifecycle on a `managed = true` plugin.
     for action in ["disable", "stop", "restart", "remove", "uninstall"] {
         let (outcome, _, err_val) = h
             .run_owner_concierge_turn_approved(
@@ -2378,7 +2438,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         );
     }
 
-    // 3. `system.soul_manage`: create -> list -> update -> delete.
+    // `system.soul_manage`: create -> list -> update -> delete.
     let (outcome, _, created_soul) = h
         .run_owner_concierge_turn_approved(
             CAP_SOUL_MANAGE,
@@ -2451,7 +2511,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
                 "cron": "0 9 * * *",
                 "timezone": "Asia/Tokyo",
                 "prompt": "Morning kitchen briefing",
-                "place": "web:sushi:schedule"
+                "place": "web:soul"
             }),
             "create schedule for sushi",
         )
@@ -2462,6 +2522,16 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         .expect("schedule id")
         .to_owned();
     assert_eq!(created_sched["schedule"]["timezone"], json!("Asia/Tokyo"));
+    let place = &created_sched["schedule"]["place"];
+    assert_eq!(place, "web:sushi", "not in the chat of the main assistant");
+    let (_, _, named) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({ "action": "create", "cron": "0 9 * * *", "prompt": "Hi", "place": "Family" }),
+            "a group by its name",
+        )
+        .await;
+    assert_eq!(named["code"], "UNKNOWN_PLACE", "{named}");
     assert_eq!(created_sched["schedule"]["status"], json!("active"));
 
     let (outcome, _, paused) = h
@@ -2483,6 +2553,41 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{resumed}");
     assert_eq!(resumed["schedule"]["status"], json!("active"));
+
+    // The Scheduled page changes the name, the instruction and the time; a paused one stays paused.
+    let change = async |args: Value| monoharness_gateway::change_schedule(&h.owner, &args).await;
+    let pause = json!({ "action": "pause", "schedule_id": sched_id });
+    change(pause).await.expect("pause");
+    let update = json!({
+        "action": "update", "schedule_id": sched_id, "label": "Kitchen",
+        "prompt": "What is fresh today?", "cron": "30 7 * * 1",
+    });
+    change(update).await.expect("update");
+    let listed = monoharness_gateway::list_schedules(&h.owner, Some("sushi")).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    for (key, value) in [
+        ("id", sched_id.as_str()),
+        ("label", "Kitchen"),
+        ("prompt", "What is fresh today?"),
+        ("cron", "30 7 * * 1"),
+        ("status", "paused"),
+        ("place", "web:sushi"),
+    ] {
+        assert_eq!(listed[0][key], json!(value), "{listed:?}");
+    }
+    // What is not named stays as it is.
+    let renamed = json!({ "action": "update", "schedule_id": sched_id, "label": "Fish" });
+    let body = change(renamed).await.expect("renamed");
+    assert_eq!(body["schedule"]["label"], "Fish");
+    assert_eq!(body["schedule"]["cron"], "30 7 * * 1");
+    assert_eq!(body["schedule"]["prompt"], "What is fresh today?");
+    let wrong = json!({ "action": "update", "schedule_id": sched_id, "cron": "whenever" });
+    assert_eq!(change(wrong).await.unwrap_err()["code"], "INVALID_CRON");
+    let unknown = json!({ "action": "update", "schedule_id": "no-such", "run_at_ms": 1 });
+    assert_eq!(
+        change(unknown).await.unwrap_err()["code"],
+        "SCHEDULE_NOT_FOUND"
+    );
 
     h.clock.advance_by(3_600_000);
 
@@ -2522,7 +2627,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
     assert!(
         sub_info["guidance"]
             .as_str()
-            .is_some_and(|g| g.contains("App Mono")),
+            .is_some_and(|g| g.contains("in MonoHarness")),
         "{sub_info}"
     );
 
@@ -2544,8 +2649,7 @@ async fn interaction_request_accepts_question_alias_choices_and_actionable_error
                 "fields": [{
                     "key": "format",
                     "label": "Format",
-                    "choices": ["laporan", "ringkasan", "ide"],
-                    "required": true
+                    "choices": ["laporan", "ringkasan", "ide"]
                 }]
             }),
             "ask clarification question with choices",
@@ -2744,6 +2848,8 @@ async fn repeated_refusal_stops_turn() {
         .await
         .expect("submit percept");
 
+    // The person says no, and the model asks for the same again.
+    h.answer_latest_pending(false).await;
     let events = h
         .wait_for_events(|evs| {
             evs.iter().any(|e| {
@@ -2763,7 +2869,10 @@ async fn repeated_refusal_stops_turn() {
             )
         })
         .count();
-    assert_eq!(refusals, 2, "the second identical refusal ends the turn");
+    assert_eq!(
+        refusals, 3,
+        "the no of the person, and the second identical refusal ends the turn"
+    );
     let failed = events
         .iter()
         .find(|e| matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.failed"))
@@ -2771,7 +2880,9 @@ async fn repeated_refusal_stops_turn() {
     let why = String::from_utf8_lossy(failed.payload.as_bytes()).to_string();
     assert!(why.contains("repeated_refusal"), "{why}");
     assert!(why.contains("Do not retry"), "{why}");
-    let refused = receipts_for(&events, CAP_CONFIG_SET)[0];
+    let refused = *receipts_for(&events, CAP_CONFIG_SET)
+        .last()
+        .expect("receipt");
     let Some(EventDetail::Receipt {
         reason_code,
         detail,
@@ -2780,7 +2891,10 @@ async fn repeated_refusal_stops_turn() {
     else {
         panic!("expected receipt");
     };
-    assert_eq!(reason_code.as_deref(), Some("valve.taint.quarantine"));
+    assert_eq!(
+        reason_code.as_deref(),
+        Some("valve.approval.dedup_cooldown")
+    );
     assert!(
         detail
             .as_deref()
@@ -2789,8 +2903,8 @@ async fn repeated_refusal_stops_turn() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         h.captured.lock().expect("captured").len(),
-        2,
-        "no third model call"
+        3,
+        "no fourth model call"
     );
     h.shutdown().await;
 }
@@ -2826,4 +2940,470 @@ async fn builtin_bodies_without_registry() {
     );
 
     h.shutdown().await;
+}
+
+/// Guardrails treat a capability without a kind as changing state, so built-ins must say it.
+#[test]
+fn every_built_in_capability_declares_its_kind() {
+    for capability in monoharness_gateway::concierge_capabilities() {
+        let flags = capability.flags;
+        assert!(flags.kind.is_some(), "{}", capability.id);
+        assert_eq!(
+            flags.identity_changing,
+            flags.kind != Some(CapabilityKind::Read),
+            "{}: only reading leaves the configuration alone",
+            capability.id
+        );
+    }
+    for id in ["working_memory.update", "receipt.read"] {
+        let flags = monoharness_core::core_tool_flags(id).expect("known core tool");
+        assert!(flags.kind.is_some(), "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
+    use monoharness_gateway::action_registry::{apply_action, undo_changes_checked};
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let whoever = |account: &str| {
+        let people = h.owner.handle().seams().identity.as_ref().expect("people");
+        people.resolve_registered(&BodyId::new("whatsapp"), account)
+    };
+    let doni = "wa:user:6281277770002@s.whatsapp.net";
+    let ask = json!({
+        "name": "Doni", "number": "0812-7777-0002", "may": "lihat stok",
+        "sees": [{ "tool": "workspace_read", "with": { "path": "stok.md" } }],
+    });
+    let without_number = json!({ "name": "Doni", "may": "lihat stok" });
+    let refused = apply_action(&h.owner, "people.allow", &without_number, None).await;
+    assert!(refused.unwrap_err().contains("phone number"));
+
+    let applied = apply_action(&h.owner, "people.allow", &ask, None)
+        .await
+        .expect("allowed");
+    assert_eq!(whoever(doni), Some(ActorId::new("per_doni")));
+    let chat = |place| h.owner.name_of_person_at(place);
+    assert_eq!(
+        chat("wa:dm:6281277770002@s.whatsapp.net").as_deref(),
+        Some("Doni")
+    );
+    assert_eq!(chat("wa:dm:6281277770003@s.whatsapp.net"), None);
+    assert_eq!(whoever("wa:user:6281277770003@s.whatsapp.net"), None);
+    assert_eq!(applied.to["may"], "lihat stok");
+    assert_eq!(applied.to["sees"][0]["with"]["path"], "stok.md");
+
+    undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
+        .await
+        .expect("undone");
+    assert_eq!(whoever(doni), None);
+    h.shutdown().await;
+}
+
+/// What the owner said about a person counts from the start of the app, not only after a change.
+#[test]
+fn limits_of_people_are_known_when_the_app_starts() {
+    use monoharness_gateway::governance::{build_valve_snapshot, owner_actor_from_cfg};
+    use monoharness_gateway::seams::DoorController;
+    let doni = PersonMappingConfig {
+        actor_id: ActorId::new("per_doni"),
+        name: Some("Doni".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+        limits: Some(monoharness_gateway::config::PersonLimits {
+            may: "lihat stok".to_owned(),
+            sees: Vec::new(),
+        }),
+    };
+    let mut cfg = GatewayConfig {
+        persons: vec![doni],
+        ..Default::default()
+    };
+    let owner = owner_actor_from_cfg(Some(cfg.policy_sections()));
+    let snapshot = build_valve_snapshot(cfg.policy_sections(), &owner, Time::from_millis(0));
+    assert!(snapshot.limited.contains_key(&ActorId::new("per_doni")));
+    assert!(snapshot.known_actors.contains(&owner));
+
+    let valve = Valve::with_default_policies(Default::default(), snapshot).expect("valve");
+    let mut doors = ValveDoorController::new(valve);
+    cfg.persons.clear();
+    assert!(doors.reload_valve(cfg.policy_sections()));
+    assert!(doors.valve().snapshot().limited.is_empty());
+}
+
+/// Two things can notice that the time has come: the schedules and the kernel's own timer. The
+/// instruction has to reach the conversation either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let made = json!({
+        "action": "create", "cron": "0 8 * * *", "timezone": "Asia/Jakarta",
+        "prompt": "Look for news", "label": "News", "place": "web:soul",
+    });
+    let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+    let due = made.expect("created")["schedule"]["next_due_ms"]
+        .as_u64()
+        .expect("time");
+    let handle = h.rt.handle();
+    h.clock
+        .advance_by(due - handle.clock().now().as_millis() + 1);
+    handle
+        .submit_and_wait(monoharness_core::Input::Tick)
+        .await
+        .expect("tick");
+    let mut fired = Vec::new();
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = handle.read_events().await.expect("log");
+        fired = (log.iter())
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            .map(|e| {
+                (
+                    e.place.as_str().to_owned(),
+                    String::from_utf8_lossy(e.payload.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        if !fired.is_empty() {
+            break;
+        }
+    }
+    let wanted = (
+        "web:soul".to_owned(),
+        "[Scheduled: News] Look for news".to_owned(),
+    );
+    assert_eq!(fired, [wanted]);
+}
+
+/// What one schedule finds, or its silence, must not become the answer to another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn schedules_that_come_due_together_run_one_after_the_other() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let handle = h.rt.handle();
+    let mut due = 0;
+    for name in ["News", "Mail"] {
+        let made = json!({
+            "action": "create", "cron": "0 8 * * *", "timezone": "Asia/Jakarta",
+            "prompt": name, "label": name, "place": "web:soul",
+        });
+        let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+        due = made.expect("created")["schedule"]["next_due_ms"]
+            .as_u64()
+            .expect("time");
+    }
+    let slow = &h.provider.thinks_ms;
+    slow.store(1_000, std::sync::atomic::Ordering::Relaxed);
+    h.clock
+        .advance_by(due - handle.clock().now().as_millis() + 1);
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = handle.read_events().await.expect("log");
+        seen = (log.iter())
+            .skip_while(|e| e.kind != monoharness_core::EventKind::Percept)
+            .filter_map(|e| match &e.detail {
+                _ if e.kind == monoharness_core::EventKind::Percept => Some("asked"),
+                Some(monoharness_core::EventDetail::Verdict { label, .. })
+                    if ["turn.input", "turn.completed", "turn.failed"]
+                        .contains(&label.as_str()) =>
+                {
+                    Some(if label == "turn.input" {
+                        "joined"
+                    } else {
+                        "ended"
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if seen.len() >= 4 {
+            break;
+        }
+    }
+    assert_eq!(seen, ["asked", "ended", "asked", "ended"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_group_the_owner_named_a_question_needs_no_call() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[1]}"#.to_owned());
+    let (named, other) = ("app:group:1", "app:group:2");
+    let handle = h.owner.handle();
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[named, other], Vec::new());
+    let tx = control.wait_connected().await;
+    let said = [
+        (named, "Tunas Muda", "seru ya kemarin", false),
+        (named, "Tunas Muda", "rapat jam berapa", false),
+        (named, "Tunas Muda", "iuran berapa", true),
+        (other, "RT 04", "rapat jam berapa", false),
+    ];
+    for (i, (place, title, text, listen_only)) in said.into_iter().enumerate() {
+        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Joko", "text": text, "listen_only": listen_only });
+        let joko = ActorId::new("app:user:628111");
+        let percept = Percept::minimal(
+            joko.clone(),
+            PlaceId::new(place),
+            Audience::new([joko, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        let id = i64::try_from(i).expect("small") + 1;
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    }
+
+    let mut called = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        called =
+            (events.iter())
+                .filter(|event| event.place.as_str().starts_with("app:group"))
+                .filter_map(|event| match &event.detail {
+                    Some(EventDetail::PerceptMeta { addressees, .. }) => {
+                        Some((
+                            event.place.as_str().to_owned(),
+                            serde_json::from_slice::<Value>(event.payload.as_bytes())
+                                .expect("json")["text"]
+                                .clone(),
+                            !addressees.is_empty(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+        if called.len() == said.len() {
+            break;
+        }
+    }
+    called.sort_by_key(|(place, _, _)| place.clone());
+    let is_called = |i: usize| (called[i].1.as_str().unwrap_or_default(), called[i].2);
+    assert_eq!(called.len(), 4, "{called:?}");
+    assert_eq!(is_called(0), ("iuran berapa", false));
+    assert_eq!(is_called(1), ("seru ya kemarin", false));
+    assert_eq!(is_called(2), ("rapat jam berapa", true));
+    assert_eq!(is_called(3), ("rapat jam berapa", false));
+    {
+        let captured = h.captured.lock().expect("captured");
+        let weighed: Vec<String> = (captured.iter())
+            .filter(|request| request.purpose == ModelPurpose::Classify)
+            .map(flatten_prompt)
+            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .collect();
+        assert_eq!(
+            weighed.len(),
+            1,
+            "one question for what was written together"
+        );
+        assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
+    }
+
+    // The owner opens the other group: its question is taken up, and not written a second time.
+    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[0]}"#.to_owned());
+    let open = json!({ "valve": { "always_answer": ["Tunas Muda", "RT 04"] } });
+    h.owner.config_apply(&open).await.expect("applied");
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        let there = || events.iter().filter(|e| e.place.as_str() == other);
+        let is_start = |e: &&EventRecord| matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.started");
+        if there().any(|e| is_start(&e)) {
+            assert_eq!(there().filter(|e| e.kind == EventKind::Percept).count(), 1);
+            return;
+        }
+    }
+    panic!("the question before the group was opened was not taken up");
+}
+
+/// "Not you" is remembered for the group, and the next question to the model says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_group_did_not_want_answered_is_remembered_there() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let lesson = "Questions to Joko are for Joko.";
+    *h.provider.classifies.lock().expect("classifies") =
+        Some(json!({ "answer": [], "lesson": lesson }).to_string());
+    let (handle, place) = (h.owner.handle(), "app:group:1");
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
+    let tx = control.wait_connected().await;
+    let asked = || -> Vec<String> {
+        let captured = h.captured.lock().expect("captured");
+        (captured.iter().map(flatten_prompt))
+            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .collect()
+    };
+    for (id, text) in [(1, "I asked Joko, not you"), (2, "Joko, are you coming")] {
+        let payload = json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Sari", "text": text });
+        let sari = ActorId::new("app:user:628222");
+        let percept = Percept::minimal(
+            sari.clone(),
+            PlaceId::new(place),
+            Audience::new([sari, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if asked().len() == usize::try_from(id).expect("small") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let asked = asked();
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[0].contains(lesson));
+    assert!(asked[1].contains(lesson), "{}", asked[1]);
+}
+
+/// When nothing usable comes back about who is meant, the question is not passed over in silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some("no idea".to_owned());
+    let (handle, place) = (h.owner.handle(), "app:group:1");
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
+    let tx = control.wait_connected().await;
+    let payload = json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
+    let joko = ActorId::new("app:user:628111");
+    let percept = Percept::minimal(
+        joko.clone(),
+        PlaceId::new(place),
+        Audience::new([joko, ActorId::new("soul")]),
+        h.clock.now(),
+        OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+    );
+    crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept);
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        let called = (events.iter()).find_map(|event| match &event.detail {
+            Some(EventDetail::PerceptMeta { addressees, .. }) if event.place.as_str() == place => {
+                Some(!addressees.is_empty())
+            }
+            _ => None,
+        });
+        if let Some(called) = called {
+            assert!(called, "the assistant reads it");
+            // What it may say depends on the group, which its instructions know by name.
+            crate::settled_events(handle).await;
+            let captured = h.captured.lock().expect("captured");
+            let named = format!("place={place} [app, group \"Tunas Muda\"]").to_lowercase();
+            assert!(
+                (captured.iter().map(flatten_prompt)).any(|p| p.to_lowercase().contains(&named)),
+                "the prompt names the group"
+            );
+            return;
+        }
+    }
+    panic!("the message never arrived");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
+    use monoharness_gateway::action_registry::{apply_action, undo_changes_checked};
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let handle = h.owner.handle();
+    let (board, members, fake) = ("app:group:1", "app:group:2", "app:group:3");
+    let (_body, control, _) = crate::guest_tests::spawn_mock_body_with_caps(
+        handle,
+        "app",
+        &[board, members, fake],
+        Vec::new(),
+    );
+    let tx = control.wait_connected().await;
+    let say = |id: i64, place: &str, title: &str, number: &str| {
+        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Sari", "text": format!("kas berapa? ({id})") });
+        let sari = ActorId::new(format!("app:user:{number}"));
+        let percept = Percept::minimal(
+            sari.clone(),
+            PlaceId::new(place),
+            Audience::new([sari, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    };
+    let writers = async |place: &str, count: usize| {
+        for _ in 0..200 {
+            let events = handle.read_events().await.expect("log");
+            let there: Vec<String> = (events.iter())
+                .filter(|e| e.place.as_str() == place && e.kind == EventKind::Percept)
+                .map(|e| e.actor.as_str().to_owned())
+                .collect();
+            if there.len() == count {
+                return there;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{place} did not get {count} messages");
+    };
+    let allow = json!({
+        "name": "Pengurus", "group": "pengurus", "may": "lihat kas",
+        "sees": [{ "tool": "workspace_read", "with": { "path": "kas.md" } }],
+    });
+    let fajar = json!({
+        "name": "Fajar", "number": "0812-7777-0002", "may": "lihat stok",
+        "sees": [{ "tool": "workspace_read", "with": { "path": "stok.md" } }],
+    });
+    let unknown = apply_action(&h.owner, "people.allow", &allow, None).await;
+    assert!(unknown.unwrap_err().contains("no group pengurus"));
+
+    say(1, board, "Pengurus", "628111");
+    assert!(writers(board, 1).await[0].starts_with("guest_"));
+    let applied = apply_action(&h.owner, "people.allow", &allow, None)
+        .await
+        .expect("allowed");
+    apply_action(&h.owner, "people.allow", &fajar, None)
+        .await
+        .expect("allowed");
+    say(2, board, "Pengurus", "628111");
+    say(3, board, "Pengurus", "6281277770002");
+    say(4, members, "Anggota", "628111");
+    say(5, members, "Anggota", "6281277770002");
+    say(6, fake, "Pengurus", "628999");
+    assert_eq!(
+        writers(board, 3).await[1..],
+        ["per_pengurus", "per_pengurus"]
+    );
+    let there = writers(members, 2).await;
+    assert!(there[0].starts_with("guest_"));
+    assert_eq!(there[1], "per_fajar@group", "not what is for him alone");
+    assert!(writers(fake, 1).await[0].starts_with("guest_"));
+
+    // Fajar left the board, but is still in its group: he no longer counts as one of it.
+    let left = json!({ "name": "Fajar", "number": "0812-7777-0002", "may": "" });
+    apply_action(&h.owner, "people.allow", &left, None)
+        .await
+        .expect("taken back");
+    say(8, board, "Pengurus", "6281277770002");
+    assert_eq!(writers(board, 4).await[3], "per_fajar");
+
+    let again = json!({ "name": "Kas", "group": "Pengurus", "may": "lihat kas" });
+    let several = apply_action(&h.owner, "people.allow", &again, None).await;
+    assert!(several.unwrap_err().contains("several groups"));
+    let answer = |group: &str| json!({ "valve": { "always_answer": [group, "Pak Budi"] } });
+    let several = h.owner.config_apply(&answer("pengurus")).await;
+    assert!(several.unwrap_err().message.contains("several groups"));
+    let one = h.owner.config_apply(&answer("anggota")).await;
+    one.expect("applied");
+    assert_eq!(
+        h.owner.config_snapshot().valve.always_answer,
+        [format!("anggota ({members})"), "Pak Budi".to_owned()],
+        "a group is kept by its id"
+    );
+
+    undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
+        .await
+        .expect("undone");
+    say(7, board, "Pengurus", "628111");
+    assert!(writers(board, 5).await[4].starts_with("guest_"));
 }

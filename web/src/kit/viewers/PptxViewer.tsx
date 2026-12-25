@@ -165,7 +165,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
         </Button>
       </div>
 
-      <div className="flex min-h-[260px] flex-1 flex-col justify-center rounded-2xl border border-border bg-surface p-6 shadow-xs">
+      <div className="flex min-h-[260px] flex-1 flex-col justify-center rounded-2xl border border-border bg-surface p-6">
         {heading ? (
           <h3 className="text-lg font-semibold leading-snug text-fg">{heading}</h3>
         ) : (
@@ -210,7 +210,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
               type="button"
               onClick={() => setIndex(idx)}
               className={cn(
-                "shrink-0 rounded-md border px-2 py-1 text-[11px] font-mono transition-colors",
+                "shrink-0 rounded-md border px-2 py-1 text-2xs font-mono transition-colors",
                 idx === index ? "border-accent bg-surface font-semibold text-fg" : "border-border bg-surface2/50 text-mutedfg hover:text-fg",
               )}
             >

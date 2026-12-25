@@ -108,13 +108,19 @@
                 "slug": "frontend-interactive"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Reading skill",
-                "id": "Membaca skill"
-              },
-              "completed_label_i18n": {
-                "en": "Read skill",
-                "id": "Membaca skill"
+              "action": {
+                "kind": "read",
+                "label": "Read Skill SOP",
+                "activity": {
+                  "en": {
+                    "running": "Reading a guide",
+                    "done": "Read a guide"
+                  },
+                  "id": {
+                    "running": "Membaca panduan",
+                    "done": "Panduan dibaca"
+                  }
+                }
               }
             }
           }
@@ -151,13 +157,19 @@
                 "enabled": true
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Reading skill",
-                "id": "Membaca skill"
-              },
-              "completed_label_i18n": {
-                "en": "Read skill",
-                "id": "Membaca skill"
+              "action": {
+                "kind": "read",
+                "label": "Read Skill SOP",
+                "activity": {
+                  "en": {
+                    "running": "Reading a guide",
+                    "done": "Read a guide"
+                  },
+                  "id": {
+                    "running": "Membaca panduan",
+                    "done": "Panduan dibaca"
+                  }
+                }
               }
             }
           }
@@ -204,13 +216,20 @@
                 "path": "audit6r3/skills"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Creating directory",
-                "id": "Membuat direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Created directory",
-                "id": "Membuat direktori"
+              "action": {
+                "kind": "write",
+                "label": "Create Directory",
+                "activity": {
+                  "en": {
+                    "running": "Creating the folder {subject}",
+                    "done": "Created the folder {subject}"
+                  },
+                  "id": {
+                    "running": "Membuat folder {subject}",
+                    "done": "Membuat folder {subject}"
+                  }
+                },
+                "subject": "audit6r3/skills"
               }
             }
           }
@@ -240,13 +259,20 @@
                 "path": "audit6r3/skills"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Creating directory",
-                "id": "Membuat direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Created directory",
-                "id": "Membuat direktori"
+              "action": {
+                "kind": "write",
+                "label": "Create Directory",
+                "activity": {
+                  "en": {
+                    "running": "Creating the folder {subject}",
+                    "done": "Created the folder {subject}"
+                  },
+                  "id": {
+                    "running": "Membuat folder {subject}",
+                    "done": "Membuat folder {subject}"
+                  }
+                },
+                "subject": "audit6r3/skills"
               }
             }
           }
@@ -273,13 +299,20 @@
                 "path": "audit6r3/skills/kalkulator.html"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Writing file",
-                "id": "Menulis berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Wrote file",
-                "id": "Menulis berkas"
+              "action": {
+                "kind": "write",
+                "label": "Write Files",
+                "activity": {
+                  "en": {
+                    "running": "Writing {subject}",
+                    "done": "Wrote {subject}"
+                  },
+                  "id": {
+                    "running": "Menulis {subject}",
+                    "done": "Menulis {subject}"
+                  }
+                },
+                "subject": "audit6r3/skills/kalkulator.html"
               }
             }
           }
@@ -309,13 +342,20 @@
                 "path": "audit6r3/skills/kalkulator.html"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Writing file",
-                "id": "Menulis berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Wrote file",
-                "id": "Menulis berkas"
+              "action": {
+                "kind": "write",
+                "label": "Write Files",
+                "activity": {
+                  "en": {
+                    "running": "Writing {subject}",
+                    "done": "Wrote {subject}"
+                  },
+                  "id": {
+                    "running": "Menulis {subject}",
+                    "done": "Menulis {subject}"
+                  }
+                },
+                "subject": "audit6r3/skills/kalkulator.html"
               }
             }
           }
@@ -342,13 +382,20 @@
                 "command": "ls -la audit6r3/skills/kalkulator.html && wc -c audit6r3/skills/kalkulator.html && head -c 200 audit6r3/skills/kalkulator.html; echo; echo '---TAIL---'; tail -c 200 audit6r3/skills/kalkulator.html"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la audit6r3/skills/kalkulator.html && wc -c audit6r3/skills/kalkulator.html && head -c 200 audit6r3/skills/kalkulator.html; echo; echo '---TAIL---'; tail -c 200 audit6r3/skills/kalkulator.html"
               }
             }
           }
@@ -381,13 +428,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la audit6r3/skills/kalkulator.html && wc -c audit6r3/skills/kalkulator.html && head -c 200 audit6r3/skills/kalkulator.html; echo; echo '---TAIL---'; tail -c 200 audit6r3/skills/kalkulator.html"
               }
             }
           }
@@ -542,13 +596,19 @@
             "enabled": true
           },
           "plugin_id": "gateway",
-          "label_i18n": {
-            "en": "Reading skill",
-            "id": "Membaca skill"
-          },
-          "completed_label_i18n": {
-            "en": "Read skill",
-            "id": "Membaca skill"
+          "action": {
+            "kind": "read",
+            "label": "Read Skill SOP",
+            "activity": {
+              "en": {
+                "running": "Reading a guide",
+                "done": "Read a guide"
+              },
+              "id": {
+                "running": "Membaca panduan",
+                "done": "Panduan dibaca"
+              }
+            }
           }
         },
         {
@@ -580,13 +640,20 @@
             "path": "audit6r3/skills"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Creating directory",
-            "id": "Membuat direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Created directory",
-            "id": "Membuat direktori"
+          "action": {
+            "kind": "write",
+            "label": "Create Directory",
+            "activity": {
+              "en": {
+                "running": "Creating the folder {subject}",
+                "done": "Created the folder {subject}"
+              },
+              "id": {
+                "running": "Membuat folder {subject}",
+                "done": "Membuat folder {subject}"
+              }
+            },
+            "subject": "audit6r3/skills"
           }
         },
         {
@@ -607,13 +674,20 @@
             "path": "audit6r3/skills/kalkulator.html"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Writing file",
-            "id": "Menulis berkas"
-          },
-          "completed_label_i18n": {
-            "en": "Wrote file",
-            "id": "Menulis berkas"
+          "action": {
+            "kind": "write",
+            "label": "Write Files",
+            "activity": {
+              "en": {
+                "running": "Writing {subject}",
+                "done": "Wrote {subject}"
+              },
+              "id": {
+                "running": "Menulis {subject}",
+                "done": "Menulis {subject}"
+              }
+            },
+            "subject": "audit6r3/skills/kalkulator.html"
           }
         },
         {
@@ -637,13 +711,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls -la audit6r3/skills/kalkulator.html && wc -c audit6r3/skills/kalkulator.html && head -c 200 audit6r3/skills/kalkulator.html; echo; echo '---TAIL---'; tail -c 200 audit6r3/skills/kalkulator.html"
           }
         },
         {

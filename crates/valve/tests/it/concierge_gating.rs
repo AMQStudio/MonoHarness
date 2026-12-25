@@ -36,7 +36,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Yolo),
             label: Some("Owner".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -49,7 +48,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Yolo),
             label: Some("Admin".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -62,7 +60,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Strict),
             label: Some("Guest".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();
@@ -113,6 +110,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
                 typical_latency_ms: 0,
                 capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
                 sensed_effect: None,
+                parameters: None,
             },
         );
     }
@@ -129,6 +127,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
             typical_latency_ms: 0,
             capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
             sensed_effect: None,
+            parameters: None,
         },
     );
     Valve::with_default_policies(cfg, snap).expect("default verified valve")
@@ -195,7 +194,7 @@ fn config_key_sensitivity_and_flattening_helpers_are_fail_closed() {
 
     for sensitive in [
         "valve.mode",
-        "valve.guest_access",
+        "valve.answer_everyone",
         "valve.max_chain_wakes",
         "valve.cedar_abac",
         "valve.line2_scope",
@@ -440,6 +439,7 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
             resolved_at_ms: now,
             signature: Some(sig),
             out_of_band_channel: true,
+            reason: None,
         })
         .expect("out-of-band approval resolve must succeed");
 
@@ -573,6 +573,12 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
             json!({"action": "set", "plugin_id": "demo-robot", "patch": {"speed_limit": 2}}),
             "demo-robot",
         ),
+        (
+            "act_pcfg_op",
+            "system.plugin_config",
+            json!({"op": "set", "plugin_id": "demo-robot", "patch": {"speed_limit": 2}}),
+            "plugin_config",
+        ),
     ] {
         let mut valve = make_valve(true, Taint::Trusted);
         let mut act = make_action(id, cap, owner_actor(), Taint::Trusted, payload);
@@ -614,6 +620,7 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
             "system.plugin_config",
             json!({"action": "inspect", "plugin_id": "demo-robot"}),
         ),
+        ("system.plugin_config", json!({"plugin_id": "demo-robot"})),
         (
             "system.interaction_request",
             json!({
@@ -673,6 +680,28 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
     }
 
     // 4. Tainted turn MUST quarantine interaction_request & plugin_config (prompt-injection defense).
+    // Words of others were read, yet what only shows the owner something needs no permission.
+    for (capability, shown) in [
+        (
+            "system.plugin_manage",
+            json!({"action": "setup", "id": "whatsapp"}),
+        ),
+        (
+            "system.interaction_request",
+            json!({"kind": "form", "title": "Harga", "fields": [{"key": "price"}]}),
+        ),
+    ] {
+        let mut show = make_action(
+            "act-show",
+            capability,
+            owner_actor(),
+            Taint::Untrusted,
+            shown,
+        );
+        let decided = make_valve(true, Taint::Untrusted).action(&mut show);
+        assert_eq!(decided, DoorDecision::Allow, "{capability}");
+    }
+
     let mut tainted_valve = make_valve(true, Taint::Untrusted);
     let mut tainted_ir = make_action(
         "act_tainted_ir",
@@ -692,4 +721,72 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
         !matches!(dec, DoorDecision::Allow),
         "tainted interaction_request MUST NOT allow automatically, got {dec:?}"
     );
+}
+
+#[test]
+fn manage_capabilities_allow_owner_list_keep_mutations_held_and_refuse_guests() {
+    let mut valve = make_valve(true, Taint::Trusted);
+    let manage_caps = [
+        "system.soul_manage",
+        "system.schedule_manage",
+        "system.people_manage",
+        "system.rbac_manage",
+    ];
+    for (i, cap) in manage_caps.iter().enumerate() {
+        let mut act = make_action(
+            &format!("list_owner_{i}"),
+            cap,
+            owner_actor(),
+            Taint::Trusted,
+            json!({"action": "list"}),
+        );
+        let dec = valve.action(&mut act);
+        assert_eq!(
+            dec,
+            DoorDecision::Allow,
+            "owner list on {cap} must not ask for approval, got {dec:?}"
+        );
+
+        let mut guest_act = make_action(
+            &format!("list_guest_{i}"),
+            cap,
+            guest_actor(),
+            Taint::Trusted,
+            json!({"action": "list"}),
+        );
+        let guest_dec = valve.action(&mut guest_act);
+        assert!(
+            matches!(
+                guest_dec,
+                DoorDecision::Refuse { ref reason, .. }
+                    if reason == ValveReasonTag::NonOwnerIdentityChange.as_str()
+            ),
+            "guest list on {cap} must remain hard-refused, got {guest_dec:?}"
+        );
+    }
+
+    for (cap, payload) in [
+        (
+            "system.people_manage",
+            json!({"action": "upsert_person", "actor_id": "per_alice"}),
+        ),
+        (
+            "system.people_manage",
+            json!({"action": "delete_person", "actor_id": "per_alice"}),
+        ),
+        (
+            "system.rbac_manage",
+            json!({"action": "upsert_role", "role": "helper", "allow": []}),
+        ),
+        ("system.people_manage", json!({"action": "mystery"})),
+        ("system.people_manage", json!({})),
+        ("system.rbac_manage", json!({"action": "mystery"})),
+        ("system.rbac_manage", json!({})),
+    ] {
+        assert!(
+            requires_mandatory_owner_approval(cap, &serde_json::to_vec(&payload).unwrap())
+                .is_some(),
+            "expected mandatory approval for {cap} payload {payload}"
+        );
+    }
 }

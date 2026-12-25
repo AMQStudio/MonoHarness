@@ -3,9 +3,9 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
-import type {
-  AliasModel, Approval, ApprovalRequest, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
+import type { AppNative, Asked, Proposal, Route,
+  AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
+  PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
 
@@ -21,7 +21,11 @@ export function normSoul(r: Raw): Soul {
     model: r.model ? str(r.model) : cfgModel.alias ? str(cfgModel.alias) : undefined,
     effort: r.effort ? str(r.effort) : cfgModel.reasoning_effort ? str(cfgModel.reasoning_effort) : undefined,
     bio: r.bio ? str(r.bio) : cfgSoul.bio ? str(cfgSoul.bio) : undefined,
-    avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : cfgSoul.avatar_url ? str(cfgSoul.avatar_url) : undefined,
+    avatar_url: rec(r.look).photo ? prefixApiUrl(str(rec(r.look).photo)) : undefined,
+    ...(r.trouble ? { trouble: { code: str(rec(r.trouble).code), provider: str(rec(r.trouble).provider) } } : {}),
+    ...(r.usage ? { usage: r.usage as unknown as NonNullable<Soul["usage"]> } : {}),
+    ...(typeof r.peers === "boolean" ? { peers: r.peers } : {}),
+    ...(r.look ? { look: { icon: str(rec(r.look).icon), color: str(rec(r.look).color) } } : {}),
     timezone: r.timezone ? str(r.timezone) : cfgSoul.timezone ? str(cfgSoul.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
     epoch: typeof r.epoch === "number" ? r.epoch : undefined,
@@ -38,58 +42,43 @@ function parseTimestampMs(v: unknown): number | undefined {
   }
   return undefined;
 }
-export function normSession(r: Raw): Session {
-  const lastActivity = parseTimestampMs(r.last_activity_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at);
+/** Work handed to an assistant (`GET /api/delegations`) or something it will come back to (`GET /api/promises`). */
+export function normJob(r: Raw): Job {
+  const state = str(r.state ?? r.status);
+  const summary = str(rec(r.result).summary);
+  const ended = ["completed", "failed", "cancelled"].includes(state);
   return {
-    place: str(r.place ?? r.id),
-    soul_id: str(r.soul_id ?? r.soulId ?? r.bot_id),
-    title: str(r.title ?? r.place ?? "New chat"),
-    created_at: r.created_at ? str(r.created_at) : undefined,
-    updated_at: r.updated_at ? str(r.updated_at) : undefined,
-    ...(lastActivity !== undefined ? { last_activity_ms: lastActivity } : {}),
-    ...(typeof r.active_schedule_count === "number" && Number.isFinite(r.active_schedule_count)
-      ? { active_schedule_count: r.active_schedule_count }
-      : {}),
-    ...(typeof r.has_promise_alert === "boolean" ? { has_promise_alert: r.has_promise_alert } : {}),
-    ...(typeof r.unread_count === "number" && Number.isFinite(r.unread_count)
-      ? { unread_count: r.unread_count }
-      : {}),
-    ...(typeof r.manual_title === "boolean" ? { manual_title: r.manual_title } : {}),
-    ...(typeof r.pinned === "boolean" ? { pinned: r.pinned } : {}),
-  };
-}
-
-export function isInternalExpectationFragment(item: Record<string, unknown>): boolean {
-  const rawText = str(item.text ?? item.summary ?? item.title ?? item.label).trim().toLowerCase();
-  const hasRealSchedule = Boolean(
-    str(item.prompt).trim() ||
-    str(item.label).trim() ||
-    str(item.cron).trim() ||
-    item.next_due_ms != null ||
-    item.due_ms != null ||
-    item.due_at != null,
-  );
-  if (hasRealSchedule) return false;
-  return rawText === "effect" || rawText === "response" || rawText === "";
-}
-
-export function normScheduleJob(r: Raw): ScheduleJob {
-  const nextDue = parseTimestampMs(r.next_due_ms ?? r.due_ms ?? r.due_at);
-  const lastRun = parseTimestampMs(r.last_run_ms ?? r.last_run_at);
-  return {
-    id: str(r.id ?? r.job_id ?? r.schedule_id ?? "job"),
-    ...(r.label ? { label: str(r.label) } : {}),
-    ...(r.title ? { title: str(r.title) } : {}),
-    ...(r.prompt || r.text || r.message ? { prompt: str(r.prompt ?? r.text ?? r.message) } : {}),
+    id: str(r.task_id ?? r.id),
+    title: str(r.title || r.message || r.text || summary.split("\n")[0]).slice(0, 120),
+    state: state === "completed" ? "done" : ended ? "failed" : "running",
+    ...(r.receiver_soul_id ?? r.soul_id ? { soul_id: str(r.receiver_soul_id ?? r.soul_id) } : {}),
     ...(r.place ? { place: str(r.place) } : {}),
-    ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
-    ...(r.cron ? { cron: str(r.cron) } : {}),
-    ...(nextDue !== undefined ? { next_due_ms: nextDue } : {}),
-    ...(lastRun !== undefined ? { last_run_ms: lastRun } : {}),
-    ...(r.status ? { status: str(r.status) } : {}),
-    ...(r.due_at ? { due_at: str(r.due_at) } : {}),
+    ...(ended && summary ? { step: summary.slice(0, 200) } : {}),
+    ...(ended && Number(r.updated_at_ms) ? { ended_ms: Number(r.updated_at_ms) } : {}),
   };
 }
+
+export function normConversation(r: Raw): Conversation {
+  const last = rec(r.last_message);
+  const ids = (v: unknown) => arr<unknown>(v).map((id) => str(id));
+  const members = ids(r.members);
+  return {
+    place: str(r.place),
+    kind: (["contact", "channel", "pair", "app"] as const).find((k) => k === r.kind) ?? "other",
+    title: str(r.title),
+    members,
+    main: str(r.main ?? members[0]),
+    last_message: r.last_message ? { text: str(last.text), from: str(last.from), timestamp_ms: Number(last.timestamp_ms) || 0 } : null,
+    unread_count: Number(r.unread_count) || 0,
+    active_schedule_count: Number(r.active_schedule_count) || 0,
+    running: ids(r.running),
+    ...(r.level ? { level: str(r.level) as Conversation["level"] } : {}),
+    ...(r.director ? { director: str(r.director) } : {}),
+    ...(r.folder ? { folder: str(r.folder) } : {}),
+    ...(r.plugin ? { plugin: str(r.plugin) } : {}),
+  };
+}
+
 export function parseEnvelope(r: Raw): TurnEnvelope | null {
   if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
   const ev = r.ev as Raw;
@@ -105,6 +94,16 @@ export function parseEnvelope(r: Raw): TurnEnvelope | null {
   return r as unknown as TurnEnvelope;
 }
 
+/** A value of a suggested change as words. */
+
+export function normProposal(r: Raw): Proposal {
+  return {
+    ...(r as unknown as Proposal),
+    ...(r.error ? { reason: str(r.error) } : {}),
+    rows: arr<Raw>(r.rows).map((row) => ({ id: str(row.id), name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(row.of ? { of: str(row.of) } : {}), ...(row.consequence_id ? { consequence_id: str(row.consequence_id) } : {}), ...(row.from === null || row.from === undefined ? {} : { from: row.from }), ...("to" in row ? { to: row.to } : {}) })),
+  };
+}
+
 export function normMessage(r: Raw): UiMessage {
   const events = Array.isArray(r.events) ? arr<Raw>(r.events).map(parseEnvelope).filter((e): e is TurnEnvelope => e !== null) : undefined;
   const parts = Array.isArray(r.parts) ? arr<Raw>(r.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null) : undefined;
@@ -118,8 +117,23 @@ export function normMessage(r: Raw): UiMessage {
   const derived = folded ? deriveMessageFields(folded) : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
-    role: r.role === "assistant" ? "assistant" : "user",
+    role: r.role === "assistant" ? "assistant" : r.role === "system" ? "system" : "user",
     text: str(r.text ?? r.content ?? r.body),
+    ...(r.schedule ? { schedule: str(r.schedule) } : {}),
+    ...(r.sender != null ? { sender: str(r.sender) } : {}),
+    ...(r.app && typeof r.app === "object" ? { app: { type: "text", ...rec(r.app) } as AppNative } : {}),
+    ...(Array.isArray(r.reactions) ? { reactions: arr<Raw>(r.reactions).map((x) => ({ from: str(x.from), emoji: str(x.emoji) })) } : {}),
+    ...(r.edited ? { edited: true } : {}),
+    ...(r.revoked ? { revoked: true } : {}),
+    ...(r.route === null ? { route: null } : r.route ? { route: r.route as unknown as Route } : {}),
+    ...(r.about ? { about: { task_id: str(rec(r.about).task_id), title: str(rec(r.about).title) } } : {}),
+    ...(r.reply_to && typeof r.reply_to === "object" ? { reply_to: { id: str(rec(r.reply_to).id), from: str(rec(r.reply_to).from), text: str(rec(r.reply_to).text) } } : {}),
+    ...(r.react && str(rec(r.react).emoji) ? { react: { emoji: str(rec(r.react).emoji), soul_id: str(rec(r.react).soul_id) } } : {}),
+    ...(r.asked ? { asked: (Array.isArray(r.asked) ? arr<Raw>(r.asked) : [rec(r.asked)]).map((a) => ({ ...(a as unknown as Asked), message_ids: arr<unknown>(a.message_ids).map((id) => str(id)) })) } : {}),
+    ...(r.proposal ? { proposal: normProposal(rec(r.proposal)) } : {}),
+    ...(r.kept ? { kept: { id: str(rec(r.kept).id), text: str(rec(r.kept).text) } } : {}),
+    ...(r.linked_place ? { linked: { place: str(r.linked_place), title: str(r.linked_title) } } : {}),
+    ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
     ...(events?.length ? { events } : {}),
     ...derived,
@@ -186,8 +200,14 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
     header: header || "Question",
     question: questionText,
     options,
+    ...(arr<Raw>(q.fields).length > 0 ? { fields: arr<Raw>(q.fields).map((f) => ({
+      key: str(f.key), label: str(f.label) || str(f.key), description: str(f.description), options: arr<unknown>(f.options).map((o) => str(o)).filter(Boolean),
+      default_value: f.default_value == null ? null : str(f.default_value), required: f.required === true,
+    })) } : {}),
     ...(q.multiple === true || r.multiple === true ? { multiple: true } : {}),
     ...(q.custom === false || r.custom === false ? { custom: false } : {}),
+    ...(q.secret === true ? { secret: true } : {}),
+    ...(q.connects ? { connects: str(q.connects) } : {}),
     ...(q.answered === true || r.answered === true ? { answered: true } : {}),
     ...(q.dismissed === true || r.dismissed === true ? { dismissed: true } : {}),
     ...(Array.isArray(q.answers) ? { answers: q.answers.map((answer: unknown) => str(answer)).filter(Boolean) } : {}),
@@ -195,13 +215,14 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
 }
 
 const PART_KINDS = new Set<string>([
-  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
+  "speech", "reasoning", "summary", "message", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
 ]);
 
 /** Validates the closed wire part shape; deep content is trusted from the typed server. */
 export function normTurnPart(r: Raw): TurnPart | null {
   if (!str(r.id) || typeof r.seq !== "number" || !PART_KINDS.has(str(r.kind))) return null;
   if (r.kind === "media") return { ...(r as unknown as TurnPart & { kind: "media" }), items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
+  if (r.kind === "message") return { ...(r as unknown as TurnPart & { kind: "message" }), text: str(r.text), attachments: arr<Raw>(r.attachments).map(normAttachment) };
   if (r.kind === "question") {
     const question = normQuestionItem(rec(r.question));
     return question ? { ...(r as unknown as TurnPart & { kind: "question" }), question } : null;
@@ -226,6 +247,7 @@ export function normAliasModel(m: Raw): AliasModel {
   return {
     alias: str(m.alias),
     display_name: str(m.display_name || m.alias),
+    ...(m.provider ? { provider: str(m.provider) } : {}),
     efforts: Array.isArray(m.efforts) ? (m.efforts as unknown[]).filter((v): v is string => typeof v === "string") : undefined,
     supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
     floating: Boolean(m.floating),
@@ -244,6 +266,8 @@ export function normProvider(r: Raw): ProviderInfo {
     configured: Boolean(r.key_set),
     key_source: r.key_source === "secrets" || r.key_source === "env" ? r.key_source : undefined,
     current: Boolean(r.current),
+    address: r.address ? str(r.address) : undefined,
+    last_call: r.last_call ? { ok: Boolean(rec(r.last_call).ok), reason: rec(r.last_call).reason ? str(rec(r.last_call).reason) : undefined } : undefined,
   };
 }
 function normLocalizedMap(v: unknown): Record<string, string> | string | undefined {
@@ -277,33 +301,6 @@ export function normPluginConfigSchema(raw: unknown): PluginConfigField[] | unde
     .filter((f): f is PluginConfigField => f !== null);
 }
 
-function normI18nMap(raw: unknown): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === "string" && v.trim()) out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function normCapabilityMeta(raw: unknown): Record<string, CapabilityUiMeta> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, CapabilityUiMeta> = {};
-  for (const [capId, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (!val || typeof val !== "object") continue;
-    const recVal = val as Record<string, unknown>;
-    const activity = normI18nMap(recVal.activity_label_i18n);
-    const completed = normI18nMap(recVal.completed_label_i18n);
-    if (activity || completed) {
-      out[capId] = {
-        ...(activity ? { activity_label_i18n: activity } : {}),
-        ...(completed ? { completed_label_i18n: completed } : {}),
-      };
-    }
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
 export function normPlugin(r: Raw): PluginInfo {
   const id = str(r.id);
   const rawDisplay = r.display_name ? str(r.display_name).trim() : "";
@@ -319,9 +316,10 @@ export function normPlugin(r: Raw): PluginInfo {
     display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
     icon_url: r.icon_url ? prefixApiUrl(str(r.icon_url)) : undefined,
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
+    ...(r.kind === "tool" || r.kind === "link" ? { kind: r.kind } : {}),
     assistant_scope: assistantScope,
+    summary: r.summary && typeof r.summary === "object" ? (r.summary as Record<string, string>) : undefined,
     ...(capabilities.length > 0 ? { capabilities } : {}),
-    capability_meta: normCapabilityMeta(r.capability_meta),
     config_schema: normPluginConfigSchema(r.config_schema),
     managed: r.managed == null ? undefined : Boolean(r.managed),
     runtime_managed_lifecycle: r.runtime_managed_lifecycle == null ? undefined : Boolean(r.runtime_managed_lifecycle),
@@ -330,6 +328,7 @@ export function normPlugin(r: Raw): PluginInfo {
     status: str(r.status ?? r.state ?? "stopped"),
     enabled: r.enabled == null ? true : Boolean(r.enabled),
     config_toml: r.config_toml ? str(r.config_toml) : undefined,
+    assistants: arr<string>(r.assistants),
     needs: arr<string>(r.needs),
     needs_pairing: r.needs_pairing == null ? arr<string>(r.needs).includes("pairing") : Boolean(r.needs_pairing),
   };
@@ -351,17 +350,21 @@ export function normApproval(r: Raw): Approval {
     id: str(r.id ?? r.action_id),
     soul_id: r.soul_id ? str(r.soul_id) : undefined,
     soul_name: soulName,
+    ...(typeof r.chat === "string" ? { chat: r.chat } : {}),
     ...(places.length ? { places } : {}),
     action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
     summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
     human_prompt: humanPrompt,
+    ...(typeof r.warning === "string" && r.warning.trim() ? { warning: r.warning.trim() } : {}),
     ...(typeof r.label === "string" && r.arguments !== undefined
       ? {
           request: {
             label: r.label,
             arguments: r.arguments,
             ...(typeof r.subject === "string" ? { subject: r.subject } : {}),
+            ...(r.context ? { context: r.context as ApprovalRequest["context"] } : {}),
             ...(typeof r.kind === "string" ? { kind: r.kind as ApprovalRequest["kind"] } : {}),
+            ...(r.activity && typeof r.activity === "object" ? { activity: r.activity as ApprovalRequest["activity"] } : {}),
           },
         }
       : {}),

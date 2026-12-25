@@ -4,15 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mini_json::{Value, b, obj, opt_s, opt_string, s, u};
 use monoharness_protocol::{
-    ActionId, ActorId, EventId, OpaquePayload, ReceiptOutcome, Taint, TerminationReason, Time,
+    ActionId, ActorId, CapabilityId, EventId, OpaquePayload, ReceiptOutcome, Taint,
+    TerminationReason, Time,
 };
 
+use crate::context::{BeforeEnd, FailingCapability, TurnNote};
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
+use crate::state::{TurnCause, TurnEntry, TurnProgress};
 use crate::{Core, CoreError, Effect};
 
+pub(super) use crate::state::TurnProgress as Progress;
+
 use super::context_emit::{
-    append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_without_recall,
+    append_and_apply, is_core_run_read, wake_reasoning_about, wake_reasoning_for_event_with_extra,
 };
 
 pub(super) const STARTED: &str = "turn.started";
@@ -24,10 +29,25 @@ pub(super) const WAIT_QUESTION: &str = "turn.waiting_question";
 pub(super) const QUESTION_RESOLVED: &str = "turn.question_resolved";
 pub(super) const COMPLETED: &str = "turn.completed";
 pub(super) const FAILED: &str = "turn.failed";
+/// Something arrived that the next step has to show: a message or a job result.
+const INPUT: &str = "turn.input";
+/// The prompt that is being built shows everything that waited.
+const INPUT_TAKEN: &str = "turn.input_taken";
 pub(super) const CANCELLED: &str = "turn.cancelled";
+/// The model wants to end, but something is unresolved: it gets one more step with the facts.
+const CHECK: &str = "turn.check";
+/// Failures of one capability in a turn from which on the model is told about them.
+const FAILURES_WORTH_A_NOTE: u32 = 3;
 const VIEW: &str = "turn.view";
+/// The turn of a task exists but has not started.
+pub(super) const QUEUED: &str = "turn.queued";
+/// The task has used its share of the budget.
+pub(super) const REPORT_NOW: &str = "turn.report_now";
 const STALLED: &str = "turn.non_progress";
-const RETRY: &str = "turn.recovery";
+/// The turn goes on after an interruption; `reason` says which one.
+pub(super) const RECOVERY: &str = "turn.recovery";
+/// `reason` of a [`RECOVERY`] after the process stopped during the turn.
+pub(super) const RESTART: &str = "restart";
 
 #[derive(Debug)]
 pub(super) struct LogicalTurn {
@@ -49,6 +69,18 @@ pub(super) fn requested_id(event: &EventRecord) -> Option<&str> {
     }
 }
 
+/// The id of the turn that `root` starts: the one the channel asked for, or one of our own.
+fn turn_id(root: &EventRecord) -> String {
+    requested_id(root)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("turn-ev-{}", root.id.as_u64()))
+}
+
+/// Whether `record` stands for the first model call of a proactive turn.
+pub(super) fn is_start(record: &EventRecord) -> bool {
+    label(record) == Some(STARTED)
+}
+
 pub(super) fn label(record: &EventRecord) -> Option<&str> {
     match &record.detail {
         Some(EventDetail::Verdict { label, .. }) if record.kind == EventKind::Verdict => {
@@ -58,7 +90,7 @@ pub(super) fn label(record: &EventRecord) -> Option<&str> {
     }
 }
 
-fn metadata(record: &EventRecord) -> Value {
+pub(super) fn metadata(record: &EventRecord) -> Value {
     crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes())).unwrap_or_default()
 }
 
@@ -76,26 +108,200 @@ fn root_of_marker<S: Store>(
     Ok(core
         .store()
         .get(EventId::new(root_id))?
-        .filter(|root| root.kind == EventKind::Percept)
         .map(|root| LogicalTurn {
             id: id.to_owned(),
             root,
         }))
 }
 
+/// Starts the turn of the message `root` and asks the model.
 pub(super) fn start<S: Store>(
     core: &mut Core<S>,
     root: &EventRecord,
     now: Time,
-) -> Result<LogicalTurn, CoreError> {
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
     let turn = LogicalTurn {
-        id: requested_id(root)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("turn-ev-{}", root.id.as_u64())),
+        id: turn_id(root),
         root: root.clone(),
     };
-    turn.record(core, root, STARTED, obj(Vec::new()), now)?;
-    Ok(turn)
+    let cause = if core.state().is_automated_actor(&root.actor) {
+        TurnCause::AutomatedPeer
+    } else {
+        TurnCause::Person
+    };
+    turn.record(
+        core,
+        root,
+        STARTED,
+        obj(vec![("cause".into(), s(cause.as_str()))]),
+        now,
+    )?;
+    let effects = wake_reasoning_for_event_with_extra(core, root, &[], now, doors)?;
+    close_unasked(core, &turn, root, &effects, now)?;
+    Ok(effects)
+}
+
+/// Starts a turn that no message asked for, about `subject`: a reminder that is due, a promise
+/// that failed, a monitor, or a scheduled digest. `related` are further events its first prompt shows.
+pub(super) fn start_proactive<S: Store>(
+    core: &mut Core<S>,
+    subject: &EventRecord,
+    cause: TurnCause,
+    digest_ids: &[EventId],
+    related: &[EventId],
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    // One subject can come up again and again, so its id alone does not name the turn.
+    let turn = LogicalTurn {
+        id: format!(
+            "turn-ev-{}-{}",
+            subject.id.as_u64(),
+            core.state().last_seq.as_u64()
+        ),
+        root: subject.clone(),
+    };
+    let mut fields = vec![("cause".into(), s(cause.as_str()))];
+    if !digest_ids.is_empty() {
+        let joined = digest_ids
+            .iter()
+            .map(|id| id.as_u64().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        fields.push(("digest_ids".into(), s(&joined)));
+    }
+    let started = turn.record(core, subject, STARTED, obj(fields), now)?;
+    // What the subject came from belongs to the prompt too, such as the request behind a promise.
+    let mut related = related.to_vec();
+    related.extend(&subject.caused_by);
+    let effects = wake_reasoning_about(core, &[subject], &started, &related, now, doors)?;
+    close_unasked(core, &turn, &started, &effects, now)?;
+    Ok(effects)
+}
+
+/// Returns the folded [`TurnCause`] and place of the turn that issued `request_id`.
+pub(crate) fn turn_cause_and_place_for_request<S: Store>(
+    core: &Core<S>,
+    request_id: EventId,
+) -> Option<(TurnCause, monoharness_protocol::PlaceId)> {
+    if request_id.as_u64() == 0 {
+        return None;
+    }
+    let ev = core.store().get(request_id).ok()??;
+    let turn = for_event(core, &ev).ok()??;
+    let entry = core.state().turns.get(&turn.id)?;
+    Some((entry.cause, entry.place.clone()))
+}
+
+/// The turn whose model asked for an action.
+#[derive(Debug, Clone)]
+pub struct ActionTurn {
+    pub id: String,
+    pub cause: TurnCause,
+    pub place: monoharness_protocol::PlaceId,
+    /// Who reads the chat the turn answers in.
+    pub audience: monoharness_protocol::Audience,
+    /// What started it came from the owner or in the owner's name, not from words of others.
+    pub is_trusted: bool,
+}
+
+/// The turn whose model asked for `action_id`, while the action is held or running.
+pub(crate) fn turn_of_action<S: Store>(
+    core: &Core<S>,
+    action_id: &monoharness_protocol::ActionId,
+) -> Option<ActionTurn> {
+    let asked = super::receipts::find_action_or_held_event_by_id(core, action_id).ok()??;
+    let id = for_event(core, &asked).ok()??.id;
+    let entry = core.state().turns.get(&id)?;
+    let root = core.store().get(entry.root).ok().flatten();
+    Some(ActionTurn {
+        is_trusted: root.is_some_and(|root| root.taint == monoharness_protocol::Taint::Trusted),
+        cause: entry.cause,
+        place: entry.place.clone(),
+        audience: entry.audience.clone(),
+        id,
+    })
+}
+
+/// Closes a turn whose prompt the context door refused, so that it takes no more messages.
+pub(super) fn close_unasked<S: Store>(
+    core: &mut Core<S>,
+    turn: &LogicalTurn,
+    cause: &EventRecord,
+    effects: &[Effect],
+    now: Time,
+) -> Result<(), CoreError> {
+    if !effects.iter().any(|e| matches!(e, Effect::Model { .. })) && !turn.read(core)?.terminal {
+        let door_reason = core
+            .store()
+            .read_after_seq(Some(cause.seq), 64)?
+            .into_iter()
+            .rev()
+            .find_map(|ev| match ev.detail {
+                Some(EventDetail::DoorVerdict {
+                    door: crate::DoorKind::Context,
+                    verdict,
+                    ..
+                }) => {
+                    let r = verdict
+                        .strip_prefix("refuse: ")
+                        .or_else(|| verdict.strip_prefix("hold: "))
+                        .unwrap_or(&verdict)
+                        .trim();
+                    (!r.is_empty()).then(|| r.to_owned())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "context_refused".to_owned());
+        let reason = obj(vec![("reason".into(), s(&door_reason))]);
+        turn.record(core, cause, FAILED, reason, now)?;
+    }
+    Ok(())
+}
+
+/// The running turn that `message` belongs to: the newest one of the same person in the same
+/// conversation. A turn that waits for an approval takes no messages but the one that answers its
+/// request in words, by quoting it.
+pub(super) fn running_for<S: Store>(
+    core: &Core<S>,
+    message: &EventRecord,
+) -> Result<Option<LogicalTurn>, CoreError> {
+    let state = core.state();
+    let mut quoted = None;
+    for id in &message.caused_by {
+        if let Some(
+            EventDetail::Action { action_id, .. } | EventDetail::Receipt { action_id, .. },
+        ) = core.store().get(*id)?.and_then(|event| event.detail)
+        {
+            quoted = Some(action_id);
+        }
+    }
+    let answers = |turn: &TurnEntry| {
+        (turn.progress.awaited()).any(|id| quoted.as_ref().is_some_and(|q| q.as_str() == id))
+    };
+    let newest = state
+        .turns
+        .iter()
+        .filter(|(_, turn)| {
+            turn.open
+                && turn.place == message.place
+                && turn.audience == message.audience
+                && turn.origin_actor == message.origin_actor
+                && (answers(turn)
+                    || !turn
+                        .progress
+                        .awaited()
+                        .any(|id| state.pending_approvals.contains_key(&ActionId::new(id))))
+        })
+        .max_by_key(|(_, turn)| (answers(turn), turn.started));
+    let Some((id, entry)) = newest else {
+        return Ok(None);
+    };
+    Ok(core.store().get(entry.root)?.map(|root| LogicalTurn {
+        id: id.clone(),
+        root,
+    }))
 }
 
 pub(super) fn for_event<S: Store>(
@@ -108,7 +314,7 @@ pub(super) fn for_event<S: Store>(
             return root_of_marker(core, &current);
         }
         if current.kind == EventKind::Percept {
-            return find_requested(core, &current);
+            return started_by(core, &current);
         }
         let Some(parent) = current.caused_by.first() else {
             return Ok(None);
@@ -121,29 +327,36 @@ pub(super) fn for_event<S: Store>(
     Ok(None)
 }
 
-pub(super) fn find_requested<S: Store>(
+/// The turn that `event` started or, when its channel named a turn, asks for.
+pub(super) fn started_by<S: Store>(
     core: &Core<S>,
     event: &EventRecord,
 ) -> Result<Option<LogicalTurn>, CoreError> {
-    let Some(id) = requested_id(event) else {
+    let id = turn_id(event);
+    let Some(entry) = core.state().turns.get(&id) else {
         return Ok(None);
     };
-    for marker in core
-        .store()
-        .read_in_order(None, usize::MAX)?
-        .into_iter()
-        .rev()
+    if entry.place != event.place
+        || entry.audience != event.audience
+        || entry.origin_actor != event.origin_actor
     {
-        if marker.place == event.place
-            && marker.audience == event.audience
-            && marker.origin_actor == event.origin_actor
-            && label(&marker) == Some(STARTED)
-            && metadata(&marker).get("turn_id").and_then(Value::as_str) == Some(id)
-        {
-            return root_of_marker(core, &marker);
-        }
+        return Ok(None);
     }
-    Ok(None)
+    Ok(core
+        .store()
+        .get(entry.root)?
+        .map(|root| LogicalTurn { id, root }))
+}
+
+/// What came of a model answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// At least one action goes out.
+    Acts,
+    /// The model asked for an action, but none goes out.
+    NothingGoesOut,
+    /// The model asked for nothing.
+    Silence,
 }
 
 impl LogicalTurn {
@@ -180,18 +393,13 @@ impl LogicalTurn {
     }
 
     pub(super) fn read<S: Store>(&self, core: &Core<S>) -> Result<Progress, CoreError> {
-        let mut progress = Progress::default();
-        for event in core.store().read_in_order(Some(self.root.id), usize::MAX)? {
-            if event.caused_by.contains(&self.root.id)
-                && let Some(label) = label(&event)
-            {
-                let data = metadata(&event);
-                if data.get("turn_id").and_then(Value::as_str) == Some(&self.id) {
-                    progress.apply(label, &data, event.id);
-                }
-            }
-        }
-        Ok(progress)
+        Ok(core
+            .state()
+            .turns
+            .get(&self.id)
+            .filter(|entry| entry.root == self.root.id)
+            .map(|entry| entry.progress.clone())
+            .unwrap_or_default())
     }
 
     pub(super) fn wake<S: Store>(
@@ -201,19 +409,170 @@ impl LogicalTurn {
         now: Time,
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
+        let allocated = core.state().lookup_turn_allocated(&self.root);
         core.state_mut()
             .turn_allocated_by_trigger
-            .insert(trigger.id, true);
+            .insert(trigger.id, allocated);
+        let input = self.take_input(core, trigger, now)?;
         let progress = self.read(core)?;
         let mut evidence = progress.evidence;
+        evidence.extend(progress.messages);
         evidence.push(self.root.id);
-        wake_reasoning_for_event_with_extra(core, trigger, &evidence, now, doors)
+        let triggers: Vec<&EventRecord> = if input.is_empty() {
+            vec![trigger]
+        } else {
+            input.iter().collect()
+        };
+        let effects = wake_reasoning_about(core, &triggers, trigger, &evidence, now, doors)?;
+        close_unasked(core, self, trigger, &effects, now)?;
+        Ok(effects)
+    }
+
+    /// Returns the messages and job results that waited, oldest first, and marks them as shown in
+    /// the prompt of `request`.
+    pub(super) fn take_input<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        request: &EventRecord,
+        now: Time,
+    ) -> Result<Vec<EventRecord>, CoreError> {
+        let waiting = self.read(core)?.pending_input;
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.record(core, request, INPUT_TAKEN, obj(Vec::new()), now)?;
+        let mut input = Vec::new();
+        for id in waiting {
+            input.extend(core.store().get(id)?);
+        }
+        Ok(input)
+    }
+
+    /// Whoever named the turn waits for a reply in words. Elsewhere silence or a reaction is an
+    /// answer too.
+    fn may_be_silent(&self) -> bool {
+        requested_id(&self.root).is_none()
+    }
+
+    /// Adds `message` to the turn. It is shown in the next step, which starts at once when the
+    /// turn only waits for a background job.
+    pub(super) fn join<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        message: &EventRecord,
+        now: Time,
+        doors: &mut dyn Doors,
+    ) -> Result<Vec<Effect>, CoreError> {
+        let parked = self.read(core)?.parked();
+        let input = obj(vec![("event_id".into(), u(message.id.as_u64()))]);
+        let marker = self.record(core, message, INPUT, input, now)?;
+        if parked {
+            self.wake(core, &marker, now, doors)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Continues, parks or ends the turn after a model answer, unless its tools, its reply or a
+    /// question decide that later. `before` is the progress before the answer.
+    pub(super) fn after_answer<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        thought: &EventRecord,
+        before: &Progress,
+        answer: Answer,
+        now: Time,
+        doors: &mut dyn Doors,
+    ) -> Result<Vec<Effect>, CoreError> {
+        let idle = answer != Answer::Acts;
+        let progress = self.read(core)?;
+        if idle && before.report_now.is_some() && !progress.terminal {
+            // It was asked to report and did not.
+            let reason = obj(vec![("reason".into(), s("budget_used"))]);
+            self.record(core, thought, COMPLETED, reason, now)?;
+        }
+        let progress = self.read(core)?;
+        if progress.terminal || progress.awaits_result() {
+            return Ok(Vec::new());
+        }
+        if progress.waits_for_job() && progress.pending_input.is_empty() {
+            self.record(core, thought, WAIT_BACKGROUND, obj(Vec::new()), now)?;
+            return Ok(Vec::new());
+        }
+        // The reply was held back in this step.
+        if idle
+            && before.before_end.is_none()
+            && let Some((check, _)) = progress.before_end
+            && let Some(check) = core.store().get(check)?
+        {
+            return self.wake(core, &check, now, doors);
+        }
+        // The receipt of a reply or an announcement continues the turn.
+        if !idle && !progress.waits_for_job() {
+            return Ok(Vec::new());
+        }
+        if !progress.pending_input.is_empty() {
+            return self.wake(core, thought, now, doors);
+        }
+        // The core ran a read itself: its result is there already.
+        if progress.stalled == 0
+            && let Some(read) = progress
+                .evidence
+                .last()
+                .filter(|id| !before.evidence.contains(id))
+            && let Some(result) = core.store().get(*read)?
+        {
+            return self.wake(core, &result, now, doors);
+        }
+        if answer == Answer::Silence && self.may_be_silent() {
+            return self.end_quietly(core, thought, now, doors);
+        }
+        self.recover(core, thought, answer == Answer::Silence, now, doors)
+    }
+
+    /// Ends the turn without a reply, after one more step when something is unresolved.
+    fn end_quietly<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        cause: &EventRecord,
+        now: Time,
+        doors: &mut dyn Doors,
+    ) -> Result<Vec<Effect>, CoreError> {
+        let progress = self.read(core)?;
+        // A task tells in its report what is not done.
+        if progress.needs_check() && progress.task_tools.is_none() {
+            let check = self.record(core, cause, CHECK, obj(Vec::new()), now)?;
+            return self.wake(core, &check, now, doors);
+        }
+        self.record(core, cause, COMPLETED, obj(Vec::new()), now)?;
+        Ok(Vec::new())
+    }
+
+    /// Holds the final reply back when something is unresolved. Returns whether it did. An open plan
+    /// holds back no question: the next step waits for the person.
+    pub(super) fn hold_back_reply<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        thought: &EventRecord,
+        reply: &str,
+        now: Time,
+    ) -> Result<bool, CoreError> {
+        let progress = self.read(core)?;
+        let asks = (reply.rfind(['?', '？', '؟']))
+            .is_some_and(|at| !reply[at..].contains(char::is_alphanumeric));
+        if !progress.needs_check() || (asks && progress.unresolved.is_empty()) {
+            return Ok(false);
+        }
+        let data = obj(vec![("reply_held_back".into(), b(true))]);
+        self.record(core, thought, CHECK, data, now)?;
+        Ok(true)
     }
 
     pub(super) fn recover<S: Store>(
         &self,
         core: &mut Core<S>,
         cause: &EventRecord,
+        empty_answer: bool,
         now: Time,
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
@@ -226,30 +585,23 @@ impl LogicalTurn {
                 core,
                 cause,
                 FAILED,
-                obj(vec![(
-                    "reason".into(),
-                    s(&format!("repeated_refusal: {why}")),
-                )]),
+                progress.trouble(&format!("repeated_refusal: {why}")),
                 now,
             )?;
             return Ok(Vec::new());
         }
         if progress.stalled >= 2 && progress.recoveries >= 2 {
-            self.record(
-                core,
-                cause,
-                FAILED,
-                obj(vec![("reason".into(), s("no_progress"))]),
-                now,
-            )?;
+            self.record(core, cause, FAILED, progress.trouble("no_progress"), now)?;
             return Ok(Vec::new());
         }
         let phase = if progress.stalled >= 2 {
-            RETRY
+            RECOVERY
         } else {
             STALLED
         };
-        let marker = self.record(core, cause, phase, obj(Vec::new()), now)?;
+        let mut data = progress.trouble("no_progress");
+        data.set("empty_answer", b(empty_answer));
+        let marker = self.record(core, cause, phase, data, now)?;
         self.wake(core, &marker, now, doors)
     }
 }
@@ -257,29 +609,20 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
-#[derive(Default)]
-pub(super) struct Progress {
-    pub terminal: bool,
-    pub question: Option<String>,
-    pub opening: bool,
-    pub speech: BTreeSet<String>,
-    pub plan_pending: bool,
-    pub final_action: Option<String>,
-    pub actions: BTreeMap<String, EventId>,
-    /// Non-tool speech actions (opening/progress/final), tracked so a speech-only
-    /// receipt can wake the turn to continue instead of stalling.
-    pub speech_actions: BTreeSet<String>,
-    pub settled: BTreeSet<String>,
-    pub jobs: BTreeMap<String, String>,
-    pub completed_jobs: BTreeSet<String>,
-    pub evidence: Vec<EventId>,
-    pub stalled: usize,
-    pub recoveries: usize,
-    /// Door refusals in this turn as `(capability|rule, explanation)`.
-    pub refusals: Vec<(String, String)>,
+/// True when most words of `text` stand in one thing the turn has said before.
+fn says_again(said: &BTreeSet<String>, text: &str) -> bool {
+    fn words(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let new = words(text);
+    said.iter()
+        .any(|earlier| words(earlier).intersection(&new).count() * 5 >= new.len() * 3)
 }
 
-impl Progress {
+impl TurnProgress {
     fn apply(&mut self, phase: &str, data: &Value, event: EventId) {
         let action = data.get("action_id").and_then(Value::as_str);
         let job = data.get("job_id").and_then(Value::as_str);
@@ -303,16 +646,52 @@ impl Progress {
                 if let Some(action) = action {
                     self.actions.insert(action.to_owned(), event);
                 }
+                let step = data.get("step").and_then(Value::as_u64).map(EventId::new);
+                let speaks = data.get("speaks").and_then(Value::as_bool) == Some(true);
+                self.step_only_spoke = speaks && (self.step != step || self.step_only_spoke);
+                self.step = step;
+                self.before_end = None;
+                if data.get("task").and_then(Value::as_bool) == Some(true) {
+                    self.tasks.extend(action.map(ToOwned::to_owned));
+                }
+            }
+            REPORT_NOW => self.report_now = Some(event),
+            CHECK => {
+                let is = |key| data.get(key).and_then(Value::as_bool) == Some(true);
+                self.checked = true;
+                let facts = BeforeEnd {
+                    failed: self.unresolved.values().cloned().collect(),
+                    plan_open: self.plan_pending,
+                    announced: is("announced"),
+                    reply_held_back: is("reply_held_back"),
+                };
+                self.before_end = Some((event, facts));
             }
             WAIT_BACKGROUND => {
                 if let (Some(action), Some(job)) = (action, job) {
                     self.jobs.insert(job.to_owned(), action.to_owned());
                 }
+                self.attending = false;
+            }
+            INPUT => {
+                if let Some(id) = data.get("event_id").and_then(Value::as_u64) {
+                    self.pending_input.push(EventId::new(id));
+                }
+            }
+            INPUT_TAKEN => {
+                self.messages.append(&mut self.pending_input);
+                self.final_action = None;
+                self.stalled = 0;
+                self.results.clear();
+                self.checked = false;
+                self.before_end = None;
+                self.attending = self.waits_for_job();
             }
             BACKGROUND_COMPLETED => {
                 if let Some(job) = job {
                     self.completed_jobs.insert(job.to_owned());
                 }
+                self.restarts = 0;
                 if let Some(id) = data.get("result_event_id").and_then(Value::as_u64) {
                     self.evidence.push(EventId::new(id));
                     if self.evidence.len() > 12 {
@@ -336,10 +715,14 @@ impl Progress {
                 ) {
                     self.refusals.push((key.to_owned(), why.to_owned()));
                 }
+                self.note_result(data);
                 if data.get("outcome").and_then(Value::as_str) == Some("done") {
                     self.stalled = 0;
+                    self.restarts = 0;
+                    self.empty_answers = 0;
                 } else {
                     self.stalled += 1;
+                    self.step_only_spoke = false;
                 }
             }
             WAIT_QUESTION => {
@@ -351,17 +734,117 @@ impl Progress {
             QUESTION_RESOLVED => {
                 self.question = None;
                 self.stalled = 0;
+                self.restarts = 0;
                 if let Some(id) = data.get("answer_event_id").and_then(Value::as_u64) {
                     self.evidence.push(EventId::new(id));
                 }
             }
-            STALLED => self.stalled += 1,
-            RETRY => {
+            STALLED => {
+                self.stalled += 1;
+                self.note_empty_answer(data);
+            }
+            RECOVERY if data.get("reason").and_then(Value::as_str) == Some(RESTART) => {
+                self.restarts += 1;
+                self.restarted = true;
+                // Background jobs stop with the plugin that ran them.
+                self.completed_jobs.extend(self.jobs.keys().cloned());
+            }
+            RECOVERY => {
                 self.recoveries += 1;
                 self.stalled = 0;
+                self.note_empty_answer(data);
             }
             _ => {}
         }
+    }
+
+    fn note_empty_answer(&mut self, data: &Value) {
+        if data.get("empty_answer").and_then(Value::as_bool) == Some(true) {
+            self.empty_answers += 1;
+        }
+    }
+
+    /// Counts the result of a tool, from the marker that settled its action.
+    fn note_result(&mut self, data: &Value) {
+        let text = |key| data.get(key).and_then(Value::as_str);
+        let (Some(capability), Some(target), Some(receipt)) = (
+            text("capability"),
+            text("target"),
+            data.get("receipt_event_id").and_then(Value::as_u64),
+        ) else {
+            return;
+        };
+        let key = format!("{capability}|{target}");
+        match text("outcome") {
+            Some("done") => {
+                self.failing.remove(capability);
+                self.unresolved.remove(&key);
+                if let (Some(call), Some(result)) = (text("call"), text("result")) {
+                    let last = self.results.entry(call.to_owned()).or_default();
+                    let same = last.0 == result;
+                    *last = (result.to_owned(), if same { last.1 + 1 } else { 1 });
+                }
+            }
+            Some("failed" | "unknown") => {
+                for (failures, key) in [
+                    (&mut self.failing, capability.to_owned()),
+                    (&mut self.unresolved, key),
+                ] {
+                    let entry = failures.entry(key).or_insert_with(|| FailingCapability {
+                        capability: CapabilityId::new(capability),
+                        failures: 0,
+                        last_receipt: EventId::new(receipt),
+                    });
+                    entry.failures += 1;
+                    entry.last_receipt = EventId::new(receipt);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the end of the turn waits for one more step with the facts.
+    fn needs_check(&self) -> bool {
+        !self.checked && (self.plan_pending || !self.unresolved.is_empty())
+    }
+
+    /// What the next prompt says about how the turn goes.
+    pub(super) fn note(&self) -> Option<TurnNote> {
+        let failing = self
+            .failing
+            .values()
+            .filter(|f| self.last_failed() && f.failures >= FAILURES_WORTH_A_NOTE);
+        let note = TurnNote {
+            failing: failing.cloned().collect(),
+            empty_answers: self.empty_answers,
+            before_end: self.before_end.as_ref().map(|(_, facts)| facts.clone()),
+            in_task: self.task_tools.is_some(),
+            report_now: self.report_now.is_some(),
+            running_tasks: Vec::new(),
+        };
+        (note != TurnNote::default()).then_some(note)
+    }
+
+    /// The newest result of the turn is a failure.
+    fn last_failed(&self) -> bool {
+        self.failing
+            .values()
+            .any(|f| self.evidence.last() == Some(&f.last_receipt))
+    }
+
+    /// The facts of a turn that does not get on, for its `turn.*` markers.
+    fn trouble(&self, reason: &str) -> Value {
+        let mut data = vec![("reason".into(), s(reason))];
+        if let Some(worst) = self
+            .failing
+            .values()
+            .max_by_key(|f| (f.failures, f.last_receipt))
+        {
+            data.push(("capability".into(), s(worst.capability.as_str())));
+            data.push(("failures".into(), u(u64::from(worst.failures))));
+            data.push(("last_receipt".into(), u(worst.last_receipt.as_u64())));
+        }
+        obj(data)
     }
 
     /// Explanation of the refusal that happened a second time in this turn, if any.
@@ -370,20 +853,57 @@ impl Progress {
         (self.refusals.iter().filter(|(k, _)| k == key).count() >= 2).then_some(why.as_str())
     }
 
+    /// Actions the turn cannot go on without: its tools and its final answer.
+    pub(super) fn awaited(&self) -> impl Iterator<Item = &str> {
+        self.actions
+            .keys()
+            .chain(&self.final_action)
+            .filter(|action| !self.settled.contains(*action) && !self.tasks.contains(*action))
+            .map(String::as_str)
+    }
+
+    /// Tasks of the turn that have not reported yet.
+    pub(super) fn running_tasks(&self) -> impl Iterator<Item = &str> {
+        self.tasks.difference(&self.settled).map(String::as_str)
+    }
+
+    /// All actions the turn has no result for, its opening and progress lines included.
+    pub(super) fn unsettled(&self) -> impl Iterator<Item = &str> {
+        self.actions
+            .keys()
+            .chain(&self.speech_actions)
+            .filter(|action| !self.settled.contains(*action))
+            .map(String::as_str)
+    }
+
+    /// The turn waits for work in the background: a job of a plugin, or a task.
+    pub(super) fn waits_for_job(&self) -> bool {
+        self.waits_for_plugin_job() || self.running_tasks().next().is_some()
+    }
+
+    pub(super) fn waits_for_plugin_job(&self) -> bool {
+        self.jobs
+            .keys()
+            .any(|job| !self.completed_jobs.contains(job))
+    }
+
+    /// The turn needs a result or an answer before the model can be asked again.
+    pub(super) fn awaits_result(&self) -> bool {
+        self.question.is_some() || self.awaited().next().is_some()
+    }
+
+    /// The turn waits for nothing but a background job.
+    pub(super) fn parked(&self) -> bool {
+        self.waits_for_job() && !self.attending && !self.awaits_result()
+    }
+
     pub(super) fn pending(&self) -> bool {
-        self.question.is_some()
-            || self
-                .actions
-                .keys()
-                .any(|action| !self.settled.contains(action))
-            || self
-                .jobs
-                .keys()
-                .any(|job| !self.completed_jobs.contains(job))
-            || self
-                .final_action
-                .as_ref()
-                .is_some_and(|action| !self.settled.contains(action))
+        self.waits_for_job() || self.awaits_result()
+    }
+
+    /// Nothing is to be done until something the turn waits for arrives.
+    pub(super) fn rests(&self) -> bool {
+        self.awaits_result() || self.parked()
     }
 }
 
@@ -411,6 +931,8 @@ pub(super) struct Speech {
     pub role: &'static str,
     pub text: String,
     pub question: Option<Value>,
+    /// It promises work, but the answer calls no tool.
+    pub announced: bool,
 }
 
 pub(super) fn classify_speech(
@@ -440,14 +962,38 @@ pub(super) fn classify_speech(
     {
         return None;
     }
+    let mut announced = false;
     let role = match explicit {
         Some("opening") if batch_has_work && !state.opening => "opening",
         Some("progress") if batch_has_work && !state.speech.contains(text) => "progress",
         Some("question") if !batch_has_work && !state.pending() => "question",
-        Some("final") if !batch_has_work && !state.pending() && !state.plan_pending => "final",
+        // Running tasks report later, in a turn of their own if need be.
+        Some("final")
+            if !batch_has_work && !state.awaits_result() && !state.waits_for_plugin_job() =>
+        {
+            "final"
+        }
         None if batch_has_work && !state.opening => "opening",
-        None if !batch_has_work && !state.pending() && !state.plan_pending => "final",
+        None if batch_has_work && !says_again(&state.speech, text) => "progress",
+        None if !batch_has_work && !state.pending() => "final",
+        // An answer while a job of the turn still runs.
+        Some("final" | "opening" | "progress") | None
+            if !batch_has_work && state.waits_for_job() && !state.awaits_result() =>
+        {
+            "progress"
+        }
+        // An announcement without a tool is followed by one more step, not by another.
+        Some("opening" | "progress") if !batch_has_work && !state.pending() => {
+            announced = !state.checked && state.pending_input.is_empty();
+            if state.checked { "final" } else { "progress" }
+        }
         _ => return None,
+    };
+    // The reply is sent, but the turn goes on: a message waits for the next step.
+    let role = if role == "final" && !state.pending_input.is_empty() {
+        "progress"
+    } else {
+        role
     };
     let question = if role == "question" {
         let data = envelope.as_ref()?;
@@ -483,6 +1029,7 @@ pub(super) fn classify_speech(
         role,
         text: text.to_owned(),
         question,
+        announced,
     })
 }
 
@@ -522,26 +1069,31 @@ pub(super) fn record_step_action<S: Store>(
     action_id: &ActionId,
     capability: &str,
     speech_role: Option<&str>,
+    announced: bool,
     now: Time,
 ) -> Result<(), CoreError> {
+    let speaks =
+        super::actions::is_communicative_capability(core.state(), &CapabilityId::new(capability));
     for event in core.store().read_after_seq(Some(before), 128)? {
         match &event.detail {
             Some(EventDetail::Action { action_id: id, .. }) if id == action_id => {
                 match capability {
                     "chat.speak" => {
                         if let Some(role) = speech_role {
-                            let text = String::from_utf8_lossy(event.payload.as_bytes());
-                            turn.record(
-                                core,
-                                &event,
-                                SPEECH,
-                                obj(vec![
-                                    ("action_id".into(), s(action_id.as_str())),
-                                    ("speech_role".into(), s(role)),
-                                    ("text".into(), s(&text)),
-                                ]),
-                                now,
-                            )?;
+                            let mut data = obj(vec![
+                                ("action_id".into(), s(action_id.as_str())),
+                                ("speech_role".into(), s(role)),
+                            ]);
+                            // Only a client that named the turn follows its markers.
+                            if requested_id(&turn.root).is_some() {
+                                let text = String::from_utf8_lossy(event.payload.as_bytes());
+                                data.set("text", s(&text));
+                            }
+                            turn.record(core, &event, SPEECH, data, now)?;
+                            if announced {
+                                let data = obj(vec![("announced".into(), b(true))]);
+                                turn.record(core, thought, CHECK, data, now)?;
+                            }
                         }
                     }
                     "working_memory.update" => {
@@ -555,14 +1107,24 @@ pub(super) fn record_step_action<S: Store>(
                             )?;
                         }
                     }
-                    // These actions execute synchronously and supply their own evidence.
-                    "receipt.read" => {}
+                    super::workers::TASK_REPORT => {
+                        if let Some(report) = super::workers::report_from(&event.payload) {
+                            let report = task_report_to_json(&report);
+                            let data = obj(vec![("report".into(), report)]);
+                            turn.record(core, &event, COMPLETED, data, now)?;
+                        }
+                    }
                     _ => {
                         turn.record(
                             core,
                             &event,
                             DISPATCHED,
-                            obj(vec![("action_id".into(), s(action_id.as_str()))]),
+                            obj(vec![
+                                ("action_id".into(), s(action_id.as_str())),
+                                ("step".into(), u(thought.id.as_u64())),
+                                ("speaks".into(), b(speaks)),
+                                ("task".into(), b(capability == super::workers::TASK_START)),
+                            ]),
                             now,
                         )?;
                     }
@@ -571,15 +1133,41 @@ pub(super) fn record_step_action<S: Store>(
             Some(EventDetail::Receipt {
                 action_id: id,
                 outcome: ReceiptOutcome::Held,
+                reason_code,
                 ..
             }) if id == action_id => {
-                turn.record(
-                    core,
-                    &event,
-                    WAIT_APPROVAL,
-                    obj(vec![("action_id".into(), s(action_id.as_str()))]),
-                    now,
-                )?;
+                // Digest holds (quiet hours / daily cap) are stored in Core's commitment book,
+                // not waiting on owner approval; complete the turn cleanly instead of sticking it
+                // in `turn.waiting_approval`.
+                if matches!(
+                    reason_code.as_deref(),
+                    Some("quiet_hours_digest" | "daily_cap_reached")
+                ) {
+                    turn.record(
+                        core,
+                        &event,
+                        COMPLETED,
+                        obj(vec![
+                            ("action_id".into(), s(action_id.as_str())),
+                            (
+                                "reason".into(),
+                                s(reason_code.as_deref().unwrap_or("digest_held")),
+                            ),
+                        ]),
+                        now,
+                    )?;
+                } else {
+                    turn.record(
+                        core,
+                        &event,
+                        WAIT_APPROVAL,
+                        obj(vec![
+                            ("action_id".into(), s(action_id.as_str())),
+                            ("step".into(), u(thought.id.as_u64())),
+                        ]),
+                        now,
+                    )?;
+                }
             }
             Some(EventDetail::Receipt {
                 action_id: id,
@@ -589,12 +1177,17 @@ pub(super) fn record_step_action<S: Store>(
                 detail,
                 ..
             }) if id == action_id => {
+                // A read of the core that found nothing is not a refusal of a door.
+                let core_runs_it = is_core_run_read(capability_id.as_str())
+                    || super::workers::is_task_capability(capability_id.as_str());
+                let refused_by_door =
+                    !core_runs_it || reason_code.as_deref() == Some("tool_loop_brake");
                 let mut marker = vec![
                     ("action_id".into(), s(action_id.as_str())),
                     ("receipt_event_id".into(), u(event.id.as_u64())),
                     ("outcome".into(), s("refused")),
                 ];
-                if let (Some(code), Some(why)) = (reason_code, detail) {
+                if refused_by_door && let (Some(code), Some(why)) = (reason_code, detail) {
                     marker.push((
                         "refusal".into(),
                         s(&format!("{}|{code}", capability_id.as_str())),
@@ -603,10 +1196,85 @@ pub(super) fn record_step_action<S: Store>(
                 }
                 turn.record(core, thought, SETTLED, obj(marker), now)?;
             }
+            // The core ran the action itself.
+            Some(EventDetail::Receipt {
+                action_id: id,
+                capability_id,
+                outcome: ReceiptOutcome::Done,
+                ..
+            }) if id == action_id && is_core_run_read(capability_id.as_str()) => {
+                turn.record(
+                    core,
+                    thought,
+                    SETTLED,
+                    obj(vec![
+                        ("action_id".into(), s(action_id.as_str())),
+                        ("receipt_event_id".into(), u(event.id.as_u64())),
+                        ("outcome".into(), s("done")),
+                    ]),
+                    now,
+                )?;
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What a tool was called with: the thing it worked on, and a hash of the whole call.
+struct ToolCall {
+    target: String,
+    id: String,
+}
+
+fn short_hash(bytes: &[u8]) -> String {
+    let hash = crate::blake3::hash(bytes);
+    hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn result_hash(receipt: &monoharness_protocol::Receipt) -> String {
+    short_hash(receipt.detail.as_deref().unwrap_or_default().as_bytes())
+}
+
+/// The call that the action event or receipt `event` belongs to.
+fn tool_call<S: Store>(
+    core: &Core<S>,
+    event: &EventRecord,
+    capability: &CapabilityId,
+) -> Result<ToolCall, CoreError> {
+    let action = match event.kind {
+        EventKind::Receipt => match event.caused_by.first() {
+            Some(id) => core.store().get(*id)?,
+            None => None,
+        },
+        _ => Some(event.clone()),
+    };
+    let payload = action.map(|action| action.payload).unwrap_or_default();
+    let mut call = capability.as_str().as_bytes().to_vec();
+    call.push(0);
+    call.extend_from_slice(payload.as_bytes());
+    Ok(ToolCall {
+        target: super::actions::extract_tool_target_key(payload.as_bytes()),
+        id: short_hash(&call),
+    })
+}
+
+/// How often in a row the call of `action` has given the result in `receipt`, this one included.
+pub(super) fn times_repeated<S: Store>(
+    core: &Core<S>,
+    action: &EventRecord,
+    receipt: &monoharness_protocol::Receipt,
+) -> Result<u32, CoreError> {
+    let Some(turn) = for_event(core, action)? else {
+        return Ok(1);
+    };
+    let call = tool_call(core, action, &receipt.capability_id)?;
+    let progress = turn.read(core)?;
+    Ok(progress
+        .results
+        .get(&call.id)
+        .filter(|(result, _)| *result == result_hash(receipt))
+        .map_or(1, |(_, times)| times + 1))
 }
 
 pub(super) fn settle<S: Store>(
@@ -625,7 +1293,7 @@ pub(super) fn settle<S: Store>(
     {
         return Ok(Vec::new());
     }
-    if progress.final_action.as_deref() == Some(action) {
+    if progress.final_action.as_deref() == Some(action) && progress.pending_input.is_empty() {
         let phase = if receipt.outcome == ReceiptOutcome::Done {
             COMPLETED
         } else {
@@ -654,7 +1322,8 @@ pub(super) fn settle<S: Store>(
         // Opening/progress speech receipt: continue the turn when nothing else is
         // pending (e.g. chat.speak + working_memory.update with no tool act yet).
         if progress.speech_actions.contains(action) {
-            if progress.pending() {
+            let final_reply = progress.final_action.as_deref() == Some(action);
+            if !final_reply && progress.pending() {
                 return Ok(Vec::new());
             }
             let marker = turn.record(
@@ -670,7 +1339,7 @@ pub(super) fn settle<S: Store>(
             )?;
             let progress = turn.read(core)?;
             if progress.stalled >= 3 {
-                return turn.recover(core, &marker, now, doors);
+                return turn.recover(core, &marker, false, now, doors);
             }
             return turn.wake(core, &marker, now, doors);
         }
@@ -732,6 +1401,10 @@ pub(super) fn settle<S: Store>(
                 ("options".into(), crate::mini_json::Value::Arr(options)),
                 ("multiple".into(), b(false)),
                 ("custom".into(), b(true)),
+                (
+                    "secret".into(),
+                    b(interaction["kind"]["kind"].as_str() == Some("secret_input")),
+                ),
             ]),
             now,
         )?;
@@ -765,8 +1438,10 @@ pub(super) fn settle<S: Store>(
     let outcome = match receipt.outcome {
         ReceiptOutcome::Done => "done",
         ReceiptOutcome::Refused => "refused",
+        ReceiptOutcome::Unknown => "unknown",
         _ => "failed",
     };
+    let call = tool_call(core, event, &receipt.capability_id)?;
     let marker = turn.record(
         core,
         event,
@@ -775,14 +1450,27 @@ pub(super) fn settle<S: Store>(
             ("action_id".into(), s(action)),
             ("receipt_event_id".into(), u(event.id.as_u64())),
             ("outcome".into(), s(outcome)),
+            ("capability".into(), s(receipt.capability_id.as_str())),
+            ("target".into(), s(&call.target)),
+            ("call".into(), s(&call.id)),
+            ("result".into(), s(&result_hash(receipt))),
         ]),
         now,
     )?;
+    if progress.tasks.contains(action) && progress.attending && !progress.awaits_result() {
+        // The model is answering a message right now: the report belongs in the step after it.
+        return turn.join(core, event, now, doors);
+    }
     let progress = turn.read(core)?;
-    if progress.pending() {
+    let parked = progress.parked() && progress.pending_input.is_empty();
+    if parked || progress.awaits_result() {
         Ok(Vec::new())
     } else if progress.stalled >= 3 {
-        turn.recover(core, &marker, now, doors)
+        turn.recover(core, &marker, false, now, doors)
+    } else if progress.step_only_spoke && progress.pending_input.is_empty() && turn.may_be_silent()
+    {
+        // What it sent was the answer: a photo, a reaction.
+        turn.end_quietly(core, &marker, now, doors)
     } else {
         turn.wake(core, &marker, now, doors)
     }
@@ -811,20 +1499,7 @@ pub(super) fn background<S: Store>(
             .map(|text| text.chars().take(600).collect::<String>())
     };
     let Some(turn) = for_event(core, &action_record)? else {
-        // Non-web channels (Telegram/WhatsApp/CLI/schedules) have no logical turn
-        // markers. Correlate the completion to the same action and wake the model
-        // at the originating conversation place instead of dropping it.
-        return background_without_logical_turn(
-            core,
-            &action_record,
-            percept,
-            &data,
-            action,
-            job,
-            &result_tail,
-            now,
-            doors,
-        );
+        return Ok(Vec::new());
     };
     let progress = turn.read(core)?;
     if progress.terminal
@@ -896,6 +1571,10 @@ pub(super) fn background<S: Store>(
         ]),
         now,
     )?;
+    if progress.attending && !progress.awaits_result() {
+        // The model is answering a message right now: the result belongs in the step after it.
+        return turn.join(core, &evidence, now, doors);
+    }
     if turn.read(core)?.pending() {
         Ok(Vec::new())
     } else {
@@ -903,7 +1582,7 @@ pub(super) fn background<S: Store>(
     }
 }
 
-fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
+pub(super) fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
     let status = match report.status {
         monoharness_protocol::TaskReportStatus::Completed => "completed",
         monoharness_protocol::TaskReportStatus::Incomplete => "incomplete",
@@ -935,7 +1614,10 @@ fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
         ("status".into(), s(status)),
         ("result".into(), s(&report.result)),
         ("artifacts".into(), artifacts),
-        ("decisions".into(), Value::Arr(Vec::new())),
+        (
+            "decisions".into(),
+            Value::Arr(report.decisions.iter().map(|d| s(d)).collect()),
+        ),
         ("remaining_work_or_risks".into(), risks),
         ("lessons".into(), Value::Arr(Vec::new())),
         ("event_refs".into(), event_refs),
@@ -1003,101 +1685,96 @@ pub fn build_fallback_task_report(
     }
 }
 
-/// Background completion for a turn without logical-turn markers (non-web channels).
-#[allow(clippy::too_many_arguments)]
-fn background_without_logical_turn<S: Store>(
-    core: &mut Core<S>,
-    action_record: &EventRecord,
-    percept: &monoharness_protocol::Percept,
-    data: &Value,
-    action: &str,
-    job: &str,
-    result_tail: &dyn Fn(&str) -> Option<String>,
-    now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Vec<Effect>, CoreError> {
-    let thought = action_record
-        .caused_by
-        .first()
-        .and_then(|id| core.store().get(*id).ok().flatten());
-    let place = thought
-        .as_ref()
-        .map_or_else(|| percept.place.clone(), |t| t.place.clone());
-    let audience = thought
-        .as_ref()
-        .map_or_else(|| percept.audience.clone(), |t| t.audience.clone());
-    // Duplicate completions for the same action/job must not wake twice.
-    let already_recorded = core
-        .store()
-        .read_in_order(Some(action_record.id), usize::MAX)?
-        .into_iter()
-        .any(|ev| {
-            matches!(
-                &ev.detail,
-                Some(EventDetail::ActionFeedback { action_id, .. })
-                    if action_id.as_str() == action
-            ) && metadata(&ev).get("job_id").and_then(Value::as_str) == Some(job)
-        });
-    if already_recorded {
-        return Ok(Vec::new());
+/// Keeps `turns` in step with a `turn.*` marker of the log.
+pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &EventRecord) {
+    let (Some(phase), data) = (label(marker), metadata(marker)) else {
+        return;
+    };
+    let Some(id) = data.get("turn_id").and_then(Value::as_str) else {
+        return;
+    };
+    match phase {
+        STARTED if turns.get(id).is_some_and(|turn| turn.progress.queued) => {
+            if let Some(turn) = turns.get_mut(id) {
+                turn.started = marker.id;
+                turn.progress.queued = false;
+            }
+        }
+        STARTED | QUEUED => {
+            let root = data
+                .get("root_event_id")
+                .and_then(Value::as_u64)
+                .map(EventId::new)
+                .or_else(|| marker.caused_by.first().copied())
+                .unwrap_or(marker.id);
+            let cause = data
+                .get("cause")
+                .and_then(Value::as_str)
+                .and_then(TurnCause::parse)
+                .unwrap_or(TurnCause::Person);
+            let digest_ids = data
+                .get("digest_ids")
+                .and_then(Value::as_str)
+                .map(|raw| {
+                    raw.split(',')
+                        .filter_map(|part| part.trim().parse::<u64>().ok())
+                        .map(EventId::new)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let entry = TurnEntry {
+                started: marker.id,
+                root,
+                place: marker.place.clone(),
+                audience: marker.audience.clone(),
+                origin_actor: marker.origin_actor.clone(),
+                cause,
+                digest_ids,
+                open: true,
+                progress: TurnProgress {
+                    task_tools: data.get("tools").and_then(Value::as_array).map(|tools| {
+                        let ids = tools.iter().filter_map(Value::as_str);
+                        ids.map(CapabilityId::new).collect()
+                    }),
+                    queued: phase == QUEUED,
+                    untrusted: marker.taint == Taint::Untrusted,
+                    ..TurnProgress::default()
+                },
+            };
+            turns.insert(id.to_owned(), entry);
+        }
+        _ => {
+            if let Some(turn) = turns.get_mut(id)
+                && marker.caused_by.contains(&turn.root)
+            {
+                turn.progress.apply(phase, &data, marker.id);
+                turn.progress.untrusted |= marker.taint == Taint::Untrusted;
+                if turn.progress.terminal {
+                    turn.open = false;
+                    // Retain only fields read after close so finished turns do not keep
+                    // growing `CoreState` and snapshots.
+                    turn.progress = TurnProgress {
+                        terminal: true,
+                        restarted: turn.progress.restarted,
+                        untrusted: turn.progress.untrusted,
+                        ended: Some(marker.id),
+                        ..TurnProgress::default()
+                    };
+                }
+            }
+        }
     }
-    let evidence = EventRecord::derived_from(
-        action_record,
-        EventKind::ActionFeedback,
-        now,
-        ActorId::new("body"),
-        place,
-        audience,
-        None,
-        NumericFeatures::default(),
-        OpaquePayload::from_bytes(
-            obj(vec![
-                ("kind".into(), s("background_result")),
-                ("job_id".into(), s(job)),
-                ("status".into(), data["job_status"].clone()),
-                ("exit_code".into(), data["exit_code"].clone()),
-                ("stdout_tail".into(), opt_string(result_tail("stdout_tail"))),
-                ("stderr_tail".into(), opt_string(result_tail("stderr_tail"))),
-            ])
-            .to_string()
-            .as_bytes(),
-        ),
-        Vec::new(),
-        Some(EventDetail::ActionFeedback {
-            action_id: ActionId::new(action),
-            correlation_id: None,
-            progress: Some(1.0),
-            delivered_units: None,
-            note: None,
-        }),
-    );
-    let evidence = append_and_apply(core, evidence)?;
-    core.state_mut()
-        .turn_allocated_by_trigger
-        .insert(evidence.id, true);
-    let mut extra = vec![action_record.id];
-    if let Some(thought) = thought {
-        extra.push(thought.id);
-    }
-    wake_reasoning_without_recall(core, &evidence, &extra, now, doors)
 }
 
-/// The turn identified by `correlation_id` and the marker that started it.
-fn started_turn<S: Store>(
+/// The turn with this id and the marker that started it.
+pub(super) fn started_turn<S: Store>(
     core: &Core<S>,
-    correlation_id: &monoharness_protocol::CorrelationId,
+    id: &str,
 ) -> Result<Option<(LogicalTurn, EventRecord)>, CoreError> {
-    let id = correlation_id.as_str();
-    let marker = core
-        .store()
-        .read_in_order(None, usize::MAX)?
-        .into_iter()
-        .rev()
-        .find(|marker| {
-            label(marker) == Some(STARTED)
-                && metadata(marker).get("turn_id").and_then(Value::as_str) == Some(id)
-        });
-    let Some(marker) = marker else {
+    let Some(entry) = core.state().turns.get(id) else {
+        return Ok(None);
+    };
+    let Some(marker) = core.store().get(entry.started)? else {
         return Ok(None);
     };
     Ok(root_of_marker(core, &marker)?.map(|turn| (turn, marker)))
@@ -1110,7 +1787,7 @@ pub(super) fn record_view<S: Store>(
     view: &OpaquePayload,
     now: Time,
 ) -> Result<Vec<Effect>, CoreError> {
-    if let Some((turn, marker)) = started_turn(core, correlation_id)? {
+    if let Some((turn, marker)) = started_turn(core, correlation_id.as_str())? {
         let text = String::from_utf8_lossy(view.as_bytes());
         turn.record(
             core,
@@ -1134,7 +1811,7 @@ pub(super) fn cancel_turn<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    let Some((turn, marker)) = started_turn(core, correlation_id)? else {
+    let Some((turn, marker)) = started_turn(core, correlation_id.as_str())? else {
         return Ok(Vec::new());
     };
     let progress = turn.read(core)?;

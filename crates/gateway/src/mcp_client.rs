@@ -54,17 +54,6 @@ pub struct McpToolDescriptor {
     pub app_ui: Option<McpAppMeta>,
 }
 
-/// Resource descriptor discovered from `resources/list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpResourceDescriptor {
-    pub server_id: String,
-    pub uri: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-}
-
 /// Live connection status reported by `GET /api/mcp-servers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerStatus {
@@ -155,36 +144,6 @@ impl McpClient {
                 })
             })
             .collect())
-    }
-
-    pub fn list_resources(&self) -> Result<Vec<McpResourceDescriptor>, McpClientError> {
-        let result = self.rpc("resources/list", json!({}))?;
-        let resources = result
-            .get("resources")
-            .and_then(Value::as_array)
-            .ok_or_else(|| McpClientError::Protocol {
-                server_id: self.config.id.clone(),
-                detail: "resources/list response missing 'resources' array".to_owned(),
-            })?;
-        Ok(resources
-            .iter()
-            .filter_map(|r| {
-                let uri = r.get("uri")?.as_str()?.trim();
-                (!uri.is_empty()).then(|| McpResourceDescriptor {
-                    server_id: self.config.id.clone(),
-                    uri: uri.to_owned(),
-                    name: r.get("name").and_then(Value::as_str).map(ToOwned::to_owned),
-                    mime_type: r
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                })
-            })
-            .collect())
-    }
-
-    pub fn read_resource(&self, uri: &str) -> Result<Value, McpClientError> {
-        self.rpc("resources/read", json!({ "uri": uri }))
     }
 
     /// Calls `tools/call` on the MCP server (callers must gate through Valve first).
@@ -358,10 +317,9 @@ impl McpRegistry {
 }
 
 fn to_capability_descriptor(tool: &McpToolDescriptor) -> CapabilityDescriptor {
-    let schema = serde_json::to_string(&tool.input_schema).unwrap_or_else(|_| "{}".to_owned());
-    let base = tool.description.as_deref().unwrap_or("MCP tool");
-    let description = format!("{base} Schema: {schema}");
-    let digest = blake3::hash(format!("{}:{description}", tool.capability_id).as_bytes());
+    let description = tool.description.as_deref().unwrap_or("MCP tool").to_owned();
+    let hashed = format!("{}:{description}:{}", tool.capability_id, tool.input_schema);
+    let digest = blake3::hash(hashed.as_bytes());
     CapabilityDescriptor {
         id: CapabilityId::new(&tool.capability_id),
         description,
@@ -377,6 +335,7 @@ fn to_capability_descriptor(tool: &McpToolDescriptor) -> CapabilityDescriptor {
         typical_latency_ms: 250,
         capability_schema_hash: CapabilitySchemaHash::new(digest.to_hex().as_str()),
         sensed_effect: None,
+        parameters: Some(tool.input_schema.clone()),
     }
 }
 
@@ -600,7 +559,6 @@ mod tests {
             url: None,
             env: BTreeMap::new(),
             headers: BTreeMap::new(),
-            assistant_scope: None,
         }
     }
 
@@ -618,19 +576,5 @@ mod tests {
                 resource_uri: "ui://notes/viewer".to_owned()
             })
         );
-    }
-
-    #[test]
-    fn list_and_read_resources() {
-        let list_resp = r#"{"jsonrpc":"2.0","id":1,"result":{"resources":[{"uri":"ui://notes/viewer","name":"Viewer","mimeType":"text/html"}]}}"#;
-        let resources = McpClient::new(stdio_echo_server(list_resp))
-            .list_resources()
-            .expect("resources/list");
-        assert_eq!(resources[0].uri, "ui://notes/viewer");
-        let read_resp = r#"{"jsonrpc":"2.0","id":1,"result":{"contents":[{"uri":"ui://notes/viewer","text":"<p>hi</p>"}]}}"#;
-        let body = McpClient::new(stdio_echo_server(read_resp))
-            .read_resource("ui://notes/viewer")
-            .expect("resources/read");
-        assert_eq!(body["contents"][0]["text"], "<p>hi</p>");
     }
 }

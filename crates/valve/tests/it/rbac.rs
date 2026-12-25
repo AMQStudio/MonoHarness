@@ -9,7 +9,6 @@ use monoharness_valve::{
     ApprovalMode, AttestedPlacePresence, PlaceAccessRule, RbacConfig, RbacDecision, RoleDefinition,
     RoleTier, Valve, ValveConfig, ValveMode, ValveReasonTag, ValveSnapshot, matches_pattern,
 };
-use serde_json::json;
 
 fn t_ms(ms: u64) -> Time {
     Time::from_millis(ms)
@@ -94,6 +93,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h"),
             sensed_effect: None,
+            parameters: None,
         });
     }
 
@@ -129,7 +129,6 @@ fn sample_rbac_config() -> RbacConfig {
             approval: None,
             label: Some("Guest".to_owned()),
             context: Some("External visitor".to_owned()),
-            settings: BTreeMap::from([("workspace.quota".to_owned(), json!(10))]),
         },
     );
     roles.insert(
@@ -142,10 +141,6 @@ fn sample_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Yolo),
             label: Some("Member".to_owned()),
             context: None,
-            settings: BTreeMap::from([
-                ("workspace.quota".to_owned(), json!(100)),
-                ("member.flag".to_owned(), json!(true)),
-            ]),
         },
     );
     roles.insert(
@@ -158,7 +153,6 @@ fn sample_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Strict),
             label: None,
             context: None,
-            settings: BTreeMap::from([("workspace.quota".to_owned(), json!(500))]),
         },
     );
     roles.insert(
@@ -171,7 +165,6 @@ fn sample_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Default),
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
 
@@ -269,7 +262,7 @@ fn rbac_tier_ordering_parsing_and_patterns() {
 }
 
 #[test]
-fn rbac_tiers_owner_only_globs_places_and_role_settings() {
+fn rbac_tiers_owner_only_globs_places_and_strict_mode() {
     let rbac = sample_rbac_config();
     let owner = ActorId::new("owner:alice");
     let bob = ActorId::new("person:bob");
@@ -339,16 +332,11 @@ fn rbac_tiers_owner_only_globs_places_and_role_settings() {
         RbacDecision::Allow
     );
 
-    // Role settings merge deterministically in ascending tier order (`strict_trusted` overrides `member`).
-    let bob_settings = rbac.effective_settings(&bob);
-    assert_eq!(bob_settings.get("workspace.quota"), Some(&json!(100)));
-    let strict_settings = rbac.effective_settings(&strict);
-    assert_eq!(strict_settings.get("workspace.quota"), Some(&json!(500)));
-    assert_eq!(strict_settings.get("member.flag"), Some(&json!(true)));
-    assert_eq!(
-        rbac.effective_approval_mode(&strict, &owner),
-        ApprovalMode::Strict
-    );
+    // Strict role holds allowed capabilities instead of allowing outright.
+    assert!(matches!(
+        rbac.evaluate(&strict, &owner, Some(&main_room), "chat.speak"),
+        RbacDecision::Hold { .. }
+    ));
 }
 
 #[test]
@@ -364,7 +352,6 @@ fn valve_action_rbac_narrows_and_strict_mode_holds_with_pending_approval() {
             approval: Some(ApprovalMode::Strict),
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
 
@@ -377,8 +364,9 @@ fn valve_action_rbac_narrows_and_strict_mode_holds_with_pending_approval() {
 
     assert!(valve.rbac_config().is_some());
     assert_eq!(
-        valve.check_rbac(
+        valve.rbac_config().unwrap().evaluate(
             &ActorId::new("person:bob"),
+            valve.snapshot().owner_actor_id.as_ref().unwrap(),
             Some(&PlaceId::new("room:main")),
             "web-search.query"
         ),
@@ -447,7 +435,6 @@ fn rbac_never_widens_line1_line2_or_taint_quarantine() {
             approval: Some(ApprovalMode::Yolo),
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     rbac.actor_roles
@@ -509,31 +496,32 @@ fn rbac_never_widens_line1_line2_or_taint_quarantine() {
         DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::TaintBlocked.as_str()
     ));
 
-    // 4. `ValveMode::Off` and `rbac_enabled = false` disable RBAC checks cleanly.
+    // 4. `ValveMode::Off` and `rbac_enabled = false` allow actions past RBAC cleanly.
+    valve.snapshot_mut().active_context_audience = None;
     let mut cfg_off = valve.config().clone();
     cfg_off.rbac_enabled = false;
     valve.set_config(cfg_off);
-    assert_eq!(
-        valve.check_rbac(
-            &ActorId::new("person:carol"),
-            Some(&PlaceId::new("room:main")),
-            "system.owner_only"
-        ),
-        RbacDecision::Allow
+    let mut owner_only_off = make_action(
+        "act-rbac-off",
+        "person:carol",
+        "system.owner_only",
+        "room:main",
+        &["person:carol"],
     );
+    assert_eq!(valve.action(&mut owner_only_off), DoorDecision::Allow);
 
     let mut cfg_mode_off = valve.config().clone();
     cfg_mode_off.rbac_enabled = true;
     cfg_mode_off.mode = ValveMode::Off;
     valve.set_config(cfg_mode_off);
-    assert_eq!(
-        valve.check_rbac(
-            &ActorId::new("person:carol"),
-            Some(&PlaceId::new("room:main")),
-            "system.owner_only"
-        ),
-        RbacDecision::Allow
+    let mut owner_only_mode_off = make_action(
+        "act-mode-off",
+        "person:carol",
+        "system.owner_only",
+        "room:main",
+        &["person:carol"],
     );
+    assert_eq!(valve.action(&mut owner_only_mode_off), DoorDecision::Allow);
 }
 
 #[test]
@@ -553,7 +541,6 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
             approval,
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         }
     };
 
@@ -629,12 +616,11 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
             RbacDecision::Allow,
             "expected guest to be allowed '{allowed_cap}'"
         );
-        assert!(
-            matches!(
-                rbac.evaluate(&bare_guest_actor, &owner, Some(&main_room), allowed_cap),
-                RbacDecision::Deny { .. }
-            ),
-            "expected bare guest without allow entry to be denied '{allowed_cap}'"
+        // Answering in the chat needs no entry; everything else does.
+        assert_eq!(
+            rbac.is_permitted(&bare_guest_actor, &owner, Some(&main_room), allowed_cap),
+            allowed_cap == "chat.speak",
+            "bare guest without allow entry on '{allowed_cap}'"
         );
     }
 
@@ -707,6 +693,7 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
         },
         typical_latency_ms: 10,
         sensed_effect: None,
+        parameters: None,
     });
     snap.register_capability(CapabilityDescriptor {
         id: CapabilityId::new("workspace.run"),
@@ -721,6 +708,7 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
         },
         typical_latency_ms: 500,
         sensed_effect: None,
+        parameters: None,
     });
 
     let mut rbac = RbacConfig::default();
@@ -734,7 +722,6 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
             approval: Some(ApprovalMode::Yolo),
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     rbac.actor_roles

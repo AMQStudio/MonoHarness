@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoharness_core::{EventDetail, EventKind, EventRecord, Input, ModelPurpose};
+use monoharness_core::{EventDetail, Input, ModelPurpose};
 use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, OriginActor, Percept, PlaceId, Taint,
@@ -32,14 +32,21 @@ use crate::runlog::RunLog;
 use crate::runtime::GatewayHandle;
 use crate::supervisor::{PluginInfo, PluginState, PluginSupervisor, SupervisorError};
 use crate::waist2::CAPABILITY_APPROVAL_PROMPT;
+mod abilities;
 mod chat;
+mod connect;
 mod delegations;
 mod interactions;
+mod lost_apps;
 mod marketplace;
 mod plugins;
 mod skills;
 mod souls;
 mod turns;
+pub use turns::UnseenTurn;
+
+pub use connect::{ConnectError, ConnectReason, ConnectRequest};
+pub(crate) use connect::{completed, completion_reason};
 
 /// JSON-RPC style error code: method not found.
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
@@ -168,28 +175,38 @@ pub struct GatewayOwner {
     /// In-memory cache of `/models` discovery results per provider; cleared on registry reload.
     discovery_cache: Arc<monoharness_reason::DiscoveryCache>,
     jobs: Arc<crate::governance::Jobs>,
-    approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
+    approvals: Arc<tokio::sync::Mutex<BTreeMap<String, ApprovalsCache>>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
     interactions: crate::interactions::InteractionManager,
     mcp: crate::mcp_client::McpRegistry,
     souls: Arc<Mutex<crate::souls::SoulRegistry>>,
+    /// Running delegations by task id: the assistant and the turn that works on them.
+    delegated_turns: Arc<Mutex<std::collections::BTreeMap<String, (String, String)>>>,
     /// Optional live-notification hooks wired by the web layer (SSE): soul creation
     /// and schedule firings, so sidebars/bells update without reload.
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    channels_changed_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    /// Tracks chat titles whose generation already failed so they are logged once and not retried.
+    failed_title_keys: Arc<Mutex<std::collections::BTreeSet<String>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
 
-/// Pending approvals derived from the event log, kept between `approvals.list` polls.
+/// Pending approvals of one assistant, derived from its event log and kept between polls.
 #[derive(Default)]
 struct ApprovalsCache {
-    /// Id of the last event folded into `entries` (`None` before the first poll).
-    last_id: Option<monoharness_protocol::EventId>,
+    /// Number of the last event folded into `entries` (`None` before the first poll).
+    last: Option<monoharness_core::LogSeq>,
+    /// Nothing up to this event can open an approval any more, so a replay starts after it.
+    settled: Option<monoharness_core::LogSeq>,
+    /// The last erasure up to `settled`: it holds the epoch that approvals are bound to.
+    forget: Option<monoharness_core::EventRecord>,
     entries: Vec<crate::governance::PendingApprovalEntry>,
 }
 
-/// Sanitizes an LLM-generated short chat title to 2–6 clean words (`<= 64` chars).
+/// Sanitizes an LLM-generated short chat title to 2–6 clean words (`<= 64` chars). `None` when
+/// the model answered in sentences instead of naming the topic.
 #[must_use]
 pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
     let first_line = raw
@@ -201,7 +218,12 @@ pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
         .trim_matches(['"', '\'', '`'])
         .trim_end_matches(['.', ':', ';', '!', '?'])
         .trim();
-    if first_line.is_empty() {
+    let is_end = |c: char| matches!(c, '.' | '!' | '?' | '。' | '！' | '？');
+    let in_sentences = first_line
+        .chars()
+        .zip(first_line.chars().skip(1))
+        .any(|(c, next)| is_end(c) && (next.is_whitespace() || !c.is_ascii() && !is_end(next)));
+    if first_line.is_empty() || in_sentences {
         return None;
     }
     let words: Vec<&str> = first_line.split_whitespace().take(6).collect();
@@ -222,7 +244,12 @@ impl GatewayOwner {
         p.handle
             .attach_discovery_cache(Arc::clone(&discovery_cache));
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
-        let registry_seen = crate::model_registry::read_registry(&p.config.registry);
+        let (registry_seen, registry_error) =
+            crate::model_registry::inspect_registry(&p.config.registry);
+        if let Some(err) = registry_error {
+            p.runlog
+                .error("registry", &format!("failed to load model registry: {err}"));
+        }
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
         let souls_registry = crate::souls::SoulRegistry::load(
@@ -245,13 +272,16 @@ impl GatewayOwner {
             registry_seen: Arc::new(Mutex::new(registry_seen)),
             discovery_cache,
             jobs: Arc::new(crate::governance::Jobs::default()),
-            approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
+            approvals: Arc::default(),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             interactions: crate::interactions::InteractionManager::new(),
             mcp: crate::mcp_client::McpRegistry::default(),
             souls: Arc::new(Mutex::new(souls_registry)),
+            delegated_turns: Arc::default(),
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
+            channels_changed_hook: Arc::new(Mutex::new(None)),
+            failed_title_keys: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
         };
@@ -295,8 +325,11 @@ impl GatewayOwner {
             interactions: self.interactions.clone(),
             mcp: self.mcp.clone(),
             souls: Arc::clone(&self.souls),
+            delegated_turns: Arc::clone(&self.delegated_turns),
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
+            channels_changed_hook: Arc::clone(&self.channels_changed_hook),
+            failed_title_keys: Arc::clone(&self.failed_title_keys),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
@@ -338,19 +371,6 @@ impl GatewayOwner {
         }
     }
 
-    /// Returns the environment-provided API key for `provider`, if one is set
-    /// (used to persist env-detected keys at onboarding so the chat runtime,
-    /// which reads the secret store, can use them).
-    #[must_use]
-    pub fn env_api_key_for(&self, provider: &str) -> Option<String> {
-        let registry = self.registry_view()?;
-        let env_name = registry.provider(provider)?.api_key_env.clone()?;
-        std::env::var(env_name)
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    }
-
     /// Seeds historical messages (fork or untrusted import) into a session `place`.
     pub async fn session_seed_messages(
         &self,
@@ -370,9 +390,8 @@ impl GatewayOwner {
     }
 
     /// Generates a concise 2-to-5 word chat title via the configured lightweight `Classify`
-    /// model route with reasoning disabled (`ReasoningEffort::Off`, `ResponseSchemaMode::None`).
-    /// Returns `None` when running offline/scripted or if the provider call fails so callers
-    /// can safely retain deterministic heuristic titles with 0 extra latency on user turns.
+    /// model route using the lowest reasoning effort level the route supports (omitted when
+    /// unknown) and no output token cap. Failed titles are logged once and not retried.
     #[must_use]
     pub fn generate_short_title(
         &self,
@@ -444,6 +463,14 @@ impl GatewayOwner {
             );
             return None;
         }
+        let title_key = format!("{sid}:{}", blake3::hash(user_clip.as_bytes()).to_hex());
+        if self
+            .failed_title_keys
+            .lock_unpoisoned("failed title keys lock")
+            .contains(&title_key)
+        {
+            return None;
+        }
         let mut req = monoharness_reason::ModelRequest::text(
             monoharness_protocol::EventId::new(0),
             ModelPurpose::Classify,
@@ -452,15 +479,39 @@ impl GatewayOwner {
             prompt,
         );
         req.response_schema = monoharness_reason::ResponseSchemaMode::None;
-        req.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Off);
-        req.max_output_tokens = Some(256);
+        req.reasoning_effort = self
+            .handle
+            .live_model()
+            .lowest_side_call_effort_for_soul(sid, ModelPurpose::Classify);
+        req.max_output_tokens = None;
         req.temperature = Some(0.2);
         req.timeout_ms = 20_000;
 
-        let invoke_once = |r: &monoharness_reason::ModelRequest| -> Option<String> {
-            match provider.invoke(r) {
-                Ok(res) => sanitize_generated_short_title(&res.raw_text),
-                Err(err) => {
+        match provider.invoke(&req) {
+            Ok(res) => match sanitize_generated_short_title(&res.raw_text) {
+                Some(title) => Some(title),
+                None => {
+                    if self
+                        .failed_title_keys
+                        .lock_unpoisoned("failed title keys lock")
+                        .insert(title_key)
+                    {
+                        self.runlog.warn(
+                            "title",
+                            &format!(
+                                "generate_short_title returned empty title soul={sid} model={model}"
+                            ),
+                        );
+                    }
+                    None
+                }
+            },
+            Err(err) => {
+                if self
+                    .failed_title_keys
+                    .lock_unpoisoned("failed title keys lock")
+                    .insert(title_key)
+                {
                     self.runlog.warn(
                         "title",
                         &format!(
@@ -468,27 +519,10 @@ impl GatewayOwner {
                             err.class, err.detail
                         ),
                     );
-                    None
                 }
+                None
             }
-        };
-
-        if let Some(title) = invoke_once(&req) {
-            return Some(title);
         }
-        // Fallback retry without forcing `reasoning_effort = off` and with a
-        // wider token ceiling for thinking/reasoning relays that reject `off`
-        // or spend tokens before emitting the short topic title.
-        req.reasoning_effort = None;
-        req.max_output_tokens = Some(512);
-        let title = invoke_once(&req);
-        if title.is_none() {
-            self.runlog.warn(
-                "title",
-                &format!("generate_short_title empty title after retry soul={sid} model={model}"),
-            );
-        }
-        title
     }
 
     /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
@@ -533,51 +567,80 @@ impl GatewayOwner {
         }
     }
 
-    /// Pending approvals, maintained incrementally: an idle poll only asks the store for events
-    /// after the cursor (O(new events)); the log is replayed in full only when a new event
-    /// can change the approval projection (hold, verdict, receipt, expectation, forget).
+    /// Pending approvals of the default assistant.
     pub async fn approvals_pending(
         &self,
     ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
+        self.approvals_pending_for_soul(crate::souls::DEFAULT_SOUL_ID)
+            .await
+    }
+
+    /// Pending approvals of an assistant, maintained incrementally: an idle poll only asks the
+    /// store for events after the cursor. When a new event can change the projection (hold,
+    /// verdict, receipt, expectation, forget), the log is replayed from where all approvals were
+    /// settled, not from its beginning.
+    pub async fn approvals_pending_for_soul(
+        &self,
+        sid: &str,
+    ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
         use monoharness_core::EventKind;
         use std::sync::atomic::Ordering;
-        let mut cache = self.approvals.lock().await;
-        let mut stale = cache.last_id.is_none();
-        if let Some(after) = cache.last_id {
-            match self.handle.read_events_after(after).await {
-                Ok(new) => {
-                    if let Some(last) = new.last() {
-                        stale = new.iter().any(|e| {
-                            matches!(
-                                e.kind,
-                                EventKind::HardForget
-                                    | EventKind::Action
-                                    | EventKind::DoorVerdict
-                                    | EventKind::Receipt
-                                    | EventKind::ExpectationChanged
-                            )
-                        });
-                        cache.last_id = Some(last.id);
-                    }
-                }
-                Err(_) => stale = true,
+        /// An action and the decision to hold it are written closer together than this.
+        const HELD_WITHIN_MS: u64 = 60_000;
+
+        self.require_soul_known(Some(sid))?;
+        let read = async |after| {
+            self.handle
+                .read_events_after_seq(Some(sid), after, usize::MAX)
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))
+        };
+        let mut caches = self.approvals.lock().await;
+        let cache = caches.entry(sid.to_owned()).or_default();
+        let mut stale = cache.last.is_none();
+        if cache.last.is_some() {
+            let (total, new) = read(cache.last).await?;
+            if cache.last.is_some_and(|last| total < last.as_u64()) {
+                // Another assistant took over the name.
+                *cache = ApprovalsCache::default();
+                stale = true;
+            } else if let Some(last) = new.last() {
+                stale = new.iter().any(|e| {
+                    matches!(
+                        e.kind,
+                        EventKind::HardForget
+                            | EventKind::Action
+                            | EventKind::Receipt
+                            | EventKind::ExpectationChanged
+                    ) || matches!(
+                        &e.detail,
+                        Some(monoharness_core::EventDetail::DoorVerdict {
+                            door: monoharness_core::DoorKind::Action,
+                            ..
+                        })
+                    )
+                });
+                cache.last = Some(last.seq);
             }
         }
+        let b2p = self.body_to_plugin_map();
+        let (soul_id, soul_name) = self.approval_soul_identity(sid);
         if stale {
-            self.approvals_full_replays.fetch_add(1, Ordering::Relaxed);
-            let events = self
-                .handle
-                .read_events()
-                .await
-                .map_err(|e| AdminError::server(e.to_string()))?;
-            let cfg = self.config_snapshot();
+            if cache.settled.is_none() {
+                self.approvals_full_replays.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut events: Vec<_> = cache.forget.iter().cloned().collect();
+            events.extend(read(cache.settled).await?.1);
+            let cfg = if sid == crate::souls::DEFAULT_SOUL_ID {
+                self.config_snapshot()
+            } else {
+                self.soul_effective_config(sid)?
+            };
             let secrets = crate::secrets::load_approval_secrets(Some(&self.secrets_path), |k| {
                 std::env::var(k).ok()
             })
             .map_err(|e| AdminError::server(e.to_string()))?;
             let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
-            let b2p = self.body_to_plugin_map();
-            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
             cache.entries = crate::governance::pending_approvals_with_router_for_soul(
                 &events,
                 &self.owner_actor,
@@ -588,11 +651,23 @@ impl GatewayOwner {
                 &soul_id,
                 &soul_name,
             );
-            cache.last_id = events.last().map(|e| e.id);
-        } else if !cache.entries.is_empty() {
-            let b2p = self.body_to_plugin_map();
+            if let Some(last) = events.last() {
+                cache.last = Some(last.seq);
+                let recent = last.timestamp_ms.as_millis().saturating_sub(HELD_WITHIN_MS);
+                let settled = events
+                    .iter()
+                    .take_while(|e| e.timestamp_ms.as_millis() < recent)
+                    .count();
+                if cache.entries.is_empty() && settled > 0 {
+                    events.truncate(settled);
+                    cache.settled = events.last().map(|e| e.seq);
+                    cache.forget = events
+                        .into_iter()
+                        .rfind(|e| e.kind == EventKind::HardForget);
+                }
+            }
+        } else {
             let router = self.handle.router();
-            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
             for entry in &mut cache.entries {
                 entry.soul_id.clone_from(&soul_id);
                 entry.soul_name.clone_from(&soul_name);
@@ -626,10 +701,86 @@ impl GatewayOwner {
         read(&self.config.lock_unpoisoned("owner config lock"))
     }
 
-    /// Plugins and bodies as configured now (see [`GatewayConfig::effective_plugins`]).
+    /// Plugins and bodies as configured now, plus registered built-in extensions.
     #[must_use]
     pub fn effective_plugins(&self) -> Vec<crate::config::PluginConfig> {
-        self.with_config(GatewayConfig::effective_plugins)
+        let configured = self.with_config(GatewayConfig::effective_plugins);
+        let builtins = self.supervisor.builtins();
+        if builtins.is_empty() {
+            configured
+        } else {
+            crate::plugins::merge_builtin_plugins(&builtins, configured).0
+        }
+    }
+
+    /// Resolves the `(plugin_id, [contributes.changes])` of the first enabled
+    /// extension (built-in or external) that supports reversible task changes.
+    #[must_use]
+    pub fn changes_provider(&self) -> Option<(String, crate::plugins::PluginChangesContributes)> {
+        let plugins = self.effective_plugins();
+        let builtins = self.supervisor.builtins();
+        crate::plugins::find_changes_provider(&plugins, &builtins)
+    }
+
+    /// Invokes a task-change operation (`list`, `restore`, `reapply`) against the active
+    /// extension declaring `[contributes.changes]`.
+    pub async fn task_changes_call(
+        &self,
+        op: &str,
+        task_id: &str,
+        force: &[String],
+        soul_id: Option<&str>,
+    ) -> Result<Value, (u16, Value)> {
+        let Some((plugin_id, provider)) = self.changes_provider() else {
+            return Err((404, json!({ "error": "changes_provider_unavailable" })));
+        };
+        let cap = match op {
+            "list" => provider.list,
+            "restore" => provider.restore,
+            "reapply" => provider.reapply,
+            _ => return Err((400, json!({ "error": "invalid_changes_op" }))),
+        };
+        let body_id = soul_id
+            .filter(|s| *s != crate::souls::DEFAULT_SOUL_ID)
+            .and_then(|sid| self.handle.soul_supervisor(sid))
+            .and_then(|sup| sup.info(&plugin_id))
+            .and_then(|i| i.body_id)
+            .or_else(|| self.supervisor.info(&plugin_id).and_then(|i| i.body_id))
+            .unwrap_or_else(|| plugin_id.clone());
+        let audience = monoharness_protocol::Audience::new(vec![self.owner_actor.clone()]);
+        let payload = if op == "list" {
+            json!({ "task_id": task_id })
+        } else {
+            json!({ "task_id": task_id, "force": force })
+        };
+        let receipt = self
+            .handle
+            .router()
+            .invoke_internal_on_body(&body_id, &cap, payload, audience, soul_id)
+            .await
+            .map_err(|e| {
+                (
+                    502,
+                    json!({ "error": "body_error", "message": e.to_string() }),
+                )
+            })?
+            .ok_or_else(|| (404, json!({ "error": "changes_provider_not_connected" })))?;
+        let detail_raw = receipt.detail.unwrap_or_else(|| "{}".to_owned());
+        let mut detail_val: Value =
+            serde_json::from_str(&detail_raw).unwrap_or_else(|_| json!({ "message": detail_raw }));
+        // A page opens the files at this plugin.
+        detail_val["plugin_id"] = json!(plugin_id);
+        if receipt.outcome == monoharness_protocol::ReceiptOutcome::Done {
+            return Ok(detail_val);
+        }
+        match receipt.reason_code.as_deref() {
+            Some("ERR_CONFLICT") | Some("ERR_STILL_RUNNING") | Some("ERR_FOLDER_BUSY") => {
+                Err((409, detail_val))
+            }
+            Some("ERR_CHANGES_NOT_FOUND") => Err((404, detail_val)),
+            Some("ERR_NOT_RESTORABLE") | Some("ERR_PATH_REJECTED") => Err((400, detail_val)),
+            _ => Err((500, detail_val)),
+        }
     }
 
     /// `[plugins.<id>]` entries only, without `[[bodies]]`.
@@ -660,6 +811,23 @@ impl GatewayOwner {
         self.with_config(|cfg| cfg.persons.clone())
     }
 
+    /// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
+    #[must_use]
+    pub fn name_of_person_at(&self, place: &str) -> Option<String> {
+        if crate::channels::is_group_place(place) {
+            return None;
+        }
+        self.with_config(|cfg| {
+            let is_theirs = |person: &&crate::config::PersonMappingConfig| {
+                person.accounts.iter().any(|account| {
+                    account.body_id.as_str() == crate::config::ANY_APP
+                        && monoharness_valve::phone::is_number_of(&account.account_id, place)
+                })
+            };
+            cfg.persons.iter().find(is_theirs)?.name.clone()
+        })
+    }
+
     /// Runs `f` against the running gateway's live identity resolver when it is wired, and
     /// otherwise against a resolver opened from the config and the identity log on disk.
     pub(crate) fn with_identity_resolver<T>(
@@ -682,16 +850,30 @@ impl GatewayOwner {
         self.with_config(|cfg| cfg.soul.clone())
     }
 
+    /// The time zone an assistant lives in: its own, else the one of all.
+    pub(crate) fn time_zone_of(&self, soul_id: &str) -> String {
+        let known = |tz: &str| jiff::tz::TimeZone::get(tz).is_ok();
+        let own = (soul_id != crate::souls::DEFAULT_SOUL_ID)
+            .then(|| self.config_get_soul(&json!({ "soul_id": soul_id })).ok())
+            .flatten()
+            .and_then(|v| {
+                let tz = v.pointer("/soul_config/soul/timezone")?.as_str()?.trim();
+                known(tz).then(|| tz.to_owned())
+            });
+        own.or_else(|| Some(self.soul_settings().timezone).filter(|tz| known(tz)))
+            .unwrap_or_else(|| "UTC".to_owned())
+    }
+
+    /// A moment as this assistant and its people write it.
+    pub(crate) fn when(&self, soul_id: &str, ms: u64) -> String {
+        let zone = self.time_zone_of(soul_id);
+        monoharness_reason::format_when(monoharness_protocol::Time::from_millis(ms), Some(&zone))
+    }
+
     /// `[model]` settings: the active alias, budget, limits and prices.
     #[must_use]
     pub fn model_settings(&self) -> crate::config::ModelConfig {
         self.with_config(|cfg| cfg.model.clone())
-    }
-
-    /// `[runtime]` settings: model, hook and turn timeouts and limits.
-    #[must_use]
-    pub fn runtime_settings(&self) -> crate::config::RuntimeConfig {
-        self.with_config(|cfg| cfg.runtime.clone())
     }
 
     /// `[valve]` settings: the policy switches the Valve reads.
@@ -764,19 +946,20 @@ impl GatewayOwner {
 
     /// Invokes a live Waist-2 body capability via `action/execute` with `owner_actor` in
     /// `audience`, awaiting the settled [`monoharness_protocol::Receipt`] under a bounded
-    /// timeout. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
+    /// timeout. The plugin's context of `conversation` goes with the call. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
     /// connected body advertises `capability_id`.
     pub async fn invoke_body_capability(
         &self,
         capability_id: &str,
         payload: Value,
         soul_id: Option<&str>,
+        conversation: Option<&str>,
     ) -> Result<monoharness_protocol::Receipt, AdminError> {
         let audience = Audience::new([self.owner_actor.clone()]);
         match self
             .handle
             .router()
-            .invoke_capability(capability_id, payload, audience, soul_id)
+            .invoke_capability(capability_id, payload, audience, soul_id, conversation)
             .await
         {
             Ok(Some(receipt)) => Ok(receipt),
@@ -845,46 +1028,29 @@ impl GatewayOwner {
         json!({ "used": used, "limit": limit, "cost_usd": self.cost_today().0 })
     }
 
-    /// `(input, output)` USD per million tokens for `alias`: the user's `[model.prices]` entry.
-    fn price_of(&self, cfg: &GatewayConfig, alias: &str) -> Option<(f64, f64)> {
-        let p = cfg.model.price_for(alias)?;
-        Some((p.input_per_mtok, p.output_per_mtok))
-    }
-
-    /// USD cost of one model call priced from the `[model.prices]` entry of its alias
-    /// (`input_tokens` includes cached tokens). `None` when no price is known: never estimated.
+    /// Dollars of one model call, or `None` when its price is not known: never estimated.
     #[must_use]
-    pub fn call_cost_usd(&self, model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
-        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        let alias = monoharness_reason::model::registry::parse_route_model_name(model).0;
-        let (price_in, price_out) = self.price_of(&cfg, alias)?;
-        Some(input_tokens as f64 / 1e6 * price_in + output_tokens as f64 / 1e6 * price_out)
+    pub fn call_cost_usd(&self, model: &str, input: u64, cached: u64, output: u64) -> Option<f64> {
+        let live = self.handle.live_model();
+        Some(live.price_of(model)?.cost(input, cached, output))
     }
 
-    /// Today's cost in USD and the per-row costs, or `None` while any price is unknown
-    /// (including the active model's): the status bar then hides the cost.
+    fn row_cost(&self, row: &crate::provider::UsageRow) -> Option<f64> {
+        let c = &row.counts;
+        self.call_cost_usd(&row.model, c.input_tokens, c.cached_tokens, c.output_tokens)
+    }
+
+    /// Today's cost in dollars and that of every row; `None` while a price is not known,
+    /// including that of the active model.
     fn cost_today(&self) -> (Option<f64>, Vec<Option<f64>>) {
-        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
+        let live = self.handle.live_model();
         let rows = self
             .handle
             .budget()
             .usage_snapshot(self.handle.clock().now());
-        let (_, model) = self.handle.live_model().route_for(ModelPurpose::Reason);
-        let active = self.price_of(&cfg, &model);
-        let per_row: Vec<Option<f64>> = rows
-            .iter()
-            .map(|r| {
-                self.price_of(&cfg, &r.model).map(|(pi, po)| {
-                    r.counts.input_tokens as f64 / 1e6 * pi
-                        + r.counts.output_tokens as f64 / 1e6 * po
-                })
-            })
-            .collect();
-        let total = if active.is_some() && per_row.iter().all(Option::is_some) {
-            Some(per_row.iter().flatten().sum())
-        } else {
-            None
-        };
+        let per_row: Vec<_> = rows.iter().map(|r| self.row_cost(r)).collect();
+        let active = live.price_of(&live.route_for(ModelPurpose::Reason).1);
+        let total = active.and_then(|_| per_row.iter().copied().sum::<Option<f64>>());
         (total, per_row)
     }
 
@@ -901,16 +1067,12 @@ impl GatewayOwner {
         let now = self.handle.clock().now();
         let tracker = self.handle.budget_for_soul(Some(sid));
         let (used, limit) = tracker.snapshot(now);
-        let cfg = self.config_snapshot();
         let rows = tracker.usage_snapshot(now);
         let mut total = Some(0.0_f64);
         let purposes: Vec<Value> = rows
             .iter()
             .map(|r| {
-                let cost = self.price_of(&cfg, &r.model).map(|(pi, po)| {
-                    r.counts.input_tokens as f64 / 1e6 * pi
-                        + r.counts.output_tokens as f64 / 1e6 * po
-                });
+                let cost = self.row_cost(r);
                 total = match (total, cost) {
                     (Some(t), Some(c)) => Some(t + c),
                     _ => None,
@@ -929,7 +1091,7 @@ impl GatewayOwner {
             .collect();
         Ok(json!({
             "day_utc": now.as_millis() / 86_400_000,
-            "budget": { "used": used, "limit": limit, "left": limit.saturating_sub(used) },
+            "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
             "cost_usd": total,
             "purposes": purposes,
             "soul_id": sid,
@@ -960,7 +1122,7 @@ impl GatewayOwner {
             .collect();
         json!({
             "day_utc": now.as_millis() / 86_400_000,
-            "budget": { "used": used, "limit": limit, "left": limit.saturating_sub(used) },
+            "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
             "cost_usd": total,
             "purposes": purposes,
         })
@@ -977,29 +1139,57 @@ impl GatewayOwner {
         )
     }
 
-    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,dialect,keyless,
+    /// `providers.list`: `{current:{provider,model,ready}, providers:[{id,label,dialect,keyless,
     /// key_set,key_source,logged_in,current}]}` from the registry and key state (secrets.toml
     /// or the provider's `api_key_env`). Never returns key material.
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
         let model = self.model_settings().model;
-        let registry = self.registry_view();
+        let registry_cfg = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .registry
+            .clone();
+        let (registry, registry_error) = crate::model_registry::inspect_registry(&registry_cfg);
         let current = registry
             .as_ref()
             .and_then(|r| r.model(&model))
             .and_then(|m| m.routes.first())
             .map(|r| r.provider.clone());
-        let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
-            let from_secrets = secrets.provider_keys.get(&p.id).is_some_and(|k| !k.is_empty());
+        let key_state = |p: &monoharness_reason::model::registry::ProviderDef| {
+            let from_secrets = secrets
+                .provider_keys
+                .get(&p.id)
+                .is_some_and(|k| !k.is_empty());
             let from_env = p
                 .api_key_env
                 .as_deref()
                 .is_some_and(|n| std::env::var(n).is_ok_and(|v| !v.trim().is_empty()));
+            (from_secrets, from_env)
+        };
+        // A model can answer when it is selected, not retired, and one of its routes leads to
+        // an enabled provider that needs no key or has one.
+        let ready = registry.as_ref().is_some_and(|r| {
+            r.model(&model).is_some_and(|m| {
+                !m.retired()
+                    && m.routes.iter().any(|route| {
+                        r.provider(&route.provider).is_some_and(|p| {
+                            let (from_secrets, from_env) = key_state(p);
+                            p.enabled && (p.api_key_env.is_none() || from_secrets || from_env)
+                        })
+                    })
+            })
+        });
+        let circuits = self.handle.live_model().circuits();
+        let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
+            let (from_secrets, from_env) = key_state(p);
             let key_set = from_secrets || from_env;
             let keyless = p.api_key_env.is_none();
             json!({
                 "id": p.id,
-                "label": p.id,
+                "label": provider_label(p),
+                "address": p.base_url,
+                "last_call": circuits.last_call(&p.id).map(|problem| json!({ "ok": problem.is_none(), "reason": problem })),
                 "dialect": p.dialect,
                 "keyless": keyless,
                 "key_set": key_set,
@@ -1009,7 +1199,16 @@ impl GatewayOwner {
                 "enabled": p.enabled,
             })
         }).collect();
-        Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
+        let mut out = json!({
+            "current": { "provider": current, "model": model, "ready": ready },
+            "providers": providers,
+        });
+        if let Some(err) = registry_error
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("registry_error".to_owned(), Value::String(err));
+        }
+        Ok(out)
     }
 
     /// `models.list`: the registry's aliases for pickers, retired ones included and flagged
@@ -1026,7 +1225,7 @@ impl GatewayOwner {
         // most one discovery timeout, not one per provider.
         let mut lookups = tokio::task::JoinSet::new();
         for p in registry.providers() {
-            if !p.enabled || p.dialect != monoharness_reason::model::Dialect::OpenAiChat {
+            if !p.enabled {
                 continue;
             }
             let api_key = secrets
@@ -1041,10 +1240,10 @@ impl GatewayOwner {
                         .filter(|k| !k.trim().is_empty())
                 });
             let cache = Arc::clone(&self.discovery_cache);
-            let (id, base_url) = (p.id.clone(), p.base_url.clone());
+            let provider = p.clone();
             lookups.spawn(async move {
-                let discovered = cache.get_or_fetch(&id, &base_url, api_key.as_deref()).await;
-                (id, discovered)
+                let discovered = cache.get_or_fetch(&provider, api_key.as_deref()).await;
+                (provider.id, discovered)
             });
         }
         let mut discovered_by_provider = std::collections::BTreeMap::new();
@@ -1090,6 +1289,7 @@ impl GatewayOwner {
                 json!({
                     "alias": m.alias,
                     "display_name": m.display_name,
+                    "provider": first.as_ref().map(|r| r.provider.clone()),
                     "efforts": efforts,
                     "supports_reasoning": supports_reasoning,
                     "floating": m.floating,
@@ -1139,6 +1339,7 @@ impl GatewayOwner {
             AdminError::server(format!("key saved but provider rebuild failed: {e}"))
         })?;
         self.discovery_cache.clear().await;
+        self.handle.live_model().circuits().forget_call(provider);
         Ok(json!({ "ok": true, "provider_rebuilt": true }))
     }
 
@@ -1160,6 +1361,7 @@ impl GatewayOwner {
                     "display_name": p.display_name,
                     "dialect": p.dialect,
                     "keyless": p.keyless(),
+                    "key_url": p.key_url,
                     "added": added.contains(&p.id),
                 }))
                 .collect::<Vec<_>>()
@@ -1346,9 +1548,6 @@ impl GatewayOwner {
         &self,
         provider: &monoharness_reason::model::registry::ProviderDef,
     ) -> std::collections::BTreeMap<String, monoharness_reason::DiscoveredModel> {
-        if provider.dialect != monoharness_reason::model::Dialect::OpenAiChat {
-            return std::collections::BTreeMap::new();
-        }
         let secrets = self.load_secrets().ok();
         let api_key = secrets
             .as_ref()
@@ -1363,7 +1562,7 @@ impl GatewayOwner {
                     .filter(|k| !k.trim().is_empty())
             });
         self.discovery_cache
-            .get_or_fetch(&provider.id, &provider.base_url, api_key.as_deref())
+            .get_or_fetch(provider, api_key.as_deref())
             .await
     }
 
@@ -1557,38 +1756,14 @@ impl GatewayOwner {
                 }));
             }
             (None, true) => {
-                let alias = crate::provider_presets::derive_model_alias(provider_id, model_id);
-                let disc = self.discovery_cache.get_cached(provider_id, model_id);
-                let meta = match disc {
+                let meta = match self.discovery_cache.get_cached(provider_id, model_id) {
                     Some(m) => Some(m),
                     None => self
                         .discovered_for_provider(provider)
                         .await
                         .remove(model_id),
                 };
-                let supports_reasoning = meta.as_ref().and_then(|d| d.supports_reasoning);
-                let efforts = if supports_reasoning == Some(false) {
-                    None
-                } else {
-                    monoharness_reason::normalize_efforts(
-                        model_id,
-                        meta.as_ref().and_then(|d| d.efforts.as_deref()),
-                    )
-                };
-                let max_output = meta
-                    .as_ref()
-                    .and_then(monoharness_reason::DiscoveredModel::effective_max_output_tokens);
-                crate::provider_presets::add_model_alias_to_document(
-                    &mut doc,
-                    &alias,
-                    model_id,
-                    provider_id,
-                    model_id,
-                    efforts.as_deref(),
-                    supports_reasoning,
-                    max_output,
-                )
-                .map_err(AdminError::invalid_params)?;
+                let alias = add_discovered_alias(&mut doc, provider_id, model_id, meta.as_ref())?;
                 (alias, true)
             }
         };
@@ -1618,6 +1793,10 @@ impl GatewayOwner {
             )?;
         }
         self.rebuild_routes().await?;
+        if enabled && self.model_settings().model.is_empty() {
+            self.config_apply(&json!({ "model": { "alias": alias } }))
+                .await?;
+        }
         Ok(json!({
             "ok": true,
             "provider": provider_id,
@@ -1634,6 +1813,16 @@ impl GatewayOwner {
     /// The value is never echoed or logged.
     pub fn secrets_set_named(
         &self,
+        section: &str,
+        name: &str,
+        val: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.write_secret(&self.secrets_path, section, name, val)
+    }
+
+    fn write_secret(
+        &self,
+        path: &std::path::Path,
         section: &str,
         name: &str,
         val: Option<&str>,
@@ -1664,7 +1853,7 @@ impl GatewayOwner {
                 "value must be a non-empty single line",
             ));
         }
-        write_named_secret(&self.secrets_path, section, name, val)
+        write_named_secret(path, section, name, val)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
         *self.secrets_digest.lock_unpoisoned("secrets digest lock") =
             secrets_toml_digest(&self.secrets_path);
@@ -1682,6 +1871,9 @@ impl GatewayOwner {
                 if val.is_some() { "saved" } else { "removed" }
             ),
         );
+        if section == "env" {
+            self.refresh_plugin_env();
+        }
         Ok(json!({ "ok": true }))
     }
 
@@ -1696,43 +1888,14 @@ impl GatewayOwner {
         self.capabilities_list_with(by_body, sup_list, cfg_plugins, true)
     }
 
-    /// Plugins enabled for a non-default soul (`None` = soul config has no
-    /// `plugins` key, i.e. inherit every gateway plugin).
-    fn soul_enabled_plugins(&self, sid: &str) -> Option<Vec<String>> {
-        let reg = self.souls.lock_unpoisoned("souls registry lock");
-        let rec = reg.soul_record(sid)?;
-        match rec.config_redacted.get("plugins")? {
-            Value::Array(vals) => Some(
-                vals.iter()
-                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                    .collect(),
-            ),
-            Value::Object(map) => Some(
-                map.iter()
-                    .filter(|(_, v)| {
-                        v.as_object()
-                            .and_then(|o| o.get("enabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true)
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect(),
-            ),
-            _ => None,
-        }
-    }
-
-    /// `capabilities.list` with additive `soul_id`: the default soul (or `None`) keeps the
-    /// gateway-wide view; a registered extra soul sees only bodies that are unbound or bound to
-    /// it, its own per-soul supervisor plugins, and its enabled plugin allowlist.
+    /// `capabilities.list` with additive `soul_id`: without one the gateway-wide view; with one,
+    /// only bodies that are unbound or bound to that assistant, of plugins that are on for it.
     pub fn capabilities_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
         self.require_soul_known(soul_id)?;
-        let sid = match soul_id {
-            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.capabilities_list()),
-            Some(s) => s,
+        let Some(sid) = soul_id else {
+            return Ok(self.capabilities_list());
         };
         let router = self.handle.router();
-        let enabled = self.soul_enabled_plugins(sid);
         let mut sup_list = self
             .handle
             .soul_supervisor(sid)
@@ -1743,7 +1906,7 @@ impl GatewayOwner {
             .iter()
             .filter_map(|p| p.body_id.clone().map(|b| (b, p.id.clone())))
             .collect();
-        let is_enabled = |pid: &str| enabled.as_ref().is_none_or(|e| e.iter().any(|x| x == pid));
+        let is_enabled = |pid: &str| self.plugin_on(sid, pid);
         let by_body: BTreeMap<BodyId, Vec<CapabilityDescriptor>> = router
             .capabilities_by_body()
             .into_iter()
@@ -1985,6 +2148,70 @@ impl GatewayOwner {
         Ok(json!({ "total": total, "events": events_json, "budget": self.budget_json() }))
     }
 
+    /// Cursor read by sequence number: returns `{total, events, budget, soul_id}` with only
+    /// events strictly after `after_seq` (`0` reads from the beginning).
+    pub async fn events_since_seq(
+        &self,
+        after_seq: u64,
+        limit: usize,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let cursor = (after_seq > 0).then(|| monoharness_core::LogSeq::new(after_seq));
+        let (total_seq, events) = self
+            .handle
+            .read_events_after_seq(Some(sid), cursor, limit)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        let events_json = serde_json::to_value(&events)
+            .map_err(|e| AdminError::server(format!("failed to encode events: {e}")))?;
+        let budget = if sid == crate::souls::DEFAULT_SOUL_ID {
+            self.budget_json()
+        } else {
+            let (used, limit_tok) = self
+                .handle
+                .budget_for_soul(Some(sid))
+                .snapshot(self.handle.clock().now());
+            json!({ "used": used, "limit": limit_tok, "cost_usd": Value::Null })
+        };
+        Ok(json!({
+            "total": total_seq,
+            "events": events_json,
+            "budget": budget,
+            "soul_id": sid,
+        }))
+    }
+
+    /// Up to `limit` events of `kinds` recorded at `place` before `before` (`None`: the last ones),
+    /// oldest first.
+    pub async fn place_events(
+        &self,
+        soul_id: &str,
+        place: &str,
+        kinds: &[monoharness_core::EventKind],
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<monoharness_core::EventRecord>, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        let before = before.map(monoharness_core::LogSeq::new);
+        self.handle
+            .place_tail_for_soul(Some(soul_id), PlaceId::new(place), kinds, before, limit)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Returns the last assigned log sequence number for `soul_id` (`0` if empty).
+    pub async fn last_seq_for_soul(&self, soul_id: Option<&str>) -> Result<u64, AdminError> {
+        self.require_soul_known(soul_id)?;
+        self.handle
+            .last_seq_for_soul(soul_id)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     /// `commands.list`: `{commands:[CommandSpec]}` of the gateway slash-command registry.
     #[must_use]
     pub fn commands_list(&self) -> Value {
@@ -2105,11 +2332,12 @@ impl GatewayOwner {
             now_ms,
             status_text: format!("Mono is running. Model: {}", cfg.model.model),
             doctor_text: format!(
-                "Mono doctor (gateway): model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {limit} tokens. Full checks: run /doctor in the Mono TUI.",
+                "Mono doctor (gateway): model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {} tokens. Full checks: run /doctor in the Mono TUI.",
                 cfg.model.model,
                 bodies.len(),
+                limit.map_or_else(|| "no limit".to_owned(), |l| l.to_string()),
             ),
-            usage_text: if limit > 0 {
+            usage_text: if let Some(limit) = limit {
                 format!("Usage today: {used} / {limit} tokens")
             } else {
                 "Usage today: no daily token limit set.".to_owned()
@@ -2144,7 +2372,9 @@ impl GatewayOwner {
     pub fn config_get(&self) -> Result<Value, AdminError> {
         let raw = std::fs::read_to_string(&self.config_path)
             .map_err(|e| AdminError::server(format!("failed to read config: {e}")))?;
-        Ok(json!({ "path": self.config_path.display().to_string(), "toml": raw }))
+        // The same content by key, for a form; a file that does not parse still shows its text.
+        let values: Value = toml_edit::de::from_str(&raw).unwrap_or_default();
+        Ok(json!({ "path": self.config_path.display().to_string(), "toml": raw, "values": values }))
     }
 
     /// `config.apply`: merges the JSON `patch` into `monoharness.toml` with `toml_edit` (a `.bak`
@@ -2158,7 +2388,15 @@ impl GatewayOwner {
                 "config.apply patch must be an object",
             ));
         };
-        let obj = obj.clone();
+        let mut obj = obj.clone();
+        if let Some(entries) = (obj.get_mut("valve"))
+            .and_then(|valve| valve.get_mut("always_answer"))
+            .and_then(Value::as_array_mut)
+        {
+            Box::pin(crate::concierge::chats::with_group_ids(self, entries))
+                .await
+                .map_err(AdminError::invalid_params)?;
+        }
         // Turning a plugin on is refused while it cannot start (not paired, secret missing).
         for id in enabling_plugins(&obj) {
             let was_enabled = self.supervisor.info(&id).is_some_and(|i| i.enabled);
@@ -2174,14 +2412,25 @@ impl GatewayOwner {
                 )));
             }
         }
+        let before = tokio::fs::read_to_string(&self.config_path)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
         update_config_with_backup(&self.config_path, &self.secrets_path, |doc| {
             merge_table(doc.as_table_mut(), &obj, "")
         })
         .map_err(|e| AdminError::server(e.to_string()))?;
         let new_cfg = load_config_file(&self.config_path, &self.secrets_path)
             .map_err(|e| AdminError::server(e.to_string()))?;
-        self.reload_from_parsed(new_cfg, None, false, "applied")
-            .await
+        let applied = self
+            .reload_from_parsed(new_cfg, None, false, "applied")
+            .await;
+        if applied.is_err() {
+            // What was refused must not wait in the file for the next start.
+            tokio::fs::write(&self.config_path, before)
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))?;
+        }
+        applied
     }
 
     /// `config.reload`: re-reads `monoharness.toml` and `secrets.toml` from disk, validates
@@ -2251,7 +2500,7 @@ impl GatewayOwner {
                     "provider",
                     &format!("provider rebuild failed, previous provider kept: {e}"),
                 );
-                return Err(AdminError::server(format!(
+                return Err(AdminError::invalid_params(format!(
                     "provider could not be rebuilt (previous provider kept): {e}"
                 )));
             }
@@ -2260,7 +2509,14 @@ impl GatewayOwner {
                 &format!("provider rebuilt: alias {}", new_cfg.model.model),
             );
             self.discovery_cache.clear().await;
-            if let Some(next) = crate::model_registry::read_registry(&new_cfg.registry) {
+            let (next_reg, reg_err) = crate::model_registry::inspect_registry(&new_cfg.registry);
+            if let Some(err) = reg_err {
+                self.runlog.error(
+                    "registry",
+                    &format!("failed to reload model registry: {err}"),
+                );
+            }
+            if let Some(next) = next_reg {
                 let previous = self
                     .registry_seen
                     .lock_unpoisoned("registry seen lock")
@@ -2273,14 +2529,11 @@ impl GatewayOwner {
             }
         }
 
-        let soul_live_changed = old.soul.name != new_cfg.soul.name
-            || old.soul.language != new_cfg.soul.language
-            || old.soul.timezone != new_cfg.soul.timezone;
         if old.valve != new_cfg.valve
             || old.rbac != new_cfg.rbac
             || old.persons != new_cfg.persons
-            || old.model.daily_token_budget != new_cfg.model.daily_token_budget
-            || soul_live_changed
+            || old.model != new_cfg.model
+            || old.soul != new_cfg.soul
         {
             report.valve = self
                 .handle
@@ -2291,6 +2544,9 @@ impl GatewayOwner {
 
         if old.effective_plugins() != new_cfg.effective_plugins() {
             report.plugins = self.supervisor.reload(new_cfg.effective_plugins()).await;
+            // The other assistants run their own instances.
+            let told = self.handle.reload_valve(&new_cfg).await;
+            told.map_err(|e| AdminError::server(e.to_string()))?;
         }
         if old.mcp_servers != new_cfg.mcp_servers {
             crate::mcp_client::sync_mcp_servers(&self.clone_without_guard(), &new_cfg.mcp_servers)
@@ -2299,7 +2555,7 @@ impl GatewayOwner {
 
         *self.config.lock_unpoisoned("owner config lock") = new_cfg.clone();
         // Valve / RBAC settings feed the approval projection: rebuild it on the next poll.
-        self.approvals.lock().await.last_id = None;
+        self.approvals.lock().await.clear();
 
         if !report.restart_required.is_empty() {
             self.runlog.info(
@@ -2325,36 +2581,43 @@ impl GatewayOwner {
     }
 }
 
-/// Extracts user-visible text from a chat event payload: speak-act payloads
-/// in ThoughtBatch JSON, plain JSON `text`/`content` envelopes, or raw text.
-fn chat_text_of_event(ev: &EventRecord) -> Option<String> {
-    let text = String::from_utf8_lossy(ev.payload.as_bytes());
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let draft = crate::preview::draft_text_of(trimmed, ev.place.as_str());
-    if !draft.trim().is_empty() {
-        return Some(draft);
-    }
-    if trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            for key in ["text", "content", "message"] {
-                if let Some(s) = v.get(key).and_then(Value::as_str)
-                    && !s.trim().is_empty()
-                {
-                    return Some(s.to_owned());
-                }
-            }
-            if let Some(s) = v.pointer("/message/text").and_then(Value::as_str)
-                && !s.trim().is_empty()
-            {
-                return Some(s.to_owned());
-            }
-        }
-        return None;
-    }
-    Some(trimmed.to_owned())
+/// Adds an alias for `model_id` to `doc` with what the provider's listing says about it, and
+/// returns the alias.
+fn add_discovered_alias(
+    doc: &mut toml_edit::DocumentMut,
+    provider_id: &str,
+    model_id: &str,
+    meta: Option<&monoharness_reason::DiscoveredModel>,
+) -> Result<String, AdminError> {
+    let alias = crate::provider_presets::derive_model_alias(provider_id, model_id);
+    let supports_reasoning = meta.and_then(|d| d.supports_reasoning);
+    let efforts = if supports_reasoning == Some(false) {
+        None
+    } else {
+        monoharness_reason::normalize_efforts(model_id, meta.and_then(|d| d.efforts.as_deref()))
+    };
+    // Names are unique in the registry, but two accounts may offer the same model.
+    let taken = Registry::parse(&doc.to_string()).is_ok_and(|registry| {
+        registry
+            .aliases()
+            .any(|m| m.alias == model_id || m.display_name == model_id)
+    });
+    let display_name = if taken {
+        format!("{model_id} ({provider_id})")
+    } else {
+        model_id.to_owned()
+    };
+    crate::provider_presets::add_model_alias_to_document(
+        doc,
+        &alias,
+        &display_name,
+        provider_id,
+        model_id,
+        efforts.as_deref(),
+        meta.unwrap_or(&monoharness_reason::DiscoveredModel::default()),
+    )
+    .map_err(AdminError::invalid_params)?;
+    Ok(alias)
 }
 
 /// Sets `[providers.<id>] api_key` in `secrets.toml`, keeping everything else, and leaves the
@@ -2458,25 +2721,6 @@ fn write_secrets_doc_private(
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
-}
-
-/// Applies a JSON merge `patch` to `monoharness.toml` on disk exactly like `config.apply` does
-/// (`.bak` written first, comments preserved, `null` removes a key, validated before the write)
-/// but without reloading a running gateway. Used by a TUI that has no gateway yet.
-pub fn apply_config_patch_to_file(
-    config_path: &std::path::Path,
-    secrets_path: &std::path::Path,
-    patch: &Value,
-) -> Result<(), ConfigError> {
-    let Some(obj) = patch.as_object() else {
-        return Err(ConfigError::InvalidType {
-            key: "patch".to_owned(),
-            expected: "JSON object",
-        });
-    };
-    update_config_with_backup(config_path, secrets_path, |doc| {
-        merge_table(doc.as_table_mut(), obj, "")
-    })
 }
 
 /// Ids of plugins a `config.apply` patch turns on (`{"plugins":{"<id>":{"enabled":true}}}`).
@@ -2589,6 +2833,19 @@ fn json_to_value(v: &Value, key: &str) -> Result<toml_edit::Value, ConfigError> 
     })
 }
 
+/// The name the owner gave an account, else its brand, else its address as written.
+fn provider_label(provider: &monoharness_reason::model::registry::ProviderDef) -> String {
+    let brand =
+        || crate::provider_presets::find_provider_preset(&provider.id).map(|p| p.display_name);
+    let address = || {
+        let url = provider.base_url.as_str();
+        let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+        host.split('/').next().unwrap_or(host).to_owned()
+    };
+    let named = provider.display_name.clone().or_else(brand);
+    named.unwrap_or_else(address)
+}
+
 fn collect_group_capabilities(
     plugin_id: &str,
     descriptors: &[CapabilityDescriptor],
@@ -2640,13 +2897,7 @@ fn collect_group_capabilities(
 }
 
 fn capability_risk_tier(flags: CapabilityFlags) -> &'static str {
-    match monoharness_valve::approvals::classify_action_risk(
-        flags,
-        false,
-        false,
-        Taint::Trusted,
-        Default::default(),
-    ) {
+    match monoharness_valve::approvals::classify_action_risk(flags, false, false, Taint::Trusted) {
         monoharness_valve::approvals::RiskTier::R0 => "R0",
         monoharness_valve::approvals::RiskTier::R1 => "R1",
         monoharness_valve::approvals::RiskTier::R2 => "R2",
@@ -2676,6 +2927,15 @@ fn register_provider_secrets(handle: &GatewayHandle, secrets: &ProviderSecrets) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_title_names_the_topic_and_is_not_a_reply() {
+        let title = sanitize_generated_short_title;
+        assert_eq!(title("\"Trip to Bali.\"").as_deref(), Some("Trip to Bali"));
+        assert_eq!(title("Upgrade to v1.2").as_deref(), Some("Upgrade to v1.2"));
+        assert_eq!(title("Hello! I am ready to help."), None);
+        assert_eq!(title("你好！我可以帮忙。"), None);
+    }
 
     #[tokio::test]
     async fn sequential_plugin_installs_merge_without_evicting_existing_plugins() {
@@ -2708,7 +2968,7 @@ mod tests {
             monoharness_core::NoopDoors,
             crate::runtime::GatewayOptions {
                 clock: Arc::new(crate::clock::SystemClock::new()),
-                provider: None,
+                provider: Some(Arc::new(monoharness_reason::ScriptedModelProvider::new())),
                 diagnostics: crate::DiagnosticSink::new(&secrets),
                 cues: crate::CueRecorder::new(),
                 seams: crate::GatewaySeams::default(),
@@ -2755,16 +3015,16 @@ mod tests {
         std::fs::write(&wa_bin, "#!/bin/sh\n").expect("wa bin");
 
         let r1 = owner
-            .register_local_plugin_install("telegram", &tg_bin, Some(false))
+            .apply_installed_plugin_registration("telegram", &tg_bin, "capability", Some(false))
             .await
             .expect("install telegram");
-        assert_eq!(r1["enabled"], json!(false));
+        assert!(!r1.0);
 
         let r2 = owner
-            .register_local_plugin_install("whatsapp", &wa_bin, Some(false))
+            .apply_installed_plugin_registration("whatsapp", &wa_bin, "capability", Some(false))
             .await
             .expect("install whatsapp");
-        assert_eq!(r2["enabled"], json!(false));
+        assert!(!r2.0);
 
         let listed = owner.plugins_list();
         let ids: Vec<String> = listed["plugins"]

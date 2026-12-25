@@ -69,6 +69,7 @@ fn cap_desc(
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -441,6 +442,7 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
         audience: Audience::new([bob.clone(), soul.clone()]),
         target_place: Some(PlaceId::new("room:authorized")),
         declass_tokens: vec![token.payload.clone()],
+        history_start: None,
     };
     let mut rq_auth = RecallQuery::new(scope_auth);
     rq_auth.query_embeddings = vec![secret_vec.clone()];
@@ -455,6 +457,7 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
         audience: Audience::new([bob, soul]),
         target_place: Some(PlaceId::new("room:other")),
         declass_tokens: vec![token.payload],
+        history_start: None,
     };
     let mut rq_other = RecallQuery::new(scope_other);
     rq_other.query_embeddings = vec![secret_vec];

@@ -1,6 +1,39 @@
 //! Assistants (souls): listing, per-assistant config, grants and lifecycle.
 use super::*;
 
+/// How long the choice of who answers may take before it is asked for a second time.
+const DIRECTOR_PATIENCE: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+/// Asks once more when no answer came within `patience`, and takes whichever comes first. A short
+/// question mostly waits in the queue of the provider, and the queues differ a lot.
+fn first_answer<T: Send + 'static, E: Send + 'static>(
+    patience: std::time::Duration,
+    ask: impl Fn() -> Result<T, E> + Send + Sync + 'static,
+) -> Result<T, E> {
+    let ask = Arc::new(ask);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = |tx: std::sync::mpsc::Sender<_>| {
+        let ask = Arc::clone(&ask);
+        std::thread::spawn(move || drop(tx.send(ask())));
+    };
+    start(tx.clone());
+    let mut first = rx.recv_timeout(patience).ok();
+    if first.is_none() {
+        start(tx.clone());
+    }
+    drop(tx);
+    if first.is_none() {
+        first = rx.recv().ok();
+    }
+    match first {
+        // The other one may still have an answer.
+        Some(Err(failure)) => rx.recv().unwrap_or(Err(failure)),
+        Some(answer) => answer,
+        // Neither thread said anything, which only a panic does.
+        None => ask(),
+    }
+}
+
 impl GatewayOwner {
     pub fn souls_grant_list(&self) -> Result<Value, AdminError> {
         self.souls
@@ -15,8 +48,91 @@ impl GatewayOwner {
             .bind_approval(params, "owner", now_ms)
     }
 
-    /// Whether `sid` names a registered, non-tombstoned soul the dispatcher
-    /// will route turns to (default soul always known).
+    /// Display name for a soul (registry record, configured default soul name, or raw id).
+    #[must_use]
+    pub fn soul_display_name(&self, soul_id: &str) -> String {
+        self.approval_soul_identity(soul_id).1
+    }
+
+    /// The assistant that `named` means: its id, or its name without regard to case.
+    #[must_use]
+    pub fn soul_named(&self, named: &str) -> Option<String> {
+        if self.soul_routable_known(named) {
+            return Some(named.to_owned());
+        }
+        let named = named.trim_start_matches('@').to_lowercase();
+        let list = self.souls_list().ok()?;
+        let ids = list["souls"].as_array()?;
+        ids.iter()
+            .filter_map(|s| s["soul_id"].as_str())
+            .find(|id| self.soul_display_name(id).to_lowercase() == named)
+            .filter(|id| self.soul_routable_known(id))
+            .map(ToOwned::to_owned)
+    }
+
+    /// Returns whether `now_ms` falls inside the soul's configured local quiet-hours window.
+    #[must_use]
+    pub fn soul_is_quiet_hours(&self, soul_id: &str, now_ms: u64) -> bool {
+        let cfg = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.config_snapshot()
+        } else {
+            self.soul_effective_config(soul_id)
+                .unwrap_or_else(|_| self.config_snapshot())
+        };
+        if !cfg.valve.quiet_hours {
+            return false;
+        }
+        let Some(fields) = crate::runtime::jiff_cron_mapper(&cfg.soul.timezone, now_ms as i64)
+        else {
+            return false;
+        };
+        let start = cfg.valve.quiet_start_hour().unwrap_or(22);
+        let end = cfg.valve.quiet_end_hour().unwrap_or(6);
+        monoharness_valve::is_hour_in_quiet_window(fields.hour as u8, start, end)
+    }
+
+    /// Runs the stateless `Classify` speak check for a channel after its pause expires.
+    pub fn run_speak_check(
+        &self,
+        place: &str,
+        members: &[crate::channel_routing::RoutingMember],
+        recent_messages: &[(String, String)],
+        level: crate::channels::ChannelLevel,
+    ) -> crate::channel_routing::SpeakCheckOutput {
+        let (provider, model) = self.handle.metered_classify_route();
+        let mut req = crate::channel_routing::build_speak_check_request(
+            &model,
+            members,
+            recent_messages,
+            level,
+        );
+        req.reasoning_effort = self.handle.live_model().lowest_side_call_effort_for_soul(
+            crate::souls::DEFAULT_SOUL_ID,
+            ModelPurpose::Classify,
+        );
+        match provider.invoke(&req) {
+            Ok(success) => {
+                crate::channel_routing::parse_speak_check_output(&success.raw_text, members)
+            }
+            Err(err) => {
+                self.runlog.warn(
+                    "speak_check",
+                    &format!("speak check failed at {place}: {err}"),
+                );
+                crate::channel_routing::SpeakCheckOutput {
+                    reason: "speak_check_unavailable".to_owned(),
+                    ..crate::channel_routing::SpeakCheckOutput::default()
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn soul_peers_enabled(&self, soul_id: &str) -> bool {
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        reg.soul_record(soul_id).is_none_or(|r| r.peers_enabled())
+    }
+
     pub fn soul_routable_known(&self, sid: &str) -> bool {
         if sid == crate::souls::DEFAULT_SOUL_ID {
             return true;
@@ -38,6 +154,9 @@ impl GatewayOwner {
         }
         if !soul.name.trim().is_empty() {
             soul_map.insert("name".to_owned(), json!(soul.name));
+        }
+        if let Some(instructions) = &soul.instructions {
+            soul_map.insert("instructions".to_owned(), json!(instructions));
         }
         if let Some(src_soul) = rec_cfg
             .and_then(|c| c.get("soul"))
@@ -163,38 +282,6 @@ impl GatewayOwner {
         (soul_id.to_owned(), soul_id.to_owned())
     }
 
-    /// Pending approvals for a registered non-default soul (`events` and `valve` are scoped to
-    /// that soul). Default soul callers use [`Self::approvals_pending`] for incremental caching.
-    pub async fn approvals_pending_for_soul(
-        &self,
-        sid: &str,
-    ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
-        self.require_soul_known(Some(sid))?;
-        let eff_cfg = self.soul_effective_config(sid)?;
-        let events = self
-            .handle
-            .read_events_for_soul(Some(sid))
-            .await
-            .map_err(|e| AdminError::server(e.to_string()))?;
-        let secrets = crate::secrets::load_approval_secrets(Some(&self.secrets_path), |k| {
-            std::env::var(k).ok()
-        })
-        .map_err(|e| AdminError::server(e.to_string()))?;
-        let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
-        let b2p = self.body_to_plugin_map();
-        let (soul_id, soul_name) = self.approval_soul_identity(sid);
-        Ok(crate::governance::pending_approvals_with_router_for_soul(
-            &events,
-            &self.owner_actor,
-            &crate::governance::build_valve_config(eff_cfg.policy_sections()),
-            mac_key,
-            Some(self.handle.router()),
-            &b2p,
-            &soul_id,
-            &soul_name,
-        ))
-    }
-
     pub async fn all_souls_memory_stats(
         &self,
     ) -> Result<std::collections::BTreeMap<String, crate::SoulMemoryStats>, AdminError> {
@@ -261,7 +348,23 @@ impl GatewayOwner {
         }
     }
 
+    /// Refuses a model that is not there: the assistant could not answer with it.
+    fn check_model(&self, params: &Value) -> Result<(), AdminError> {
+        let alias = params
+            .pointer("/config_patch/model/alias")
+            .or_else(|| params.pointer("/config_patch/model"))
+            .and_then(Value::as_str);
+        let registry = crate::model_registry::read_registry(&self.config_snapshot().registry);
+        match (alias, registry) {
+            (Some(alias), Some(registry)) if registry.model(alias).is_none() => Err(
+                AdminError::invalid_params(format!("there is no model '{alias}'")),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub fn souls_create(&self, params: &Value) -> Result<Value, AdminError> {
+        self.check_model(params)?;
         let now_ms = self.handle.clock().now().as_millis();
         let created = self
             .souls
@@ -289,18 +392,342 @@ impl GatewayOwner {
             .activate_soul(soul_id)
     }
 
-    pub fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
+    pub(super) fn update_soul_record(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
         self.souls
             .lock_unpoisoned("souls registry lock")
             .update_soul(params, "owner", true, now_ms)
     }
 
-    pub fn souls_delete(&self, params: &Value) -> Result<Value, AdminError> {
-        let now_ms = self.handle.clock().now().as_millis();
+    /// What the registry knows about an assistant.
+    pub(crate) fn soul_record(&self, soul_id: &str) -> Option<crate::souls::SoulRecord> {
         self.souls
             .lock_unpoisoned("souls registry lock")
-            .delete_soul(params, "owner", true, now_ms)
+            .soul_record(soul_id)
+    }
+
+    /// Tells the open pages that a preference they keep themselves was changed for them.
+    pub(crate) fn notify_preference(&self, name: &str, value: &Value) {
+        let hook = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone();
+        if let Some(hook) = hook {
+            hook(json!({ "type": "preference", "name": name, "value": value }));
+        }
+    }
+
+    /// Changes an assistant so that its next message uses the change. The main assistant answers
+    /// with the app's own `[model]`, `[valve]` and `[soul]`, so those parts go to the settings file.
+    pub async fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
+        self.check_model(params)?;
+        let mut params = params.clone();
+        if params["soul_id"] == crate::souls::DEFAULT_SOUL_ID
+            && let Some(patch) = params
+                .get_mut("config_patch")
+                .and_then(Value::as_object_mut)
+        {
+            let mut shared = take_keys(patch, &["model", "valve"]);
+            if let Some(soul) = patch.get_mut("soul").and_then(Value::as_object_mut) {
+                let own = take_keys(soul, &["instructions", "timezone", "language"]);
+                if !own.is_empty() {
+                    shared.insert("soul".to_owned(), Value::Object(own));
+                }
+            }
+            if !shared.is_empty() {
+                self.config_apply(&Value::Object(shared)).await?;
+            }
+        }
+        self.update_soul_record(&params)
+    }
+
+    pub fn set_channels_changed_hook(&self, hook: OwnerLiveHook) {
+        *self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock") = Some(hook);
+    }
+
+    pub fn notify_channels_changed(&self) {
+        if let Some(hook) = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone()
+        {
+            hook(json!({ "type": "channels_changed" }));
+        }
+    }
+
+    /// Returns all gateway-owned channels and pairs.
+    #[must_use]
+    pub fn channels_list(&self) -> Vec<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .list()
+    }
+
+    #[must_use]
+    pub fn channel_get(&self, id_or_place: &str) -> Option<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get(id_or_place)
+    }
+
+    #[must_use]
+    pub fn channel_by_place(&self, place: &str) -> Option<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get_by_place(place)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn channel_create(
+        &self,
+        title: &str,
+        members: &[String],
+        main: Option<&str>,
+        folder: Option<String>,
+        level: crate::channels::ChannelLevel,
+        director: Option<String>,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .create(title, members, main, folder, level, director, now_ms)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_update(
+        &self,
+        id_or_place: &str,
+        patch: crate::channels::ChannelPatch,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .update(id_or_place, patch)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_delete(
+        &self,
+        id_or_place: &str,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .delete(id_or_place)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_ensure_pair(
+        &self,
+        a: &str,
+        b: &str,
+        title: String,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let existed = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get(&crate::channels::pair_id(a, b))
+            .is_some();
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .ensure_pair(a, b, title, now_ms)?;
+        if !existed {
+            self.notify_channels_changed();
+        }
+        Ok(rec)
+    }
+
+    pub(crate) fn soul_ids(&self) -> Vec<String> {
+        self.souls.lock_unpoisoned("souls registry lock").soul_ids()
+    }
+
+    /// The id and the name of the assistant that answers at `place`: the one that the app is
+    /// `linked` to, the one that the place was given to, or the main one.
+    pub(crate) fn assistant_at(
+        &self,
+        linked: Option<&str>,
+        place: &monoharness_protocol::PlaceId,
+    ) -> (String, String) {
+        let given = || {
+            let souls = self.souls.lock_unpoisoned("souls registry lock");
+            souls.place_bindings().get(place.as_str()).cloned()
+        };
+        let id = (linked.map(ToOwned::to_owned))
+            .or_else(given)
+            .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+        self.approval_soul_identity(&id)
+    }
+
+    /// Runs the stateless harness director (`ModelPurpose::Classify`) to pick recipients and
+    /// optionally a running task id when steps 1–5 of deterministic routing do not settle it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_channel_director(
+        &self,
+        place: &str,
+        members: &[crate::channel_routing::RoutingMember],
+        main: &str,
+        director_setting: Option<&str>,
+        recent_messages: &[(String, String)],
+        user_text: &str,
+        running_tasks: &[(String, String)],
+    ) -> (crate::channel_routing::RouteInfo, Option<String>) {
+        let general_director = self.config_snapshot().channels.director;
+        let setting = director_setting
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let g = general_director.trim();
+                if g.is_empty() { "auto" } else { g }
+            });
+        if setting.eq_ignore_ascii_case("off") {
+            return (
+                crate::channel_routing::RouteInfo {
+                    to: vec![main.to_owned()],
+                    in_turn: false,
+                    sure: false,
+                    why: crate::channel_routing::RouteWhy::Off,
+                    note: None,
+                },
+                None,
+            );
+        }
+        let (provider, default_model) = self.handle.metered_classify_route();
+        let model = if setting.eq_ignore_ascii_case("auto") {
+            default_model
+        } else {
+            setting.to_owned()
+        };
+        let mut req = crate::channel_routing::build_director_request(
+            &model,
+            members,
+            recent_messages,
+            user_text,
+            running_tasks,
+        );
+        req.reasoning_effort = self.handle.live_model().lowest_side_call_effort_for_soul(
+            crate::souls::DEFAULT_SOUL_ID,
+            ModelPurpose::Classify,
+        );
+        match first_answer(DIRECTOR_PATIENCE, move || provider.invoke(&req)) {
+            Ok(success) => {
+                crate::channel_routing::parse_director_output(&success.raw_text, members, main)
+            }
+            Err(err) => {
+                self.runlog.warn(
+                    "director",
+                    &format!("channel director failed at {place}: {err}"),
+                );
+                (
+                    crate::channel_routing::RouteInfo {
+                        to: vec![main.to_owned()],
+                        in_turn: false,
+                        sure: false,
+                        why: crate::channel_routing::RouteWhy::Unsure,
+                        note: Some("director unavailable".to_owned()),
+                    },
+                    None,
+                )
+            }
+        }
+    }
+
+    pub fn notify_message_changed(&self, place: &str, message_id: &str) {
+        if let Some(hook) = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone()
+        {
+            let msg_val = message_id
+                .parse::<u64>()
+                .map_or_else(|_| json!(message_id), |n| json!(n));
+            hook(json!({
+                "type": "message_changed",
+                "place": place,
+                "message_id": msg_val,
+            }));
+        }
+    }
+
+    pub async fn retract_soul_events(
+        &self,
+        soul_id: &str,
+        place: &str,
+        event_ids: Vec<monoharness_protocol::EventId>,
+    ) -> Result<Option<monoharness_protocol::EventId>, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.handle
+            .retract_events(soul_id, place, self.owner_actor.clone(), event_ids, now_ms)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub async fn messages_search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::runtime::MessageSearchHit>, AdminError> {
+        self.handle
+            .search_messages(query, self.owner_actor.clone(), None, limit)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub async fn channel_append_link(
+        &self,
+        soul_id: &str,
+        place: &str,
+        linked_place: &str,
+        linked_title: &str,
+        text: &str,
+    ) -> Result<u64, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.handle
+            .append_channel_link(
+                soul_id,
+                place,
+                self.owner_actor.clone(),
+                linked_place,
+                linked_title,
+                text,
+                now_ms,
+            )
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub fn souls_delete(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let out = self
+            .souls
+            .lock_unpoisoned("souls registry lock")
+            .delete_soul(params, "owner", true, now_ms)?;
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && let Ok(changed) = self
+                .handle
+                .channels()
+                .lock_unpoisoned("channels store lock")
+                .remove_member(sid)
+            && changed
+        {
+            self.notify_channels_changed();
+        }
+        Ok(out)
     }
 
     pub fn souls_grant(&self, params: &Value) -> Result<Value, AdminError> {
@@ -323,5 +750,47 @@ impl GatewayOwner {
             Some(sid) if !self.soul_routable_known(sid) => Err(AdminError::soul_not_found(sid)),
             _ => Ok(()),
         }
+    }
+}
+
+/// Takes the named entries out of `from`.
+fn take_keys(
+    from: &mut serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> serde_json::Map<String, Value> {
+    keys.iter()
+        .filter_map(|key| Some(((*key).to_owned(), from.remove(*key)?)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_answer;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_slow_queue_is_asked_a_second_time_and_a_quick_one_only_once() {
+        // The first call takes `slow` and says `first`; every later one answers at once.
+        let run = |slow: Duration, first: Result<u64, u64>| {
+            let calls = Arc::new(AtomicU64::new(0));
+            let counted = Arc::clone(&calls);
+            let begun = Instant::now();
+            let answer = first_answer(Duration::from_millis(50), move || {
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    return Ok(2);
+                }
+                std::thread::sleep(slow);
+                first
+            });
+            (answer, calls.load(Ordering::SeqCst), begun.elapsed())
+        };
+        let (answer, calls, _) = run(Duration::ZERO, Ok(1));
+        assert_eq!((answer, calls), (Ok(1), 1));
+        let (answer, calls, took) = run(Duration::from_secs(5), Ok(1));
+        assert_eq!((answer, calls), (Ok(2), 2));
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(run(Duration::ZERO, Err(7)).0, Err(7));
     }
 }

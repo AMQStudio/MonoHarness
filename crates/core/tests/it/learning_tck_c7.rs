@@ -52,6 +52,7 @@ fn make_cap(id: &str, schema_hash: &str) -> CapabilityDescriptor {
         typical_latency_ms: 200,
         capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -195,7 +196,7 @@ fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting
         &procs,
         &scope,
         Time::from_millis(800),
-        ToolSelectionBudget::from_config(&cfg, caps.len()),
+        ToolSelectionBudget::default(),
     );
     assert_eq!(selected_before.procedures.len(), 1);
     assert_eq!(selected_before.excluded_stale_procedures, 0);
@@ -229,7 +230,7 @@ fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting
         &procs_after,
         &scope,
         Time::from_millis(1_100),
-        ToolSelectionBudget::from_config(&cfg, caps_after.len()),
+        ToolSelectionBudget::default(),
     );
     assert!(selected_after.procedures.is_empty());
     assert_eq!(procs_after.len(), 1);
@@ -539,7 +540,7 @@ fn four_pillar_self_card_and_recalibration_preserve_owner_signed_identity() {
     );
     assert_eq!(card.calibration_samples, 6);
     assert!(card.calibration_ece >= 0.0);
-    assert!((card.budget_headroom_ratio - 0.75).abs() < 1e-9);
+    assert!((card.budget_headroom_ratio.expect("budget headroom") - 0.75).abs() < 1e-9);
     assert!(core.state().ledger.recalibration_count >= 1);
 
     // OwnerSigned identity MUST remain completely immutable across recalibration & capability changes!

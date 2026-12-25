@@ -688,7 +688,7 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         "souls.list" => owner.souls_list(),
         "souls.get" => owner.souls_get(params),
         "souls.create" => owner.souls_create(params),
-        "souls.update" => owner.souls_update(params),
+        "souls.update" => owner.souls_update(params).await,
         "souls.delete" => owner.souls_delete(params),
         "souls.grant" => owner.souls_grant(params),
         "souls.grant_revoke" => owner.souls_grant_revoke(params),
@@ -740,11 +740,15 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
                 .await?;
             Ok(json!({ "ok": true }))
         }
-        "marketplace.catalog" => owner.marketplace_catalog(),
-        "marketplace.info" => owner.marketplace_info(
-            param_str(params, "id")?,
-            params.get("locale").and_then(Value::as_str),
-        ),
+        "marketplace.catalog" => owner.marketplace_catalog().await,
+        "marketplace.info" => {
+            owner
+                .marketplace_info(
+                    param_str(params, "id")?,
+                    params.get("locale").and_then(Value::as_str),
+                )
+                .await
+        }
         "marketplace.install" => {
             let target = params
                 .get("id")

@@ -340,7 +340,7 @@ export default function SpreadsheetViewer({
               onClick={() => setActiveSheet(idx)}
               className={cn(
                 "shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                idx === activeSheet ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+                idx === activeSheet ? "bg-surface text-fg" : "text-mutedfg hover:text-fg",
               )}
             >
               {s.name}

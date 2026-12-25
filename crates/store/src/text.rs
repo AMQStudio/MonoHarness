@@ -21,6 +21,9 @@ pub fn unwrap_chat_text_envelope_for_indexing(raw: &str) -> Option<String> {
         return None;
     }
     let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if let Some(words) = monoharness_protocol::app_words::words_of_thing(&val) {
+        return Some(words);
+    }
     let obj = val.as_object()?;
     let text = obj.get("text")?.as_str()?;
 
@@ -86,14 +89,6 @@ pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
     } else {
         Some(terms.join(" OR "))
     }
-}
-
-/// Builds a safe double-quoted FTS5 `OR` query string from alphanumeric tokens in `payload`
-/// (unwrapping generic chat JSON text envelopes first).
-#[must_use]
-pub fn build_fts5_match_query(payload: &[u8]) -> Option<String> {
-    let text = extract_indexable_text(payload);
-    build_fts5_match_query_str(&text)
 }
 
 /// Inserts an event's text (formatted as `[YYYY-MM-DD] {actor}: {text}`) into the named FTS5
@@ -162,6 +157,40 @@ pub fn query_fts_table(
         )
         .map_err(map_sqlite_err)?;
 
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(map_sqlite_err)?);
+    }
+    Ok(out)
+}
+
+/// Queries an FTS5 virtual table for `percept` and `action` events ordered newest-first.
+pub fn query_fts_messages_newest(
+    conn: &Connection,
+    table: &str,
+    fts_query: &str,
+    limit: usize,
+) -> Result<Vec<(EventId, u64)>, StoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT CAST({table}.event_id AS INTEGER) AS eid, COALESCE(e.timestamp_ms, 0) AS ts
+         FROM {table}
+         LEFT JOIN events e ON e.event_id = CAST({table}.event_id AS INTEGER)
+         WHERE {table} MATCH ?1
+           AND (e.kind_name IS NULL OR e.kind_name IN ('percept', 'action'))
+         ORDER BY ts DESC, eid DESC
+         LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(params![fts_query, limit as i64], |row| {
+            let eid: i64 = row.get(0)?;
+            let ts: i64 = row.get(1)?;
+            Ok((EventId::new(eid as u64), ts.max(0) as u64))
+        })
+        .map_err(map_sqlite_err)?;
     let mut out = Vec::new();
     for item in rows {
         out.push(item.map_err(map_sqlite_err)?);
@@ -256,8 +285,9 @@ mod tests {
     #[test]
     fn chat_json_envelopes_unwrap_before_fts5_indexing_and_querying() {
         let wa_json = br#"{"type":"text","message_id":"3EB01","text":"kopi tubruk Bandung"}"#;
-        assert_eq!(extract_indexable_text(wa_json), "kopi tubruk Bandung");
-        let q = build_fts5_match_query(wa_json).expect("query");
+        let extracted = extract_indexable_text(wa_json);
+        assert_eq!(extracted, "kopi tubruk Bandung");
+        let q = build_fts5_match_query_str(&extracted).expect("query");
         assert!(q.contains("\"kopi\""));
         assert!(q.contains("\"tubruk\""));
         assert!(!q.contains("\"type\""));

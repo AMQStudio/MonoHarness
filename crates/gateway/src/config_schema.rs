@@ -96,12 +96,6 @@ impl ApplyMode {
             Self::RestartRequired => "[Restart required]",
         }
     }
-
-    /// Returns `true` when changes require restarting the gateway process.
-    #[must_use]
-    pub const fn is_restart_required(self) -> bool {
-        matches!(self, Self::RestartRequired)
-    }
 }
 
 /// Declarative descriptor for one configuration or secret key.
@@ -637,9 +631,9 @@ mod projection {
         #[schemars(extend("x-subsection" = "Provider & Model", "x-tier" = "primary", "x-apply" = "live"))]
         alias: String,
         /// # Daily Token Budget
-        /// UTC-day token budget cap enforced by Valve.
+        /// Optional UTC-day token budget cap enforced by Valve (omit for no limit).
         #[schemars(range(min = 1, max = 100_000_000), extend("x-subsection" = "Budget & Headers", "x-tier" = "primary", "x-apply" = "live"))]
-        daily_token_budget: u64,
+        daily_token_budget: Option<u64>,
         /// # Reasoning Effort
         /// Reasoning effort override (auto uses the provider default; or choose a level supported by the active model).
         #[schemars(extend(
@@ -778,6 +772,14 @@ mod projection {
         /// RBAC roles assigned to this person.
         #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
         roles: Vec<String>,
+        /// # What This Person May Ask
+        /// In your words. Without it this person is not limited.
+        #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-view" = "people"))]
+        may: Option<String>,
+        /// # What This Person Can See
+        /// Your files the assistant may read for this person.
+        #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
+        sees: Vec<String>,
         /// # Linked Accounts
         /// Platform (body_id, account_id) accounts linked to this person.
         #[schemars(extend("x-section" = "people", "x-subsection" = "People", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "people"))]
@@ -885,10 +887,6 @@ mod projection {
         /// Command-line arguments passed to stdio MCP servers.
         #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-default" = [], "x-view" = "mcp_servers"))]
         args: Vec<String>,
-        /// # Soul Scope
-        /// Optional soul ID restriction (empty means global).
-        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-view" = "mcp_servers"))]
-        assistant_scope: Option<String>,
     }
 
     #[derive(JsonSchema)]
@@ -931,6 +929,7 @@ mod projection {
         embed: EmbedConfig,
         identity: IdentityConfig,
         web: WebConfig,
+        channels: crate::config::ChannelsConfig,
     }
 }
 
@@ -1041,6 +1040,11 @@ pub fn config_schema() -> ConfigSchema {
             "Cross-body account-link challenge lifetime and attempt limits.",
         ),
         sec("web", "Web", "Web UI feature switches."),
+        sec(
+            "channels",
+            "Channels",
+            "Channel director, assistant exchange limits, and quiet pause timing.",
+        ),
     ];
 
     let default_json = GatewayConfig::default().to_json_tree();
@@ -1385,7 +1389,7 @@ mod tests {
             .map(|s| s.key.as_str())
             .collect();
         assert!(
-            (15..=20).contains(&flat_primary.len()),
+            (15..=22).contains(&flat_primary.len()),
             "expected ~15-20 everyday Primary controls, got {}: {flat_primary:?}",
             flat_primary.len()
         );
@@ -1396,7 +1400,7 @@ mod tests {
             "model.alias",
             "model.daily_token_budget",
             "valve.mode",
-            "valve.guest_access",
+            "valve.answer_everyone",
             "valve.quiet_hours",
         ] {
             let desc = find_setting(key).unwrap_or_else(|| panic!("missing '{key}'"));

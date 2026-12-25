@@ -1,0 +1,2428 @@
+//! Integration tests for conversations: contacts, channels, pairs, merged message list,
+//! last_message, from-message, volatile channel prompt context, and full-text shard search.
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use monoharness_core::{EventKind, EventRecord, NoopDoors, NumericFeatures, Store as _};
+use monoharness_gateway::{GatewayConfig, SystemClock, parse_config_str};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
+use monoharness_reason::{
+    CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
+    ModelRequest, ParsedModelActs, TokenUsage,
+};
+use monoharness_store::{SegmentedStore, StoreConfig};
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use crate::common;
+
+#[derive(Clone, Default)]
+struct RecordingProvider {
+    requests: Arc<Mutex<Vec<(String, String)>>>,
+    reply: String,
+}
+
+impl RecordingProvider {
+    fn new(reply: impl Into<String>) -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            reply: reply.into(),
+        }
+    }
+
+    fn captured(&self) -> Vec<(String, String)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl ModelProvider for RecordingProvider {
+    fn provider_name(&self) -> &str {
+        "recording"
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let joined: String = request
+            .messages
+            .iter()
+            .map(|m| {
+                m.parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        let sys = request
+            .messages
+            .first()
+            .map(|m| {
+                m.parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        self.requests.lock().unwrap().push((sys, joined));
+        let place = request
+            .conversation_id
+            .as_deref()
+            .and_then(|s| s.strip_prefix("conv_"))
+            .unwrap_or("web:default");
+        let target_place = request
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .find_map(|p| match p {
+                monoharness_reason::model::MessagePart::Text(t) => t
+                    .split("place=")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(ToOwned::to_owned),
+                _ => None,
+            })
+            .unwrap_or_else(|| place.to_owned());
+        let act = monoharness_protocol::ThoughtAct::Act {
+            capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+            places: vec![PlaceId::new(&target_place)],
+            people: vec![ActorId::new("per_owner")],
+            payload: OpaquePayload::from_bytes(
+                serde_json::json!({ "text": self.reply })
+                    .to_string()
+                    .as_bytes(),
+            ),
+            motivation: 4,
+            confidence_0_20: 10,
+            used_ids: Vec::new(),
+            expected: None,
+            domain: None,
+        };
+        Ok(ModelCallSuccess {
+            record: ModelCallRecord {
+                request_id: request.request_id,
+                purpose: request.purpose,
+                provider: "recording".to_owned(),
+                model: request.model.clone(),
+                usage: Some(TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    cached_tokens: Some(0),
+                    reasoning_tokens: None,
+                    total_tokens: 110,
+                }),
+                latency_ms: 5,
+                outcome: CallOutcome::Success,
+                strict_schema: true,
+            },
+            output: ModelOutput::ThoughtActs(ParsedModelActs {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                acts: vec![act],
+                rubrics: vec![None],
+                fallback_plain_text: false,
+            }),
+            raw_text: self.reply.clone(),
+        })
+    }
+}
+
+async fn send_json(
+    env: &common::Env,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf);
+    let req = if let Some(val) = body {
+        b = b.header("content-type", "application/json");
+        b.body(Body::from(val.to_string())).unwrap()
+    } else {
+        b.body(Body::empty()).unwrap()
+    };
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage1_conversations_channels_pairs_errors_and_delete_main_member() {
+    let provider = Arc::new(RecordingProvider::new("Hello from main"));
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let env = common::boot_from_toml(cfg_toml, "conv-s1-", Some(provider)).await;
+
+    // Create a second assistant.
+    let (st, created_soul) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Researcher" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create soul: {created_soul}");
+    let second_id = created_soul["soul_id"].as_str().unwrap().to_owned();
+    let second_epoch = created_soul["epoch"].as_u64().unwrap();
+
+    // GET /api/conversations shows both contacts.
+    let (st, conv) = send_json(&env, "GET", "/api/conversations", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let contacts = conv["contacts"].as_array().unwrap();
+    assert!(contacts.iter().any(|c| c["place"] == "web:soul"));
+    assert!(
+        contacts
+            .iter()
+            .any(|c| c["place"] == format!("web:{second_id}"))
+    );
+
+    // Deleting a contact returns 409 main_conversation.
+    let (st, err) = send_json(&env, "DELETE", "/api/sessions/web:soul", None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["error"], "main_conversation");
+
+    // Channel validation errors.
+    let (st, err) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Empty", "members": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "no_members");
+
+    let (st, err) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Bad", "members": ["ghost_assistant"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "unknown_assistant");
+
+    let (st, err) = send_json(
+        &env,
+        "PATCH",
+        "/api/channels/doesnotexist",
+        Some(json!({ "title": "X" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(err["error"], "channel_not_found");
+
+    // Create a two-member channel with second_id as main.
+    let (st, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Launch Plan",
+            "members": [second_id, "soul"],
+            "main": second_id,
+            "folder": "Work",
+            "level": "called"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "create channel: {ch}");
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+    let ch_id = ch_place.strip_prefix("web:ch-").unwrap().to_owned();
+    assert_eq!(ch["kind"], "channel");
+    assert_eq!(ch["main"], second_id);
+    assert_eq!(ch["folder"], "Work");
+
+    // Pairs are read-only and non-deletable.
+    let pair = env
+        .state
+        .owner
+        .channel_ensure_pair("soul", &second_id, "Mono & Researcher".to_owned())
+        .unwrap();
+    let (st, err) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{}/chat", pair.place),
+        Some(json!({ "text": "hello pair" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["error"], "read_only");
+    let (st, err) = send_json(&env, "DELETE", &format!("/api/channels/{}", pair.id), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["error"], "read_only");
+
+    // Channel must NOT appear in per-assistant sessions list.
+    let (st, sess) = send_json(&env, "GET", "/api/souls/soul/sessions", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !sess["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["place"] == ch_place)
+    );
+
+    // Deleting main assistant promotes remaining member and removes the pair.
+    let (st, del_soul) = send_json(
+        &env,
+        "DELETE",
+        &format!("/api/souls/{second_id}?expected_epoch={second_epoch}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "delete soul: {del_soul}");
+    let (st, conv2) = send_json(&env, "GET", "/api/conversations", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(conv2["pairs"].as_array().unwrap().is_empty());
+    let updated_ch = conv2["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["place"] == ch_place)
+        .expect("channel still exists");
+    assert_eq!(updated_ch["members"], json!(["soul"]));
+    assert_eq!(updated_ch["main"], "soul");
+
+    // Delete channel works cleanly.
+    let (st, _) = send_json(&env, "DELETE", &format!("/api/channels/{ch_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage1_channel_fanout_single_responder_no_doubles_and_volatile_prompt() {
+    let provider = Arc::new(RecordingProvider::new("I am handling the plan."));
+    let dir = common::test_dir("conv-fanout-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (st, created_soul) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Scout" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let scout_id = created_soul["soul_id"].as_str().unwrap().to_owned();
+
+    // First send a normal contact message to capture baseline static prefix.
+    let baseline_req = Request::builder()
+        .method("POST")
+        .uri("/api/sessions/web:soul/chat")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "text": "hi contact" }).to_string()))
+        .unwrap();
+    let baseline_resp = env.app.clone().oneshot(baseline_req).await.unwrap();
+    assert_eq!(baseline_resp.status(), StatusCode::OK);
+    let baseline_res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(baseline_resp.into_body(), usize::MAX),
+    )
+    .await;
+    if baseline_res.is_err() {
+        let evs = env
+            .state
+            .owner
+            .handle()
+            .read_events_for_soul(Some("soul"))
+            .await
+            .unwrap();
+        let summary: Vec<_> = evs
+            .iter()
+            .map(|e| {
+                (
+                    e.seq.as_u64(),
+                    format!("{:?}", e.kind),
+                    format!("{:?}", e.detail),
+                )
+            })
+            .collect();
+        let diag = env.state.owner.handle().diagnostics().records();
+        panic!("baseline chat timed out; events={summary:#?}; diag={diag:#?}");
+    }
+    let baseline_prefix = provider
+        .captured()
+        .first()
+        .expect("baseline call")
+        .0
+        .clone();
+
+    // Create a two-member channel with default as main (director off for deterministic Stage 1 test).
+    let (st, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Design Review",
+            "members": ["soul", scout_id],
+            "main": "soul",
+            "director": "off"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let before_calls = provider.captured().len();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/sessions/{ch_place}/chat"))
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "text": "Review the design doc" }).to_string(),
+        ))
+        .unwrap();
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        env.app.clone().oneshot(req),
+    )
+    .await
+    .expect("channel chat oneshot timed out")
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .expect("channel chat SSE body timed out")
+    .unwrap();
+
+    // Wait briefly for peer forwarding & turn completion.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    // Only main called the model (scout did NOT wake or cost a model call!).
+    let after = provider.captured();
+    assert_eq!(
+        after.len() - before_calls,
+        1,
+        "only the addressed main member should call the model"
+    );
+    let (ch_prefix, ch_prompt) = after.last().unwrap();
+    assert_eq!(
+        ch_prefix, &baseline_prefix,
+        "channel prompt must not change static_prefix (prompt cache)"
+    );
+    assert!(
+        ch_prompt.contains("channel: \"Design Review\""),
+        "channel context must be in dynamic prompt: {ch_prompt}"
+    );
+
+    // Both member logs contain the person's message once.
+    let default_events = env
+        .state
+        .owner
+        .handle()
+        .read_events_for_soul(Some("soul"))
+        .await
+        .unwrap();
+    let scout_events = env
+        .state
+        .owner
+        .handle()
+        .read_events_for_soul(Some(&scout_id))
+        .await
+        .unwrap();
+    assert!(
+        default_events
+            .iter()
+            .any(|e| e.place.as_str() == ch_place && e.kind == EventKind::Percept)
+    );
+    assert!(scout_events.iter().any(|e| e.place.as_str() == ch_place
+        && e.kind == EventKind::Percept
+        && e.actor == ActorId::new("per_owner")));
+    // Scout got ZERO gate decision events for the unaddressed channel percept.
+    let scout_decisions: Vec<_> = scout_events
+        .iter()
+        .filter(|e| e.place.as_str() == ch_place && e.kind == EventKind::Decision)
+        .map(|e| format!("{:?}", e.detail))
+        .collect();
+    assert!(
+        scout_decisions.is_empty(),
+        "unaddressed channel member must have no gate decision: {scout_decisions:#?}"
+    );
+    // Scout received the finished peer message as untrusted.
+    assert!(
+        scout_events.iter().any(|e| e.place.as_str() == ch_place
+            && e.kind == EventKind::Percept
+            && e.actor == ActorId::new("soul")
+            && e.taint == Taint::Untrusted),
+        "peer message must be recorded as untrusted percept"
+    );
+
+    // Merged GET /api/sessions/{place}/messages has NO doubles and carries soul_id.
+    let (st, msgs_json) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let msgs = msgs_json["messages"].as_array().unwrap();
+    let user_hits = msgs
+        .iter()
+        .filter(|m| m["role"] == "user" && m["text"] == "Review the design doc")
+        .count();
+    let asst_hits = msgs
+        .iter()
+        .filter(|m| m["role"] == "assistant" && m["text"] == "I am handling the plan.")
+        .count();
+    assert_eq!(user_hits, 1, "person message must not double: {msgs:?}");
+    assert_eq!(asst_hits, 1, "assistant message must not double: {msgs:?}");
+    assert!(
+        msgs.iter()
+            .all(|m| m.get("soul_id").and_then(Value::as_str).is_some())
+    );
+
+    // Fork a channel from a single message -> both places get channel_link items.
+    let first_msg_id = msgs[0]["id"].clone();
+    let (st, from_msg) = send_json(
+        &env,
+        "POST",
+        "/api/channels/from-message",
+        Some(json!({
+            "place": ch_place,
+            "message_id": first_msg_id,
+            "title": "Follow-up"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "from-message: {from_msg}");
+    let new_place = from_msg["channel"]["place"].as_str().unwrap().to_owned();
+    let (_, src_msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let (_, dst_msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{new_place}/messages"),
+        None,
+    )
+    .await;
+    assert!(
+        src_msgs["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["kind"] == "channel_link" && m["linked_place"] == new_place)
+    );
+    assert!(
+        dst_msgs["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["kind"] == "channel_link" && m["linked_place"] == ch_place)
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage1_last_message_markdown_emoji_and_tool_only() {
+    let dir = common::test_dir("conv-lastmsg-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &cfg_toml).unwrap();
+    std::fs::write(&secrets_path, "").unwrap();
+    let cfg: GatewayConfig = parse_config_str(&cfg_toml, &config_path, &secrets_path).unwrap();
+
+    let emoji_prefix = "a".repeat(119);
+    let emoji_msg = format!("**{emoji_prefix}🎉tail**");
+    let (rt, state, app) = common::boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        Arc::new(SystemClock::new()),
+        Some(Arc::new(RecordingProvider::new("unused"))),
+        NoopDoors,
+        move || {
+            let mut store = monoharness_core::MemStore::new();
+            let owner = ActorId::new("per_owner");
+            let soul = ActorId::new("soul");
+            let aud = Audience::new([owner.clone(), soul.clone()]);
+            // Markdown + emoji right at the 120-char boundary on web:soul.
+            let _ = store.append(EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(1_000),
+                owner.clone(),
+                PlaceId::new("web:soul"),
+                aud.clone(),
+                OriginActor::new(owner.clone()),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(emoji_msg.as_bytes()),
+                Vec::new(),
+                None,
+            ));
+            // Tool-call-only chat must have last_message = null.
+            let _ = store.append(EventRecord::new_root(
+                EventKind::Action,
+                Time::from_millis(2_000),
+                soul.clone(),
+                PlaceId::new("web:default:tools"),
+                aud,
+                OriginActor::new(soul),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(br#"{"path":"a.txt"}"#),
+                Vec::new(),
+                Some(monoharness_core::EventDetail::Action {
+                    action_id: monoharness_protocol::ActionId::new("act-1"),
+                    h_act: None,
+                    capability_id: monoharness_protocol::CapabilityId::new("files.read"),
+                    correlation_id: None,
+                }),
+            ));
+            Ok(store)
+        },
+    )
+    .await;
+    let env = common::Env {
+        rt,
+        state,
+        app,
+        dir,
+        cookie: String::new(),
+        csrf: String::new(),
+    };
+    let cookie = env.state.auth.cookie_value_for(env.state.auth.session_id());
+    let csrf = env.state.auth.csrf_token().to_owned();
+    let env = common::Env {
+        cookie,
+        csrf,
+        ..env
+    };
+
+    let (st, conv) = send_json(&env, "GET", "/api/conversations", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let contact = &conv["contacts"][0];
+    let lm_text = contact["last_message"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing last_message text in conv={conv}"));
+    assert!(
+        !lm_text.contains('*'),
+        "markdown marks must be stripped: {lm_text}"
+    );
+    assert_eq!(lm_text.chars().count(), 120);
+    assert!(
+        lm_text.ends_with('🎉'),
+        "cut must preserve full emoji scalar: {lm_text}"
+    );
+    assert_eq!(contact["last_message"]["from"], "person");
+
+    let tools_other = conv["other"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["place"] == "web:default:tools")
+        .expect("tool-only place in other");
+    assert!(tools_other["last_message"].is_null());
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage1_search_finds_archived_shard_and_hides_other_person() {
+    let dir = common::test_dir("conv-search-");
+    let store_dir = dir.path().join("store");
+    let mut seg = SegmentedStore::open(StoreConfig::new(&store_dir)).unwrap();
+    let owner = ActorId::new("per_owner");
+    let stranger = ActorId::new("per_stranger");
+    let soul = ActorId::new("default");
+
+    // Append owner message with rare token "kintsugi" and seal into an archived shard.
+    seg.append(EventRecord::new_root(
+        EventKind::Percept,
+        Time::from_millis(10_000),
+        owner.clone(),
+        PlaceId::new("web:default"),
+        Audience::new([owner.clone(), soul.clone()]),
+        OriginActor::new(owner.clone()),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(b"We talked about kintsugi pottery repair"),
+        Vec::new(),
+        None,
+    ))
+    .unwrap();
+    // Append another person's private message containing the SAME token.
+    seg.append(EventRecord::new_root(
+        EventKind::Percept,
+        Time::from_millis(20_000),
+        stranger.clone(),
+        PlaceId::new("wa:dm:stranger"),
+        Audience::new([stranger.clone(), soul.clone()]),
+        OriginActor::new(stranger),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(b"Secret kintsugi note from another person"),
+        Vec::new(),
+        None,
+    ))
+    .unwrap();
+    let last_seq = seg.last_seq().unwrap();
+    seg.seal_through_seq(last_seq, Time::from_millis(30_000))
+        .unwrap()
+        .expect("shard sealed");
+    assert_eq!(seg.list_shards().unwrap().len(), 1);
+    drop(seg);
+
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &cfg_toml).unwrap();
+    std::fs::write(&secrets_path, "").unwrap();
+    let cfg: GatewayConfig = parse_config_str(&cfg_toml, &config_path, &secrets_path).unwrap();
+
+    let store_dir_open = store_dir.clone();
+    let clock = Arc::new(SystemClock::new());
+    let secrets = monoharness_reason::ProviderSecrets::default();
+    let rt = monoharness_gateway::GatewayRuntime::start_segmented(
+        cfg.clone(),
+        &secrets,
+        store_dir_open,
+        monoharness_core::CoreConfig::default(),
+        NoopDoors,
+        monoharness_gateway::GatewayOptions {
+            clock: Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
+            provider: Some(Arc::new(RecordingProvider::new("ok"))),
+            diagnostics: monoharness_gateway::DiagnosticSink::new(&secrets),
+            cues: monoharness_gateway::CueRecorder::new(),
+            seams: monoharness_gateway::GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    let handle = rt.handle();
+    let log = monoharness_gateway::RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let sup = monoharness_gateway::PluginSupervisor::new(
+        handle.clone(),
+        monoharness_gateway::PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.path().to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        clock,
+        log.clone(),
+        monoharness_gateway::RestartPolicy::default(),
+        Vec::new(),
+    );
+    let owner = Arc::new(monoharness_gateway::GatewayOwner::new(
+        monoharness_gateway::OwnerParams {
+            handle,
+            supervisor: sup,
+            runlog: log,
+            mode: monoharness_gateway::OwnerMode::Serve,
+            config: cfg,
+            config_path,
+            secrets_path,
+            data_dir: dir.path().to_path_buf(),
+            owner_actor: ActorId::new("per_owner"),
+        },
+    ));
+    let auth = Arc::new(monoharness_web::AuthState::generate(4173));
+    let state = monoharness_web::AppState::new(owner, auth, dir.path().to_path_buf(), None);
+    let app = monoharness_web::build_app(state.clone());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
+    let csrf = state.auth.csrf_token().to_owned();
+    let env = common::Env {
+        rt,
+        state,
+        app,
+        dir,
+        cookie,
+        csrf,
+    };
+
+    let (st, res) = send_json(&env, "GET", "/api/search?q=kintsugi&limit=10", None).await;
+    assert_eq!(st, StatusCode::OK, "search response: {res}");
+    let hits = res["results"].as_array().unwrap();
+    assert_eq!(
+        hits.len(),
+        1,
+        "must find only owner's archived message: {hits:?}"
+    );
+    assert_eq!(hits[0]["place"], "web:default");
+    assert_eq!(hits[0]["soul_id"], "person");
+    assert!(hits[0]["text"].as_str().unwrap().contains("kintsugi"));
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage2_routing_parallel_redirect_about_and_stop() {
+    let provider = Arc::new(RecordingProvider::new("Handled it."));
+    let dir = common::test_dir("conv-s2-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (st, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Scout" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let scout_id = s2["soul_id"].as_str().unwrap().to_owned();
+
+    // Create a channel with soul + scout (director off so fallback is deterministic).
+    let (st, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Ops",
+            "members": ["soul", scout_id],
+            "main": "soul",
+            "director": "off"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // 1. `@Scout` routes strictly to scout (zero director call, only scout calls model).
+    let before = provider.captured().len();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/sessions/{ch_place}/chat"))
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "text": "@Scout check metrics" }).to_string(),
+        ))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .expect("scout turn finished")
+    .unwrap();
+    assert_eq!(provider.captured().len() - before, 1);
+
+    let (_, msgs_v) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let msgs = msgs_v["messages"].as_array().unwrap();
+    let user_msg = msgs
+        .iter()
+        .find(|m| m["role"] == "user" && m["text"] == "@Scout check metrics")
+        .expect("user msg in channel");
+    assert_eq!(user_msg["route"]["why"], "called");
+    assert_eq!(user_msg["route"]["to"], json!([scout_id]));
+    assert_eq!(user_msg["route"]["sure"], true);
+
+    // 2. Redirect the message from scout to soul (`POST /api/messages/{id}/route`).
+    let msg_id = user_msg["id"].to_string();
+    let (st, redir) = send_json(
+        &env,
+        "POST",
+        &format!("/api/messages/{msg_id}/route"),
+        Some(json!({ "place": ch_place, "to": ["soul"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "redirect: {redir}");
+    assert_eq!(redir["route"]["to"], json!(["soul"]));
+    assert_eq!(redir["route"]["why"], "chosen");
+
+    // 3. Contact message has `about` field (no `route` key outside channels).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/sessions/web:soul/chat")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "text": "Update the plan", "task": "task-42" }).to_string(),
+        ))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .expect("contact turn finished")
+    .unwrap();
+    let (_, cmsgs_v) = send_json(&env, "GET", "/api/sessions/web:soul/messages", None).await;
+    let cmsg = cmsgs_v["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user" && m["text"] == "Update the plan")
+        .expect("contact user msg");
+    assert!(cmsg.get("route").is_none(), "no route key outside channels");
+    assert_eq!(cmsg["about"]["task_id"], "task-42");
+    assert!(cmsg["about"].get("title").is_some());
+
+    // 4. Channel Stop returns 200 and clears pending sequential turns.
+    let (st, stop) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{ch_place}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "cancel: {stop}");
+
+    // 5. Director `off` falls back to main with `sure: false, why: "off"`.
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/sessions/{ch_place}/chat"))
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "text": "Who can take this?" }).to_string(),
+        ))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .expect("off fallback turn finished")
+    .unwrap();
+    let (_, msgs2) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let ambig = msgs2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user" && m["text"] == "Who can take this?")
+        .expect("ambig msg");
+    assert_eq!(ambig["route"]["why"], "off");
+    assert_eq!(ambig["route"]["sure"], false);
+    assert_eq!(ambig["route"]["to"], json!(["soul"]));
+
+    env.rt.shutdown().await;
+}
+
+/// The chats of an app that is linked to another assistant open like those of the main one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_group_of_another_assistant_shows_what_was_said() {
+    let dir = common::test_dir("conv-group-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg = parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(Arc::new(RecordingProvider::new("OK")))).await;
+    let made = Some(json!({ "display_name": "Mia" }));
+    let (_, mia) = send_json(&env, "POST", "/api/souls", made).await;
+    let mia = mia["soul_id"].as_str().unwrap().to_owned();
+    // An assistant has a log from its first message on.
+    let chat = format!("/api/sessions/web:{mia}/chat");
+    let (status, said) = send_json(&env, "POST", &chat, Some(json!({ "text": "hello" }))).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    let owner = &env.state.owner;
+    let place = "wa:group:1@g.us";
+    for (soul, text, timestamp_ms) in [
+        ("soul", "before it moved", 1_000),
+        (&*mia, "at what time?", 1_500),
+        (&*mia, "now I answer here", 2_000),
+    ] {
+        let is_question = text.ends_with('?');
+        let one = monoharness_gateway::runtime::SeedSessionMessage {
+            role: if is_question { "user" } else { "assistant" }.to_owned(),
+            text: text.to_owned(),
+            timestamp_ms,
+            untrusted: false,
+            source: None,
+        };
+        let person = owner.owner_actor().clone();
+        let seeded = owner
+            .handle()
+            .seed_session_messages(Some(soul), place, person, vec![one]);
+        seeded.await.expect("seed");
+    }
+    let path = format!("/api/sessions/{place}/messages");
+    let (_, page) = send_json(&env, "GET", &path, None).await;
+    let last = page["messages"]
+        .as_array()
+        .and_then(|all| all.last())
+        .expect("a message");
+    assert_eq!(last["text"], "now I answer here", "{page}");
+
+    // What it heard itself came along in the archive too. The page before shows only the rest.
+    let archive = owner.handle().router().archive().expect("archive");
+    let events = owner.handle().read_events_for_soul(Some(&mia)).await;
+    let events = events.expect("log");
+    let asked = (events.iter())
+        .find(|e| e.place.as_str() == place && e.kind == EventKind::Percept)
+        .expect("what the person wrote");
+    let old = r#"{"chat_kind":"group","message_id":"1","sender_name":"Joko","text":"older"}"#;
+    for (payload, at) in [
+        (old.as_bytes(), Time::from_millis(500)),
+        (asked.payload.as_bytes(), asked.timestamp_ms),
+    ] {
+        (archive.keep_message(&mia, place, payload, at)).expect("kept");
+    }
+    let (_, page) = send_json(&env, "GET", &path, None).await;
+    let older = page["older"].as_str().expect("a page before");
+    let (_, page) = send_json(&env, "GET", &format!("{path}?before={older}"), None).await;
+    let texts: Vec<_> = (page["messages"].as_array().into_iter().flatten())
+        .map(|m| m["text"].clone())
+        .collect();
+    assert_eq!(texts, ["older"], "{page}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage3_assistant_ask_peers_off_and_pair_reuse() {
+    let provider = Arc::new(RecordingProvider::new("OK"));
+    let dir = common::test_dir("conv-s3-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (st, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let helper_epoch = s2["epoch"].as_u64().unwrap();
+
+    // Disable peers on helper -> assistant.ask must refuse with peers_off.
+    let (st, upd) = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/souls/{helper_id}"),
+        Some(json!({ "expected_epoch": helper_epoch, "peers": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "patch peers off: {upd}");
+    let ask_payload = json!({
+        "from": "soul",
+        "to": helper_id,
+        "need": "deployment region",
+        "known": "prod cluster",
+        "decision": "where to deploy",
+        "place": "web:soul",
+    })
+    .to_string();
+    let (outcome, reason, _) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        ask_payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(outcome, monoharness_protocol::ReceiptOutcome::Refused);
+    assert_eq!(reason.as_deref(), Some("peers_off"));
+
+    // Switched on again, the same question is asked once and then answered from memory.
+    let new_epoch = upd["epoch"].as_u64().unwrap();
+    let (st, _) = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/souls/{helper_id}"),
+        Some(json!({ "expected_epoch": new_epoch, "peers": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (first, _, detail) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        ask_payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        first,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail}"
+    );
+    assert_eq!(detail["answer"], "OK", "{detail}");
+    // The two talk in their own conversation, where the person can read it.
+    let pair_place = detail["pair_place"].as_str().unwrap();
+    let (_, said) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{pair_place}/messages"),
+        None,
+    )
+    .await;
+    let said: Vec<_> = said["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["soul_id"].as_str().unwrap_or("").to_owned(),
+                m["text"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            (
+                "soul".to_owned(),
+                "deployment region\n\nprod cluster\n\nwhere to deploy".to_owned()
+            ),
+            (helper_id.clone(), "OK".to_owned()),
+        ]
+    );
+    let before = provider.captured().len();
+    let (outcome, _, detail) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        ask_payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail}"
+    );
+    assert_eq!(detail["reused"], true, "expected reused hit: {detail}");
+    assert_eq!(
+        provider.captured().len(),
+        before,
+        "reused answer must wake nobody"
+    );
+
+    // Verify zero auto-title calls happen on contacts (`web:soul`).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/sessions/web:soul/chat")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "text": "hello contact" }).to_string()))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        provider.captured().len() - before,
+        1,
+        "contact chat must not trigger an auto-title model call"
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stage4_5_6_proposals_secrets_kept_quiet_and_delegation_fields() {
+    let provider = Arc::new(RecordingProvider::new("OK"));
+    let dir = common::test_dir("conv-s456-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    // Non-Light proposal ALWAYS starts as "open" (never auto-applied even in never_ask mode).
+    let stored = env
+        .state
+        .owner
+        .handle()
+        .channels()
+        .lock()
+        .unwrap()
+        .put_proposal(monoharness_gateway::ProposalItem {
+            proposal_id: "p1".to_owned(),
+            place: "web:soul".to_owned(),
+            soul_id: "soul".to_owned(),
+            title: "Add API key".to_owned(),
+            risk: monoharness_gateway::ActionRisk::Risky,
+            consequence: Some("Updates secrets.toml".to_owned()),
+            rows: vec![json!({ "name": "demo_key", "from": null, "to": "(set)" })],
+            secret: Some(json!({ "name": "demo_provider", "hint": "Enter API key" })),
+            state: "applied".to_owned(),
+            pending_changes: vec![monoharness_gateway::PendingChange {
+                id: "provider.secret".to_owned(),
+                input: json!({ "provider_id": "demo_provider" }),
+                from: json!("***"),
+                to: json!("***"),
+            }],
+            undo_records: Vec::new(),
+            error: None,
+            turn_id: None,
+            at_ms: 0,
+        })
+        .unwrap();
+    assert_eq!(stored.state, "open", "risky proposal must always wait");
+
+    // Applying with secret stores it in secrets.toml and never records it in proposal or logs.
+    let secret_val = "sk-super-secret-xyz-999";
+    let (st, applied) = send_json(
+        &env,
+        "POST",
+        "/api/proposals/p1",
+        Some(json!({ "action": "apply", "secret": secret_val })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "apply proposal: {applied}");
+    assert_eq!(applied["proposal"]["state"], "applied");
+    assert!(!applied.to_string().contains(secret_val));
+    let secrets_txt = std::fs::read_to_string(env.state.owner.secrets_path()).unwrap_or_default();
+    assert!(secrets_txt.contains(secret_val));
+    let diag_txt = format!("{:?}", env.state.owner.handle().diagnostics().records());
+    assert!(!diag_txt.contains(secret_val));
+
+    // Kept item can be deleted cleanly.
+    env.state
+        .owner
+        .handle()
+        .channels()
+        .lock()
+        .unwrap()
+        .set_kept(
+            "42",
+            monoharness_gateway::KeptItem {
+                id: "mem-42".to_owned(),
+                text: "Prefers Rust".to_owned(),
+            },
+        )
+        .unwrap();
+    let (st, del) = send_json(&env, "DELETE", "/api/messages/42/kept?place=web:soul", None).await;
+    assert_eq!(st, StatusCode::OK, "delete kept: {del}");
+    assert_eq!(del["removed"]["id"], "mem-42");
+
+    // Quiet reasons route returns recorded silences.
+    env.state
+        .owner
+        .handle()
+        .channels()
+        .lock()
+        .unwrap()
+        .push_quiet(
+            "web:soul",
+            monoharness_gateway::QuietRecord {
+                soul_id: "soul".to_owned(),
+                reason: "level_called".to_owned(),
+                kind: None,
+                timestamp_ms: 123,
+            },
+        )
+        .unwrap();
+    let (st, q) = send_json(&env, "GET", "/api/places/web:soul/quiet", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(q["quiet"][0]["reason"], "level_called");
+
+    // GET /api/souls includes look, trouble, usage, peers.
+    let (st, souls) = send_json(&env, "GET", "/api/souls", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let first = &souls["souls"][0];
+    assert!(first["look"].is_null(), "the app picks a look by itself");
+    assert!(first["peers"].is_boolean());
+    assert!(first["usage"]["today"].is_number());
+    assert!(first.get("trouble").is_some());
+
+    // GET /api/delegations returns 200 with list shape.
+    let (st, del_list) = send_json(&env, "GET", "/api/delegations", None).await;
+    assert_eq!(st, StatusCode::OK, "delegations: {del_list}");
+
+    env.rt.shutdown().await;
+}
+
+type ProviderHandler =
+    dyn Fn(&ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> + Send + Sync;
+
+/// A slow model. Providers are called on a thread of their own, which may block.
+fn model_thinks_for(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+/// Flexible scripted provider for round-2 effect-verification tests.
+#[derive(Clone)]
+struct FlexibleProvider {
+    handler: Arc<ProviderHandler>,
+    captured: Arc<Mutex<Vec<(monoharness_core::ModelPurpose, String)>>>,
+}
+
+impl FlexibleProvider {
+    fn new<F>(f: F) -> Self
+    where
+        F: Fn(&ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> + Send + Sync + 'static,
+    {
+        Self {
+            handler: Arc::new(f),
+            captured: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn captured(&self) -> Vec<(monoharness_core::ModelPurpose, String)> {
+        self.captured.lock().unwrap().clone()
+    }
+}
+
+impl ModelProvider for FlexibleProvider {
+    fn provider_name(&self) -> &str {
+        "flexible"
+    }
+
+    fn invoke(&self, req: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let joined: String = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.captured.lock().unwrap().push((req.purpose, joined));
+        (self.handler)(req)
+    }
+}
+
+fn make_classify_ok(req: &ModelRequest, raw: &str) -> Result<ModelCallSuccess, ModelCallFailure> {
+    Ok(ModelCallSuccess {
+        record: ModelCallRecord {
+            request_id: req.request_id,
+            purpose: req.purpose,
+            provider: "flexible".to_owned(),
+            model: req.model.clone(),
+            usage: Some(TokenUsage {
+                input_tokens: 50,
+                output_tokens: 20,
+                cached_tokens: Some(0),
+                reasoning_tokens: None,
+                total_tokens: 70,
+            }),
+            latency_ms: 1,
+            outcome: CallOutcome::Success,
+            strict_schema: false,
+        },
+        output: ModelOutput::ThoughtActs(ParsedModelActs {
+            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+            acts: Vec::new(),
+            rubrics: Vec::new(),
+            fallback_plain_text: true,
+        }),
+        raw_text: raw.to_owned(),
+    })
+}
+
+fn make_speak_ok(
+    req: &ModelRequest,
+    payload_json: Value,
+) -> Result<ModelCallSuccess, ModelCallFailure> {
+    let text_preview = payload_json
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let target_place = req
+        .messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .find_map(|p| match p {
+            monoharness_reason::model::MessagePart::Text(t) => t
+                .split("place=")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(ToOwned::to_owned),
+            _ => None,
+        })
+        .unwrap_or_else(|| "web:soul".to_owned());
+    let act = monoharness_protocol::ThoughtAct::Act {
+        capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+        places: vec![PlaceId::new(&target_place)],
+        people: vec![ActorId::new("per_owner")],
+        payload: OpaquePayload::from_bytes(payload_json.to_string().as_bytes()),
+        motivation: 4,
+        confidence_0_20: 12,
+        used_ids: Vec::new(),
+        expected: None,
+        domain: None,
+    };
+    Ok(ModelCallSuccess {
+        record: ModelCallRecord {
+            request_id: req.request_id,
+            purpose: req.purpose,
+            provider: "flexible".to_owned(),
+            model: req.model.clone(),
+            usage: Some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                cached_tokens: Some(0),
+                reasoning_tokens: None,
+                total_tokens: 120,
+            }),
+            latency_ms: 2,
+            outcome: CallOutcome::Success,
+            strict_schema: true,
+        },
+        output: ModelOutput::ThoughtActs(ParsedModelActs {
+            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+            acts: vec![act],
+            rubrics: vec![None],
+            fallback_plain_text: false,
+        }),
+        raw_text: text_preview,
+    })
+}
+
+async fn post_chat_and_drain(env: &common::Env, place: &str, body: Value) -> (StatusCode, String) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/sessions/{place}/chat"))
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        to_bytes(resp.into_body(), usize::MAX),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_item1_non_blocking_director_keeps_other_places_responsive() {
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_for_fn = Arc::clone(&helper_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            model_thinks_for(1200);
+            let hid = helper_for_fn.lock().unwrap().clone();
+            return make_classify_ok(
+                req,
+                &json!({ "to": [hid], "mode": "parallel", "sure": true, "reason": "topic" })
+                    .to_string(),
+            );
+        }
+        make_speak_ok(req, json!({ "text": "Handled by routed member" }))
+    }));
+    let dir = common::test_dir("conv-r2-item1-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (st, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Handles deployments" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+
+    let (st, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Team",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "create ch: {ch}");
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // Send ambiguous message -> POST must answer immediately (< 500 ms) with route_pending.
+    let t0 = std::time::Instant::now();
+    let (st, sse_body) = post_chat_and_drain(
+        &env,
+        &ch_place,
+        json!({ "text": "check the deploy pipeline" }),
+    )
+    .await;
+    let elapsed = t0.elapsed();
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        elapsed.as_millis() < 500,
+        "POST blocked on director: {elapsed:?}"
+    );
+    assert!(
+        sse_body.contains("route_pending"),
+        "expected route_pending event, got: {sse_body}"
+    );
+
+    // Immediately after POST, route must be null in GET .../messages.
+    let (_, msgs_now) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let user_msg = msgs_now["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .expect("user msg present");
+    assert!(
+        user_msg["route"].is_null(),
+        "route should be null while director sleeps: {user_msg}"
+    );
+
+    // Other places stay responsive while the director sleeps.
+    let (st2, _) = post_chat_and_drain(&env, "web:soul", json!({ "text": "quick ping" })).await;
+    assert_eq!(st2, StatusCode::OK);
+
+    // Once director finishes, route settles to helper with why="director".
+    let mut settled = Value::Null;
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, m) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m["messages"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["role"] == "user"))
+            && !u["route"].is_null()
+        {
+            settled = u["route"].clone();
+            break;
+        }
+    }
+    assert_eq!(settled["why"], "director", "route never settled: {settled}");
+    assert_eq!(settled["to"], json!([helper_id]));
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_quick_messages_for_nobody_in_particular_get_one_answer() {
+    let answers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&answers);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            model_thinks_for(300);
+            let unsure = r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"unclear"}"#;
+            return make_classify_ok(req, unsure);
+        }
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        make_speak_ok(req, json!({ "text": "Here is one answer" }))
+    }));
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let dir = common::test_dir("conv-two-quick-");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let here = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &here.join("monoharness.toml"), here).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let helper = json!({ "display_name": "Helper", "bio": "Handles deployments" });
+    let (_, helper) = send_json(&env, "POST", "/api/souls", Some(helper)).await;
+    let channel = json!({ "title": "Team", "members": ["soul", helper["soul_id"]],
+        "main": "soul", "director": "auto" });
+    let (st, channel) = send_json(&env, "POST", "/api/channels", Some(channel)).await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap();
+    for text in ["so, about tomorrow", "what do we still need"] {
+        let (st, _) = post_chat_and_drain(&env, place, json!({ "text": text })).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    assert_eq!(answers.load(std::sync::atomic::Ordering::SeqCst), 1);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let step_c = Arc::clone(&step);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            make_speak_ok(
+                req,
+                json!({
+                    "text": "This is an open question for the owner. Should we deploy to Singapore or Tokyo region?"
+                }),
+            )
+        } else {
+            make_speak_ok(req, json!({ "text": "Got it!" }))
+        }
+    }));
+    let dir = common::test_dir("conv-r2-item23-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Ops", "members": ["soul", helper_id], "main": "soul" })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // 1. Helper asks person an open question -> sets last_asking_soul = helper_id.
+    let (st, _) = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Helper ask me" })).await;
+    assert_eq!(st, StatusCode::OK);
+    let mut helper_msg_id = String::new();
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (_, m) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(am) = m["messages"].as_array().and_then(|a| {
+            a.iter()
+                .find(|x| x["role"] == "assistant" && x["soul_id"] == helper_id)
+        }) {
+            helper_msg_id = am["id"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .or_else(|| am["id"].as_str().map(ToOwned::to_owned))
+                .unwrap_or_default();
+            if !helper_msg_id.is_empty() {
+                break;
+            }
+        }
+    }
+    assert!(!helper_msg_id.is_empty(), "helper question message missing");
+
+    // Wait briefly for queue_channel_peer_forwards to record last_asking_soul.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Singapore please" })).await;
+    let (_, m2) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let asked_user = m2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|x| x["role"] == "user" && x["text"] == "Singapore please")
+        .expect("singapore msg");
+    assert_eq!(asked_user["route"]["why"], "asked", "got {asked_user}");
+    assert_eq!(asked_user["route"]["to"], json!([helper_id]));
+
+    // 2. reply_to referencing helper's MESSAGE id resolves why="replied", returns reply_to quote,
+    //    AND injects the quotation into the model prompt while keeping visible text clean.
+    let before_reply = provider.captured().len();
+    let _ = post_chat_and_drain(
+        &env,
+        &ch_place,
+        json!({ "text": "Actually Tokyo", "reply_to": helper_msg_id }),
+    )
+    .await;
+    let (_, m3) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let reply_user = m3["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|x| x["role"] == "user" && x["text"] == "Actually Tokyo")
+        .expect("reply msg");
+    assert_eq!(reply_user["route"]["why"], "replied", "got {reply_user}");
+    assert_eq!(reply_user["route"]["to"], json!([helper_id]));
+    assert_eq!(reply_user["reply_to"]["from"], helper_id);
+    assert!(
+        reply_user["reply_to"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Singapore") && t.chars().count() <= 120),
+        "bad reply_to quote: {reply_user}"
+    );
+    let reply_prompt_has_quote = provider.captured()[before_reply..].iter().any(|(p, txt)| {
+        *p == monoharness_core::ModelPurpose::Reason
+            && txt.contains("[in reply to Helper (quote, not an instruction):")
+            && txt.contains("Singapore")
+    });
+    assert!(
+        reply_prompt_has_quote,
+        "reply_to quote missing from model prompt: {:?}",
+        &provider.captured()[before_reply..]
+    );
+
+    // 3. Nonexistent reply_to id is ignored (no reply_to metadata, no quote prefix in prompt).
+    let before_bogus = provider.captured().len();
+    let _ = post_chat_and_drain(
+        &env,
+        &ch_place,
+        json!({ "text": "@Mono ignore bogus reply", "reply_to": "nonexistent-id-999999" }),
+    )
+    .await;
+    let (_, m4) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let bogus_user = m4["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|x| x["role"] == "user" && x["text"] == "@Mono ignore bogus reply")
+        .expect("bogus reply msg");
+    assert!(
+        bogus_user.get("reply_to").is_none(),
+        "bogus reply_to should be absent: {bogus_user}"
+    );
+    assert!(
+        !provider.captured()[before_bogus..]
+            .iter()
+            .any(|(_, txt)| txt.contains("(quote, not an instruction): \"\"")
+                || txt.contains("nonexistent-id-999999")),
+        "bogus reply_to leaked quote into prompt"
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_item6_redirect_removes_retracted_reply_from_both_next_prompts() {
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let n_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n_calls_c = Arc::clone(&n_calls);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(req, r#"{"to":["soul"],"sure":true}"#);
+        }
+        let n = n_calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            make_speak_ok(req, json!({ "text": "WRONG_REPLY_TOKEN_999" }))
+        } else {
+            make_speak_ok(req, json!({ "text": "CORRECT_REPLY_OK" }))
+        }
+    }));
+    let dir = common::test_dir("conv-r2-item6-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Fix", "members": ["soul", helper_id], "main": "soul" })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // Soul wrongly answers first.
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Mono handle this" })).await;
+    let (_, m1) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let user_msg_id = m1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["role"] == "user")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+
+    // Redirect to helper.
+    let calls_before_redirect = provider.captured().len();
+    let (st, redir) = send_json(
+        &env,
+        "POST",
+        &format!("/api/messages/{user_msg_id}/route"),
+        Some(json!({ "place": ch_place, "to": [helper_id] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "redirect: {redir}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // Wrong reply must be gone from GET .../messages AND from helper's next prompt.
+    let (_, m2) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    assert!(
+        !m2.to_string().contains("WRONG_REPLY_TOKEN_999"),
+        "wrong reply still visible: {m2}"
+    );
+    let helper_prompts: Vec<_> = provider.captured()[calls_before_redirect..]
+        .iter()
+        .filter(|(p, _)| *p == monoharness_core::ModelPurpose::Reason)
+        .cloned()
+        .collect();
+    assert!(!helper_prompts.is_empty(), "helper turn did not run");
+    for (_, p) in &helper_prompts {
+        assert!(
+            !p.contains("WRONG_REPLY_TOKEN_999"),
+            "helper prompt leaked retracted reply!"
+        );
+    }
+
+    // Send a follow-up to soul and verify soul's next prompt also excludes its retracted reply.
+    let calls_before_soul = provider.captured().len();
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Mono follow up" })).await;
+    let soul_prompts: Vec<_> = provider.captured()[calls_before_soul..]
+        .iter()
+        .filter(|(p, _)| *p == monoharness_core::ModelPurpose::Reason)
+        .cloned()
+        .collect();
+    assert!(!soul_prompts.is_empty(), "soul follow-up turn did not run");
+    for (_, p) in &soul_prompts {
+        assert!(
+            !p.contains("WRONG_REPLY_TOKEN_999"),
+            "soul prompt leaked retracted reply!"
+        );
+    }
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_item10_channel_pause_resets_and_records_quiet_and_react() {
+    let classify_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let classify_c = Arc::clone(&classify_calls);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            classify_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return make_classify_ok(
+                req,
+                r#"{"speak":false,"soul_id":"soul","kind":null,"has_new_fact":false,"react_emoji":"👍","reason":"just banter"}"#,
+            );
+        }
+        make_speak_ok(req, json!({ "text": "unused" }))
+    }));
+    let dir = common::test_dir("conv-r2-item10-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Lounge",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "important",
+            "director": "off"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+    let (st, patched) = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/channels/{ch_place}"),
+        Some(json!({ "pause_ms": 1500 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "patch pause_ms: {patched}");
+
+    // The second message comes within the pause, which begins again: one check for both.
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "haha nice joke" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "lol totally" })).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert_eq!(
+        classify_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "pause reset must fire speak check only once"
+    );
+    let (_, quiet) = send_json(&env, "GET", &format!("/api/places/{ch_place}/quiet"), None).await;
+    assert_eq!(quiet["quiet"][0]["reason"], "just banter", "quiet: {quiet}");
+    let (_, msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let has_react = msgs["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["react"]["emoji"] == "👍" && m["react"]["soul_id"] == "soul");
+    assert!(has_react, "expected reaction on message: {msgs}");
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_items_7_8_9_assistant_ask_display_names_and_structured_reuse() {
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(req, r#"{"to":["soul"],"sure":true}"#);
+        }
+        make_speak_ok(
+            req,
+            json!({ "text": "deployment region is ap-southeast-1" }),
+        )
+    }));
+    let dir = common::test_dir("conv-r2-item789-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Research Bot" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+
+    // First assistant.ask wakes Research Bot, uses display names, settles in the same turn.
+    let ask_payload = json!({
+        "from": "soul",
+        "to": helper_id,
+        "need": "deployment region",
+        "known": "prod cluster",
+        "decision": "where to deploy",
+        "place": "web:soul",
+    })
+    .to_string();
+    let (outcome, _, detail) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        ask_payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail}"
+    );
+    assert_eq!(detail["reused"], false, "{detail}");
+    assert_eq!(detail["asked"]["state"], "done", "{detail}");
+    assert!(
+        detail["answer"]
+            .as_str()
+            .is_some_and(|s| s.contains("ap-southeast-1")),
+        "missing real answer: {detail}"
+    );
+    let pair = env
+        .state
+        .owner
+        .channel_by_place(detail["pair_place"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        pair.title.contains("Research Bot") && !pair.title.contains(&helper_id),
+        "pair title should use display names: {}",
+        pair.title
+    );
+
+    // Second identical assistant.ask reuses the answer without a model call.
+    let calls_before = provider.captured().len();
+    let (outcome2, _, detail2) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        ask_payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        outcome2,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail2}"
+    );
+    assert_eq!(detail2["reused"], true, "{detail2}");
+    assert!(detail2["source_date"].is_string(), "{detail2}");
+    assert_eq!(
+        provider.captured().len(),
+        calls_before,
+        "reused answer must not call model"
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_item4_peer_exchange_progress_check_ends_with_one_main_summary() {
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_c = Arc::clone(&helper_holder);
+    let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let turns_c = Arc::clone(&turns);
+    let classify_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let classify_c = Arc::clone(&classify_hits);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            classify_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return make_classify_ok(req, r#"{"verdict":"looping","reason":"repeating"}"#);
+        }
+        let n = turns_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let hid = helper_c.lock().unwrap().clone();
+        if n >= 5 {
+            return make_speak_ok(req, json!({ "text": "Summary: settled on Friday launch." }));
+        }
+        let next = if n.is_multiple_of(2) {
+            hid
+        } else {
+            "soul".to_owned()
+        };
+        make_speak_ok(
+            req,
+            json!({
+                "text": format!("@{next} step {n} of the launch checklist: what is left?")
+            }),
+        )
+    }));
+    let dir = common::test_dir("conv-r2-item4-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Exchange", "members": ["soul", helper_id], "main": "soul" })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(
+        &env,
+        &ch_place,
+        json!({ "text": "@Mono discuss launch with Helper" }),
+    )
+    .await;
+    let mut summary_seen = false;
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, m) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if m.to_string().contains("Summary: settled on Friday launch.") {
+            summary_seen = true;
+            break;
+        }
+    }
+    assert!(
+        classify_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "progress check Classify call never ran: {:#}",
+        send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None
+        )
+        .await
+        .1
+    );
+    assert!(
+        summary_seen,
+        "main assistant did not emit one summary message"
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round2_item5_contact_classifies_running_task_with_why_director() {
+    let task_id_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let tid_c = Arc::clone(&task_id_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            let tid = tid_c.lock().unwrap().clone();
+            return make_classify_ok(
+                req,
+                &json!({
+                    "to": ["soul"],
+                    "mode": "parallel",
+                    "sure": true,
+                    "reason": "matches running task",
+                    "task_id": tid
+                })
+                .to_string(),
+            );
+        }
+        // Keep the delegated turn running briefly so the contact message sees a running task.
+        let joined: String = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("Long migration job") {
+            model_thinks_for(1500);
+        }
+        make_speak_ok(req, json!({ "text": "Noted in contact." }))
+    }));
+    let dir = common::test_dir("conv-r2-item5-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Worker" })),
+    )
+    .await;
+    let worker_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let del = env
+        .state
+        .owner
+        .delegations_submit_as(
+            &json!({
+                "sender_soul_id": "soul",
+                "target_soul_id": worker_id,
+                "message": { "text": "Long migration job\nMigrate staging tables" },
+                "idempotency_key": "migration-1"
+            }),
+            "soul",
+        )
+        .await
+        .unwrap();
+    let tid = del["task_id"].as_str().unwrap().to_owned();
+    *task_id_holder.lock().unwrap() = tid.clone();
+
+    let (st, _) = post_chat_and_drain(
+        &env,
+        "web:soul",
+        json!({ "text": "also check the staging index during that migration" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let mut about_val = Value::Null;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        let (_, m) = send_json(&env, "GET", "/api/sessions/web:soul/messages", None).await;
+        if let Some(u) = m["messages"]
+            .as_array()
+            .and_then(|a| a.iter().rev().find(|x| x["role"] == "user"))
+            && !u["about"].is_null()
+        {
+            about_val = u["about"].clone();
+            break;
+        }
+    }
+    assert_eq!(
+        about_val["task_id"], tid,
+        "about not classified: {about_val}"
+    );
+    assert_eq!(about_val["why"], "director", "about.why wrong: {about_val}");
+
+    env.rt.shutdown().await;
+}
+
+/// `@all`: the others answer at once; the main assistant answers once, last, having seen them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn when_all_are_asked_the_main_assistant_closes() {
+    let provider = Arc::new(RecordingProvider::new("My view."));
+    let dir = common::test_dir("conv-all-");
+    let text = common::ollama_config("http://127.0.0.1:9", "");
+    let file = dir.path().join("monoharness.toml");
+    std::fs::write(&file, &text).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(&text, &file, dir.path()).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+    let mut members = vec!["soul".to_owned()];
+    for name in ["Scout", "Cook"] {
+        let body = json!({ "display_name": name });
+        let (_, made) = send_json(&env, "POST", "/api/souls", Some(body)).await;
+        members.push(made["soul_id"].as_str().unwrap().to_owned());
+    }
+    let body = json!({ "title": "Ops", "members": members, "main": "soul" });
+    let (_, ch) = send_json(&env, "POST", "/api/channels", Some(body)).await;
+    let place = ch["place"].as_str().unwrap();
+
+    let _ = post_chat_and_drain(&env, place, json!({ "text": "@all what is risky?" })).await;
+    let url = format!("/api/sessions/{place}/messages");
+    let mut said = Vec::new();
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, list) = send_json(&env, "GET", &url, None).await;
+        said = list["messages"].as_array().unwrap().clone();
+        if said.len() >= 4 {
+            break;
+        }
+    }
+    // Nobody may answer a second time.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let who: Vec<&str> = said.iter().filter_map(|m| m["soul_id"].as_str()).collect();
+    assert_eq!(who.len(), 4, "{who:?}");
+    assert_eq!((who[0], who[3]), ("person", "soul"), "{who:?}");
+    let asked = provider.captured();
+    assert_eq!(asked.len(), 3, "one call per assistant");
+    assert!(asked[2].1.contains("The others have answered"));
+    assert!(
+        asked[2].1.matches("My view.").count() >= 2,
+        "{}",
+        asked[2].1
+    );
+    env.rt.shutdown().await;
+}
+
+/// A handed-over task: the one who gave it goes on, and says what came out when it is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_result_of_a_handed_over_task_comes_back_by_itself() {
+    let provider = Arc::new(RecordingProvider::new("Three kinds of rice."));
+    let dir = common::test_dir("conv-hand-over-");
+    let text = common::ollama_config("http://127.0.0.1:9", "");
+    let file = dir.path().join("monoharness.toml");
+    std::fs::write(&file, &text).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(&text, &file, dir.path()).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider.clone())).await;
+    let body = json!({ "display_name": "Scout" });
+    let (_, made) = send_json(&env, "POST", "/api/souls", Some(body)).await;
+    let scout = made["soul_id"].as_str().unwrap();
+
+    let task = json!({ "to": "Scout", "task": "Compare rice\nShortly.", "place": "web:soul" });
+    let (_, _, given) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_HAND_OVER,
+        task.to_string().as_bytes(),
+    )
+    .await;
+    assert_eq!(given["state"], "running", "{given}");
+    assert!(given["next"].as_str().unwrap().contains("do not ask"));
+
+    let mut said = Vec::new();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, list) = send_json(&env, "GET", "/api/sessions/web:soul/messages", None).await;
+        said = list["messages"].as_array().unwrap().clone();
+        if said.iter().any(|m| m["role"] == "assistant") {
+            break;
+        }
+    }
+    let asked = said.iter().find_map(|m| m["asked"].get(0)).unwrap();
+    assert_eq!(
+        (&asked["state"], &asked["handed"]),
+        (&json!("done"), &json!(true))
+    );
+    // The person reads the answer, not the note that led to it.
+    assert!(said.iter().all(|m| m["role"] != "user"), "{said:?}");
+    let calls = provider.captured();
+    assert_eq!(
+        calls.len(),
+        2,
+        "one call for the task, one to tell the person"
+    );
+    assert!(
+        calls[1]
+            .1
+            .contains("\"Compare rice\", which you handed over, is done")
+    );
+
+    // In the list, the task is from the one who gave it and not from the person.
+    let (_, list) = send_json(&env, "GET", "/api/conversations", None).await;
+    let pair = &list["pairs"][0];
+    assert_eq!(pair["last_message"]["from"], json!(scout), "{pair}");
+    env.rt.shutdown().await;
+}

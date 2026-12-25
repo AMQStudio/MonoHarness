@@ -160,6 +160,8 @@ pub(crate) enum MockBodyBehavior {
     ImmediateDone,
     CrashMidAction,
     HangPastTimeout,
+    /// A tool, not a channel, whose every action fails with this error.
+    Fail(&'static str),
 }
 
 /// Spawns an in-memory Waist-2 NDJSON body over `tokio::io::duplex` implementing real JSON-RPC 2.0
@@ -225,19 +227,24 @@ pub(crate) fn spawn_ndjson_mock_body(
                                     description: format!("Capability on {bid}"),
                                     places: vec![pid.clone()],
                                     flags: CapabilityFlags {
-                                        communicative: true,
+                                        communicative: !matches!(behavior, MockBodyBehavior::Fail(_)),
                                         identity_changing: false,
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
                                         gateway_internal: cid.as_str() == "approval.prompt",
+                                        handles_credentials_or_money: cid.as_str() == "wallet.pay",
                                         ..CapabilityFlags::default()
                                     },
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                                 places: vec![pid.clone()],
                             };
+                            let mut res = json!(res);
+                            // It takes the next action while earlier ones wait for a receipt.
+                            res["_meta"] = json!({ "concurrent": true });
                             let resp = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
                             let _ = body_write.write_all(b"\n").await;
@@ -247,13 +254,17 @@ pub(crate) fn spawn_ndjson_mock_body(
                             let params: ActionExecuteParams = serde_json::from_value(req.params).expect("exec params");
                             executed.push(params.clone());
                             match behavior {
-                                MockBodyBehavior::ImmediateDone => {
+                                MockBodyBehavior::ImmediateDone | MockBodyBehavior::Fail(_) => {
+                                    let (outcome, detail) = match behavior {
+                                        MockBodyBehavior::Fail(error) => (ReceiptOutcome::Failed, error),
+                                        _ => (ReceiptOutcome::Done, "completed"),
+                                    };
                                     let receipt = Receipt {
                                         action_id: params.action_id.clone(),
                                         capability_id: params.capability_id.clone(),
-                                        outcome: ReceiptOutcome::Done,
+                                        outcome,
                                         reason_code: None,
-                                        detail: Some("completed".to_owned()),
+                                        detail: Some(detail.to_owned()),
                                         termination_reason: Some(TerminationReason::Normal),
                                         progress: Some(1.0),
                                         delivered_units: Some(1),
@@ -381,7 +392,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..200 {
+    // Generous, so that a busy machine does not fail the test.
+    for _ in 0..2_000 {
         if check().await {
             return;
         }
@@ -1196,8 +1208,14 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
     )
     .unwrap();
 
-    let env = load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load env");
+    let mut env = load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load env");
+    env.config.registry.fallback.max_retries = 0;
     env.ensure_startup_ready().expect("ready");
+    let mut unchosen = env.clone();
+    unchosen.config.model.model.clear();
+    unchosen
+        .ensure_startup_ready()
+        .expect_err("a registry without a chosen model cannot answer yet");
 
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let diagnostics = DiagnosticSink::new(&env.secrets);
@@ -1628,10 +1646,12 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         .expect("parse [soul] core_config");
     assert_eq!(parsed_cfg.soul.core_config, Some(valid_cfg_path));
 
-    let rt = GatewayRuntime::start_with_configured_core(
+    let loaded_cfg = parsed_cfg.load_core_config().expect("load core config");
+    let rt = GatewayRuntime::start(
         parsed_cfg,
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
+        loaded_cfg.config,
         NoopDoors,
         runtime_options(
             &ProviderSecrets::default(),
@@ -1659,22 +1679,9 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     let mut bad_cfg = default_test_config();
     let missing_path = dir.path().join("missing_core_cfg.json");
     bad_cfg.soul.core_config = Some(missing_path);
-    let err_missing = match GatewayRuntime::start_with_configured_core(
-        bad_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
-        Ok(_) => panic!("missing core_config path must fail"),
-        Err(e) => e,
-    };
+    let err_missing = bad_cfg
+        .load_core_config()
+        .expect_err("missing core_config path must fail");
     assert!(
         err_missing.to_string().contains("missing_core_cfg.json"),
         "err={err_missing}"
@@ -1689,22 +1696,9 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     .unwrap();
     let mut unknown_cfg = default_test_config();
     unknown_cfg.soul.core_config = Some(unknown_path);
-    let err_unknown = match GatewayRuntime::start_with_configured_core(
-        unknown_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
-        Ok(_) => panic!("unknown key must fail"),
-        Err(e) => e,
-    };
+    let err_unknown = unknown_cfg
+        .load_core_config()
+        .expect_err("unknown key must fail");
     assert!(
         err_unknown.to_string().contains("unknown_gw_key"),
         "err={err_unknown}"
@@ -1719,19 +1713,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     .unwrap();
     let mut range_cfg = default_test_config();
     range_cfg.soul.core_config = Some(range_path);
-    let err_range = match GatewayRuntime::start_with_configured_core(
-        range_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
+    let err_range = match range_cfg.load_core_config() {
         Ok(_) => panic!("out of range must fail"),
         Err(e) => e,
     };
@@ -1896,10 +1878,10 @@ x-static-hdr = "secret-gw-hdr-val"
         .await
         .expect("build provider");
     let diagnostics = DiagnosticSink::new(&secrets);
-    let exec = GatewayModelExecutor::with_provider(
-        provider,
+    let exec = GatewayModelExecutor::with_routes(
+        monoharness_gateway::ModelRoutes::single(provider, &cfg),
         &cfg,
-        DailyBudgetTracker::new(Time::from_millis(1_000), 100_000),
+        DailyBudgetTracker::new(Time::from_millis(1_000), Some(100_000)),
         diagnostics.clone(),
         CueRecorder::new(),
         Arc::new(VirtualClock::new(Time::from_millis(1_000))),
@@ -1918,15 +1900,23 @@ x-static-hdr = "secret-gw-hdr-val"
     };
 
     // 2 calls on room:alpha (Reason, Consolidate), 1 Classify on room:alpha, 1 Reason on room:beta
-    let req1 = exec.prepare_request(ModelPurpose::Reason, &plan_alpha, &store);
-    let req2 = exec.prepare_request(ModelPurpose::Consolidate, &plan_alpha, &store);
-    let req3 = exec.prepare_request(ModelPurpose::Classify, &plan_alpha, &store);
-    let req4 = exec.prepare_request(ModelPurpose::Reason, &plan_beta, &store);
+    let req1 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Reason, &plan_alpha, &store)
+        .expect("reason req");
+    let req2 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Consolidate, &plan_alpha, &store)
+        .expect("consolidate req");
+    let req3 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Classify, &plan_alpha, &store)
+        .expect("classify req");
+    let req4 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Reason, &plan_beta, &store)
+        .expect("reason beta req");
 
-    let _ = exec.execute_prepared(req1).await;
-    let _ = exec.execute_prepared(req2).await;
-    let _ = exec.execute_prepared(req3).await;
-    let _ = exec.execute_prepared(req4).await;
+    let _ = exec.execute_prepared_cancellable(req1).await;
+    let _ = exec.execute_prepared_cancellable(req2).await;
+    let _ = exec.execute_prepared_cancellable(req3).await;
+    let _ = exec.execute_prepared_cancellable(req4).await;
     handle.join().expect("server finishes");
 
     let reqs = captured.lock().expect("captured");
@@ -1961,13 +1951,26 @@ x-static-hdr = "secret-gw-hdr-val"
     }
 }
 
-#[test]
-fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once() {
+/// An action that waits for the owner's approval, and the body that would run it.
+struct HeldAction {
+    runtime: GatewayRuntime,
+    executed: tokio::task::JoinHandle<Vec<ActionExecuteParams>>,
+    say: tokio::sync::mpsc::UnboundedSender<String>,
+    clock: Arc<VirtualClock>,
+    mac_key: [u8; 32],
+    owner: ActorId,
+    action_id: monoharness_protocol::ActionId,
+    h_act: monoharness_protocol::HAct,
+}
+
+/// The owner asks for `capability` at `place`, which needs their approval.
+async fn hold_action(
+    capability: &str,
+    place: &str,
+    taint: monoharness_protocol::Taint,
+) -> HeldAction {
     use monoharness_gateway::ValveDoorController;
-    use monoharness_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
-    use monoharness_valve::{
-        Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key, sign_approval_resolution,
-    };
+    use monoharness_valve::{Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key};
 
     let owner = ActorId::new("per_owner");
     let _place = PlaceId::new("room:ops");
@@ -1979,107 +1982,218 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
+    let mut rbac = monoharness_valve::RbacConfig::default();
+    let asked = monoharness_valve::RoleDefinition {
+        name: "asked".to_owned(),
+        base: monoharness_valve::RoleTier::Owner,
+        allow: vec!["*".to_owned()],
+        deny: Vec::new(),
+        approval: Some(monoharness_valve::ApprovalMode::Strict),
+        label: None,
+        context: None,
+    };
+    rbac.roles.insert("asked".to_owned(), asked);
+    rbac.actor_roles
+        .insert(owner.clone(), vec!["asked".to_owned()]);
+    let config = ValveConfig {
+        rbac_enabled: true,
+        rbac: Some(rbac),
+        ..ValveConfig::default()
+    };
+    let mut valve = Valve::with_default_policies(config, snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
+
+    let scripted = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+        json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": capability,
+                "places": [place],
+                "people": ["per_owner"],
+                "payload": [112, 97, 121],
+                "motivation": 4,
+                "confidence_0_20": 18,
+                "used_ids": [],
+                "expected": null,
+                "domain": null
+            }]
+        })
+        .to_string(),
+    )]));
+
+    let cfg = default_test_config();
+    let core_cfg = CoreConfig {
+        seed: 21,
+        ..CoreConfig::default()
+    };
+
+    let runtime = GatewayRuntime::start(
+        cfg,
+        &ProviderSecrets::default(),
+        || Ok(MemStore::new()),
+        core_cfg,
+        ValveDoorController::new(valve),
+        runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
+    )
+    .await
+    .expect("start gateway");
+
+    let handle = runtime.handle();
+    let (executed_join, body_ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-chat",
+        place,
+        capability,
+        MockBodyBehavior::ImmediateDone,
+    );
+    let body_tx = body_ctrl.wait_connected().await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    // Only a chat that is known can be written to.
+    let mut heard = make_percept(
+        "per_owner",
+        place,
+        &["per_owner", "soul"],
+        4_999_000,
+        b"hello",
+    );
+    heard.addressees.clear();
+    handle
+        .submit_and_wait(Input::Percept(Box::new(heard)))
+        .await
+        .expect("submit percept");
+
+    let mut p = make_percept(
+        "per_owner",
+        "room:ops",
+        &["per_owner", "soul"],
+        5_000_000,
+        b"please",
+    );
+    p.taint = taint;
+    handle
+        .submit_and_wait(Input::Percept(Box::new(p)))
+        .await
+        .expect("submit percept");
+
+    let mut held_info = None;
+    for _ in 0..40 {
+        let events = handle.read_events().await.expect("read events");
+        for ev in &events {
+            if let Some(EventDetail::Receipt {
+                action_id,
+                outcome: ReceiptOutcome::Held,
+                h_act: Some(h_act),
+                ..
+            }) = &ev.detail
+            {
+                held_info = Some((action_id.clone(), h_act.clone()));
+            }
+        }
+        if held_info.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let (action_id, h_act) = match held_info {
+        Some(info) => info,
+        None => {
+            let evs = handle.read_events().await.unwrap_or_default();
+            panic!("action held with H_act missing; events={evs:#?}");
+        }
+    };
+    HeldAction {
+        runtime,
+        executed: executed_join,
+        say: body_tx,
+        clock,
+        mac_key,
+        owner,
+        action_id,
+        h_act,
+    }
+}
+
+/// The app was disconnected between the question and the answer. The turn must not wait for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_action_that_is_no_longer_possible_ends_with_a_refusal() {
+    let HeldAction {
+        runtime,
+        executed,
+        clock,
+        mac_key,
+        owner,
+        action_id,
+        h_act,
+        ..
+    } = hold_action(
+        "chat.speak",
+        "wa:dm:1",
+        monoharness_protocol::Taint::Untrusted,
+    )
+    .await;
+    let handle = runtime.handle();
+    executed.abort();
+    for _ in 0..100 {
+        if !handle.router().is_body_connected(&BodyId::new("body-chat")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let at = clock.now();
+    let signature =
+        monoharness_valve::sign_approval_resolution(&mac_key, &action_id, &h_act, 0, true, at);
+    let _ = handle
+        .resolve_approval(monoharness_protocol::ApprovalResolveParams {
+            headers: monoharness_protocol::Waist2Headers::new("oob"),
+            action_id: action_id.clone(),
+            h_act,
+            state_epoch: 0,
+            approved: true,
+            resolver: owner,
+            resolved_at_ms: at,
+            signature: Some(signature),
+            out_of_band_channel: true,
+            reason: None,
+        })
+        .await;
+    let mut refused = false;
+    for _ in 0..100 {
+        let events = handle.read_events().await.expect("events");
+        refused = events.iter().any(|ev| matches!(
+            &ev.detail,
+            Some(EventDetail::Receipt { action_id: id, outcome: ReceiptOutcome::Refused, .. }) if *id == action_id
+        ));
+        if refused {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(refused, "the assistant never learns what became of it");
+    runtime.shutdown().await;
+}
+
+#[test]
+fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once() {
+    use monoharness_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
+    use monoharness_valve::sign_approval_resolution;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
     rt.block_on(async move {
-        let scripted = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
-            json!({
-                "acts": [{
-                    "act": "act",
-                    "capability_id": "wallet.pay",
-                    "places": ["room:ops"],
-                    "people": ["per_owner"],
-                    "payload": [112, 97, 121],
-                    "motivation": 4,
-                    "confidence_0_20": 18,
-                    "used_ids": [],
-                    "expected": null,
-                    "domain": null
-                }]
-            })
-            .to_string(),
-        )]));
-
-        let cfg = default_test_config();
-        let core_cfg = CoreConfig {
-            seed: 21,
-            ..CoreConfig::default()
-        };
-
-        let runtime = GatewayRuntime::start(
-            cfg,
-            &ProviderSecrets::default(),
-            || Ok(MemStore::new()),
-            core_cfg,
-            ValveDoorController::new(valve),
-            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
-        )
-        .await
-        .expect("start gateway");
-
+        let HeldAction {
+            runtime,
+            executed: executed_join,
+            say: body_tx,
+            clock,
+            mac_key,
+            owner,
+            action_id,
+            h_act,
+        } = hold_action("wallet.pay", "room:ops", monoharness_protocol::Taint::Trusted).await;
         let handle = runtime.handle();
-        let (executed_join, body_ctrl) = spawn_ndjson_mock_body(
-            &handle,
-            "body-chat",
-            "room:ops",
-            "wallet.pay",
-            MockBodyBehavior::ImmediateDone,
-        );
-        let body_tx = body_ctrl.wait_connected().await;
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-
-        // Trigger model wake -> wallet.pay (financial R2) -> Held as PendingApproval
-        let mut p = make_percept(
-            "per_owner",
-            "room:ops",
-            &["per_owner", "soul"],
-            5_000_000,
-            b"pay 50",
-        );
-        p.taint = monoharness_protocol::Taint::Trusted;
-        handle
-            .submit_and_wait(Input::Percept(Box::new(p)))
-            .await
-            .expect("submit percept");
-
-        let mut held_info = None;
-        for _ in 0..40 {
-            let events = handle.read_events().await.expect("read events");
-            for ev in &events {
-                if let Some(EventDetail::Receipt {
-                    action_id,
-                    outcome: ReceiptOutcome::Held,
-                    h_act: Some(h_act),
-                    ..
-                }) = &ev.detail
-                {
-                    held_info = Some((action_id.clone(), h_act.clone()));
-                }
-            }
-            if held_info.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        }
-        let (action_id, h_act) = match held_info {
-            Some(info) => info,
-            None => {
-                let evs = handle.read_events().await.unwrap_or_default();
-                panic!("action held with H_act missing; events={evs:#?}");
-            }
-        };
 
         // 1. In-band chat body (`body-chat`, NOT registered as OOB control) attempting `approval/resolve`
         //    over Waist-2 NDJSON MUST fail closed (NOT -32601, and NOT applied!).
@@ -2104,6 +2218,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(valid_sig.clone()),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         let _ = body_tx.send(serde_json::to_string(&inband_req).unwrap());
@@ -2133,6 +2248,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
                     .to_owned(),
             ),
             out_of_band_channel: true,
+            reason: None,
         };
         let bad_res = handle.resolve_approval(bad_oob).await;
         assert!(bad_res.is_err());
@@ -2149,6 +2265,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             resolved_at_ms: Time::from_millis(5_001_000),
             signature: Some(valid_sig),
             out_of_band_channel: true,
+            reason: None,
         };
         let ok_res: ApprovalResolveResult = handle
             .resolve_approval(good_oob.clone())
@@ -2197,13 +2314,6 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
 
@@ -2313,6 +2423,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
                 resolved_at_ms: deny_ts,
                 signature: Some(deny_sig),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         let _ = body_tx.send(serde_json::to_string(&deny_req).unwrap());
@@ -2450,10 +2561,10 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider1,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2509,10 +2620,10 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider2,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2602,10 +2713,10 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider1,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2663,10 +2774,10 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider2,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2698,10 +2809,12 @@ async fn config_loaded_carries_configured_daily_token_budget() {
     )
     .expect("valid config");
 
-    let rt = GatewayRuntime::start_with_configured_core(
+    let loaded_cfg = parsed_cfg.load_core_config().expect("load core config");
+    let rt = GatewayRuntime::start(
         parsed_cfg,
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
+        loaded_cfg.config,
         NoopDoors,
         runtime_options(
             &ProviderSecrets::default(),

@@ -60,6 +60,7 @@ fn test_capability(id: &str, places: Vec<PlaceId>) -> CapabilityDescriptor {
         typical_latency_ms: 5,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:cap-{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -282,6 +283,7 @@ fn test_body_round_trips_all_12_waist2_envelopes_and_matches_schema_shapes() {
         resolved_at_ms: Time::from_millis(700),
         signature: None,
         out_of_band_channel: false,
+        reason: None,
     };
     assert_matches_schema("ApprovalResolveParams", &approve_params);
     let approve_res: ApprovalResolveResult = body

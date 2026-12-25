@@ -15,7 +15,8 @@ use monoharness_protocol::{
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
-    OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
+    LOCAL_GEMMA, LocalGemma, OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix,
+    default_mime_for_modality,
 };
 
 use crate::attachments::AttachmentStore;
@@ -68,12 +69,20 @@ fn effective_gemma2_model_ver(raw: &str) -> String {
     }
 }
 
+/// The model in this process. It gives vectors once its files are loaded.
+#[must_use]
+pub(crate) fn local_gemma(e: &EmbedConfig) -> Arc<LocalGemma> {
+    let folder = (e.model_path.clone()).unwrap_or_else(crate::gemma_files::default_gemma_dir);
+    Arc::new(LocalGemma::new(folder))
+}
+
 /// Builds the configured pre-queue [`Embedder`] from `[embed]` and [`ProviderSecrets`].
 pub fn build_embedder_from_config(
     e: &EmbedConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn Embedder>, EmbedInitError> {
     match e.backend {
+        EmbedBackendKind::EmbeddingGemma2 => Ok(local_gemma(e)),
         EmbedBackendKind::Hash => Ok(Arc::new(HashEmbedder::with_model_ver(
             &e.model_ver,
             e.dim_d,
@@ -229,6 +238,8 @@ pub struct ToolRagIndex {
     /// so repeated `body/discover` syncs don't re-embed unchanged descriptors.
     embed_cache:
         HashMap<(CapabilityId, String, CapabilitySchemaHash, String, u32), TaggedEmbedding>,
+    /// Vectors come after the fact, see [`PreQueueService::fill_vectors`].
+    is_filled_later: bool,
 }
 
 impl fmt::Debug for ToolRagIndex {
@@ -264,6 +275,7 @@ impl ToolRagIndex {
             inverted: HashMap::new(),
             avg_doc_len: 1.0,
             embed_cache: HashMap::new(),
+            is_filled_later: false,
         }
     }
 
@@ -306,7 +318,7 @@ impl ToolRagIndex {
                     );
                     if let Some(cached) = self.embed_cache.get(&cache_key) {
                         Some(cached.clone())
-                    } else if outage_logged {
+                    } else if outage_logged || self.is_filled_later {
                         None
                     } else {
                         match emb_ref.embed(&EmbedInput::document(&doc_text)) {
@@ -541,13 +553,8 @@ impl ToolRagIndex {
                         .extend(e.descriptor.places.iter().cloned());
                     existing.descriptor.places.sort();
                     existing.descriptor.places.dedup();
-                    existing.descriptor.flags.communicative |= e.descriptor.flags.communicative;
-                    existing.descriptor.flags.identity_changing |=
-                        e.descriptor.flags.identity_changing;
-                    existing.descriptor.flags.irreversible |= e.descriptor.flags.irreversible;
-                    existing.descriptor.flags.pin_static_core |= e.descriptor.flags.pin_static_core;
-                    existing.descriptor.flags.gateway_internal |=
-                        e.descriptor.flags.gateway_internal;
+                    existing.descriptor.flags =
+                        existing.descriptor.flags.combined_with(e.descriptor.flags);
                     if existing.descriptor.description.trim().is_empty()
                         && !e.descriptor.description.trim().is_empty()
                     {
@@ -599,6 +606,7 @@ pub struct PreQueueService {
     diagnostics: DiagnosticSink,
     clock: Arc<dyn Clock>,
     timeout_ms: u64,
+    local: Option<Arc<LocalGemma>>,
 }
 
 impl fmt::Debug for PreQueueService {
@@ -620,9 +628,12 @@ impl PreQueueService {
         clock: Arc<dyn Clock>,
         timeout_ms: u64,
     ) -> Self {
+        // It takes a moment for each text, and a plugin with many tools must not wait for that.
+        let is_filled_later = embedder.backend_name() == LOCAL_GEMMA;
         let slot = Arc::new(EmbedderSlot(Some(embedder)));
-        let tool_rag =
+        let mut tool_rag =
             ToolRagIndex::from_slot(Arc::clone(&slot), diagnostics.clone(), Arc::clone(&clock));
+        tool_rag.is_filled_later = is_filled_later;
         Self {
             embedder: slot,
             tool_rag: Arc::new(RwLock::new(tool_rag)),
@@ -630,26 +641,26 @@ impl PreQueueService {
             diagnostics,
             clock,
             timeout_ms: timeout_ms.max(1),
+            local: None,
         }
     }
 
-    /// Queries the hybrid BM25 + `256d` `Tool RAG` capability index.
+    /// `local` is the embedder of this service when it is the model in this process.
     #[must_use]
-    pub fn query_tools(&self, query_text: &str, top_k: usize) -> ToolRagQueryResult {
-        self.tool_rag
-            .read_unpoisoned("tool_rag lock")
-            .query(query_text, top_k)
+    pub(crate) fn with_local(mut self, local: Option<Arc<LocalGemma>>) -> Self {
+        self.local = local;
+        self
     }
 
-    /// Embeds `text` as a document with the configured embedder (blocking). `None` when
-    /// embeddings are disabled or the embedder fails; used by the TUI's chat-title topic shift.
+    /// The model that has to be fetched and loaded before there are vectors.
+    pub(crate) fn local(&self) -> Option<&Arc<LocalGemma>> {
+        self.local.as_ref()
+    }
+
+    /// The embedder itself, for whoever compares texts.
     #[must_use]
-    pub fn embed_text_blocking(&self, text: &str) -> Option<Vec<f32>> {
-        let emb = self.embedder.0.as_ref()?;
-        match emb.embed(&EmbedInput::document(text)) {
-            Ok(Some(te)) => Some(te.values),
-            Ok(None) | Err(_) => None,
-        }
+    pub fn embedder(&self) -> Arc<dyn Embedder> {
+        Arc::clone(self.embedder.0.as_ref().expect("embedder present"))
     }
 
     /// Exports Core-compatible [`CapabilityCatalogEntry`] records stamped with
@@ -666,6 +677,45 @@ impl PreQueueService {
         self.tool_rag
             .write_unpoisoned("tool_rag lock")
             .index_capabilities(body_id, capabilities);
+        self.fill_vectors();
+    }
+
+    /// Gives the indexed tools that have none yet their vectors, aside from everything else.
+    pub(crate) fn fill_vectors(&self) {
+        let (index, embedder) = (Arc::clone(&self.tool_rag), self.embedder());
+        let is_filled_later = index.read_unpoisoned("tool_rag lock").is_filled_later;
+        if !is_filled_later || embedder.model_ver().is_none() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let missing: Vec<CapabilityDescriptor> =
+                (index.read_unpoisoned("tool_rag lock").entries.iter())
+                    .filter(|entry| entry.embedding.is_none())
+                    .map(|entry| entry.descriptor.clone())
+                    .collect();
+            for tool in missing {
+                let text = capability_doc_text(&tool);
+                let Ok(Some(vector)) = embedder.embed(&EmbedInput::document(&text)) else {
+                    return;
+                };
+                let key = (
+                    tool.id.clone(),
+                    text,
+                    tool.capability_schema_hash.clone(),
+                    vector.tag.embed_model_ver.clone(),
+                    vector.tag.dim_d,
+                );
+                let mut index = index.write_unpoisoned("tool_rag lock");
+                for entry in &mut index.entries {
+                    if entry.descriptor.id == tool.id
+                        && entry.descriptor.capability_schema_hash == tool.capability_schema_hash
+                    {
+                        entry.embedding = Some(vector.clone());
+                    }
+                }
+                index.embed_cache.insert(key, vector);
+            }
+        });
     }
 
     /// Removes capabilities owned by `body_id` from the `Tool RAG` index.
@@ -673,22 +723,6 @@ impl PreQueueService {
         self.tool_rag
             .write_unpoisoned("tool_rag lock")
             .remove_body_capabilities(body_id);
-    }
-
-    /// Synchronously enriches `percept` (used by [`PreQueueIndexSeam`] and sync callers).
-    ///
-    /// On embedder outage/error, logs a diagnostic and leaves `percept.embeddings` empty
-    /// (vector-less percepts enter Core cleanly).
-    pub fn enrich_percept_sync(&self, percept: &mut Percept) -> PreQueueEnrichReport {
-        let emb_ref = self.embedder.0.as_ref().expect("embedder present");
-        let now = self.clock.now();
-        enrich_percept_with_embedder(
-            emb_ref.as_ref(),
-            self.attachments.as_ref(),
-            &self.diagnostics,
-            now,
-            percept,
-        )
     }
 
     /// Asynchronously enriches `percept` on `spawn_blocking` bounded strictly by `timeout_ms`

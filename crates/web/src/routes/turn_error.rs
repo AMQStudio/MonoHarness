@@ -1,5 +1,6 @@
 //! Turn failures: classifying provider, admission and runtime errors into the error the web client shows.
 use super::*;
+use monoharness_gateway::http_status_in;
 
 /// Structured turn failure surfaced to the web client (never a bare message).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +26,21 @@ impl TurnError {
         }
     }
 
+    /// Names the last error of the tools in the message for the user.
+    pub(super) fn with_last_error(mut self, error: &str) -> Self {
+        let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line: String = line.chars().take(200).collect();
+        if !line.is_empty() {
+            self.message = format!("{} Last error: {line}", self.message);
+            self.detail = format!("{}: {line}", self.detail);
+        }
+        self
+    }
+
     pub(super) fn empty_reply(place: String) -> Self {
         Self::new(
             "empty_reply",
-            "The assistant did not produce a reply. Check Settings \u{2192} AI Providers or System & Status for details.",
+            "The assistant did not produce a reply. Check Settings \u{2192} Models for details.",
             format!(
                 "no chat.speak action, failure, refusal, or withheld event was recorded for this turn at {place}"
             ),
@@ -63,25 +75,6 @@ impl TurnError {
     }
 }
 
-/// First plausible HTTP status mentioned in free error text.
-pub(super) fn upstream_status_of(text: &str) -> Option<u16> {
-    let mut digits = String::new();
-    for ch in text.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else {
-            if digits.len() == 3
-                && let Ok(n) = digits.parse::<u16>()
-                && (400..=599).contains(&n)
-            {
-                return Some(n);
-            }
-            digits.clear();
-        }
-    }
-    None
-}
-
 /// Maps a gateway admin error from turn submission into a structured
 /// turn error, preserving the exact underlying message as `detail`.
 pub(super) fn turn_error_from_admin(e: &AdminError) -> TurnError {
@@ -103,12 +96,34 @@ pub(super) fn turn_error_from_admin(e: &AdminError) -> TurnError {
     }
 }
 
+/// The guardrails stopped asking because earlier questions have no answer.
+fn unanswered_questions(detail: impl Into<String>) -> TurnError {
+    TurnError::new(
+        "unanswered_questions",
+        "Earlier requests for approval have no answer yet.",
+        detail,
+        None,
+    )
+}
+
 /// Classifies a free-text failure detail into a structured turn error.
 pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     let lower = detail.to_ascii_lowercase();
-    let status = upstream_status_of(detail);
+    let status = http_status_in(detail);
     let has = |needle: &str| lower.contains(needle);
-    if has("rate_limit") || has("rate limit") || has("429") || has("too many requests") {
+    // Checked first: some providers answer an empty balance with the status of a rate limit.
+    if status == Some(402) || has("insufficient_quota") || has("insufficient balance") {
+        TurnError::new(
+            "provider_no_credit",
+            "The AI provider account has no credit left.",
+            detail,
+            status.or(Some(402)),
+        )
+    } else if has("rate_limit")
+        || has("rate limit")
+        || status == Some(429)
+        || has("too many requests")
+    {
         TurnError::new(
             "rate_limited",
             "The AI provider rate-limited the request. Wait a moment and try again.",
@@ -119,29 +134,29 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
         || has("unauthorized")
         || has("invalid api key")
         || has("invalid_api_key")
-        || has("401")
+        || status == Some(401)
     {
         TurnError::new(
             "provider_auth_failed",
-            "The AI provider rejected the configured credentials. Check the API key in Settings \u{2192} AI Providers.",
+            "The AI provider rejected the configured credentials. Check the API key in Settings \u{2192} Models.",
             detail,
             status.or(Some(401)),
         )
-    } else if has("403") || has("forbidden") || has("permission denied") {
+    } else if status == Some(403) || has("forbidden") || has("permission denied") {
         TurnError::new(
             "provider_forbidden",
             "The AI provider refused access (403). Check the API key and model permissions.",
             detail,
             status.or(Some(403)),
         )
-    } else if has("404")
+    } else if status == Some(404)
         || has("model not found")
         || (has("model") && has("not found"))
         || has("unknown model")
     {
         TurnError::new(
             "model_not_found",
-            "The configured model was not found at the provider. Pick another model in Settings \u{2192} AI Providers.",
+            "The configured model was not found at the provider. Pick another model in Settings \u{2192} Models.",
             detail,
             status.or(Some(404)),
         )
@@ -163,6 +178,8 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if has("oversight") {
+        unanswered_questions(detail)
     } else if has("budget") {
         TurnError::new(
             "budget_exhausted",
@@ -203,6 +220,13 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if has("restart_loop") {
+        TurnError::new(
+            "restart_loop",
+            "The app restarted twice during this turn without any progress, so the turn was stopped. Send the message again to retry.",
+            detail,
+            status,
+        )
     } else if has("no_progress") {
         TurnError::new(
             "turn_failed",
@@ -224,7 +248,18 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
-    } else if status.is_some_and(|s| s >= 500) || has("upstream") || has("server error") {
+    } else if matches!(status, Some(400 | 422)) {
+        TurnError::new(
+            "request_rejected",
+            "The AI provider did not accept the request. Another model may.",
+            detail,
+            status,
+        )
+    } else if status.is_some_and(|s| s >= 500)
+        || has("upstream")
+        || has("server error")
+        || has("model call failed (server")
+    {
         TurnError::new(
             "upstream_error",
             "The AI provider failed with a server error. Try again shortly.",
@@ -373,6 +408,9 @@ pub(super) fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnEr
                 } else {
                     format!("{rule}: {verdict}")
                 };
+                if verdict.contains("oversight") {
+                    return Some(unanswered_questions(detail));
+                }
                 if verdict.contains("budget_exhausted") {
                     return Some(TurnError::new(
                         "daily_token_budget_exhausted",
@@ -409,6 +447,26 @@ pub(super) fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnEr
                     reason.to_owned(),
                     None,
                 ));
+            }
+            "verdict" if detail_str(ev, "label") == "turn.failed" => {
+                let reason = ev
+                    .get("payload")
+                    .and_then(|p| serde_json::from_str::<Value>(&value_text(p)).ok())
+                    .and_then(|v| {
+                        v.get("reason")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_default();
+                if reason == "daily_token_budget_exhausted" || reason == "budget_exhausted" {
+                    return Some(TurnError::new(
+                        "daily_token_budget_exhausted",
+                        "Daily token budget reached. Raise your daily budget in Settings or wait for the daily reset.",
+                        reason,
+                        None,
+                    ));
+                }
+                continue;
             }
             "decision" => {
                 let outcome = detail_str(ev, "outcome");

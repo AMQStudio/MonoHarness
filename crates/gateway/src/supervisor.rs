@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use monoharness_protocol::BodyId;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -25,17 +25,23 @@ use tokio::task::JoinHandle;
 use crate::clock::Clock;
 use crate::config::{BodyTransportConfig, PluginConfig};
 use crate::lock::{FileLock, LockError, acquire_plugin_lock};
-use crate::plugins::{PluginEnvContext, build_plugin_env, resolve_plugin_boot_order};
+use crate::plugins::{
+    BuiltinExtension, PluginEnvContext, build_plugin_env, merge_builtin_plugins,
+    resolve_plugin_boot_order,
+};
 use crate::runlog::RunLog;
 use crate::runtime::GatewayHandle;
 use crate::waist2::BodyRouter;
 
 /// Number of trailing stderr lines kept per plugin.
 pub const STDERR_TAIL_LINES: usize = 20;
+/// The longest line of a plugin that is written down in one piece, in bytes.
+const MOST_IN_A_LINE: u64 = 64 * 1024;
 
 const BODY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const FIRST_OUTCOME_TIMEOUT: Duration = Duration::from_secs(20);
+const ON_DEMAND_ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
 /// How often a `needs_setup` plugin is re-checked (auto-start after pairing / secret set).
 const READINESS_POLL: Duration = Duration::from_secs(2);
@@ -156,6 +162,16 @@ impl fmt::Display for SupervisorError {
 
 impl std::error::Error for SupervisorError {}
 
+/// A connected app that worked and stopped without anybody asking for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostPlugin {
+    pub plugin_id: String,
+    /// The assistant whose own connection it is; `None` for one that all share.
+    pub soul_id: Option<String>,
+    /// It must be linked or given its key again; otherwise it only failed too often.
+    pub must_be_set_up: bool,
+}
+
 /// What the first start attempt of a run ended in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstOutcome {
@@ -183,6 +199,9 @@ struct Slot {
     tail: VecDeque<String>,
     needs: Vec<String>,
     run: Option<RunCtl>,
+    /// It has worked since it was last started or stopped on purpose.
+    worked: bool,
+    starting: Option<watch::Receiver<Option<FirstOutcome>>>,
 }
 
 impl Slot {
@@ -197,6 +216,8 @@ impl Slot {
             tail: VecDeque::new(),
             needs: Vec::new(),
             run: None,
+            worked: false,
+            starting: None,
         }
     }
 
@@ -223,11 +244,13 @@ struct Table {
 
 struct SupInner {
     router: BodyRouter,
-    env_ctx: PluginEnvContext,
+    env_ctx: Mutex<PluginEnvContext>,
     clock: Arc<dyn Clock>,
     runlog: RunLog,
     policy: RestartPolicy,
     table: Mutex<Table>,
+    builtins: Mutex<Vec<BuiltinExtension>>,
+    warned_shadowed: Mutex<BTreeSet<String>>,
     events: broadcast::Sender<PluginStateEvent>,
     /// Soul this supervisor's instances are bound to (registered body ids
     /// `"{plugin}@{soul}"`); `None` for the default/global supervisor.
@@ -259,29 +282,6 @@ impl PluginSupervisor {
             policy,
             configs,
             None,
-        )
-    }
-
-    /// Creates a supervisor whose plugin instances are bound to one soul:
-    /// each spawned instance registers under body id `"{plugin_id}@{soul_id}"`.
-    #[must_use]
-    pub fn new_for_soul(
-        handle: GatewayHandle,
-        env_ctx: PluginEnvContext,
-        clock: Arc<dyn Clock>,
-        runlog: RunLog,
-        policy: RestartPolicy,
-        configs: Vec<PluginConfig>,
-        soul_id: String,
-    ) -> Self {
-        Self::build(
-            handle.router().clone(),
-            env_ctx,
-            clock,
-            runlog,
-            policy,
-            configs,
-            Some(soul_id),
         )
     }
 
@@ -330,15 +330,135 @@ impl PluginSupervisor {
         Self {
             inner: Arc::new(SupInner {
                 router,
-                env_ctx,
+                env_ctx: Mutex::new(env_ctx),
                 clock,
                 runlog,
                 policy,
                 table: Mutex::new(table),
+                builtins: Mutex::new(Vec::new()),
+                warned_shadowed: Mutex::new(BTreeSet::new()),
                 events,
                 soul_id,
             }),
         }
+    }
+
+    /// Registers built-in extensions on this supervisor, ignoring any configured duplicate IDs
+    /// and logging old installed copies once.
+    pub fn set_builtins(&self, builtins: Vec<BuiltinExtension>) {
+        if builtins.is_empty() {
+            return;
+        }
+        let data_dir = self.inner.env_ctx().data_dir;
+        for ext in &builtins {
+            if let Some(dir) = data_dir.as_deref() {
+                let legacy = crate::marketplace::plugin_install_root().join(&ext.id);
+                let data_legacy = dir.join("plugins").join(&ext.id);
+                for candidate in [legacy, data_legacy] {
+                    let has_manifest = candidate.join("mono.plugin.toml").is_file()
+                        || candidate.join("plugin.toml").is_file()
+                        || candidate.join("manifest.toml").is_file();
+                    if has_manifest {
+                        let key = format!("{}:{}", ext.id, candidate.display());
+                        let first = self
+                            .inner
+                            .warned_shadowed
+                            .lock_unpoisoned("supervisor warned shadowed lock")
+                            .insert(key);
+                        if first {
+                            self.inner.runlog.warn(
+                                "plugins",
+                                &format!(
+                                    "ignoring installed copy of built-in extension '{}' at '{}'; built-in version is used",
+                                    ext.id,
+                                    candidate.display()
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let ignored = {
+            let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
+            let existing: Vec<PluginConfig> = t
+                .order
+                .iter()
+                .filter_map(|id| t.slots.get(id).map(|s| s.config.clone()))
+                .collect();
+            let (merged, dup) = merge_builtin_plugins(&builtins, existing);
+            t.order.clear();
+            for cfg in merged {
+                let id = cfg.id.clone();
+                if let Some(slot) = t.slots.get_mut(&id) {
+                    slot.config = cfg;
+                } else {
+                    t.slots.insert(id.clone(), Slot::new(cfg));
+                }
+                t.order.push(id);
+            }
+            dup
+        };
+        for id in ignored {
+            let key = format!("cfg:{id}");
+            let first = self
+                .inner
+                .warned_shadowed
+                .lock_unpoisoned("supervisor warned shadowed lock")
+                .insert(key);
+            if first {
+                self.inner.runlog.warn(
+                    "plugins",
+                    &format!(
+                        "ignoring configured plugin '{id}' because it is built into MonoHarness"
+                    ),
+                );
+            }
+        }
+        *self
+            .inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock") = builtins;
+    }
+
+    /// Returns all built-in extensions registered on this supervisor.
+    #[must_use]
+    pub fn builtins(&self) -> Vec<BuiltinExtension> {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .clone()
+    }
+
+    /// Looks up a registered built-in extension by plugin ID.
+    #[must_use]
+    pub fn builtin(&self, id: &str) -> Option<BuiltinExtension> {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+    }
+
+    /// Returns `true` when `id` is a built-in extension.
+    #[must_use]
+    pub fn is_builtin(&self, id: &str) -> bool {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .iter()
+            .any(|b| b.id == id)
+    }
+
+    fn contributes_for(
+        &self,
+        config: &PluginConfig,
+    ) -> Result<Option<crate::plugins::PluginContributes>, String> {
+        if let Some(ext) = self.builtin(&config.id) {
+            return ext.contributes();
+        }
+        plugin_contributes_for_config(config)
     }
 
     /// Subscribes to plugin state changes.
@@ -358,7 +478,25 @@ impl PluginSupervisor {
             .collect()
     }
 
-    /// Runs the readiness check of plugin `id` (used to refuse enabling an unready adapter).
+    /// Replaces the secrets that plugins get. A running plugin reads them at its next start.
+    pub fn set_plugin_env(
+        &self,
+        env: std::collections::BTreeMap<String, monoharness_reason::SecretString>,
+    ) {
+        let values = env.values().map(|s| s.expose());
+        self.inner.runlog.register_secret_values(values);
+        let mut ctx = self.inner.env_ctx.lock_unpoisoned("plugin env lock");
+        ctx.plugin_env = env;
+    }
+
+    /// The folders and keys that its plugins start with.
+    #[must_use]
+    pub fn env_context(&self) -> PluginEnvContext {
+        self.inner.env_ctx()
+    }
+
+    /// Runs the readiness check of plugin `id` (used to refuse enabling an unready adapter). What
+    /// is missing is kept, so that [`Self::info`] tells it also while the plugin is off.
     pub async fn readiness(&self, id: &str) -> Option<crate::readiness::Readiness> {
         let config = self
             .inner
@@ -367,7 +505,14 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone())?;
-        Some(crate::readiness::check_readiness(&config, &self.inner.env_ctx).await)
+        let ready = crate::readiness::check_readiness(&config, &self.inner.env_ctx()).await;
+        let mut table = self.inner.table.lock_unpoisoned("supervisor table lock");
+        if let Some(slot) = table.slots.get_mut(id)
+            && slot.state != PluginState::Running
+        {
+            slot.needs.clone_from(&ready.needs);
+        }
+        Some(ready)
     }
 
     /// Snapshot of one plugin.
@@ -384,6 +529,19 @@ impl PluginSupervisor {
     /// Starts every `enabled = true` plugin in dependency order. A plugin with a missing or
     /// cyclic hard dependency becomes `Failed` with the reason; the others still start.
     pub async fn start_enabled(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let activator: crate::waist2::PluginActivator = Arc::new(move |events| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let Some(inner) = weak.upgrade() else {
+                    return false;
+                };
+                PluginSupervisor { inner }.activate_for(&events).await
+            })
+        });
+        self.inner
+            .router
+            .set_activator(self.inner.soul_id.clone(), activator);
         let (configs, rbac) = {
             let t = self.inner.table.lock_unpoisoned("supervisor table lock");
             (
@@ -392,7 +550,7 @@ impl PluginSupervisor {
                     .filter_map(|id| t.slots.get(id))
                     .map(|s| s.config.clone())
                     .collect::<Vec<_>>(),
-                self.inner.env_ctx.rbac_enabled,
+                self.inner.env_ctx().rbac_enabled,
             )
         };
         let builtin: &[&str] = if rbac { &["rbac"] } else { &[] };
@@ -425,8 +583,10 @@ impl PluginSupervisor {
                 bad.insert(plugin.id.clone());
                 continue;
             }
-            if let Some(c) = plugin_contributes_for_config(&plugin)
+            // A plugin that guards actions starts at once, whatever wakes it otherwise.
+            if let Ok(Some(c)) = self.contributes_for(&plugin)
                 && !c.matches_activation("on_startup")
+                && c.events.hooks.is_empty()
             {
                 continue;
             }
@@ -441,30 +601,64 @@ impl PluginSupervisor {
     /// Starts a plugin (resetting its failure history) and waits for its first start outcome.
     /// A plugin that is already running is left untouched.
     pub async fn start(&self, id: &str) -> Result<FirstOutcome, SupervisorError> {
-        let rx = {
+        self.start_with_timeout(id, FIRST_OUTCOME_TIMEOUT, false)
+            .await
+    }
+
+    async fn start_with_timeout(
+        &self,
+        id: &str,
+        timeout: Duration,
+        wait_existing: bool,
+    ) -> Result<FirstOutcome, SupervisorError> {
+        let mut rx = {
             let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
             let slot = t
                 .slots
                 .get_mut(id)
                 .ok_or_else(|| SupervisorError::UnknownPlugin(id.to_owned()))?;
             if slot.run.as_ref().is_some_and(|r| !r.join.is_finished()) {
-                return Ok(FirstOutcome::Pending);
+                if wait_existing {
+                    if let Some(existing) = slot.starting.clone() {
+                        existing
+                    } else if slot.state == PluginState::Running {
+                        return Ok(FirstOutcome::Running);
+                    } else {
+                        return Ok(FirstOutcome::Pending);
+                    }
+                } else {
+                    return Ok(FirstOutcome::Pending);
+                }
+            } else {
+                let (stop_tx, stop_rx) = watch::channel(false);
+                let (first_tx, first_rx) = oneshot::channel();
+                let (start_tx, start_rx) = watch::channel(None);
+                let inner = Arc::clone(&self.inner);
+                let config = slot.config.clone();
+                let join = tokio::spawn(supervise(inner, config, stop_rx, first_tx));
+                let inner_done = Arc::clone(&self.inner);
+                let id_done = id.to_owned();
+                tokio::spawn(async move {
+                    let outcome = first_rx.await.unwrap_or(FirstOutcome::Failed);
+                    let _ = start_tx.send(Some(outcome));
+                    let mut t = inner_done.table.lock_unpoisoned("supervisor table lock");
+                    if let Some(s) = t.slots.get_mut(&id_done) {
+                        s.starting = None;
+                    }
+                });
+                slot.run = Some(RunCtl {
+                    stop: stop_tx,
+                    join,
+                });
+                slot.starting = Some(start_rx.clone());
+                start_rx
             }
-            let (stop_tx, stop_rx) = watch::channel(false);
-            let (first_tx, first_rx) = oneshot::channel();
-            let inner = Arc::clone(&self.inner);
-            let config = slot.config.clone();
-            let join = tokio::spawn(supervise(inner, config, stop_rx, first_tx));
-            slot.run = Some(RunCtl {
-                stop: stop_tx,
-                join,
-            });
-            first_rx
         };
-        Ok(tokio::time::timeout(FIRST_OUTCOME_TIMEOUT, rx)
+        Ok(tokio::time::timeout(timeout, rx.wait_for(Option::is_some))
             .await
             .ok()
             .and_then(Result::ok)
+            .and_then(|v| *v)
             .unwrap_or(FirstOutcome::Pending))
     }
 
@@ -483,6 +677,7 @@ impl PluginSupervisor {
             let _ = run.stop.send(true);
             let _ = run.join.await;
         }
+        self.inner.router.withdraw_hooks(&self.inner.instance(id));
         // The run loop already reported `stopped`; only a plugin that was never started (or
         // failed and gave up) still needs the state reset. Log the stop once.
         let already_stopped = self
@@ -509,10 +704,57 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone());
-        match cfg.and_then(|c| plugin_contributes_for_config(&c)) {
+        match cfg.and_then(|c| self.contributes_for(&c).ok().flatten()) {
             Some(c) => c.matches_activation(event),
             None => true,
         }
+    }
+
+    /// Starts enabled, stopped plugins whose manifest explicitly declares an `activation_events`
+    /// entry matching any event in `events` (waiting on an already in-flight start so concurrent
+    /// callers start each plugin once). Returns `true` if at least one matching plugin is running.
+    pub async fn activate_for(&self, events: &[String]) -> bool {
+        if events.is_empty() {
+            return false;
+        }
+        let candidates: Vec<(String, PluginConfig)> = {
+            let t = self.inner.table.lock_unpoisoned("supervisor table lock");
+            t.order
+                .iter()
+                .filter_map(|id| {
+                    let slot = t.slots.get(id)?;
+                    if !slot.config.enabled {
+                        return None;
+                    }
+                    let eligible_state =
+                        slot.state == PluginState::Stopped || slot.starting.is_some();
+                    if !eligible_state {
+                        return None;
+                    }
+                    Some((id.clone(), slot.config.clone()))
+                })
+                .collect()
+        };
+        let mut activated = false;
+        for (id, cfg) in candidates {
+            let Ok(Some(contributes)) = self.contributes_for(&cfg) else {
+                continue;
+            };
+            if contributes.activation_events.is_empty() {
+                continue;
+            }
+            if !events.iter().any(|ev| self.should_activate_for(&id, ev)) {
+                continue;
+            }
+            if matches!(
+                self.start_with_timeout(&id, ON_DEMAND_ACTIVATE_TIMEOUT, true)
+                    .await,
+                Ok(FirstOutcome::Running)
+            ) {
+                activated = true;
+            }
+        }
+        activated
     }
 
     /// Plugin ids subscribed to `event` via `[contributes.events].observe`.
@@ -526,7 +768,7 @@ impl PluginSupervisor {
                 if !slot.config.enabled {
                     return None;
                 }
-                let c = plugin_contributes_for_config(&slot.config)?;
+                let c = self.contributes_for(&slot.config).ok().flatten()?;
                 c.events
                     .observe
                     .iter()
@@ -559,6 +801,28 @@ impl PluginSupervisor {
     /// ones restarted when they were running (or enabled), new enabled ones started. Returns
     /// the ids whose configuration changed.
     pub async fn reload(&self, new_configs: Vec<PluginConfig>) -> Vec<String> {
+        let builtins = self.builtins();
+        let (new_configs, ignored) = if builtins.is_empty() {
+            (new_configs, Vec::new())
+        } else {
+            merge_builtin_plugins(&builtins, new_configs)
+        };
+        for id in ignored {
+            let key = format!("cfg:{id}");
+            let first = self
+                .inner
+                .warned_shadowed
+                .lock_unpoisoned("supervisor warned shadowed lock")
+                .insert(key);
+            if first {
+                self.inner.runlog.warn(
+                    "plugins",
+                    &format!(
+                        "ignoring configured plugin '{id}' because it is built into MonoHarness"
+                    ),
+                );
+            }
+        }
         let mut changed = Vec::new();
         let current: Vec<(String, PluginConfig)> = {
             let t = self.inner.table.lock_unpoisoned("supervisor table lock");
@@ -622,6 +886,14 @@ impl PluginSupervisor {
 }
 
 impl SupInner {
+    fn env_ctx(&self) -> PluginEnvContext {
+        self.env_ctx.lock_unpoisoned("plugin env lock").clone()
+    }
+
+    fn instance(&self, id: &str) -> crate::waist2::hooks::PluginInstance {
+        (id.to_owned(), self.soul_id.clone())
+    }
+
     fn set_state(
         &self,
         id: &str,
@@ -650,6 +922,31 @@ impl SupInner {
             let Some(slot) = t.slots.get_mut(id) else {
                 return;
             };
+            // An app that people write in and that stops for good is something the owner must know.
+            let ended = match state {
+                PluginState::Running => {
+                    slot.worked = true;
+                    false
+                }
+                PluginState::NeedsSetup => true,
+                PluginState::Failed => retry_at_ms.is_none(),
+                _ => {
+                    if state == PluginState::Stopped {
+                        slot.worked = false;
+                    }
+                    false
+                }
+            };
+            if ended
+                && std::mem::take(&mut slot.worked)
+                && slot.config.kind == crate::config::PluginKind::Adapter
+            {
+                self.router.report_lost_plugin(LostPlugin {
+                    plugin_id: id.to_owned(),
+                    soul_id: self.soul_id.clone(),
+                    must_be_set_up: state == PluginState::NeedsSetup,
+                });
+            }
             slot.state = state;
             slot.reason = reason.clone();
             slot.pid = pid;
@@ -732,12 +1029,43 @@ async fn supervise(
     };
     let mut failures: VecDeque<u64> = VecDeque::new();
 
+    let contributes = if let Some(ext) = inner
+        .builtins
+        .lock_unpoisoned("supervisor builtins lock")
+        .iter()
+        .find(|b| b.id == config.id)
+        .cloned()
+    {
+        match ext.contributes() {
+            Ok(contributes) => contributes.unwrap_or_default(),
+            Err(err) => {
+                let reason = format!("built-in manifest refused: {err}");
+                inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
+                signal_first(&mut first, FirstOutcome::Failed);
+                return;
+            }
+        }
+    } else {
+        match plugin_contributes_for_config(&config) {
+            Ok(contributes) => contributes.unwrap_or_default(),
+            Err(err) => {
+                let reason = format!("plugin manifest refused: {err}");
+                inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
+                signal_first(&mut first, FirstOutcome::Failed);
+                return;
+            }
+        }
+    };
+    inner
+        .router
+        .declare_hooks(inner.instance(&id), contributes.events.hooks.clone());
+
     loop {
         // Readiness gate: an adapter that cannot work yet (not paired, secret missing) is not
         // spawned. It waits in `needs_setup` and starts by itself once the check passes.
         let mut announced = false;
         loop {
-            let ready = crate::readiness::check_readiness(&config, &inner.env_ctx).await;
+            let ready = crate::readiness::check_readiness(&config, &inner.env_ctx()).await;
             if ready.ready {
                 break;
             }
@@ -765,7 +1093,7 @@ async fn supervise(
         }
 
         // Second guard: a plugin started outside the gateway keeps its own lock.
-        let _plugin_lock: Option<FileLock> = match inner.env_ctx.data_dir.as_deref() {
+        let _plugin_lock: Option<FileLock> = match inner.env_ctx().data_dir.as_deref() {
             Some(data_dir) => match acquire_plugin_lock(data_dir, &id) {
                 Ok(lock) => Some(lock),
                 Err(LockError::Held(_)) => {
@@ -778,7 +1106,14 @@ async fn supervise(
                         None,
                     );
                     signal_first(&mut first, FirstOutcome::RunningElsewhere);
-                    return;
+                    tokio::select! {
+                        biased;
+                        () = wait_stop(&mut stop) => {
+                            inner.set_state(&id, PluginState::Stopped, None, None, None, None);
+                            return;
+                        }
+                        () = tokio::time::sleep(READINESS_POLL) => continue,
+                    }
                 }
                 Err(err @ LockError::Io { .. }) => {
                     let reason = format!("plugin lock failed: {err}");
@@ -793,7 +1128,7 @@ async fn supervise(
             None => None,
         };
 
-        match run_once(&inner, &config, &mut stop, &mut first).await {
+        match run_once(&inner, &config, &contributes, &mut stop, &mut first).await {
             Attempt::Stopped => {
                 inner.set_state(&id, PluginState::Stopped, None, None, None, None);
                 signal_first(&mut first, FirstOutcome::Failed);
@@ -965,6 +1300,7 @@ fn create_dir_all_blocking(path: &std::path::Path) {
 async fn run_once(
     inner: &Arc<SupInner>,
     config: &PluginConfig,
+    contributes: &crate::plugins::PluginContributes,
     stop: &mut watch::Receiver<bool>,
     first: &mut Option<oneshot::Sender<FirstOutcome>>,
 ) -> Attempt {
@@ -975,7 +1311,7 @@ async fn run_once(
     let mut stderr_task: Option<JoinHandle<()>> = None;
     let mut stdio = None;
     if let BodyTransportConfig::Stdio { command, args } = &config.transport {
-        let envs = build_plugin_env(id, &inner.env_ctx);
+        let envs = build_plugin_env(id, &inner.env_ctx());
         let mut cmd = Command::new(command);
         cmd.args(args)
             .envs(envs)
@@ -985,7 +1321,7 @@ async fn run_once(
             .kill_on_drop(true);
         if config.sandbox {
             let write_root = inner
-                .env_ctx
+                .env_ctx()
                 .data_dir
                 .as_ref()
                 .map(|d| d.join("plugins").join(id));
@@ -1014,7 +1350,9 @@ async fn run_once(
                 let mut buf = Vec::new();
                 loop {
                     buf.clear();
-                    match reader.read_until(b'\n', &mut buf).await {
+                    // A line without an end is written down in pieces.
+                    let mut piece = (&mut reader).take(MOST_IN_A_LINE);
+                    match piece.read_until(b'\n', &mut buf).await {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let text = String::from_utf8_lossy(&buf);
@@ -1071,6 +1409,9 @@ async fn run_once(
         },
     };
 
+    inner
+        .router
+        .plugin_connected(&inner.instance(id), &body_id, contributes);
     inner.set_state(
         id,
         PluginState::Running,
@@ -1186,49 +1527,18 @@ async fn graceful_stop(
 }
 
 /// Loads `[contributes]` from a plugin's binary directory when present on disk.
-#[must_use]
+///
+/// # Errors
+/// Says what is wrong with the manifest when it does not parse.
 pub fn plugin_contributes_for_config(
     config: &PluginConfig,
-) -> Option<crate::plugins::PluginContributes> {
+) -> Result<Option<crate::plugins::PluginContributes>, String> {
     if let BodyTransportConfig::Stdio { command, .. } = &config.transport
         && let Some(dir) = std::path::Path::new(command).parent()
-        && let Some(c) = crate::plugins::load_plugin_contributes(dir)
+        && let Some(c) = crate::plugins::load_plugin_contributes(dir)?
     {
-        return Some(c);
+        return Ok(Some(c));
     }
     let dir = crate::marketplace::plugin_install_root().join(&config.id);
-    if let Some(c) = crate::plugins::load_plugin_contributes(&dir) {
-        return Some(c);
-    }
-    None
-}
-
-/// Applies a plugin hook decision strictly as a narrowing filter over Guardrails.
-/// Returns `(effective_allowed, hook_ignored)`. A hook returning `allow` when
-/// Guardrails denied is ignored so plugins can never widen permissions.
-#[must_use]
-pub const fn narrow_hook_decision(
-    guardrail_allowed: bool,
-    hook_allowed: Option<bool>,
-) -> (bool, bool) {
-    match (guardrail_allowed, hook_allowed) {
-        (false, Some(true)) => (false, true),
-        (false, _) => (false, false),
-        (true, Some(false)) => (false, false),
-        (true, _) => (true, false),
-    }
-}
-
-#[cfg(test)]
-mod extension_api_tests {
-    use super::*;
-
-    #[test]
-    fn hook_cannot_widen_guardrail_denial() {
-        assert_eq!(narrow_hook_decision(false, Some(true)), (false, true));
-        assert_eq!(narrow_hook_decision(false, Some(false)), (false, false));
-        assert_eq!(narrow_hook_decision(true, Some(false)), (false, false));
-        assert_eq!(narrow_hook_decision(true, Some(true)), (true, false));
-        assert_eq!(narrow_hook_decision(true, None), (true, false));
-    }
+    crate::plugins::load_plugin_contributes(&dir)
 }

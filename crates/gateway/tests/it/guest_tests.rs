@@ -37,7 +37,7 @@ use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle, spawn_ndjson_mock_b
 const SENDER: &str = "wa:user:6285111242960@s.whatsapp.net";
 const PLACE: &str = "wa:dm:6285111242960@s.whatsapp.net";
 
-fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
+pub(crate) fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
     let mut cfg = RbacConfig {
         fallback_role: Some("guest".to_owned()),
         ..RbacConfig::default()
@@ -52,7 +52,6 @@ fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
             approval: None,
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     cfg
@@ -71,7 +70,7 @@ fn build_controller(rbac: &RbacConfig) -> ValveDoorController {
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
     let cfg = ValveConfig {
-        guest_access: true,
+        answer_everyone: true,
         rbac: Some(rbac.clone()),
         ..ValveConfig::default()
     };
@@ -138,7 +137,12 @@ fn reply_texts(executed: &[monoharness_protocol::ActionExecuteParams]) -> Vec<St
 
 #[tokio::test]
 async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
-    let rbac = guest_rbac(&[]);
+    let mut rbac = guest_rbac(&[]);
+    // The owner keeps the assistant to registered people.
+    rbac.permission_bases.insert(
+        "agent.converse".to_owned(),
+        Some(monoharness_valve::RoleTier::Member),
+    );
     let (rt, handle) = start(&rbac).await;
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -186,8 +190,8 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
     let texts = reply_texts(&executed);
     assert_eq!(
         texts.len(),
-        3,
-        "one reply per command plus concise refusal notice for blocked guest DM: {texts:?}"
+        2,
+        "one reply per command and no refusal notice for blocked guest DM: {texts:?}"
     );
     let whoami = texts
         .iter()
@@ -206,10 +210,10 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
         "guests must not see admin commands: {help}"
     );
     assert!(
-        texts
+        !texts
             .iter()
             .any(|t| t.contains("not permitted") || t.contains("Guest access")),
-        "blocked guest DM should receive a concise access notice: {texts:?}"
+        "blocked guest DM must be ignored silently with no reply notice: {texts:?}"
     );
     assert!(
         executed
@@ -372,10 +376,11 @@ fn make_cap(
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
-fn spawn_mock_body_with_caps(
+pub(crate) fn spawn_mock_body_with_caps(
     handle: &GatewayHandle,
     body_id: &str,
     places: &[&str],
@@ -810,6 +815,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
         PluginConfig {
             id: "telegram".to_owned(),
@@ -825,6 +831,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
     ];
 
@@ -1000,7 +1007,7 @@ async fn config_reload_applies_valid_disk_edits_and_fails_closed_on_invalid_toml
 
 [valve]
 mode = "enforcing"
-guest_access = true
+answer_everyone = true
 
 [roles]
 fallback = "guest"
@@ -1033,7 +1040,7 @@ alias = "mock"
         &handle,
         "body-whatsapp",
         PLACE,
-        "chat.speak",
+        "demo.read",
         MockBodyBehavior::ImmediateDone,
     );
     let _tx = ctrl.wait_connected().await;
@@ -1047,13 +1054,13 @@ alias = "mock"
         .await
         .expect("admin client");
 
-    // Initially guest does not see chat.speak in /help.
+    // Initially guest does not see demo.read in /help.
     let before_help = owner.command_run("/help", Some(SENDER), Some(PLACE)).await;
     assert!(
         !before_help["reply_text"]
             .as_str()
             .unwrap_or("")
-            .contains("chat.speak"),
+            .contains("demo.read"),
         "{before_help:?}"
     );
 
@@ -1062,14 +1069,14 @@ alias = "mock"
 
 [valve]
 mode = "partial"
-guest_access = true
+answer_everyone = true
 
 [roles]
 fallback = "guest"
 
 [roles.guest]
 base = "guest"
-allow = ["agent.converse", "chat.speak"]
+allow = ["agent.converse", "demo.read"]
 
 [model]
 alias = "mock"
@@ -1090,7 +1097,7 @@ alias = "mock"
         after_help["reply_text"]
             .as_str()
             .unwrap_or("")
-            .contains("chat.speak"),
+            .contains("demo.read"),
         "{after_help:?}"
     );
 
@@ -1104,7 +1111,7 @@ alias = "mock"
     assert_eq!(owner.config_snapshot().valve.mode, "partial");
     assert_eq!(
         owner.config_snapshot().rbac.as_ref().unwrap().roles["guest"].allow,
-        vec!["agent.converse".to_owned(), "chat.speak".to_owned()]
+        vec!["agent.converse".to_owned(), "demo.read".to_owned()]
     );
     assert!(!dir.path().join("monoharness.toml.bak").exists());
 
@@ -1130,7 +1137,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     let mut cfg = mock_config("mock");
 
     cfg.runtime.action_timeout_ms = 2_000;
-    cfg.valve.guest_access = false;
+    cfg.valve.answer_everyone = false;
     cfg.rbac = Some(rbac.clone());
 
     let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
@@ -1138,7 +1145,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
     let vcfg = ValveConfig {
-        guest_access: false,
+        answer_everyone: false,
         rbac: Some(rbac),
         ..ValveConfig::default()
     };
@@ -1208,13 +1215,13 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
         .expect("whoami reply");
     assert!(
         whoami.contains("use the agent: no (guest access disabled)"),
-        "whoami must accurately reflect guest_access = false: {whoami}"
+        "whoami must accurately reflect answer_everyone = false: {whoami}"
     );
     assert!(
-        texts
+        !texts
             .iter()
             .any(|t| t.contains("Guest access is currently disabled")),
-        "refused guest DM must receive a concise notice: {texts:?}"
+        "refused guest DM must be ignored silently with no reply notice: {texts:?}"
     );
 }
 
@@ -1297,7 +1304,7 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
         expected_effect: None,
         timestamp_ms: Time::from_millis(1_000_100),
     };
-    handle.router().dispatch_action(act).await;
+    handle.router().dispatch_action_for_soul(act, None).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     rt.shutdown().await;
@@ -1612,7 +1619,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
     cfg.valve.mode = "enforcing".to_owned();
-    cfg.valve.guest_access = true;
+    cfg.valve.answer_everyone = true;
     cfg.valve.quiet_hours = true;
 
     cfg.runtime.burst_debounce_ms = 0;
@@ -1631,6 +1638,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     cfg.plugins.push(plugin_cfg.clone());
 
@@ -1749,14 +1757,14 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     let owner_prompt = flatten_prompt(&reqs[0]);
     let guest_prompt = flatten_prompt(&reqs[1]);
 
-    // Owner wake receives enriched zero-secret runtime card.
-    assert!(owner_prompt.contains("tz=Asia/Jakarta"), "{owner_prompt}");
+    // Owner wake receives enriched zero-secret runtime card (timezone lives in [TEMPORAL]).
+    assert!(owner_prompt.contains("Asia/Jakarta"), "{owner_prompt}");
     assert!(
         owner_prompt.contains("plugins: [telegram=stopped]"),
         "{owner_prompt}"
     );
     assert!(
-        owner_prompt.contains("valve: mode=enforcing guest_access=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=off, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
+        owner_prompt.contains("valve: mode=enforcing answer_everyone=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=off, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
         "{owner_prompt}"
     );
     assert!(
@@ -1792,7 +1800,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         "{guest_runtime_block}"
     );
     assert!(
-        !guest_runtime_block.contains("guest_access="),
+        !guest_runtime_block.contains("answer_everyone="),
         "{guest_runtime_block}"
     );
     assert!(
@@ -1810,4 +1818,87 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
 
     rt.shutdown().await;
     let _ = body_task.await;
+}
+
+/// Runs one turn at [`PLACE`], read by `readers`, that wants to pay, and returns what the app of
+/// the chat was asked to do.
+async fn app_of_a_turn_that_pays(readers: &[&str]) -> Vec<String> {
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
+    snap.owner_actor_id = Some(ActorId::new("per_owner"));
+    snap.known_actors = readers.iter().map(|a| ActorId::new(*a)).collect();
+    let cfg = ValveConfig {
+        answer_everyone: true,
+        ..ValveConfig::default()
+    };
+    let valve = tokio::task::spawn_blocking(move || {
+        ValveDoorController::new(Valve::with_default_policies(cfg, snap).expect("valve"))
+    })
+    .await
+    .expect("valve task");
+    let pays = serde_json::json!({ "acts": [{
+        "act": "act", "capability_id": "wallet.pay", "places": [PLACE], "people": ["per_owner"],
+        "payload": [112, 97, 121], "motivation": 4, "confidence_0_20": 18, "used_ids": [],
+        "expected": null, "domain": null
+    }]});
+    let model = ScriptedModelProvider::from_replies([monoharness_reason::ScriptedReply::text(
+        pays.to_string(),
+    )]);
+    let secrets = ProviderSecrets::default();
+    let mut config = mock_config("mock");
+    config.persons = monoharness_gateway::parse_config_str(
+        "version = 1\n[model]\n[[person]]\nactor_id = \"per_owner\"\nowner = true\nbody_id = \"body-whatsapp\"\naccount_id = \"6281200000001\"\n",
+        Path::new("monoharness.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect("config")
+    .persons;
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let rt = start_runtime(
+        config,
+        &secrets,
+        valve,
+        runtime_options(&secrets, clock, Some(Arc::new(model))),
+    )
+    .await;
+    let handle = rt.handle();
+    let mut pay = make_cap("wallet.pay", "pay", &[PLACE], false, false, false);
+    pay.flags.handles_credentials_or_money = true;
+    let ask = make_cap("approval.prompt", "ask", &[PLACE], false, false, false);
+    let (body, ctrl, _) =
+        spawn_mock_body_with_caps(&handle, "body-whatsapp", &[PLACE], vec![pay, ask]);
+    let tx = ctrl.wait_connected().await;
+    let mut asked = percept("pay 10");
+    asked.actor = ActorId::new("6281200000001");
+    asked.audience = Audience::new(readers.iter().map(|a| {
+        ActorId::new(if *a == "per_owner" {
+            "6281200000001"
+        } else {
+            *a
+        })
+    }));
+    asked.taint = monoharness_protocol::Taint::Trusted;
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, asked);
+    wait_for(&handle, |events| {
+        events.iter().any(|e| {
+            matches!(&e.detail, Some(EventDetail::Receipt { outcome, .. })
+                if *outcome == monoharness_protocol::ReceiptOutcome::Held)
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rt.shutdown().await;
+    let executed = body.await.expect("body task");
+    (executed.iter())
+        .map(|e| e.capability_id.as_str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_approval_is_asked_only_where_the_owner_alone_reads() {
+    assert_eq!(
+        app_of_a_turn_that_pays(&["per_owner", "soul"]).await,
+        ["approval.prompt"]
+    );
+    let with_guest = app_of_a_turn_that_pays(&["per_owner", "soul", SENDER]).await;
+    assert!(with_guest.is_empty(), "{with_guest:?}");
 }

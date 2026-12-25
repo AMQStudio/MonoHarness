@@ -19,8 +19,9 @@ use axum::{Router, extract::Request};
 use futures_util::StreamExt;
 use monoharness_gateway::interactions::{InteractionKind, InteractionSession, InteractionState};
 use monoharness_gateway::{
-    AdminError, AssistantScope, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent,
-    SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
+    AdminError, AssistantScope, ConnectError, ConnectRequest, GatewayOwner,
+    MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
+    upload_modality_slot_for_mime,
 };
 use monoharness_protocol::{
     BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Waist2Headers,
@@ -29,17 +30,16 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::artifacts::derive_session_title;
-use crate::auth::{
-    AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
-};
+use crate::auth::{AuthError, CSRF_HEADER, ct_eq, is_loopback_host, is_own_origin};
+use crate::chat_log::{self, ChatState};
 use crate::sse::{
-    decode_payload_value, detail_field, event_audience, event_caused_by, event_id_value,
-    event_kind, event_place, messages_from_events, sse_event, value_text,
+    decode_payload_value, detail_field, event_caused_by, event_id_value, event_kind, event_place,
+    sse_event, value_text,
 };
 use crate::turn_fold::{
-    Activity, ActivityKind, ApprovalRequest, CostSource, InlineInfo, JobState, NoticeLevel, Part,
-    PartBody, PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope, TurnErrorInfo,
-    TurnEv, TurnStatus,
+    ActionText, Activity, ActivityKind, ApprovalRequest, ContextText, CostSource, InlineInfo,
+    JobState, NoticeLevel, Part, PartBody, PartStatus, QuestionState, SpeechRole, ToolState,
+    TurnEnvelope, TurnErrorInfo, TurnEv, TurnStatus,
 };
 use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};
@@ -51,19 +51,23 @@ mod config;
 mod events;
 mod messages;
 mod operator;
+mod plugin_contexts;
 mod plugins;
 mod promises;
 mod questions;
-mod sessions;
+pub(crate) mod sessions;
 mod skills;
+mod soul_photo;
 mod souls;
 mod status;
+mod tasks;
 mod turn_driver;
 mod turn_effects;
 mod turn_error;
 pub use self::{
     approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
-    plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*, status::*,
+    plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
+    soul_photo::*, souls::*, status::*, tasks::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -72,18 +76,6 @@ const DEFAULT_SOUL_ID: &str = "soul";
 /// Gateway concierge place (`builtin-concierge` owns `system:gateway`): the
 /// soul-less system assistant users configure MonoHarness through by chat.
 pub(crate) const CONCIERGE_PLACE: &str = "system:gateway";
-
-/// How long the chat SSE stream waits for this turn's recorded reply after
-/// admission. Real provider calls routinely take 3–10s+ (plus embeddings,
-/// tools, and approvals), so the previous 2s window (20×100ms) dropped most
-/// live replies and leaked them into the next turn. 120s matches the
-/// gateway's default model timeout; the axum keep-alive comment stream
-/// (15s) holds the connection open meanwhile.
-const CHAT_FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
-/// Poll cadence while waiting for the turn's reply to be recorded.
-const CHAT_FLUSH_POLL: Duration = Duration::from_millis(100);
-/// Watchdog for a turn submission that never returns an admission result.
-const CHAT_TURN_WATCHDOG: Duration = Duration::from_secs(180);
 
 // ---------------------------------------------------------------- helpers
 
@@ -124,38 +116,15 @@ fn default_soul_id(owner: &GatewayOwner) -> String {
         .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned())
 }
 
-fn provider_has_credentials(provider: &Value) -> bool {
-    provider.get("key_set").and_then(Value::as_bool) == Some(true)
-        || provider.get("logged_in").and_then(Value::as_bool) == Some(true)
-}
-
-fn provider_is_ready(provider: &Value) -> bool {
-    provider.get("keyless").and_then(Value::as_bool) == Some(true)
-        || provider_has_credentials(provider)
-}
-
-/// Pure setup-readiness check from a `providers.list` payload (single source of
-/// truth for `/api/status`, `/api/setup/status`, chat gating, and `/api/doctor`).
+/// Setup-readiness from a `providers.list` payload (single source of truth for `/api/status`,
+/// `/api/setup/status`, chat gating, and `/api/doctor`): only a selected model that can
+/// answer counts.
 #[must_use]
 pub fn needs_setup_from_providers_list(list: &Value) -> bool {
-    let current = list
-        .get("current")
-        .and_then(|c| c.get("provider"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let Some(providers) = list.get("providers").and_then(Value::as_array) else {
-        return true;
-    };
-    match current {
-        None => !providers.iter().any(provider_has_credentials),
-        Some(cur) => !providers
-            .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(cur))
-            .is_some_and(provider_is_ready),
-    }
+    list.pointer("/current/ready").and_then(Value::as_bool) != Some(true)
 }
 
-/// Setup is needed when the current provider is not keyless and holds no key.
+/// Setup is needed while no selected model can answer.
 pub fn needs_setup(owner: &GatewayOwner) -> bool {
     owner
         .providers_list()
@@ -163,22 +132,28 @@ pub fn needs_setup(owner: &GatewayOwner) -> bool {
         .is_none_or(|list| needs_setup_from_providers_list(&list))
 }
 
-async fn all_events_for_soul(
-    owner: &GatewayOwner,
-    soul_id: &str,
-) -> Result<Vec<Value>, AdminError> {
-    let v = if soul_id.is_empty() || soul_id == DEFAULT_SOUL_ID {
-        owner.events_since(0).await?
-    } else {
-        owner.events_since_soul(0, Some(soul_id)).await?
-    };
-    Ok(v.get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
+/// Continues the turns that the previous process left unfinished and shows them in their chats.
+/// Waits for the virtual web body first: without it a resumed turn could not reply.
+pub async fn resume_interrupted_turns(state: AppState) {
+    let owner = Arc::clone(&state.owner);
+    tokio::spawn(async move { owner.tell_about_lost_apps().await });
+    let web_body = monoharness_protocol::BodyId::new(crate::web_body::WEB_BODY_ID);
+    for _ in 0..50 {
+        if state.owner.handle().router().is_body_connected(&web_body) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Model calls stream only while someone listens, so listen before the first one starts.
+    let hub = state.owner.handle().preview();
+    let _listening = hub.subscribe();
+    for turn in state.owner.resume_turns().await {
+        let preview = hub.subscribe_for_place(&turn.place);
+        tokio::spawn(follow_restarted_turn(state.clone(), turn, preview));
+    }
 }
 
-fn event_timestamp_ms(ev: &Value) -> u64 {
+pub(crate) fn event_timestamp_ms(ev: &Value) -> u64 {
     ev.get("timestamp_ms")
         .or_else(|| ev.get("ts_ms"))
         .or_else(|| ev.get("at_ms"))
@@ -186,7 +161,7 @@ fn event_timestamp_ms(ev: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn is_internal_place(place: &str) -> bool {
+pub(crate) fn is_internal_place(place: &str) -> bool {
     place == CONCIERGE_PLACE
         || place.starts_with("saas:")
         || place.starts_with("gateway:")
@@ -194,7 +169,11 @@ fn is_internal_place(place: &str) -> bool {
         || place.starts_with("core:")
         || place.starts_with("plugin:")
         || place.starts_with("body:")
+        || place.starts_with("cap:")
+        || place.starts_with("task:")
         || place.starts_with("builtin-")
+        // Where an app itself is spoken to, such as `wa:system`.
+        || place.ends_with(":system")
 }
 
 fn soul_from_place(place: &str) -> String {
@@ -211,6 +190,9 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
     if place == CONCIERGE_PLACE {
         return Some(default_soul_id(owner));
     }
+    if monoharness_gateway::is_group_place(place) {
+        return owner.channel_by_place(place).map(|ch| ch.main);
+    }
     let candidate = soul_from_place(place);
     if owner.soul_routable_known(&candidate) {
         return Some(candidate);
@@ -221,18 +203,58 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
     None
 }
 
+/// Finds the assistant whose log has `place`. A chat of a connected app and a task do not name it;
+/// the one that wrote there last counts, because an app can move to another assistant.
+async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Option<String> {
+    if place.starts_with("web:") {
+        return resolve_soul_for_place(owner, place);
+    }
+    let mut souls = vec![default_soul_id(owner)];
+    let listed = owner.souls_list().unwrap_or_default();
+    let rows = listed["souls"].as_array().into_iter().flatten();
+    souls.extend(rows.filter_map(|row| row["soul_id"].as_str().map(str::to_owned)));
+    let mut last = None;
+    for soul in souls {
+        let at = chat_log::last_at(owner, &soul, place).await;
+        if at.is_some() && at > last.as_ref().and_then(|(at, _)| *at) {
+            last = Some((at, soul));
+        }
+    }
+    last.map(|(_, soul)| soul)
+        .or_else(|| resolve_soul_for_place(owner, place))
+}
+
 // ---------------------------------------------------------------- router
 
 /// Builds the authenticated `/api/*` router; `state` seeds the auth layer.
 pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/status", get(status_handler))
+        .route("/conversations", get(conversations_handler))
+        .route("/search", get(search_handler))
+        .route("/channels", post(channels_create_handler))
+        .route(
+            "/channels/from-message",
+            post(channels_from_message_handler),
+        )
+        .route(
+            "/channels/{id}",
+            patch(channels_patch_handler).delete(channels_delete_handler),
+        )
         .route("/setup/status", get(setup_status_handler))
-        .route("/setup/complete", post(setup_complete_handler))
+        .route("/setup/detect", get(setup_detect_handler))
+        .route("/setup/connect", post(setup_connect_handler))
         .route("/souls", get(souls_list_handler).post(souls_create_handler))
         .route(
             "/souls/{id}",
             patch(souls_update_handler).delete(souls_delete_handler),
+        )
+        .route(
+            "/souls/{id}/photo",
+            get(soul_photo_get_handler)
+                .post(soul_photo_upload_handler)
+                .delete(soul_photo_delete_handler)
+                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES + 64 * 1024)),
         )
         .route(
             "/souls/{id}/sessions",
@@ -247,6 +269,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/sessions/{place}/fork", post(session_fork_handler))
         .route("/sessions/{place}/messages", get(messages_handler))
+        .route("/sessions/{place}/welcome", post(session_welcome_handler))
+        .route("/messages/{id}/route", post(message_route_handler))
+        .route("/messages/{id}/kept", delete(message_kept_delete_handler))
+        .route("/proposals/{id}", post(proposal_action_handler))
+        .route("/places/{place}/quiet", get(place_quiet_handler))
         .route("/sessions/{place}/chat", post(chat_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))
@@ -254,6 +281,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/turns/active", get(active_turns_handler))
         .route("/turns/metrics", get(turn_metrics_export_handler))
         .route("/turns/{turn_id}/stream", get(turn_stream_handler))
+        .route("/tasks/{id}/changes", get(task_changes_handler))
+        .route("/tasks/{id}/restore", post(task_restore_handler))
+        .route("/tasks/{id}/reapply", post(task_reapply_handler))
         .route(
             "/attachments",
             post(attachment_post_handler).layer(DefaultBodyLimit::max(
@@ -295,6 +325,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(plugin_config_get_handler).put(plugin_config_put_handler),
         )
         .route("/plugins/{id}/pair", post(plugin_pair_handler))
+        .route(
+            "/plugins/{id}/context",
+            get(plugin_context_get_handler).put(plugin_context_put_handler),
+        )
+        .route("/sessions/{place}/contexts", get(session_contexts_handler))
         .route("/approvals", get(approvals_list_handler))
         .route("/approvals/{id}/resolve", post(approval_resolve_handler))
         .route("/delegations", get(delegations_handler))
@@ -321,6 +356,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/usage", get(usage_handler))
         .route("/people", get(people_handler))
+        .route(
+            "/people/{actor}/abilities",
+            get(person_abilities_handler).patch(person_ability_set_handler),
+        )
         .route("/people/links", post(people_link_create_handler))
         .route(
             "/people/links/{id}",
@@ -328,7 +367,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/promises", get(promises_handler))
         .route("/jobs", get(jobs_handler))
-        .route("/schedules", get(jobs_handler))
+        .route("/schedules", get(schedules_handler))
+        .route(
+            "/schedules/{id}",
+            axum::routing::patch(schedule_change_handler).delete(schedule_delete_handler),
+        )
         .route(
             "/plugins/ui-visibility",
             get(crate::plugin_ui::ui_visibility_get_handler)
@@ -350,6 +393,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/interactions/{id}/submit",
             post(interactions_submit_handler),
         )
+        .route("/interactions/{id}/again", post(interactions_again_handler))
         .route(
             "/interactions/{id}/cancel",
             post(interactions_cancel_handler),
@@ -383,12 +427,14 @@ mod tests {
         assert!(is_internal_place("gateway:model"));
         assert!(is_internal_place("system:gateway"));
         assert!(is_internal_place("core:body_state"));
+        assert!(is_internal_place("task:act-1"));
+        assert!(is_internal_place("wa:system"));
         assert!(!is_internal_place("web:soul"));
         assert!(!is_internal_place("web:soul:abc123"));
     }
 
     #[test]
-    fn interaction_question_maps_form_options_not_field_keys() {
+    fn every_question_of_a_form_reaches_the_card() {
         let sess = InteractionSession {
             id: "ix-1".to_owned(),
             title: "Pertanyaan klarifikasi".to_owned(),
@@ -406,7 +452,6 @@ mod tests {
                             "ide lain".to_owned(),
                         ],
                         default_value: None,
-                        required: true,
                     },
                     monoharness_gateway::interactions::InteractionField {
                         key: "ide_lain".to_owned(),
@@ -414,7 +459,6 @@ mod tests {
                         description: String::new(),
                         options: Vec::new(),
                         default_value: None,
-                        required: false,
                     },
                 ],
             },
@@ -422,12 +466,24 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             result: None,
+            asks: None,
             auto_start_plugin: None,
-            soul_id: None,
         };
         let q = interaction_to_turn_question(&sess).expect("question");
+        let labels: Vec<&str> = q.fields.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, vec!["Mau dibuatkan apa?", "Tulis idemu"]);
+        assert!(q.options.is_empty() && !q.custom);
+
+        // One question with a few answers is a plain question.
+        let mut one = sess;
+        let InteractionKind::Form { fields } = &mut one.kind else {
+            unreachable!()
+        };
+        fields.truncate(1);
+        let q = interaction_to_turn_question(&one).expect("question");
         let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, vec!["laporan", "ringkasan", "ide lain"]);
+        assert!(q.fields.is_empty() && q.custom);
     }
 
     #[test]
@@ -475,10 +531,11 @@ mod tests {
 
     #[test]
     fn upstream_status_parses_plausible_codes_only() {
-        assert_eq!(upstream_status_of("HTTP 429: quota"), Some(429));
-        assert_eq!(upstream_status_of("status_code=503"), Some(503));
-        assert_eq!(upstream_status_of("model call failed in 123ms"), None);
-        assert_eq!(upstream_status_of("no codes here"), None);
+        use monoharness_gateway::http_status_in;
+        assert_eq!(http_status_in("HTTP 429: quota"), Some(429));
+        assert_eq!(http_status_in("status_code=503"), Some(503));
+        assert_eq!(http_status_in("model call failed in 123ms"), None);
+        assert_eq!(http_status_in("no codes here"), None);
     }
 
     #[test]
@@ -497,6 +554,12 @@ mod tests {
 
         let err = classify_turn_error("no connected body owns target place");
         assert_eq!(err.code, "place_not_routed");
+
+        // The reference of the error ends in 401. The key has nothing to do with it.
+        let err = classify_turn_error(
+            r#"model: model call failed (server, model 'x', latency 3943ms): {"code":"unavailable","message":"This service is temporarily unavailable.","reference":"b7f50bba-a620-5ca66f95b401"}"#,
+        );
+        assert_eq!(err.code, "upstream_error");
 
         let err = classify_turn_error("something odd happened");
         assert_eq!(err.code, "turn_failed");
@@ -525,73 +588,16 @@ mod tests {
     }
 
     #[test]
-    fn needs_setup_from_providers_list_recognizes_env_and_keyless_providers() {
-        // No current provider selected, no credentials anywhere -> needs setup
-        // even though keyless providers like ollama exist in the catalog.
-        let unconfigured = json!({
-            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&unconfigured));
-
-        // No current provider selected, but env-var provider key is reported -> ready.
-        let env_configured = json!({
-            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&env_configured));
-
-        // No current provider selected, enabled keyless provider -> ready.
-        let enabled_keyless = json!({
-            "current": { "provider": Value::Null, "model": "llama3" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": true }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&enabled_keyless));
-
-        // Current provider is openai with env key -> ready.
-        let current_env = json!({
-            "current": { "provider": "openai", "model": "gpt-4o" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&current_env));
-
-        // Current provider is openai without key -> needs setup.
-        let current_missing_key = json!({
-            "current": { "provider": "openai", "model": "gpt-4o" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&current_missing_key));
-
-        // Current provider is keyless ollama -> ready.
-        let current_keyless = json!({
-            "current": { "provider": "ollama", "model": "alpha" },
-            "providers": [
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&current_keyless));
-
-        // Unknown current provider id -> needs setup.
-        let current_unknown = json!({
-            "current": { "provider": "missing-provider", "model": "m" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "logged_in": true }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&current_unknown));
+    fn only_a_selected_model_that_can_answer_ends_setup() {
+        let list = |ready: bool| {
+            json!({
+                "current": { "provider": Value::Null, "model": "", "ready": ready },
+                "providers": [{ "id": "openai", "keyless": false, "key_set": true }]
+            })
+        };
+        assert!(needs_setup_from_providers_list(&list(false)));
+        assert!(!needs_setup_from_providers_list(&list(true)));
+        assert!(needs_setup_from_providers_list(&json!({})));
     }
 
     #[test]
@@ -717,6 +723,28 @@ mod tests {
         let b_err = extract_turn_error(&budget, "web:soul").expect("budget error");
         assert_eq!(b_err.code, "daily_token_budget_exhausted");
 
+        // Too many unanswered questions is not the daily limit.
+        let unanswered = vec![json!({
+            "place": "web:soul",
+            "kind": "door_verdict",
+            "detail": {
+                "detail_kind": "door_verdict",
+                "rule": "valve.approval.untrusted_prompts_per_hour",
+                "verdict": "refuse: oversight_budget_exhausted"
+            }
+        })];
+        let u_err = extract_turn_error(&unanswered, "web:soul").expect("unanswered questions");
+        assert_eq!(u_err.code, "unanswered_questions");
+
+        let failed_budget = vec![json!({
+            "place": "web:soul",
+            "kind": "verdict",
+            "payload": r#"{"reason":"budget_exhausted"}"#,
+            "detail": { "detail_kind": "verdict", "label": "turn.failed" }
+        })];
+        let fb_err = extract_turn_error(&failed_budget, "web:soul").expect("turn.failed budget");
+        assert_eq!(fb_err.code, "daily_token_budget_exhausted");
+
         let tool_fail = vec![
             json!({
                 "place": "web:soul",
@@ -789,35 +817,10 @@ mod tests {
         assert_eq!(sched["text"], json!("Morning brief"));
         assert_eq!(sched["due_ms"], json!(2000));
 
-        let events = vec![
-            json!({ "id": 1, "place": "web:soul", "kind": "percept", "payload": "hi" }),
-            json!({ "id": 2, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "normal reply" }),
-            json!({ "id": 3, "place": "web:soul", "kind": "percept", "payload": "[Scheduled: Morning brief] run" }),
-            json!({ "id": 4, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "scheduled alert reply" }),
-        ];
-        // Read cursor = 1 -> 1 normal unread reply + 1 scheduled promise alert.
-        let (cnt, alert, unread) = compute_session_bell_fields(
-            &events,
-            std::slice::from_ref(&sched),
-            "web:soul",
-            "soul",
-            1,
+        assert_eq!(
+            sessions::active_schedule_count_for(std::slice::from_ref(&sched), "web:soul", "soul"),
+            1
         );
-        assert_eq!(cnt, 1);
-        assert!(alert);
-        assert_eq!(unread, 1);
-
-        // Once opened/read up to id 4 -> unread & promise alert clear while active_schedule_count remains 1.
-        let (cnt2, alert2, unread2) = compute_session_bell_fields(
-            &events,
-            std::slice::from_ref(&sched),
-            "web:soul",
-            "soul",
-            4,
-        );
-        assert_eq!(cnt2, 1);
-        assert!(!alert2);
-        assert_eq!(unread2, 0);
     }
 
     #[test]

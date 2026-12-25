@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use monoharness_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, Time};
+use monoharness_protocol::{ActorId, BodyId, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{IdentityConfig, PersonMappingConfig};
@@ -267,21 +267,6 @@ pub struct ActiveActorLink {
     pub evidence_digest: String,
 }
 
-impl ActiveActorLink {
-    /// Converts this link into a protocol [`PrincipalLink`] record.
-    #[must_use]
-    pub fn to_protocol_link(&self) -> PrincipalLink {
-        PrincipalLink {
-            body_id: self.body_id.clone(),
-            platform_actor: ActorId::new(&self.account_id),
-            canonical_actor: self.to_actor.clone(),
-            status: PrincipalLinkStatus::Linked,
-            updated_at_ms: self.linked_at_ms,
-            challenge_hash: Some(self.evidence_digest.clone()),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct ChallengeState {
     primary_body_id: BodyId,
@@ -307,6 +292,10 @@ struct IdentityInner {
     owner_accounts: BTreeSet<(BodyId, String)>,
     /// Explicitly configured owner `ActorId`s.
     owner_actors: BTreeSet<ActorId>,
+    /// People who may only do what the owner says.
+    limited: BTreeSet<ActorId>,
+    /// People the owner allows nothing any more.
+    shut_out: BTreeSet<ActorId>,
     /// Active non-revoked runtime links (`E_link`).
     active_links: BTreeMap<(BodyId, String), ActiveActorLink>,
     /// Open/settled bilateral challenges indexed by `challenge_id`.
@@ -318,6 +307,33 @@ struct IdentityInner {
     guest_aliases: BTreeMap<ActorId, (BodyId, String)>,
     guest_aliases_path: Option<PathBuf>,
     next_challenge_seq: u64,
+}
+
+impl IdentityInner {
+    fn put_persons(&mut self, persons: &[PersonMappingConfig]) {
+        self.config_map.clear();
+        self.owner_accounts.clear();
+        self.owner_actors.clear();
+        self.limited.clear();
+        self.shut_out.clear();
+        for person in persons {
+            if person.is_owner {
+                self.owner_actors.insert(person.actor_id.clone());
+            } else if let Some(limits) = &person.limits {
+                self.limited.insert(person.actor_id.clone());
+                if limits.is_nothing() {
+                    self.shut_out.insert(person.actor_id.clone());
+                }
+            }
+            for acct in &person.accounts {
+                let key = (acct.body_id.clone(), acct.account_id.clone());
+                self.config_map.insert(key.clone(), person.actor_id.clone());
+                if person.is_owner {
+                    self.owner_accounts.insert(key);
+                }
+            }
+        }
+    }
 }
 
 /// Thread-safe canonical `κ(b, a)` identity resolver and bilateral link manager (`4.3`).
@@ -344,23 +360,6 @@ impl IdentityResolver {
             ));
         }
 
-        let mut config_map = BTreeMap::new();
-        let mut owner_accounts = BTreeSet::new();
-        let mut owner_actors = BTreeSet::new();
-
-        for person in persons {
-            if person.is_owner {
-                owner_actors.insert(person.actor_id.clone());
-            }
-            for acct in &person.accounts {
-                let key = (acct.body_id.clone(), acct.account_id.clone());
-                config_map.insert(key.clone(), person.actor_id.clone());
-                if person.is_owner {
-                    owner_accounts.insert(key);
-                }
-            }
-        }
-
         let guest_aliases_path = log_path
             .as_ref()
             .map(|p| p.with_file_name("guest_aliases.jsonl"));
@@ -374,9 +373,11 @@ impl IdentityResolver {
 
         let mut inner = IdentityInner {
             config: identity_cfg,
-            config_map,
-            owner_accounts,
-            owner_actors,
+            config_map: BTreeMap::new(),
+            owner_accounts: BTreeSet::new(),
+            owner_actors: BTreeSet::new(),
+            limited: BTreeSet::new(),
+            shut_out: BTreeSet::new(),
             active_links: BTreeMap::new(),
             challenges: BTreeMap::new(),
             events: Vec::new(),
@@ -385,6 +386,7 @@ impl IdentityResolver {
             guest_aliases_path,
             next_challenge_seq: 1,
         };
+        inner.put_persons(persons);
 
         if let Some(path) = &log_path
             && path.exists()
@@ -424,29 +426,41 @@ impl IdentityResolver {
         let key = (body_id.clone(), account_id.to_owned());
         st.config_map
             .get(&key)
+            .or_else(|| st.active_links.get(&key).map(|l| &l.to_actor))
+            .or_else(|| {
+                let numbers = (st.config_map.iter())
+                    .filter(|((body, _), _)| body.as_str() == crate::config::ANY_APP);
+                let mut mine = numbers
+                    .filter(|((_, n), _)| monoharness_valve::phone::is_number_of(n, account_id));
+                mine.next().map(|(_, actor)| actor)
+            })
             .cloned()
-            .or_else(|| st.active_links.get(&key).map(|l| l.to_actor.clone()))
+    }
+
+    /// Who `actor` counts as in the group `place`, where everybody reads the answer: the group
+    /// itself when the owner allowed it something, else a person without what is for them alone.
+    /// Somebody the owner shut out stays shut out here.
+    #[must_use]
+    pub fn in_group(&self, actor: &ActorId, place: &str) -> ActorId {
+        let st = self.inner.read_unpoisoned("identity lock");
+        if st.owner_actors.contains(actor) || st.shut_out.contains(actor) {
+            return actor.clone();
+        }
+        let group = (BodyId::new(crate::config::GROUP), place.to_owned());
+        if let Some(group) = st.config_map.get(&group) {
+            return group.clone();
+        }
+        if st.limited.contains(actor) {
+            return ActorId::new(format!("{actor}{}", crate::config::AMONG_OTHERS));
+        }
+        actor.clone()
     }
 
     /// Replaces the static `[[person]]` mapping (and re-reads the link log) so edits made in
     /// the TUI take effect on the next message.
     pub fn reload_persons(&self, persons: &[PersonMappingConfig]) {
         let mut st = self.inner.write_unpoisoned("identity lock");
-        st.config_map.clear();
-        st.owner_accounts.clear();
-        st.owner_actors.clear();
-        for person in persons {
-            if person.is_owner {
-                st.owner_actors.insert(person.actor_id.clone());
-            }
-            for acct in &person.accounts {
-                let key = (acct.body_id.clone(), acct.account_id.clone());
-                st.config_map.insert(key.clone(), person.actor_id.clone());
-                if person.is_owner {
-                    st.owner_accounts.insert(key);
-                }
-            }
-        }
+        st.put_persons(persons);
         if let Some(path) = st.log_path.clone()
             && path.exists()
             && let Ok(loaded) = read_identity_events_jsonl(&path)
@@ -469,43 +483,12 @@ impl IdentityResolver {
         HEURISTIC_MERGE_ENABLED
     }
 
-    /// Returns `+∞` (`T_μ = +∞`).
-    #[must_use]
-    pub const fn heuristic_merge_threshold_mu(&self) -> f64 {
-        HEURISTIC_MERGE_THRESHOLD_MU
-    }
-
     /// Resolves `(body_id, account_id)` in strict precedence order:
     /// `[[person]]` config -> non-revoked `actor_linked` -> `per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>`.
     #[must_use]
     pub fn resolve(&self, body_id: &BodyId, account_id: &str) -> ActorId {
         let st = self.inner.read_unpoisoned("identity lock");
         resolve_with_state(&st, body_id, account_id)
-    }
-
-    /// Resolves an ordered stream of `(body_id, account_id)` observations deterministically.
-    #[must_use]
-    pub fn resolve_stream<'a>(
-        &self,
-        stream: impl IntoIterator<Item = (&'a BodyId, &'a str)>,
-    ) -> Vec<ActorId> {
-        let st = self.inner.read_unpoisoned("identity lock");
-        stream
-            .into_iter()
-            .map(|(b, a)| resolve_with_state(&st, b, a))
-            .collect()
-    }
-
-    /// Returns `true` ONLY if `(body_id, account_id)` is directly configured as an owner
-    /// account in `[[person]]`.
-    ///
-    /// Enforces `owner_escalation_guard = true`: a non-owner account linked at runtime can
-    /// never acquire owner-only privileges.
-    #[must_use]
-    pub fn is_owner_account(&self, body_id: &BodyId, account_id: &str) -> bool {
-        let st = self.inner.read_unpoisoned("identity lock");
-        st.owner_accounts
-            .contains(&(body_id.clone(), account_id.to_owned()))
     }
 
     /// Initiates a dual-nonce bilateral challenge to prospectively link `(secondary_body, secondary_account)`
@@ -719,41 +702,20 @@ impl IdentityResolver {
         append_and_persist_event(&mut st, event)
     }
 
-    /// Returns whether `(body_id, account_id)` may view historical private items recorded for
-    /// `historical_actor` at `event_ts_ms`.
-    ///
-    /// When `retroactive_merge = false` (default), linking `(body_id, account_id) -> P_1` NEVER
-    /// grants access to pre-link (`event_ts_ms < linked_at_ms`) private items of `P_1`, nor
-    /// exposes pre-link private items of `P_2` (`from_actor`) to `P_1`.
+    /// When `(body_id, account_id)` was linked to its person, if that link keeps the person's
+    /// earlier history to the accounts it already had. Accounts mapped in `[[person]]` and links
+    /// made with `retroactive_merge` share everything.
     #[must_use]
-    pub fn can_access_historical_actor_item(
-        &self,
-        viewer_body_id: &BodyId,
-        viewer_account_id: &str,
-        historical_actor: &ActorId,
-        event_ts_ms: Time,
-    ) -> bool {
+    pub fn linked_without_history_since(&self, body_id: &BodyId, account_id: &str) -> Option<Time> {
         let st = self.inner.read_unpoisoned("identity lock");
-        let key = (viewer_body_id.clone(), viewer_account_id.to_owned());
-
-        // Static config mapping is present from t = 0.
-        if let Some(cfg_actor) = st.config_map.get(&key) {
-            return cfg_actor == historical_actor;
+        let key = (body_id.clone(), account_id.to_owned());
+        if st.config_map.contains_key(&key) {
+            return None;
         }
-
-        if let Some(link) = st.active_links.get(&key) {
-            if event_ts_ms >= link.linked_at_ms {
-                return &link.to_actor == historical_actor;
-            }
-            // Pre-link item: if retroactive_merge is false, viewer only matches its pre-link identity.
-            if !link.retroactive_merge {
-                return &link.from_actor == historical_actor;
-            }
-            return &link.to_actor == historical_actor || &link.from_actor == historical_actor;
-        }
-
-        let derived = derive_per_actor_id(viewer_body_id, viewer_account_id);
-        &derived == historical_actor
+        st.active_links
+            .get(&key)
+            .filter(|link| !link.retroactive_merge)
+            .map(|link| link.linked_at_ms)
     }
 
     /// Returns a snapshot of all append-only [`IdentityLinkEvent`]s recorded so far.

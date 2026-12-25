@@ -226,6 +226,16 @@ impl DeclassToken {
     }
 }
 
+/// Where a linked account's view of its person's history starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HistoryStart {
+    /// When the account was linked.
+    pub at_ms: Time,
+    /// First event recorded from then on.
+    pub event: EventId,
+}
+
 /// Pre-Step-5 privacy scope governing candidate recall and context assembly (`R-33`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -235,6 +245,9 @@ pub struct VisibleScope {
     pub target_place: Option<PlaceId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declass_tokens: Vec<DeclassToken>,
+    /// Set when the reader is an account linked to its person without sharing earlier history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_start: Option<HistoryStart>,
 }
 
 impl VisibleScope {
@@ -245,14 +258,42 @@ impl VisibleScope {
             audience,
             target_place,
             declass_tokens: Vec::new(),
+            history_start: None,
         }
     }
 
-    /// Returns `true` when `audience(context) ⊆ audience(item)` (with non-empty audiences)
-    /// or an active [`DeclassToken`] explicitly authorizes `item_event`.
+    /// Whether `event` is history from before the reader's account was linked. What was said in
+    /// the reader's own place stays visible, so an item whose place is unknown is hidden.
+    #[must_use]
+    pub fn predates_link(&self, event: EventId, place: Option<&PlaceId>) -> bool {
+        self.history_start.is_some_and(|start| event < start.event)
+            && (place.is_none() || place != self.target_place.as_ref())
+    }
+
+    /// [`Self::allows_in`] for an item whose place is not known.
     #[must_use]
     pub fn allows(&self, item_audience: &Audience, item_event: Option<EventId>, now: Time) -> bool {
-        if !self.audience.is_empty()
+        self.allows_in(None, item_audience, item_event, now)
+    }
+
+    /// Returns `true` when `audience(context) ⊆ audience(item)` (with non-empty audiences) and the
+    /// item does not predate the reader's account link, or an active [`DeclassToken`] explicitly authorizes `item_event`.
+    #[must_use]
+    pub fn allows_in(
+        &self,
+        item_place: Option<&PlaceId>,
+        item_audience: &Audience,
+        item_event: Option<EventId>,
+        now: Time,
+    ) -> bool {
+        // What happens in a task stays there; only its report leaves it.
+        if item_place.is_some_and(|place| {
+            place.task().is_some() && self.target_place.as_ref() != Some(place)
+        }) {
+            return false;
+        }
+        if !item_event.is_some_and(|event| self.predates_link(event, item_place))
+            && !self.audience.is_empty()
             && !item_audience.is_empty()
             && self.audience.is_subset_of(item_audience)
         {
@@ -372,11 +413,10 @@ impl ActionCanonicalInput {
 }
 
 /// Capability classification metadata declared in `[contributes.capabilities.<id>]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityKind {
-    #[default]
     Read,
     Write,
     Exec,
@@ -396,12 +436,49 @@ pub struct CapabilityFlags {
     /// Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.
     #[serde(default)]
     pub gateway_internal: bool,
-    /// Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`).
+    /// Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`). Guardrails
+    /// treat a capability without one as changing state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<CapabilityKind>,
     /// Hint that long outputs from this capability should be spilled into a readable receipt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spill: bool,
+    /// Moves money or reads or changes credentials: the owner approves every use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handles_credentials_or_money: bool,
+    /// Listed to the model by id and short description only; the model reads and runs it through
+    /// `tool.describe` and `tool.call`. A listing preference: it grants and restricts nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
+    /// Every change is kept with what stood there before, stays in the plugin's own storage or the
+    /// chosen folder, and the person can undo it. The owner is not asked for such a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undoable: bool,
+}
+
+impl CapabilityFlags {
+    /// Flags of a capability that two bodies offer under one id: every effect either declares.
+    #[must_use]
+    pub fn combined_with(self, other: Self) -> Self {
+        Self {
+            communicative: self.communicative || other.communicative,
+            identity_changing: self.identity_changing || other.identity_changing,
+            irreversible: self.irreversible || other.irreversible,
+            pin_static_core: self.pin_static_core || other.pin_static_core,
+            gateway_internal: self.gateway_internal || other.gateway_internal,
+            kind: match (self.kind, other.kind) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                // One of them may change state without saying so.
+                (one, two) => one.or(two).filter(|kind| *kind != CapabilityKind::Read),
+            },
+            spill: self.spill || other.spill,
+            handles_credentials_or_money: self.handles_credentials_or_money
+                || other.handles_credentials_or_money,
+            // One body that lists it directly is enough to list it directly.
+            on_demand: self.on_demand && other.on_demand,
+            undoable: self.undoable && other.undoable,
+        }
+    }
 }
 
 /// Optional expected physical/sensor effect declared for a capability (`R-09`).
@@ -426,6 +503,20 @@ pub struct CapabilityDescriptor {
     pub capability_schema_hash: CapabilitySchemaHash,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensed_effect: Option<SensedEffect>,
+    /// JSON Schema of the arguments, an object. The model gets it with the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+}
+
+impl CapabilityDescriptor {
+    /// The description with the shape of the arguments, for a reader that gets text only.
+    #[must_use]
+    pub fn described(&self) -> String {
+        match &self.parameters {
+            Some(schema) => format!("{} Arguments (JSON Schema): {schema}", self.description),
+            None => self.description.clone(),
+        }
+    }
 }
 
 /// Sorts capability descriptors deterministically by capability id and schema hash,

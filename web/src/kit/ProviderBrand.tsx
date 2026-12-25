@@ -295,7 +295,7 @@ export function ProviderLogo({
     <span
       style={{ width: size, height: size }}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[4px] border border-borderstrong bg-surface2 text-[10px] font-semibold leading-none text-fg2",
+        "inline-flex shrink-0 items-center justify-center rounded-[4px] border border-borderstrong bg-surface2 text-2xs font-semibold leading-none text-fg2",
         className,
       )}
       aria-hidden="true"
@@ -378,14 +378,14 @@ function CustomBrandSelect({
           "flex w-full items-center gap-2 text-left transition-colors",
           focusRing,
           compact
-            ? "h-7 max-w-[220px] rounded-md px-1.5 text-[12px] text-fg2 hover:bg-surface2 hover:text-fg"
+            ? "h-7 max-w-[220px] rounded-md px-1.5 text-2xs text-fg2 hover:bg-hover hover:text-fg"
             : "h-9 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg hover:border-borderstrong focus-visible:border-ring",
         )}
       >
         {triggerLogoId && !compact ? <ProviderLogo id={triggerLogoId} name={active?.rightLogoName ?? active?.label} size={16} /> : null}
         <span className="min-w-0 truncate">{triggerText}</span>
         {compact ? null : (
-          <ChevronDown className={cn("ml-auto size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+          <ChevronDown className={cn("ml-auto size-4 shrink-0 text-mutedfg transition-transform", open && "rotate-180")} aria-hidden="true" />
         )}
       </button>
 
@@ -395,7 +395,7 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "mono-pop-in thin-scroll absolute z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
+            "mono-float thin-scroll absolute z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-overlay",
             compact ? "bottom-full right-0 mb-1 w-max min-w-[260px] max-w-[min(340px,calc(100vw-2rem))]" : "top-full left-0 mt-1 w-full min-w-[240px]",
           )}
         >
@@ -411,19 +411,19 @@ function CustomBrandSelect({
                     setOpen(false);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface2",
+                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover",
                     selected && "bg-sidebar/70 font-medium",
                   )}
                 >
                   {opt.logoId ? <ProviderLogo id={opt.logoId} name={opt.label} size={15} /> : null}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] leading-snug text-fg">{opt.label}</span>
+                    <span className="block truncate text-xs leading-snug text-fg">{opt.label}</span>
                     {opt.sublabel && opt.sublabel !== opt.label ? (
-                      <span className="block truncate font-mono text-[10px] leading-tight text-mutedfg">{opt.sublabel}</span>
+                      <span className="block truncate font-mono text-2xs leading-tight text-mutedfg">{opt.sublabel}</span>
                     ) : null}
                   </span>
                   {opt.badge ? (
-                    <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">{opt.badge}</span>
+                    <span className="shrink-0 rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{opt.badge}</span>
                   ) : null}
                   {selected ? <Check className="size-3.5 shrink-0 text-fg" aria-hidden="true" /> : null}
                   {opt.rightLogoId ? (
@@ -439,7 +439,7 @@ function CustomBrandSelect({
             );
           })}
           {emptyHint && options.length <= 1 ? (
-            <li role="presentation" className="px-2.5 py-2 text-[11px] text-mutedfg">
+            <li role="presentation" className="px-2.5 py-2 text-2xs text-mutedfg">
               {emptyHint}
             </li>
           ) : null}
@@ -478,65 +478,6 @@ export function ProviderSelect({
       onChange={onChange}
       ariaLabel={ariaLabel}
       className={className}
-    />
-  );
-}
-
-/**
- * Model alias picker. `models` are registry aliases (`id` = alias, `name` = display name); the
- * empty value means "inherit", labelled with the inherited alias when known.
- */
-export function ModelSelect({
-  models,
-  value,
-  onChange,
-  ariaLabel,
-  emptyLabel,
-  emptyHint,
-  inheritedModel,
-  compact,
-  className,
-  open,
-  onOpenChange,
-}: {
-  models: { id: string; name?: string }[];
-  value: string;
-  onChange: (id: string) => void;
-  ariaLabel: string;
-  emptyLabel: string;
-  emptyHint?: string;
-  inheritedModel?: string;
-  compact?: boolean;
-  className?: string;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}) {
-  const option = (id: string, name?: string): SelectOption => ({
-    value: id,
-    label: name || formatModelName(id),
-    sublabel: id,
-    rightLogoId: id,
-  });
-  const list: { id: string; name?: string }[] = value && !models.some((m) => m.id === value) ? [{ id: value }, ...models] : models;
-  const aliasOptions = list.map((m) => option(m.id, m.name));
-  const inherited = inheritedModel ? models.find((m) => m.id === inheritedModel) : undefined;
-  // The inherited alias is listed already: select it instead of a separate "inherit" row.
-  const options = inherited
-    ? aliasOptions
-    : [inheritedModel ? { ...option(inheritedModel), value: "" } : { value: "", label: emptyLabel }, ...aliasOptions];
-  const effectiveValue = !value && inherited ? inherited.id : value;
-  return (
-    <CustomBrandSelect
-      value={effectiveValue}
-      options={options}
-      onChange={onChange}
-      ariaLabel={ariaLabel}
-      placeholder={emptyLabel}
-      emptyHint={emptyHint}
-      compact={compact}
-      className={className}
-      open={open}
-      onOpenChange={onOpenChange}
     />
   );
 }

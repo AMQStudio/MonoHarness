@@ -68,8 +68,14 @@ fn decode_attachment_handle_param(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Whose file `handle` (`att:<scope>:<hash>`) is: the owner's, or of somebody who sent it in a
+/// connected app. Only the owner opens the page, and every chat is theirs to read.
+fn sender_scope(handle: &str) -> Option<&str> {
+    let (scope, _) = handle.strip_prefix("att:")?.split_once(':')?;
+    Some(scope)
+}
+
 pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
-    let owner_scope = s.owner.owner_actor().as_str().to_owned();
     let meta_map = s.attachment_meta.lock().unwrap_or_else(|e| e.into_inner());
     let store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
     for msg in messages {
@@ -90,13 +96,9 @@ pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
                 continue;
             }
             let cached = meta_map.get(&handle);
-            let stored = store.get_scoped_metadata("web", &handle).or_else(|| {
-                if handle.starts_with(&format!("att:{owner_scope}:")) {
-                    store.get_scoped_metadata(&owner_scope, &handle)
-                } else {
-                    None
-                }
-            });
+            let stored = store
+                .get_scoped_metadata("web", &handle)
+                .or_else(|| store.get_scoped_metadata(sender_scope(&handle)?, &handle));
             let existing_name = obj
                 .get("filename")
                 .and_then(Value::as_str)
@@ -131,6 +133,40 @@ pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
     }
 }
 
+/// Keeps `bytes` in the attachment store, where the WebUI can read them again.
+pub(super) fn store_web_file(
+    store: &std::sync::Mutex<monoharness_gateway::AttachmentStore>,
+    actor: &monoharness_protocol::ActorId,
+    now: monoharness_protocol::Time,
+    slot: ModalitySlot,
+    bytes: &[u8],
+    filename: &str,
+    mime: &str,
+) -> Result<monoharness_protocol::AttachmentHandle, String> {
+    let params = BlobPutParams {
+        headers: Waist2Headers::new("web-upload"),
+        sha256: sha256_hex(bytes),
+        byte_len: bytes.len() as u64,
+        inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
+    };
+    let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+    let staged = store
+        .put_staged_blob(Some("web"), params, now)
+        .map_err(|e| format!("custody_error:{e}"))?;
+    store
+        .promote_staged_blob_named(
+            &staged.blob_ref,
+            "web",
+            actor,
+            None,
+            slot,
+            now,
+            Some(filename),
+            Some(mime),
+        )
+        .map_err(|e| format!("custody_error:{e}"))
+}
+
 pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipart) -> Response {
     while let Some(field) = match mp.next_field().await {
         Ok(f) => f,
@@ -155,64 +191,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
         let actor = s.owner.owner_actor().clone();
         let size = bytes.len() as u64;
         let slot = upload_modality_slot_for_mime(&mime).unwrap_or(ModalitySlot::SensorBlob);
-        let result: Result<monoharness_protocol::AttachmentHandle, (StatusCode, String)> = {
-            let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
-            if bytes.len() <= MAX_INLINE_ATTACHMENT_BYTES {
-                store
-                    .ingest_inline_bytes_named(
-                        "web",
-                        &actor,
-                        None,
-                        slot,
-                        &bytes,
-                        now,
-                        Some(&filename),
-                        Some(&mime),
-                    )
-                    .map_err(|e| match e {
-                        monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded {
-                            ..
-                        } => (
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            "attachment_too_large".to_owned(),
-                        ),
-                        other => (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("custody_error:{other}"),
-                        ),
-                    })
-            } else {
-                let params = BlobPutParams {
-                    headers: Waist2Headers::new("web-upload"),
-                    sha256: sha256_hex(&bytes),
-                    byte_len: size,
-                    inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
-                };
-                match store.put_staged_blob(Some("web"), params, now) {
-                    Ok(staged) => store
-                        .promote_staged_blob_named(
-                            &staged.blob_ref,
-                            "web",
-                            &actor,
-                            None,
-                            slot,
-                            now,
-                            Some(&filename),
-                            Some(&mime),
-                        )
-                        .map_err(|e| {
-                            (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                format!("custody_error:{e}"),
-                            )
-                        }),
-                    Err(e) => Err((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("custody_error:{e}"),
-                    )),
-                }
-            }
-        };
+        let result = store_web_file(&s.attachments, &actor, now, slot, &bytes, &filename, &mime);
         return match result {
             Ok(handle) => {
                 let meta = json!({
@@ -232,7 +211,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                     "url": format!("/api/attachments/{}", encode_attachment_handle_uri(&handle.handle_id)),
                 }))
             }
-            Err((status, msg)) => err_json(status, &msg),
+            Err(msg) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &msg),
         };
     }
     err_json(StatusCode::BAD_REQUEST, "missing_file_field")
@@ -263,19 +242,17 @@ pub async fn attachment_get_handler(
         return err_json(StatusCode::BAD_REQUEST, "invalid_attachment_handle");
     };
     let now = s.owner.handle().clock().now();
-    let owner_scope = s.owner.owner_actor().as_str().to_owned();
     let (bytes_res, stored_meta) = {
         let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
         match store.fetch_scoped_bytes("web", &handle, now) {
             Ok(data) => (Ok(data), store.get_scoped_metadata("web", &handle)),
-            Err(monoharness_gateway::AttachmentCustodyError::NotFound { .. })
-                if handle.starts_with(&format!("att:{owner_scope}:")) =>
-            {
-                let res = store.fetch_scoped_bytes(&owner_scope, &handle, now);
-                let meta = store.get_scoped_metadata(&owner_scope, &handle);
-                (res, meta)
-            }
-            Err(e) => (Err(e), None),
+            Err(e) => match sender_scope(&handle) {
+                Some(scope) => (
+                    store.fetch_scoped_bytes(scope, &handle, now),
+                    store.get_scoped_metadata(scope, &handle),
+                ),
+                None => (Err(e), None),
+            },
         }
     };
     match bytes_res {

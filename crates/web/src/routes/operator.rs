@@ -53,6 +53,31 @@ pub async fn people_handler(State(s): State<AppState>, Query(q): Query<Value>) -
     gov_call(&s, "people.list", soul_params(&q)).await
 }
 
+pub async fn person_abilities_handler(
+    State(s): State<AppState>,
+    Path(actor): Path<String>,
+) -> Response {
+    match s.owner.person_abilities(&actor) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `PATCH /api/people/{actor}/abilities` `{id, allowed}`.
+pub async fn person_ability_set_handler(
+    State(s): State<AppState>,
+    Path(actor): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (Some(id), Some(allowed)) = (body["id"].as_str(), body["allowed"].as_bool()) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_id_or_allowed");
+    };
+    match s.owner.set_person_ability(&actor, id, allowed).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
 pub async fn people_link_create_handler(
     State(s): State<AppState>,
     Json(body): Json<Value>,
@@ -233,8 +258,8 @@ pub async fn doctor_handler(State(s): State<AppState>) -> Response {
                 checks.push(doctor_row(
                     "providers",
                     "fail",
-                    "no provider configured with credentials".to_owned(),
-                    "open Settings · Providers and add a key, or pick a keyless local provider",
+                    "no selected model can answer".to_owned(),
+                    "connect an account and select a model in Settings",
                 ));
             }
         }
@@ -400,25 +425,8 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
         }
     }
     if let Some(actor_roles) = rbac.get("actor_roles").and_then(Value::as_object) {
-        let known_persons = state.owner.persons();
-        // PersonMappingConfig is Deserialize-only; project the fields the
-        // [[persons]] TOML parser reads.
-        let mut persons: Vec<Value> = known_persons
-            .iter()
-            .map(|p| {
-                json!({
-                    "actor_id": p.actor_id.as_str(),
-                    "name": p.name,
-                    "is_owner": p.is_owner,
-                    "accounts": p
-                        .accounts
-                        .iter()
-                        .map(|a| json!({ "body_id": a.body_id.as_str(), "account_id": a.account_id }))
-                        .collect::<Vec<_>>(),
-                    "roles": p.roles,
-                })
-            })
-            .collect();
+        let known = monoharness_gateway::concierge::persons_patch_json(&state.owner.persons());
+        let mut persons = known["person"].as_array().cloned().unwrap_or_default();
         for (actor, roles) in actor_roles {
             let Some(row) = persons
                 .iter_mut()
@@ -430,7 +438,7 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
                 .expect("person object")
                 .insert("roles".to_owned(), roles.clone());
         }
-        patch.insert("persons".to_owned(), Value::Array(persons));
+        patch.insert("person".to_owned(), Value::Array(persons));
     }
     Ok(Value::Object(patch))
 }
@@ -470,7 +478,7 @@ pub async fn rbac_patch_handler(
                 "expected_epoch": epoch,
                 "config_patch": { "rbac": rbac },
             });
-            match s.owner.souls_update(&params) {
+            match s.owner.souls_update(&params).await {
                 Ok(v) => ok_json(json!({ "ok": true, "soul": v })),
                 Err(e) => admin_err(&e),
             }

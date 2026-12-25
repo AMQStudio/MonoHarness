@@ -7,6 +7,7 @@ import { classifyPreviewKind } from "./UniversalFilePreview";
 import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
 import { useT } from "./useT";
 import { AttachmentTypeBadge } from "./AttachmentTypeBadge";
 
@@ -85,7 +86,7 @@ export function AssistantMediaList({
                 code={svg ? `<div style="display:flex;justify-content:center">${item.content}</div>` : item.content}
                 deferred={!mermaid && !isInlineHtmlActive(`${messageId}:media:${key}`)}
               />
-              {downloadHref && <a href={downloadHref} download={label} className="inline-flex items-center gap-1 text-xs text-fg2 hover:text-fg">
+              {downloadHref && <a href={downloadHref} download={label} className="inline-flex min-h-6 items-center gap-1 text-xs text-fg2 hover:text-fg">
                 <Download className="size-3" aria-hidden="true" />{t.download}
               </a>}
               {item.caption && <p className="text-xs text-mutedfg">{item.caption}</p>}
@@ -107,7 +108,7 @@ export function AssistantMediaList({
                   <span className="truncate">{label}</span>
                 </span>
                 {downloadHref ? (
-                  <a href={downloadHref} download={label} className="inline-flex items-center gap-1 text-xs text-fg2 hover:text-fg">
+                  <a href={downloadHref} download={label} className="inline-flex min-h-6 items-center gap-1 text-xs text-fg2 hover:text-fg">
                     <Download className="size-3" aria-hidden="true" />
                     {t.download}
                   </a>
@@ -134,7 +135,7 @@ export function AssistantMediaList({
                     <a
                       href={downloadHref}
                       download={label}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-hover hover:text-fg"
                     >
                       <Download className="size-3" aria-hidden="true" />
                       {t.download}
@@ -163,7 +164,7 @@ export function AssistantMediaList({
               <div className="flex items-center justify-between gap-2 text-xs text-mutedfg">
                 <span className="truncate">{item.caption || label}</span>
                 {downloadHref ? (
-                  <a href={downloadHref} download={label} className="inline-flex shrink-0 items-center gap-1 hover:text-fg">
+                  <a href={downloadHref} download={label} className="inline-flex min-h-6 shrink-0 items-center gap-1 hover:text-fg">
                     <Download className="size-3" aria-hidden="true" />
                     {t.download}
                   </a>
@@ -193,7 +194,7 @@ export function AssistantMediaList({
             <AttachmentTypeBadge filename={label} mimeType={item.mime_type} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-semibold text-fg">{item.title || label}</p>
-              <p className="truncate text-[11px] text-mutedfg">
+              <p className="truncate text-2xs text-mutedfg">
                 {item.caption || previewPath || label}
                 {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes)}` : ""}
               </p>
@@ -210,7 +211,7 @@ export function AssistantMediaList({
                   href={downloadHref}
                   download={label}
                   aria-label={`${t.download}: ${label}`}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-hover hover:text-fg"
                 >
                   <Download className="size-3" aria-hidden="true" />
                   {t.download}
@@ -221,20 +222,9 @@ export function AssistantMediaList({
           </div>
         );
       })}
-      {lightboxItem ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={lightboxItem.label}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
-        >
-          <button type="button" aria-label={t.close} onClick={() => setLightboxItem(null)} className="fixed inset-0 cursor-default bg-black/70" />
-          <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
-            <img src={lightboxItem.src} alt={lightboxItem.label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
-            <Button type="button" size="sm" variant="secondary" onClick={() => setLightboxItem(null)}>{t.close}</Button>
-          </div>
-        </div>
-      ) : null}
+      <Dialog open={!!lightboxItem} onClose={() => setLightboxItem(null)} title={lightboxItem?.label ?? ""} wide>
+        {lightboxItem ? <img src={lightboxItem.src} alt={lightboxItem.label} className="mx-auto mb-5 max-h-[80vh] max-w-full rounded-xl object-contain px-5" /> : null}
+      </Dialog>
     </div>
   );
 }

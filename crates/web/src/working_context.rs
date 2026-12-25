@@ -9,12 +9,10 @@
 //!   silently lost.
 //! - Manages structured `question` prompts (`question_asked` -> `POST /api/questions/{id}/reply|dismiss`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 
 const DEFAULT_TOOL_PREVIEW_MAX_BYTES: usize = 8192;
 const MAX_RETAINED_SPILL_TURNS: usize = 64;
@@ -67,10 +65,21 @@ pub struct TurnQuestionItem {
     pub question: String,
     #[serde(default)]
     pub options: Vec<QuestionOption>,
+    /// Several questions on one card, each with a label of its own; `question` stands above them.
+    /// One answer comes back for each that was filled in, with its label.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<monoharness_gateway::interactions::InteractionField>,
     #[serde(default)]
     pub multiple: bool,
     #[serde(default = "default_true")]
     pub custom: bool,
+    /// The answer is a key or password: it goes to the secrets and is never shown or kept here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// The plugin that this card connects. A phone or a website answers it, and what to scan or
+    /// type is read from the interaction with this id while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connects: Option<String>,
     #[serde(default)]
     pub answered: bool,
     #[serde(default)]
@@ -81,12 +90,6 @@ pub struct TurnQuestionItem {
 
 const fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QuestionOutcome {
-    Answered(Vec<String>),
-    Dismissed,
 }
 
 pub const QUESTION_CONDITION_PREFIX: &str = "question:";
@@ -121,44 +124,6 @@ pub struct ResolvedQuestionRecord {
     pub turn_id: String,
     pub item: TurnQuestionItem,
     pub continuation_text: String,
-    pub had_waiter: bool,
-}
-
-/// Live turn wakers keyed by the core `ExpectationBook` expectation id.
-/// Question content, options, and answer state live exclusively in the book.
-pub struct PendingQuestionRegistry {
-    waiters: Mutex<HashMap<u64, oneshot::Sender<QuestionOutcome>>>,
-}
-
-impl Default for PendingQuestionRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PendingQuestionRegistry {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            waiters: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn register_waiter(&self, expectation_id: u64) -> oneshot::Receiver<QuestionOutcome> {
-        let (tx, rx) = oneshot::channel();
-        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(expectation_id, tx);
-        rx
-    }
-
-    /// Fires the live waker for `expectation_id`, returning `true` if a turn was waiting.
-    pub fn wake(&self, expectation_id: u64, outcome: QuestionOutcome) -> bool {
-        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .remove(&expectation_id)
-            .and_then(|tx| tx.send(outcome).ok())
-            .is_some()
-    }
 }
 
 /// Ephemeral intra-turn state accumulated strictly for one multi-step user turn.
@@ -173,21 +138,8 @@ pub struct WorkingContext {
 }
 
 impl WorkingContext {
-    pub fn upsert_task(&mut self, task: WorkingTask) {
-        if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == task.id) {
-            *existing = task;
-        } else {
-            self.tasks.push(task);
-        }
-    }
-
     pub fn upsert_bg_task(&mut self, summary: BgTaskSummary) {
         self.bg_tasks.insert(summary.job_id.clone(), summary);
-    }
-
-    #[must_use]
-    pub fn sorted_bg_tasks(&self) -> Vec<BgTaskSummary> {
-        self.bg_tasks.values().cloned().collect()
     }
 
     /// Bounded single-pass pruning/spillover guard: ensures any individual `action_id` is spilled
@@ -432,8 +384,11 @@ mod tests {
                     label: "Sandbox (Recommended)".to_owned(),
                     description: "Isolated".to_owned(),
                 }],
+                fields: Vec::new(),
                 multiple: false,
                 custom: true,
+                secret: false,
+                connects: None,
                 answered: false,
                 dismissed: false,
                 answers: None,
@@ -443,18 +398,6 @@ mod tests {
         assert!(encoded.starts_with(QUESTION_CONDITION_PREFIX));
         assert_eq!(decode_question_condition(&encoded), Some(rec));
         assert_eq!(decode_question_condition("plain condition"), None);
-
-        let reg = PendingQuestionRegistry::new();
-        let mut rx = reg.register_waiter(42);
-        assert!(reg.wake(
-            42,
-            QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
-        ));
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
-        );
-        assert!(!reg.wake(42, QuestionOutcome::Dismissed));
     }
 
     #[test]

@@ -6,7 +6,10 @@
 
 use core::fmt;
 
-use monoharness_protocol::{Audience, CapabilityId, EventId, ReceiptOutcome, Taint, Time};
+use monoharness_protocol::{
+    Audience, CapabilityDescriptor, CapabilityId, CapabilityKind, EventId, ReceiptOutcome, Taint,
+    Time,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSTRAINTS: usize = 16;
@@ -264,6 +267,16 @@ impl WorkingMemoryState {
             && self.touched_artifacts.is_empty()
             && self.verification_state.is_empty()
             && self.decisions.is_empty()
+    }
+
+    /// Returns `true` when the place's plan has steps and every step is marked `Done`.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        !self.plan_steps.is_empty()
+            && self
+                .plan_steps
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Done)
     }
 
     /// Estimates serialized/rendered footprint in bytes for `ContextSections` accounting.
@@ -524,29 +537,17 @@ impl WorkingMemoryState {
     }
 }
 
-/// Returns `true` if `cap_id` belongs to generic filesystem or shell/exec capability namespaces.
+/// Whether a tool runs commands, by what its plugin declares.
 #[must_use]
-pub fn is_workspace_or_shell_capability(cap_id: &str) -> bool {
-    let lower = cap_id.trim().to_ascii_lowercase();
-    lower.starts_with("fs.")
-        || lower.starts_with("file.")
-        || lower.starts_with("shell.")
-        || lower.starts_with("exec.")
-        || lower.starts_with("terminal.")
-        || lower == "bash"
-        || lower.starts_with("bash.")
-        || lower == "shell"
-        || lower == "exec"
+pub fn runs_commands(tool: &CapabilityDescriptor) -> bool {
+    tool.flags.kind == Some(CapabilityKind::Exec)
 }
 
-/// Returns `true` if `cap_id` belongs to generic web, search, fetch, or MCP capability namespaces.
+/// Whether a tool brings text from outside, by what its plugin declares. An MCP server declares
+/// nothing.
 #[must_use]
-pub fn is_web_or_mcp_capability(cap_id: &str) -> bool {
-    let lower = cap_id.trim().to_ascii_lowercase();
-    lower.starts_with("web.")
-        || lower.starts_with("search.")
-        || lower.starts_with("mcp.")
-        || lower.starts_with("fetch.")
+pub fn reads_the_web(tool: &CapabilityDescriptor) -> bool {
+    tool.flags.kind == Some(CapabilityKind::Network) || tool.id.as_str().starts_with("mcp.")
 }
 
 fn is_verification_command_capability(cap_id: &str) -> bool {
@@ -1313,19 +1314,5 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("error[E0425]"))
         );
-    }
-
-    #[test]
-    fn capability_classifiers_distinguish_workspace_and_web_namespaces() {
-        assert!(is_workspace_or_shell_capability("fs.write"));
-        assert!(is_workspace_or_shell_capability("shell.exec"));
-        assert!(is_workspace_or_shell_capability("exec.run"));
-        assert!(!is_workspace_or_shell_capability("chat.speak"));
-        assert!(!is_workspace_or_shell_capability("web.search"));
-
-        assert!(is_web_or_mcp_capability("web.search"));
-        assert!(is_web_or_mcp_capability("search.docs"));
-        assert!(is_web_or_mcp_capability("mcp.context7.query"));
-        assert!(!is_web_or_mcp_capability("memory.recall"));
     }
 }

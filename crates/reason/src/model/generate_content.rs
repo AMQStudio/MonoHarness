@@ -529,3 +529,43 @@ impl GenerateContentModelProvider {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialect_generate_content_preserves_transcript_roles_and_now_last() {
+        let provider = GenerateContentModelProvider::new(GenerateContentModelConfig::new(
+            "https://example.invalid/v1beta",
+            None,
+        ))
+        .expect("provider");
+        let mut req = ModelRequest::text(
+            monoharness_protocol::EventId::new(10),
+            monoharness_core::ModelPurpose::Reason,
+            "m",
+            "stable system",
+            "now trigger",
+        );
+        req.messages = vec![
+            crate::model::ModelMessage::text(MessageRole::System, "stable system"),
+            crate::model::ModelMessage::text(MessageRole::User, "earlier user"),
+            crate::model::ModelMessage::text(MessageRole::Assistant, "earlier reply"),
+            crate::model::ModelMessage::text(MessageRole::User, "now trigger"),
+        ];
+        let payload = provider.build_payload(&req);
+        assert_eq!(
+            payload["system_instruction"]["parts"][0]["text"],
+            "stable system"
+        );
+        let contents = payload["contents"].as_array().expect("contents array");
+        assert_eq!(contents.len(), 3);
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[0]["parts"][0]["text"], "earlier user");
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["text"], "earlier reply");
+        assert_eq!(contents[2]["role"], "user");
+        assert_eq!(contents[2]["parts"][0]["text"], "now trigger");
+    }
+}

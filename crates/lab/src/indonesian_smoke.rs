@@ -138,6 +138,7 @@ fn build_chat_capability(place: &str) -> CapabilityDescriptor {
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-chat.speak"),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -279,7 +280,7 @@ fn drive_turn(
                         }
                     }
                     // Actions settle in the step that dispatches them.
-                    Effect::Cancel { .. } => {}
+                    Effect::Cancel { .. } | Effect::AskOutcome(_) => {}
                 }
             }
             queue = next;

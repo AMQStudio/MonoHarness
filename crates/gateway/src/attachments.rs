@@ -1,5 +1,5 @@
 //! Scope-keyed `BLAKE3` AEAD-at-rest attachment custody, `<= 256 KiB` inline stripping,
-//! `blob/put`/`blob/get` staging (`60 s` TTL, SHA-256 verification), SQLite `attachment_refs`,
+//! `blob/put`/`blob/get` staging (10 minutes, SHA-256 verification), SQLite `attachment_refs`,
 //! and synchronous `hard_forget` cascade erasure (`4.4`, `R-37`).
 
 use crate::sync_util::UnpoisonedMutexExt;
@@ -14,8 +14,8 @@ use chacha20poly1305::aead::{Aead, Generate, Key, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use monoharness_protocol::{
     ActorId, AttachmentHandle, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyId,
-    EventId, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept, Time,
-    Waist2Error,
+    EventId, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept, PlaceId,
+    Time, Waist2Error,
 };
 use monoharness_reason::{AttachmentBlobStore, AttachmentError, EMBEDDING_GEMMA_2_VER};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -25,20 +25,18 @@ use crate::clock::Clock;
 use crate::seams::SeamError;
 use crate::secrets::AttachmentSecrets;
 
-/// Default out-of-band staging TTL (`60 s`).
-pub const STAGING_TTL_MS: u64 = 60_000;
+/// Default out-of-band staging TTL (10 minutes).
+pub const STAGING_TTL_MS: u64 = 600_000;
 
 /// Default persisted attachment handle expiry (`365` days if not specified).
 pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
 
 /// Maximum accepted owner-staged upload size (WebUI-first chat attachments: 50 MiB).
-pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = monoharness_protocol::MAX_FILE_BYTES as usize;
 
-/// MIME types eligible for multimodal provider pass-through.
+/// Pictures, the only attachments that go to the model as they are. Files are read with tools.
 pub const PASSTHROUGH_IMAGE_MIME_TYPES: [&str; 4] =
     ["image/png", "image/jpeg", "image/webp", "image/gif"];
-/// PDF MIME type eligible for document pass-through.
-pub const PASSTHROUGH_PDF_MIME_TYPE: &str = "application/pdf";
 
 const ATTACHMENTS_DIR_NAME: &str = "attachments";
 const STAGING_DIR_NAME: &str = "_staging";
@@ -213,6 +211,10 @@ pub struct AttachmentStore {
     conn: Connection,
     decoded_cache: BTreeMap<(String, String), Vec<u8>>,
     next_staging_seq: u64,
+    /// Name and type of staged blobs, while they are kept.
+    staged_names: BTreeMap<String, (Option<String>, Option<String>)>,
+    /// Where a staged blob was sent to, and the handle it got. It can be taken only once.
+    sent: BTreeMap<String, (PlaceId, String)>,
     default_embed_model_ver: String,
 }
 
@@ -322,6 +324,8 @@ impl AttachmentStore {
             conn,
             decoded_cache: BTreeMap::new(),
             next_staging_seq: 1,
+            staged_names: BTreeMap::new(),
+            sent: BTreeMap::new(),
             default_embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
         })
     }
@@ -536,7 +540,7 @@ impl AttachmentStore {
         })
     }
 
-    /// Stages an out-of-band blob via Waist-2 `blob/put` with SHA-256 verification and `60 s` TTL.
+    /// Stages an out-of-band blob via Waist-2 `blob/put` with SHA-256 verification and a time to live of 10 minutes.
     pub fn put_staged_blob(
         &mut self,
         scope_id: Option<&str>,
@@ -589,6 +593,9 @@ impl AttachmentStore {
         write_atomic_bytes(&abs_path, &sealed)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
 
+        let meta = &params.headers.meta;
+        let known = (meta_text(meta, "filename"), meta_text(meta, "mime_type"));
+        self.staged_names.insert(blob_ref.clone(), known);
         let expires_at_ms = now_ms.saturating_add_ms(STAGING_TTL_MS);
         self.conn
             .execute(
@@ -806,6 +813,76 @@ impl AttachmentStore {
         )
     }
 
+    /// The name and type that the plugin gave with a staged blob.
+    #[must_use]
+    pub fn staged_name(&self, blob_ref: &str) -> (Option<String>, Option<String>) {
+        self.staged_names.get(blob_ref).cloned().unwrap_or_default()
+    }
+
+    /// Turns the bytes in `media.bytes_base64` of a connected app's message into an attachment,
+    /// so that neither the log nor a prompt carries them as text.
+    fn take_media_out(
+        &mut self,
+        scope_id: &str,
+        percept: &mut Percept,
+        now: Time,
+    ) -> Result<(), AttachmentCustodyError> {
+        let Ok(mut message) =
+            serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
+        else {
+            return Ok(());
+        };
+        let Some(encoded) = message
+            .get_mut("media")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|media| media.remove("bytes_base64"))
+        else {
+            return Ok(());
+        };
+        let bytes = encoded.as_str().and_then(|text| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(text).ok()
+        });
+        if let Some(bytes) = bytes {
+            let mime = message["mime_type"]
+                .as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| sniff_attachment_mime(&bytes).map(ToOwned::to_owned));
+            let slot = match mime.as_deref().and_then(|mime| mime.split('/').next()) {
+                Some("image") => ModalitySlot::Image,
+                Some("audio") => ModalitySlot::AudioVoice,
+                Some("video") => ModalitySlot::Video,
+                _ => ModalitySlot::SensorBlob,
+            };
+            let handle = self.persist_scoped_blob(
+                scope_id,
+                &percept.actor,
+                None,
+                slot,
+                &bytes,
+                now,
+                now.saturating_add_ms(DEFAULT_CUSTODY_TTL_MS),
+                message["filename"].as_str(),
+                mime.as_deref(),
+            )?;
+            percept.attachments.push(handle);
+        }
+        percept.payload = OpaquePayload::from_bytes(message.to_string().into_bytes());
+        Ok(())
+    }
+
+    /// Remembers that a staged blob was sent to `place`, and the handle it got.
+    pub fn note_sent(&mut self, blob_ref: &str, place: PlaceId, handle_id: &str) {
+        self.sent
+            .insert(blob_ref.to_owned(), (place, handle_id.to_owned()));
+    }
+
+    /// Where a staged blob was sent to before, and its handle.
+    #[must_use]
+    pub fn sent(&self, blob_ref: &str) -> Option<&(PlaceId, String)> {
+        self.sent.get(blob_ref)
+    }
+
     /// Promotes a staged `blob/put` blob with optional original `filename` and `mime_type`.
     #[allow(clippy::too_many_arguments)]
     pub fn promote_staged_blob_named(
@@ -893,6 +970,7 @@ impl AttachmentStore {
         )?;
         zero_bytes(&mut plaintext);
 
+        self.staged_names.remove(blob_ref);
         self.conn
             .execute(
                 "DELETE FROM staged_blobs WHERE blob_ref = ?1",
@@ -903,7 +981,7 @@ impl AttachmentStore {
         Ok(handle)
     }
 
-    /// Overwrites and unlinks all staged blobs whose `60 s` TTL has elapsed (`now_ms > expires_at_ms`).
+    /// Overwrites and unlinks all staged blobs whose time is over (`now_ms > expires_at_ms`).
     pub fn purge_expired_staging(&mut self, now_ms: Time) -> Result<usize, AttachmentCustodyError> {
         let mut stmt = self
             .conn
@@ -925,6 +1003,7 @@ impl AttachmentStore {
         }
 
         for (blob_ref, rel_path) in &expired {
+            self.staged_names.remove(blob_ref);
             let _ = secure_overwrite_and_unlink(&self.root_dir.join(rel_path))?;
             self.conn
                 .execute(
@@ -1469,7 +1548,7 @@ impl GatewayAttachmentBridge {
     }
 }
 
-/// Sniffs a supported multimodal MIME type from blob magic bytes (PNG/JPEG/WebP/GIF/PDF).
+/// Tells a picture or a PDF by its first bytes.
 #[must_use]
 pub fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -1485,28 +1564,16 @@ pub fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
         return Some("image/webp");
     }
     if bytes.starts_with(b"%PDF-") {
-        return Some(PASSTHROUGH_PDF_MIME_TYPE);
+        return Some("application/pdf");
     }
     None
-}
-
-/// Modality slot for a pass-through MIME type (`Image` for images, `SensorBlob` for PDF).
-#[must_use]
-pub fn modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
-    if PASSTHROUGH_IMAGE_MIME_TYPES.contains(&mime) {
-        Some(ModalitySlot::Image)
-    } else if mime == PASSTHROUGH_PDF_MIME_TYPE {
-        Some(ModalitySlot::SensorBlob)
-    } else {
-        None
-    }
 }
 
 /// Modality slot for owner-uploaded chat attachments (up to [`MAX_UPLOAD_ATTACHMENT_BYTES`]).
 ///
 /// Images map to [`ModalitySlot::Image`], audio/video to their native slots, and
 /// documents/office/archives/text (PDF, PPTX, DOCX, XLSX, CSV, ZIP, JSON, etc.)
-/// map to [`ModalitySlot::SensorBlob`] so non-PDF files can be staged into an
+/// map to [`ModalitySlot::SensorBlob`] so that files can be staged into an
 /// isolated workspace rather than rejected at upload time.
 #[must_use]
 pub fn upload_modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
@@ -1619,6 +1686,11 @@ impl GatewayAttachmentBridge {
             .purge_expired_staging(now)
             .map_err(|e| SeamError::new("attachments", e.to_string()))?;
 
+        let scope_id = percept.actor.as_str().to_owned();
+        guard
+            .take_media_out(&scope_id, percept, now)
+            .map_err(|e| SeamError::new("attachments", e.to_string()))?;
+
         if percept.payload.len() > MAX_INLINE_ATTACHMENT_BYTES {
             return Err(SeamError::new(
                 "attachments",
@@ -1629,8 +1701,6 @@ impl GatewayAttachmentBridge {
                 ),
             ));
         }
-
-        let scope_id = percept.actor.as_str().to_owned();
 
         // Web chat references uploaded custody handles only as literal
         // `[attachment:<handle_id>]` markers in the turn text. Resolve markers that
@@ -1862,6 +1932,13 @@ fn modality_to_str(slot: ModalitySlot) -> &'static str {
         ModalitySlot::AudioVoice => "audio_voice",
         ModalitySlot::Video => "video",
         ModalitySlot::SensorBlob => "sensor_blob",
+    }
+}
+
+fn meta_text(meta: &BTreeMap<String, MetaValue>, key: &str) -> Option<String> {
+    match meta.get(key) {
+        Some(MetaValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        _ => None,
     }
 }
 
@@ -2240,6 +2317,36 @@ mod tests {
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_of_a_connected_app_becomes_an_attachment() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().expect("folder");
+        let now = Time::from_millis(1_000);
+        let key = AttachmentMasterKey::from_secret_str("test-master-key-material-0123");
+        let store = AttachmentStore::open(dir.path(), key).expect("store");
+        let store = Arc::new(Mutex::new(store));
+        let clock = Arc::new(crate::clock::VirtualClock::new(now));
+        let mut bridge = GatewayAttachmentBridge::new(Arc::clone(&store), clock);
+        // Larger as text than what a message may have.
+        let photo = vec![9u8; 220 * 1024];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let message = serde_json::json!({ "type": "media", "kind": "image", "mime_type": "image/jpeg", "caption": "ini", "media": { "bytes_base64": encoded } });
+        let mut percept = Percept::minimal(
+            ActorId::new("guest_1"),
+            monoharness_protocol::PlaceId::new("wa:dm:628"),
+            monoharness_protocol::Audience::new([ActorId::new("guest_1")]),
+            now,
+            OpaquePayload::from_bytes(message.to_string().into_bytes()),
+        );
+        bridge
+            .ingest_percept_attachments(&BodyId::new("whatsapp"), &mut percept)
+            .expect("taken in");
+        assert_eq!(percept.attachments[0].modality_slot, ModalitySlot::Image);
+        assert_eq!(percept.attachments[0].byte_len, photo.len() as u64);
+        let left = String::from_utf8_lossy(percept.payload.as_bytes()).into_owned();
+        assert!(left.contains("ini") && !left.contains("bytes_base64"));
     }
 
     #[test]

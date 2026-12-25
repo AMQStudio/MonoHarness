@@ -76,7 +76,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         .unwrap_or_default()
         .to_owned();
     assert!(
-        !set_cookie.contains("mono_session="),
+        !set_cookie.contains("mono_session_4173="),
         "unregistered boot must not issue a session: {set_cookie}"
     );
 
@@ -98,7 +98,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    assert!(set_cookie.contains("mono_session="), "{set_cookie}");
+    assert!(set_cookie.contains("mono_session_4173="), "{set_cookie}");
     assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
     assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
 
@@ -133,6 +133,18 @@ async fn api_requires_session_loopback_host_and_csrf() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("bad_host"), "{body}");
+    // A person who opened that address reads where to go.
+    let mut r = json_req("GET", "/api/status", &json!({}), &env, false);
+    r.headers_mut()
+        .insert("host", "evil.example".parse().expect("host"));
+    r.headers_mut()
+        .insert("accept", "text/html,*/*".parse().expect("accept"));
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        body.contains("http://127.0.0.1:") && !body.contains("bad_host"),
+        "{body}"
+    );
 
     // Mutation without CSRF -> 403.
     let r = json_req(
@@ -195,6 +207,30 @@ async fn souls_sessions_chat_and_messages_roundtrip() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("second"), "{body}");
+
+    // Any other one can.
+    let r = json_req(
+        "POST",
+        "/api/souls",
+        &json!({ "soul_id": "third", "display_name": "Third" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let r = json_req("DELETE", "/api/souls/third", &json!({}), &env, true);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r = json_req("GET", "/api/souls", &json!({}), &env, false);
+    let (_, _, body) = call(&env.app, r).await;
+    let v: Value = serde_json::from_str(&body).expect("souls json");
+    let third = v["souls"]
+        .as_array()
+        .and_then(|l| l.iter().find(|x| x["soul_id"] == "third"));
+    assert_eq!(
+        third.expect("kept as a tombstone")["routable"],
+        json!(false)
+    );
 
     // Sessions: default place exists; create + rename a new one.
     let r = json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false);
@@ -495,7 +531,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let set_cookie = session_cookie_value(&headers);
-    assert!(set_cookie.contains("mono_session="), "{set_cookie}");
+    assert!(set_cookie.contains("mono_session_4173="), "{set_cookie}");
     assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
     assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
     let v: Value = serde_json::from_str(&body).expect("json");
@@ -506,7 +542,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("session id")
         .to_owned();
 
@@ -527,7 +563,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = req("GET", "/api/status");
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -541,7 +577,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = bare_json_req("POST", "/api/auth/logout", &json!({}));
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -551,7 +587,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = req("GET", "/api/status");
     r.headers_mut().insert(
         "cookie",
-        format!("mono_session={session_id}")
+        format!("mono_session_4173={session_id}")
             .parse()
             .expect("cookie"),
     );
@@ -579,7 +615,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(session_cookie_value(&headers).contains("mono_session="));
+    assert!(session_cookie_value(&headers).contains("mono_session_4173="));
 
     // Rate limiting: 10 failures per minute, then even correct credentials 429.
     for _ in 0..10 {
@@ -1126,10 +1162,10 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("session id")
         .to_owned();
-    let cookie = format!("mono_session={session_id}");
+    let cookie = format!("mono_session_4173={session_id}");
     drop(app1);
     drop(rt1);
 
@@ -1204,10 +1240,10 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         .split(';')
         .next()
         .unwrap_or("")
-        .strip_prefix("mono_session=")
+        .strip_prefix("mono_session_4173=")
         .expect("boot session id")
         .to_owned();
-    let boot_cookie = format!("mono_session={boot_sid}");
+    let boot_cookie = format!("mono_session_4173={boot_sid}");
     drop(app3);
     drop(rt3);
 
@@ -1228,10 +1264,17 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
         .prefix("web-readiness-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir under target");
-    // Use a keyed registry provider without a key in secrets.toml.
-    let cfg_toml = keyed_config();
+    // A keyed registry provider without a key, in a registry this test may change.
+    let shared = keyed_config();
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-registry-keyed.toml");
+    let registry = dir.path().join("models.toml");
+    std::fs::copy(&source, &registry).expect("copy registry");
+    let cfg_toml = shared.replace(
+        &source.display().to_string(),
+        &registry.display().to_string(),
+    );
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
-    let boot_cookie = format!("mono_session={}", state.auth.session_id());
+    let boot_cookie = state.auth.cookie_value_for(state.auth.session_id());
     let boot_csrf = state.auth.csrf_token().to_owned();
 
     // Before owner registration and before provider configuration.
@@ -1282,24 +1325,48 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
     assert_eq!(v["provider_configured"], json!(false));
     assert_eq!(v["needs_setup"], json!(true));
 
-    // After provider setup completes with a key.
+    // A provider that cannot be reached is reported with its reason, and setup stays open.
     let (status, _, body) = call(
         &app,
         cookie_req(
             "POST",
-            "/api/setup/complete",
+            "/api/setup/connect",
             &boot_cookie,
             Some(&boot_csrf),
             &json!({ "provider_id": "cerebras", "api_key": "sk-cerebras-test" }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("setup complete json");
-    assert_eq!(v["owner_registered"], json!(true));
-    assert_eq!(v["provider_configured"], json!(true));
-    assert_eq!(v["needs_setup"], json!(false));
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["code"], json!("unreachable"), "{body}");
+    assert!(!body.contains("sk-cerebras-test"), "{body}");
+    let (_, _, body) = call(
+        &app,
+        cookie_req("GET", "/api/doctor", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let row = v["checks"]
+        .as_array()
+        .and_then(|c| c.iter().find(|r| r["name"] == "providers"))
+        .expect("providers check");
+    assert_eq!(row["status"], json!("fail"), "{body}");
 
+    // A connection that passes the test ends setup.
+    let base = serve_fake();
+    let (status, _, body) = call(
+        &app,
+        cookie_req(
+            "POST",
+            "/api/setup/connect",
+            &boot_cookie,
+            Some(&boot_csrf),
+            &json!({ "base_url": format!("{base}/v1"), "api_key": "sk-test" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     for uri in ["/api/status", "/api/setup/status"] {
         let (status, _, body) =
             call(&app, cookie_req("GET", uri, &boot_cookie, None, &json!({}))).await;
@@ -1487,7 +1554,7 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
     let toml_text = "version = 1\n";
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), toml_text, 4173).await;
     let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
     let env = Env {
         rt,
         state,
@@ -1607,7 +1674,7 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn plugin_metadata_scoping_and_app_mono_self_guide() {
+async fn plugin_metadata_scoping_and_self_guide_names_the_app() {
     let extra_cfg = r#"
 [plugins.managed-plug]
 enabled = true
@@ -1801,7 +1868,7 @@ command = "/bin/false"
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // 2. Wave 4: Self-guide uses "App Mono" rather than legacy "WebUI".
+    // 2. The self-guide names the app as people see it.
     let self_snap = monoharness_core::CoreSelfSnapshot {
         protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         visible_scope_summary: monoharness_core::VisibleScopeSummary {
@@ -1812,7 +1879,7 @@ command = "/bin/false"
         recent_receipt_cues: Vec::new(),
     };
     let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
-    assert!(guide_text.contains("App Mono"), "{guide_text}");
+    assert!(guide_text.contains("app: \"MonoHarness\""), "{guide_text}");
     assert!(!guide_text.contains("WebUI"), "{guide_text}");
 
     drop(env.rt);
@@ -1967,41 +2034,39 @@ async fn cluster_b_sessions_place_alias_soul_provider_pin_models_and_concierge_n
     drop(env.rt);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
-    struct SlowFirstProvider {
-        inner: monoharness_reason::ScriptedModelProvider,
-        calls: std::sync::atomic::AtomicUsize,
+struct SlowFirstProvider {
+    inner: monoharness_reason::ScriptedModelProvider,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl monoharness_reason::ModelProvider for SlowFirstProvider {
+    fn provider_name(&self) -> &str {
+        self.inner.provider_name()
     }
-    impl monoharness_reason::ModelProvider for SlowFirstProvider {
-        fn provider_name(&self) -> &str {
-            self.inner.provider_name()
-        }
-        fn invoke(
-            &self,
-            request: &monoharness_reason::ModelRequest,
-        ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        if self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            == 0
         {
-            if self
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                == 0
-            {
-                std::thread::sleep(std::time::Duration::from_millis(180));
-            }
-            self.inner.invoke(request)
+            std::thread::sleep(std::time::Duration::from_millis(180));
         }
-        fn invoke_streaming(
-            &self,
-            request: &monoharness_reason::ModelRequest,
-            _on_text: &mut dyn FnMut(&str),
-        ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
-        {
-            self.invoke(request)
-        }
+        self.inner.invoke(request)
     }
+    fn invoke_streaming(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        _on_text: &mut dyn FnMut(&str),
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        self.invoke(request)
+    }
+}
 
-    let place = "web:soul:queue-test";
+/// A gateway whose model takes a moment for its first answer, "first reply", and then says
+/// "second reply".
+async fn slow_first_answer(place: &str) -> common::Env {
     let r1 = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":10,"used_ids":[],"payload":"first reply"}]}).to_string();
     let r2 = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":10,"used_ids":[],"payload":"second reply"}]}).to_string();
     let provider = Arc::new(SlowFirstProvider {
@@ -2020,7 +2085,61 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
     let cfg: GatewayConfig =
         parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
             .expect("parse config");
-    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    common::finish_boot(cfg, dir, Some(provider)).await
+}
+
+/// A schedule works in the chat when its owner writes there: the answer has to reach them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_joins_a_turn_that_the_app_started_itself() {
+    let place = "web:soul:queue-test";
+    let env = slow_first_answer(place).await;
+    let mut fired = monoharness_protocol::Percept::minimal(
+        monoharness_protocol::ActorId::new("per_owner"),
+        monoharness_protocol::PlaceId::new(place),
+        monoharness_protocol::Audience::new(
+            ["per_owner", "soul"].map(monoharness_protocol::ActorId::new),
+        ),
+        monoharness_protocol::Time::from_millis(1),
+        monoharness_protocol::OpaquePayload::from_bytes(b"[Scheduled: News] look for news"),
+    );
+    fired.addressees = vec![monoharness_protocol::ActorId::new("soul")];
+    env.rt
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(fired)))
+        .await
+        .expect("schedule");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+    let path = "/api/sessions/web%3Asoul%3Aqueue-test/chat";
+    let request = json_req(
+        "POST",
+        path,
+        &json!({ "text": "how is it going?" }),
+        &env,
+        true,
+    );
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), call(&env.app, request));
+    let (_, _, body) = answer
+        .await
+        .expect("the page waits for an answer that never comes");
+    let (parts, _) = common::parts_and_status(&sse_envelopes(&body));
+    let said: Vec<_> = parts
+        .iter()
+        .filter(|part| part["kind"] == "speech" || part["kind"] == "message")
+        .map(|part| part["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        said,
+        ["how is it going?", "first reply", "second reply"],
+        "{body}"
+    );
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_message_joins_the_running_turn() {
+    let place = "web:soul:queue-test";
+    let env = slow_first_answer(place).await;
 
     let req1 = json_req(
         "POST",
@@ -2044,14 +2163,39 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
     let ((st1, _, b1), (st2, _, b2)) = tokio::join!(f1, f2);
     assert_eq!(st1, StatusCode::OK, "{b1}");
     assert_eq!(st2, StatusCode::OK, "{b2}");
-    assert!(b1.contains("first reply"), "turn 1 missing reply: {b1}");
-    assert!(!b1.contains("second reply"), "turn 1 leaked turn 2: {b1}");
-    assert!(
-        b2.contains("\"label_key\":\"activity.queued\""),
-        "turn 2 should queue behind active turn: {b2}"
-    );
-    assert!(b2.contains("second reply"), "turn 2 missing reply: {b2}");
-    assert!(!b2.contains("first reply"), "turn 2 leaked turn 1: {b2}");
+    // Both requests show the one turn, with the second message where it was said.
+    let views = [&b1, &b2].map(|body| {
+        let envelopes = sse_envelopes(body);
+        let turns: std::collections::BTreeSet<_> = envelopes
+            .iter()
+            .filter_map(|e| e["turn_id"].as_str().map(ToOwned::to_owned))
+            // The first frame of a message that waits belongs to no turn yet.
+            .filter(|turn_id| !turn_id.is_empty())
+            .collect();
+        assert_eq!(turns.len(), 1, "{body}");
+        let said: Vec<_> = common::parts_and_status(&envelopes)
+            .0
+            .iter()
+            .filter(|part| part["kind"] == "speech" || part["kind"] == "message")
+            .map(|part| part["text"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        (turns, said)
+    });
+    assert_eq!(views[0], views[1]);
+    assert_eq!(views[0].1, ["second prompt", "first reply", "second reply"]);
+
+    // After a reload the same turn is there, and the joined message is not shown twice.
+    let path = "/api/sessions/web%3Asoul%3Aqueue-test/messages";
+    let (_, _, body) = call(&env.app, json_req("GET", path, &json!({}), &env, false)).await;
+    let history: Value = serde_json::from_str(&body).expect("history");
+    let messages = history["messages"].as_array().expect("messages");
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str()).collect();
+    assert_eq!(roles, [Some("user"), Some("assistant")], "{body}");
+    let events = messages[1]["events"].as_array().expect("events");
+    let shown = common::parts_and_status(events).0;
+    let joined = shown.iter().filter(|part| part["kind"] == "message");
+    let joined: Vec<_> = joined.map(|part| part["text"].as_str()).collect();
+    assert_eq!(joined, [Some("second prompt")], "{body}");
 
     drop(env.rt);
 }
@@ -2059,27 +2203,20 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells()
  {
-    use monoharness_gateway::governance::{build_valve_config, build_valve_snapshot};
-    use monoharness_gateway::{
-        Clock, ValveDoorController, load_approval_secrets, resolve_approval_mac_key,
-    };
-    use monoharness_protocol::ActorId;
-    use monoharness_valve::Valve;
-
     let place = "web:soul";
-    // Step 1: schedule_manage (Held by Valve) + natural awaiting-approval note.
+    // Step 1: soul_manage (Held by Valve) + natural awaiting-approval note.
     // Hold the original turn open. Approval must not produce a second assistant.
     let step1_reply = json!({
         "acts": [
             {
                 "act": "act",
-                "capability_id": "system.schedule_manage",
+                "capability_id": "system.soul_manage",
                 "places": ["system:gateway"],
                 "people": [],
                 "motivation": 5,
                 "confidence_0_20": 18,
                 "used_ids": [],
-                "payload": r#"{"action":"create","label":"Daily check-in","prompt":"Check status","delay_secs":600,"place":"web:soul"}"#
+                "payload": r#"{"action":"create","display_name":"Checker"}"#
             },
             {
                 "act": "act",
@@ -2089,12 +2226,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
                 "motivation": 4,
                 "confidence_0_20": 15,
                 "used_ids": [],
-                "payload": "Saya memerlukan persetujuan Anda untuk membuat jadwal ini."
+                "payload": "Saya memerlukan persetujuan Anda untuk membuat asisten ini."
             }
         ]
     })
     .to_string();
-    // Step 2 (after approval executes schedule_manage): real confirmation reply.
+    // Step 2 (after approval executes soul_manage): real confirmation reply.
     let step2_reply = json!({
         "acts": [{
             "act": "act",
@@ -2104,7 +2241,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
             "motivation": 4,
             "confidence_0_20": 18,
             "used_ids": [],
-            "payload": "Schedule created after approval."
+            "payload": "Assistant created after approval."
         }]
     })
     .to_string();
@@ -2113,62 +2250,17 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         monoharness_reason::ScriptedReply::text(step1_reply),
         monoharness_reason::ScriptedReply::text(step2_reply),
     ]));
-    let base = serve_fake();
-    let text = format!(
-        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\n",
-        ollama_config(&base, "")
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("web-wave2-approval-")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .expect("tempdir");
-    let config_path = dir.path().join("monoharness.toml");
-    let secrets_path = dir.path().join("secrets.toml");
-    std::fs::write(&config_path, &text).unwrap();
-    std::fs::write(
-        &secrets_path,
-        "approval_attestation_key = \"test-wave2-mac\"\n",
-    )
-    .unwrap();
-    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
-    let clock = Arc::new(monoharness_gateway::SystemClock::new());
-    let now = clock.now();
-    let owner_actor = ActorId::new("per_owner");
-    let approval_secrets =
-        load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
-    let mac_key = resolve_approval_mac_key(&approval_secrets);
-    let valve_cfg = build_valve_config(cfg.policy_sections());
-    let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, now);
-    snap.known_actors.insert(ActorId::new("soul"));
-    let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
-        .expect("build valve");
-    valve.set_approval_attestation_key(mac_key);
-
-    let (rt, state, app) = common::boot_on_dir_with(
-        dir.path(),
-        cfg,
-        4173,
-        clock,
-        Some(scripted),
-        ValveDoorController::new(valve),
-        || Ok(monoharness_core::MemStore::new()),
+    let env = common::boot_with_approvals(
+        common::test_dir("web-wave2-approval-"),
+        Vec::new(),
+        scripted,
     )
     .await;
-    let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
-    let env = Env {
-        rt,
-        state,
-        app,
-        dir,
-        cookie,
-        csrf,
-    };
 
     let chat_req = json_req(
         "POST",
         "/api/sessions/web%3Asoul/chat",
-        &json!({ "text": "Ingatkan saya cek status tiap hari" }),
+        &json!({ "text": "Buatkan asisten Checker" }),
         &env,
         true,
     );
@@ -2213,13 +2305,16 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         .and_then(|a| a.first())
         .and_then(|first| first.get("action_id"))
         .and_then(Value::as_str)
-        .expect("pending approval must appear for system.schedule_manage")
+        .expect("pending approval must appear for system.soul_manage")
         .to_owned();
     // The request states what will run, read from the held action, and so does the turn.
     let shown = &av["approvals"][0];
     assert_eq!(shown["displayable"], true);
-    assert_eq!(shown["arguments"]["prompt"], "Check status");
+    assert_eq!(shown["arguments"]["display_name"], "Checker");
     assert!(shown["label"].as_str().is_some_and(|l| !l.is_empty()));
+    // The action goes to the gateway, but the chat that asked is where it is answered.
+    assert_eq!(shown["places"], json!(["system:gateway"]));
+    assert_eq!(shown["chat"], place);
     let latest_part = |body: &str, id: &str| {
         sse_envelopes(body)
             .into_iter()
@@ -2267,7 +2362,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         "stream must carry the same turn speech: {sse_body}"
     );
     assert!(
-        sse_body.contains("Schedule created after approval."),
+        sse_body.contains("Assistant created after approval."),
         "expected post-approval follow-up reply: {sse_body}"
     );
     assert_eq!(latest_part(&sse_body, &step_id)["state"], "completed");
@@ -2333,26 +2428,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         "client-only-turn-fold must not emit server-folded resync: {late}"
     );
 
-    let (p_st, _, p_body) = call(
+    let (_, _, souls) = call(
         &env.app,
-        json_req("GET", "/api/promises", &json!({}), &env, false),
+        json_req("GET", "/api/souls", &json!({}), &env, false),
     )
     .await;
-    assert_eq!(p_st, StatusCode::OK, "{p_body}");
-    assert!(p_body.contains("Daily check-in"), "{p_body}");
-
-    let (s_st, _, s_body) = call(
-        &env.app,
-        json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false),
-    )
-    .await;
-    assert_eq!(s_st, StatusCode::OK, "{s_body}");
-    let sv: Value = serde_json::from_str(&s_body).expect("sessions json");
-    let web_soul = sv["sessions"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|s| s["place"] == "web:soul"))
-        .expect("web:soul session");
-    assert_eq!(web_soul["active_schedule_count"], json!(1), "{web_soul}");
+    assert!(souls.contains("Checker"), "{souls}");
 
     drop(env.rt);
 }
@@ -2413,7 +2494,6 @@ async fn wave3_skills_fork_import_questions_attachments_and_manual_title() {
                 description: "Choose one".to_owned(),
                 options: vec!["Fast".to_owned(), "Accurate".to_owned()],
                 default_value: None,
-                required: true,
             }],
         },
         None,
@@ -2750,7 +2830,7 @@ async fn boot_token_signs_in_only_once() {
     let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
     assert_eq!(status, StatusCode::FOUND);
     assert!(
-        session_cookie_value(&headers).contains("mono_session="),
+        session_cookie_value(&headers).contains("mono_session_4173="),
         "the first exchange signs the CLI-opened browser in"
     );
 
@@ -2832,7 +2912,7 @@ async fn owner_registration_needs_the_boot_link() {
     assert_eq!(status, StatusCode::FOUND);
     let setup = session_cookie_value(&headers);
     let setup = setup.split(';').next().unwrap_or_default().to_owned();
-    assert!(setup.starts_with("mono_setup="), "{setup}");
+    assert!(setup.starts_with("mono_setup_4173="), "{setup}");
     let mut r = bare_json_req("POST", "/api/auth/register", &creds);
     r.headers_mut()
         .insert("cookie", setup.parse().expect("cookie"));
@@ -2848,4 +2928,575 @@ async fn owner_registration_needs_the_boot_link() {
         "registering through the setup cookie spends the boot link: {headers:?}"
     );
     drop(env.rt);
+}
+
+fn seed_msg(
+    role: &str,
+    text: String,
+    timestamp_ms: u64,
+) -> monoharness_gateway::runtime::SeedSessionMessage {
+    monoharness_gateway::runtime::SeedSessionMessage {
+        role: role.to_owned(),
+        text,
+        timestamp_ms,
+        untrusted: false,
+        source: None,
+    }
+}
+
+#[tokio::test]
+async fn tool_phase_reads_only_new_events() {
+    let env = boot().await;
+    let owner = &env.state.owner;
+    let owner_actor = owner.owner_actor().clone();
+    let seed: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..120)
+        .map(|i| {
+            seed_msg(
+                if i % 2 == 1 { "assistant" } else { "user" },
+                format!("seeded-{i}"),
+                1_000 + i as u64,
+            )
+        })
+        .collect();
+    let written = owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), seed)
+        .await
+        .expect("seed history");
+    assert_eq!(written, 120);
+
+    let start_seq = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq");
+    assert!(start_seq >= 120);
+
+    let empty = owner
+        .events_since_seq(start_seq, 256, Some("soul"))
+        .await
+        .expect("cursor read at head");
+    assert_eq!(
+        empty["events"].as_array().map(Vec::len),
+        Some(0),
+        "cursor at head must return 0 events"
+    );
+
+    // Append 3 new events and confirm the cursor read returns only those 3, in order.
+    let more: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..3)
+        .map(|i| seed_msg("user", format!("fresh-{i}"), 20_000 + i as u64))
+        .collect();
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor, more)
+        .await
+        .expect("seed more");
+
+    let delta = owner
+        .events_since_seq(start_seq, 256, Some("soul"))
+        .await
+        .expect("cursor read after append");
+    let evs = delta["events"].as_array().expect("events array");
+    assert_eq!(evs.len(), 3, "cursor read must return only new events");
+    let seqs: Vec<u64> = evs
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("seq"))
+        .collect();
+    assert!(seqs.iter().all(|&s| s > start_seq));
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+
+    // Run a real chat turn and confirm it completes cleanly on the cursor-driven turn driver.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/sessions/web:soul/chat",
+            &json!({ "text": "hello cursor", "soul_id": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let envs = sse_envelopes(&body);
+    assert!(!envs.is_empty(), "expected SSE envelopes: {body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn idle_tab_reads_nothing() {
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+
+    let env = boot().await;
+    let owner = &env.state.owner;
+    let owner_actor = owner.owner_actor().clone();
+    let seed: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..20)
+        .map(|i| seed_msg("user", format!("history-{i}"), 1_000 + i as u64))
+        .collect();
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), seed)
+        .await
+        .expect("seed");
+
+    let initial_seq = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq");
+    assert!(initial_seq > 0);
+
+    // 1. Missed-wakeup check: subscribe BEFORE reading last_seq, append between
+    //    reading and waiting, and verify the watch channel wakes immediately.
+    let mut race_rx = owner.handle().subscribe_soul_seq("soul");
+    let observed_before = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq before race");
+    owner
+        .handle()
+        .seed_session_messages(
+            Some("soul"),
+            "web:soul",
+            owner_actor.clone(),
+            vec![seed_msg("user", "race-event".to_owned(), 5_000)],
+        )
+        .await
+        .expect("append during race window");
+    let seen_after = *race_rx.borrow_and_update();
+    assert!(
+        seen_after > observed_before,
+        "watch channel must observe event appended between read and wait ({seen_after} <= {observed_before})"
+    );
+
+    // 2. Open SSE stream and confirm it emits `ready`, then emits nothing while idle
+    //    (past the old 400 ms poll interval).
+    let resp = env
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/events/stream")
+                .header("host", "127.0.0.1:4173")
+                .header("cookie", &env.cookie)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("sse response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.into_body().into_data_stream();
+    let ready_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("ready frame timeout")
+        .expect("ready stream ended")
+        .expect("ready frame ok");
+    let ready_text = String::from_utf8_lossy(&ready_bytes).into_owned();
+    assert!(
+        ready_text.contains("ready"),
+        "expected ready event, got {ready_text}"
+    );
+
+    let idle_res = tokio::time::timeout(std::time::Duration::from_millis(650), stream.next()).await;
+    assert!(
+        idle_res.is_err(),
+        "idle tab must not poll or emit events when nothing changed"
+    );
+
+    // 3. Appending 5 events while the reader is slow must deliver every event in order.
+    let burst: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..5)
+        .map(|i| seed_msg("user", format!("burst-{i}"), 9_000 + i as u64))
+        .collect();
+    let cursor_before_burst = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("cursor before burst");
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), burst)
+        .await
+        .expect("seed burst");
+
+    let next_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("wake frame timeout")
+        .expect("stream ended")
+        .expect("frame ok");
+    let next_text = String::from_utf8_lossy(&next_bytes).into_owned();
+    assert!(
+        next_text.contains("burst-0") || next_text.contains("event"),
+        "expected event batch on wake, got {next_text}"
+    );
+
+    // Verify slow cursor read retrieves every single burst event in ascending seq order.
+    let replay = owner
+        .events_since_seq(cursor_before_burst, 2, Some("soul"))
+        .await
+        .expect("page 1");
+    let p1 = replay["events"].as_array().expect("p1");
+    assert_eq!(p1.len(), 2);
+    let c1 = p1.last().unwrap()["seq"].as_u64().unwrap();
+    let replay2 = owner
+        .events_since_seq(c1, 10, Some("soul"))
+        .await
+        .expect("page 2");
+    let p2 = replay2["events"].as_array().expect("p2");
+    assert_eq!(p2.len(), 3, "remaining 3 burst events must arrive in order");
+    let all_seqs: Vec<u64> = p1
+        .iter()
+        .chain(p2.iter())
+        .map(|e| e["seq"].as_u64().unwrap())
+        .collect();
+    assert!(all_seqs.windows(2).all(|w| w[0] < w[1]));
+
+    // 4. Appended Stop / approval / background events wake watchers immediately.
+    let mut stop_rx = owner.handle().subscribe_soul_seq("soul");
+    let _ = stop_rx.borrow_and_update();
+    owner
+        .handle()
+        .seed_session_messages(
+            Some("soul"),
+            "web:soul",
+            owner_actor,
+            vec![seed_msg("user", "wake-now".to_owned(), 10_000)],
+        )
+        .await
+        .expect("append wake event");
+    tokio::time::timeout(std::time::Duration::from_millis(500), stop_rx.changed())
+        .await
+        .expect("watch must wake immediately")
+        .expect("watch open");
+
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn new_soul_event_wakes_open_stream_and_deleted_soul_goes_idle() {
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+
+    let env = boot_with_soul_stores().await;
+    let owner = &env.state.owner;
+
+    let resp = env
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/events/stream")
+                .header("host", "127.0.0.1:4173")
+                .header("cookie", &env.cookie)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("sse response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.into_body().into_data_stream();
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("ready timeout")
+        .expect("stream open")
+        .expect("ready ok");
+    assert!(String::from_utf8_lossy(&ready).contains("ready"));
+
+    // Create a new assistant AFTER the stream opened.
+    let (status, _, create_body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/souls",
+            &json!({ "display_name": "Late" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "create soul failed ({status}): {create_body}"
+    );
+    let created: Value = serde_json::from_str(&create_body).expect("create json");
+    let late_id = created
+        .get("soul_id")
+        .or_else(|| created.get("id"))
+        .or_else(|| created.pointer("/soul/soul_id"))
+        .or_else(|| created.pointer("/soul/id"))
+        .and_then(Value::as_str)
+        .expect("created soul id")
+        .to_owned();
+
+    // Append an event for `late_id` directly from outside the web chat route.
+    owner
+        .turn_submit_to_soul(
+            "outside-late-msg",
+            None,
+            Some(&format!("telegram:{late_id}")),
+            None,
+            &late_id,
+        )
+        .await
+        .expect("submit late soul event");
+
+    let mut saw_late = false;
+    let mut seen_frames = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(800), stream.next()).await {
+            Ok(Some(Ok(bytes))) => {
+                let text = String::from_utf8_lossy(&bytes);
+                seen_frames.push_str(&text);
+                if text.contains(&format!("telegram:{late_id}")) {
+                    saw_late = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        saw_late,
+        "open event stream must receive events for an assistant created after opening; got: {seen_frames}"
+    );
+
+    // Delete `late_id` while the stream is open; after draining any derived event already
+    // queued from the pre-delete batch, it must drop its watch and go idle (no spin).
+    let (del_status, _, del_body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            &format!("/api/souls/{late_id}"),
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert!(
+        del_status == StatusCode::OK || del_status == StatusCode::NO_CONTENT,
+        "delete soul failed ({del_status}): {del_body}"
+    );
+    assert!(
+        owner.events_since_seq(0, 10, Some(&late_id)).await.is_err(),
+        "deleted soul must return Err from events_since_seq"
+    );
+
+    // Drain any derived frame already buffered in `st.pending`.
+    while let Ok(Some(Ok(bytes))) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), stream.next()).await
+    {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("message_changed")
+                || text.contains("turn.started")
+                || text.contains("reply")
+                || text.contains("turn.completed"),
+            "unexpected frame after delete: {text}"
+        );
+    }
+
+    let idle_res = tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await;
+    assert!(
+        idle_res.is_err(),
+        "stream must go idle after watched assistant is deleted, got {idle_res:?}"
+    );
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn stop_during_model_or_parked_releases_place_immediately() {
+    use monoharness_web::turn_registry::TurnEvent;
+
+    let env = boot().await;
+    let place = "web:soul:stop-test";
+
+    // 1. Stop while parked: ended_rx wakes immediately when cancel_active_for_place runs.
+    let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        1_000,
+        None,
+        "park me".to_owned(),
+    );
+    env.state.turns.publish(
+        &turn_id,
+        TurnEvent::ApprovalRequested {
+            action_id: Some("act-1".to_owned()),
+            soul_id: "soul".to_owned(),
+            place: place.to_owned(),
+            verdict: Some("hold:test".to_owned()),
+            request: None,
+        },
+        1_100,
+    );
+    assert!(env.state.turns.is_parked(&turn_id));
+    let mut ended_rx = env.state.turns.subscribe_turn_ended(&turn_id);
+    assert!(!*ended_rx.borrow());
+    assert!(
+        env.state
+            .turns
+            .cancel_active_for_place("soul", place, 1_200)
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(200), ended_rx.changed())
+        .await
+        .expect("parked turn end watch must wake immediately")
+        .expect("watch open");
+    assert!(*ended_rx.borrow());
+
+    // 2. Replaced turn: ended_rx on the old turn wakes immediately when a new turn replaces it.
+    let (first_id, _rx1) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        2_000,
+        None,
+        "first".to_owned(),
+    );
+    let mut first_ended = env.state.turns.subscribe_turn_ended(&first_id);
+    let (_second_id, _rx2) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        2_100,
+        None,
+        "second".to_owned(),
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(200), first_ended.changed())
+        .await
+        .expect("replaced turn end watch must wake immediately")
+        .expect("watch open");
+    assert!(*first_ended.borrow());
+
+    // 3. Stop during live turn: a new message in the same chat starts and completes immediately.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/chat"),
+            &json!({ "text": "hello after stop", "soul_id": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+
+    drop(env.rt);
+}
+
+/// An account shows how its last real call ended, and the name the owner gave it or its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_account_shows_how_its_last_call_ended() {
+    let refuse = axum::Router::new().fallback(|| async {
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"bad key"}}"#,
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move { axum::serve(listener, refuse).await });
+    let env = boot_from_toml(ollama_config(&base, ""), "web-last-call-", None).await;
+
+    let account = async || {
+        let (_, _, body) = call(
+            &env.app,
+            json_req("GET", "/api/providers", &json!({}), &env, false),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&body).expect("providers json");
+        let rows = v["providers"].as_array().expect("rows");
+        let used = rows.iter().find(|p| p["current"] == json!(true));
+        used.expect("the account in use").clone()
+    };
+    assert_eq!(account().await["last_call"], Value::Null, "no call yet");
+    let ask = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "hi" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, ask).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        account().await["last_call"],
+        json!({ "ok": false, "reason": "key_rejected" }),
+        "{body}"
+    );
+    server.abort();
+}
+
+/// Giving somebody a role leaves alone what the owner allows other people.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_role_for_one_person_keeps_the_limits_of_another() {
+    let people = "[[person]]\nactor_id = \"per_owner\"\nowner = true\n[[person]]\nactor_id = \"per_sari\"\nname = \"Sari\"\nmay = \"ask for the opening hours\"\nsees = []\n[[person]]\nactor_id = \"per_budi\"\nname = \"Budi\"\n";
+    let env = boot_with_config(people).await;
+    let change = json!({ "actor_roles": { "per_budi": ["viewer"] } });
+    let (status, _, body) = call(
+        &env.app,
+        json_req("PATCH", "/api/rbac", &change, &env, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let persons = env.state.owner.persons();
+    let named = |id: &str| persons.iter().find(|p| p.actor_id.as_str() == id);
+    assert_eq!(named("per_budi").expect("Budi").roles, ["viewer"]);
+    let limits = named("per_sari").and_then(|p| p.limits.clone());
+    assert_eq!(
+        limits.expect("still limited").may,
+        "ask for the opening hours"
+    );
+}
+
+/// Changing an ability of one person is kept, and changes nobody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_ability_changes_for_one_person_only() {
+    let people = "[[person]]\nactor_id = \"per_owner\"\nowner = true\n[[person]]\nactor_id = \"per_sari\"\nname = \"Sari\"\n[[person]]\nactor_id = \"per_budi\"\nname = \"Budi\"\n";
+    let env = boot_with_config(people).await;
+    let abilities = async |who: &str| {
+        let path = format!("/api/people/{who}/abilities");
+        let (status, _, body) =
+            call(&env.app, json_req("GET", &path, &json!({}), &env, false)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).expect("abilities json");
+        v["groups"][0]["abilities"][0].clone()
+    };
+    let chat = json!("agent.converse");
+    let before = abilities("per_sari").await;
+    assert_eq!(
+        (&before["id"], &before["allowed"], &before["fixed"]),
+        (&chat, &json!(true), &json!(false))
+    );
+    assert!(
+        before["label"].as_str().is_some_and(|l| !l.contains('.')),
+        "{before}"
+    );
+    assert_eq!(abilities("per_owner").await["fixed"], json!(true));
+
+    for allowed in [false, true, false] {
+        let change = json!({ "id": "agent.converse", "allowed": allowed });
+        let req = json_req(
+            "PATCH",
+            "/api/people/per_sari/abilities",
+            &change,
+            &env,
+            true,
+        );
+        let (status, _, body) = call(&env.app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(abilities("per_sari").await["allowed"], json!(allowed));
+        assert_eq!(abilities("per_budi").await["allowed"], json!(true));
+    }
+    let snapshot = env.state.owner.config_snapshot();
+    let rbac = snapshot.rbac.expect("rules");
+    let stranger = monoharness_protocol::ActorId::new("per_stranger");
+    let owner = env.state.owner.owner_actor();
+    assert!(
+        !rbac.is_permitted(&stranger, owner, None, "agent.converse"),
+        "strangers gained nothing"
+    );
 }

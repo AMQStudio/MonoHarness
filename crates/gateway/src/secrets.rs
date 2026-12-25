@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use monoharness_reason::{
-    ConfigSourceKind, ENV_MODEL_API_KEY, ENV_OPENAI_API_KEY, ProviderSecrets, SecretError,
-    SecretString, validate_no_secrets_in_str,
+    ENV_MODEL_API_KEY, ENV_OPENAI_API_KEY, ProviderSecrets, SecretError, SecretString,
 };
 use toml_edit::{DocumentMut, Item, Table, Value};
 
@@ -224,15 +223,6 @@ fn value_is_non_empty(v: &Value) -> bool {
         Value::String(s) => !s.value().trim().is_empty(),
         _ => true,
     }
-}
-
-/// Validates that a soul or scenario file body contains no inline provider secrets.
-pub fn validate_non_secret_file(
-    source_kind: ConfigSourceKind,
-    raw: &str,
-) -> Result<(), SecretsLoadError> {
-    validate_no_secrets_in_str(source_kind, raw)?;
-    Ok(())
 }
 
 /// Loads [`ProviderSecrets`] from `secrets.toml` (if it exists) merged with environment lookup

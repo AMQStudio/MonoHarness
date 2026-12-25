@@ -1,8 +1,7 @@
 import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Chat, friendlyUsageWindowMessage } from "./ChatCanvas";
-import { DICTS } from "../i18n";
-import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
+import { Chat } from "./ChatCanvas";
+import { extractUsageResetLabel, isArtifactPresentation, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
 import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
@@ -30,7 +29,7 @@ function installFakeClient(extra: Record<string, unknown> = {}) {
     uploadAttachment: async () => baseAttachment,
     listSouls: () => listSoulsImpl(),
     listSessions: async () => [],
-    listMessages: async () => [],
+    listMessages: async () => ({ messages: [] }),
     getConfig: async () => ({}),
     ...extra,
   };
@@ -49,8 +48,6 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     streamingByPlace: {},
-    composerEffort: "medium",
-    composerEffortTouched: false,
     resolvedLocale: "en",
     localeSetting: "en",
     toasts: [],
@@ -104,18 +101,6 @@ describe("Wave 5 #7: per-session concurrent streaming", () => {
     expect(useStore.getState().streamingByPlace).toEqual({});
     expect(useStore.getState().isStreaming).toBe(false);
   });
-
-  it("preserves hydrated Max effort on new chats (draft + model clamp)", () => {
-    expect(isKnownEffort("max")).toBe(true);
-    useStore.setState({
-      souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, effort: "max" }],
-      composerEffort: "medium",
-      composerEffortTouched: false,
-    });
-    useStore.getState().startDraftSession("soul");
-    expect(useStore.getState().composerEffort).toBe("max");
-    expect(useStore.getState().activePlace).toBeNull();
-  });
 });
 
 describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () => {
@@ -160,21 +145,11 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
 describe("Wave 5 N8: usage-window friendly error", () => {
   it("extracts a reset label from ISO timestamps and retry_after durations", () => {
     expect(extractUsageResetLabel("usage_window_exceeded reset_at 2026-12-18T05:00:00Z")).toMatch(/\d{1,2}:\d{2}/);
-    expect(extractUsageResetLabel("retry_after 1800")).toBe("in 30m");
+    expect(extractUsageResetLabel("retry_after 1800")).toMatch(/\d{1,2}:\d{2}/);
     expect(extractUsageResetLabel("nope")).toBeNull();
   });
 
-  it("friendlyUsageWindowMessage wins over generic busy text on HTTP 429", () => {
-    const friendly = friendlyUsageWindowMessage(
-      { id: "a1", role: "assistant", text: "", error: "Requests are temporarily busy. Please try again in a moment or switch models.", error_code: "usage_window_exceeded", error_upstream_status: 429, error_detail: "reset retry_after 1800" },
-      DICTS.en,
-    );
-    expect(friendly).toContain("Usage limit reached");
-    expect(friendly).toContain("in 30m");
-    expect(friendly).not.toContain("temporarily busy");
-  });
-
-  it("store surfaces the friendly usage message (with reset) from a 429 failed turn", async () => {
+  it("a failed turn keeps the code and detail its card explains", async () => {
     streamImpl = () => eventsOf(completedTurn("turn-429", [], "failed", {
       code: "usage_window_exceeded", message: "HTTP 429 usage_window_exceeded", upstream_status: 429, detail: "reset retry_after 1800",
     }));
@@ -182,54 +157,13 @@ describe("Wave 5 N8: usage-window friendly error", () => {
     useStore.setState({ activePlace: "web:soul", messages: [] });
     await useStore.getState().sendMessage("hi");
     const msg = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(msg?.error).toContain("Usage limit reached");
-    expect(msg?.error).toContain("in 30m");
-    expect(msg?.error).not.toContain("temporarily busy");
+    expect(msg?.error_detail).toBe("reset retry_after 1800");
     expect(msg?.error_code).toBe("usage_window_exceeded");
   });
 });
 
 describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; static icons", () => {
 
-  function renderStreamingChat() {
-    const started = new Date(Date.now() - 5200).toISOString();
-    useStore.setState(chatStoreState([
-      { id: "u1", role: "user", text: "Check USD to IDR rate" },
-      {
-        id: "a1", role: "assistant", text: "Baik, saya cek dulu.", pending: true,
-        phase: "tool_call", phase_tool: "web.search", started_at: started,
-      },
-    ]));
-    useStore.setState({
-      isStreaming: true,
-      plugins: [{
-        id: "mono-web-search", name: "Web Search", status: "running", enabled: true,
-        capabilities: ["web.search"],
-        capability_meta: { "web.search": { activity_label_i18n: { en: "Searching the web" }, completed_label_i18n: { en: "Searched the web" } } },
-      }],
-    });
-    return renderWithStore(<Chat />);
-  }
-
-  it("(d) decorative streaming indicators carry no animate-pulse (skeletons only)", () => {
-    const { container } = renderStreamingChat();
-    const main = screen.getByRole("main");
-    const headerBar = main.firstElementChild;
-    expect(headerBar?.querySelector(".animate-pulse")).toBeNull();
-    const brandImg = headerBar?.querySelector('img[src*="mono-symbol"]');
-    expect(brandImg).not.toBeNull();
-    expect(brandImg?.className).not.toContain("animate-pulse");
-    const thinkingTexts = screen.getAllByText(/Thinking · \d+s/);
-    expect(thinkingTexts.length).toBeGreaterThanOrEqual(1);
-    for (const el of thinkingTexts) {
-      expect(el.className).not.toContain("animate-pulse");
-      expect(el.querySelector(".animate-pulse")).toBeNull();
-    }
-    const pulses = [...container.querySelectorAll(".animate-pulse")];
-    for (const el of pulses) {
-      expect(el.closest('[data-slot="skeleton"]') ?? el.closest('[data-testid="chat-loading-skeleton"]')).not.toBeNull();
-    }
-  });
 
   it("a soul_manage tool finishing during a chat stream refreshes souls/sessions without reload (#3)", async () => {
     let soulsCalls = 0;

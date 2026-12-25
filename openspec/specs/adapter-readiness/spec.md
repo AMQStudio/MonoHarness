@@ -23,3 +23,17 @@ The gateway SHALL NOT start a plugin whose readiness check reports not ready (au
 #### Scenario: Becomes ready after pairing
 - **WHEN** pairing finishes successfully for an enabled adapter in `NeedsSetup`
 - **THEN** the readiness check passes and the gateway starts it without restarting MonoHarness.
+
+### Requirement: The Settings of a Plugin Are Known Before It Is Linked
+`status --json` SHALL give the plugin's `config_schema`. Installing a plugin SHALL tell the assistant these settings before anything is linked, and the name and logo of a plugin SHALL stay known while it does not run.
+
+#### Scenario: A private number
+- **WHEN** the owner asks for WhatsApp that only reads, and the plugin is installed
+- **THEN** the answer of the installation lists `read_only`, and the assistant sets it before the number is linked.
+
+### Requirement: The Owner Learns That a Connected App Is Lost
+When an adapter that worked ends and then needs its setup again, or fails so often that it is no longer started, the gateway SHALL write to the owner in the chat of the assistant it belongs to, once, without a model call, with the words that connect it again. A plugin that the owner stopped, or that never worked, SHALL cause no message.
+
+#### Scenario: The phone removes the device
+- **WHEN** the owner removes the linked device in WhatsApp on the phone
+- **THEN** the plugin removes its session and ends, and the owner reads that WhatsApp is disconnected and what to say to connect it again.

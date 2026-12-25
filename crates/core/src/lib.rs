@@ -8,10 +8,10 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    Action, ActionId, ActorFacts, ActorId, Audience, BodyState, ClassificationVerdict,
-    CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload, OriginActor, OwnerSigned,
-    Percept, PlaceId, PromiseMeta, ProtocolError, Receipt, TaggedEmbedding, Taint,
-    TerminationReason, ThoughtAct, Time,
+    Action, ActionId, ActorFacts, ActorId, Audience, BodyState, CapabilityId,
+    ClassificationVerdict, CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload,
+    OriginActor, OwnerSigned, Percept, PlaceId, ProtocolError, Receipt, Taint, TerminationReason,
+    ThoughtAct, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,19 +60,19 @@ pub use consolidation::{
     remaining_unconsolidated_episodes, schema_matches_catalog, select_fade_candidates,
 };
 pub use context::{
-    CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
-    CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, IdentityAnchor, ModelTask,
-    PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry, SelectedToolSet,
-    SelfGuideTemplateEntry, SimLessonContextItem, SourceLedgerCard, ToolSelectionBudget,
-    TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20,
-    classify_trust_segment, compute_report_threshold, compute_static_prefix_digest,
-    enforce_context_budget, estimate_record_bytes, segment_from_event, segment_from_recalled,
-    select_tools_for_context, self_guide_template_table,
+    BeforeEnd, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment,
+    ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, FailingCapability,
+    IdentityAnchor, ModelTask, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry, RunningTask,
+    SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem, SourceLedgerCard, TaskActivity,
+    ToolSelectionBudget, TrustSegmentKind, TurnNote, ValveSelfSnapshot, VisibleScopeSummary,
+    calibrate_confidence_0_20, classify_trust_segment, compute_report_threshold,
+    compute_static_prefix_digest, enforce_context_budget, estimate_record_bytes,
+    segment_from_event, segment_from_recalled, select_tools_for_context, self_guide_template_table,
 };
 pub use event::{
     CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
-    EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, EventRecordV1,
-    ExpectationLifecycleState, LogSeq, NumericFeatures,
+    EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, ExpectationLifecycleState,
+    LogSeq, NumericFeatures,
 };
 pub use expectations::{
     DEFAULT_WAKE_GATE_LO, DeferredDependentAct, EffectPredictionSpec, ExpectationBook,
@@ -90,8 +90,7 @@ pub use gate::{
 };
 pub use ledger::{
     ActorCard, CapabilityHealthStats, FalseBeliefFlag, OpenRequestItem, PerceptionLedger,
-    PrincipleRecordSummary, RecalibrationTrigger, SelfCalibrationStats, ToldLedgerItem,
-    WitnessedFactSummary, collect_source_card_actors,
+    SelfCalibrationStats, ToldLedgerItem, WitnessedFactSummary,
 };
 pub use r#loop::{
     CLASS_A_CAPACITY, CLASS_B_CAPACITY, CLASS_C_CAPACITY, QueueClass, QueueOverflow,
@@ -112,21 +111,22 @@ pub use replay::{
     RecordedDecisionValue, ReplayMismatch, ReplayMode, ReplayReport, replay_from_checkpoint,
     replay_log,
 };
-pub use rng::{GateDraw, SeededRng};
+pub use rng::SeededRng;
+pub use state::without_member;
 pub use state::{
     ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
     MAX_RECEIPT_ARTIFACT_BYTES, MAX_RECEIPT_ARTIFACTS, MAX_RECENT_TOOL_FINGERPRINTS,
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
-    ToolErrorStreak, WakeSnapshotRecord,
+    ToolErrorStreak, TurnCause, WakeSnapshotRecord,
 };
 pub use turn::{
-    TurnExitReason, build_fallback_task_report, door_refusal_detail, ensure_night_sleep_monitor,
-    ingest_task_report_lessons,
+    TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
+    ensure_night_sleep_monitor, has_unfinished_work, ingest_task_report_lessons,
 };
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
     WorkingMemoryState, WorkingMemoryUpdate, extract_working_memory_update_from_receipt,
-    is_web_or_mcp_capability, is_workspace_or_shell_capability, parse_working_memory_update_json,
+    parse_working_memory_update_json, reads_the_web, runs_commands,
 };
 
 /// All synchronous inputs admitted into [`Core::step`] and [`Core::enqueue`].
@@ -146,11 +146,22 @@ pub enum Input {
     CancelTurn {
         correlation_id: CorrelationId,
     },
+    /// The task that the action `task` started has used its share of the budget: its next step
+    /// can only report. A thought that is under way is not cut off.
+    AskForReport {
+        task: ActionId,
+    },
     /// Keeps what a client was shown of an ended turn. Core stores `view` unread, next to the
     /// turn's other markers, so replay shows it again and a hard forget erases it.
     RecordTurnView {
         correlation_id: CorrelationId,
         view: OpaquePayload,
+    },
+    /// Continues what the previous process left unfinished. Send it once per soul, when the
+    /// plugins are connected. `approved` are the held actions the owner had approved, so that
+    /// they may have run; other held actions keep waiting.
+    ResumeTurns {
+        approved: Vec<ActionId>,
     },
     ModelResult {
         request_id: EventId,
@@ -184,6 +195,38 @@ pub enum Effect {
     Cancel {
         action_id: ActionId,
     },
+    /// These actions were running when the previous process stopped. Whoever ran them has to say
+    /// what became of each one, in this order; they must never be dispatched again.
+    AskOutcome(Vec<OpenAction>),
+}
+
+/// Reason code of the `unknown` receipt of an action whose outcome was lost in a restart.
+pub const OUTCOME_LOST_IN_RESTART: &str = "interrupted_by_restart";
+
+/// An action without a final receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAction {
+    pub action_id: ActionId,
+    pub capability_id: CapabilityId,
+}
+
+/// Work the previous process left unfinished, found by [`Core::open`] and continued by
+/// [`Input::ResumeTurns`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Interrupted {
+    /// Ids of the turns that have not ended.
+    pub turns: Vec<String>,
+    /// Actions without a final receipt, held ones included.
+    pub actions: Vec<OpenAction>,
+    /// Addressed messages that nobody started to answer.
+    pub messages: Vec<EventId>,
+}
+
+impl Interrupted {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.turns.is_empty() && self.actions.is_empty() && self.messages.is_empty()
+    }
 }
 
 /// Summary of crash recovery performed during [`Core::open`].
@@ -191,7 +234,9 @@ pub enum Effect {
 pub struct RecoveryReport {
     pub snapshot_cursor: Option<LogSeq>,
     pub replayed_events: usize,
+    /// Recorded inputs that need no answer and were closed while opening.
     pub resumed_inputs: Vec<EventId>,
+    pub interrupted: Interrupted,
 }
 
 /// Errors produced by [`Core::open`], [`Core::enqueue`], or [`Core::step`].
@@ -203,6 +248,7 @@ pub enum CoreError {
     Config(ConfigError),
     QueueOverflow(QueueOverflow),
     DuplicateReceipt(ActionId),
+    MissingSourceEvent(EventId),
     SnapshotChecksumMismatch {
         snapshot_id: String,
         expected: String,
@@ -221,6 +267,9 @@ impl fmt::Display for CoreError {
             Self::QueueOverflow(err) => write!(f, "{err}"),
             Self::DuplicateReceipt(action_id) => {
                 write!(f, "duplicate terminal receipt for action '{action_id}'")
+            }
+            Self::MissingSourceEvent(event_id) => {
+                write!(f, "missing source event '{event_id}'")
             }
             Self::SnapshotChecksumMismatch {
                 snapshot_id,
@@ -275,6 +324,8 @@ pub struct Core<S: Store> {
     state: CoreState,
     queue: ThreeClassQueue<Input>,
     recovery_report: RecoveryReport,
+    model_context_window: Option<u64>,
+    group_prefixes: Vec<String>,
 }
 
 impl<S: Store> Core<S> {
@@ -295,7 +346,32 @@ impl<S: Store> Core<S> {
             state,
             queue: ThreeClassQueue::new(),
             recovery_report,
+            model_context_window: None,
+            group_prefixes: Vec::new(),
         }
+    }
+
+    /// Names the places that are groups; messages said in one stay out of the others.
+    pub fn set_group_prefixes(&mut self, prefixes: &[&str]) {
+        self.group_prefixes = prefixes.iter().map(|&p| p.to_owned()).collect();
+    }
+
+    /// How the names of places begin that are groups, whoever is in them.
+    #[must_use]
+    pub fn group_prefixes(&self) -> &[String] {
+        &self.group_prefixes
+    }
+
+    /// Updates the active reasoning model's context window (in tokens) used for recall scaling
+    /// and the emergency transcript cut budget.
+    pub fn set_model_context_window(&mut self, window: Option<u64>) {
+        self.model_context_window = window.filter(|&w| w > 0);
+    }
+
+    /// Returns the active reasoning model's context window (in tokens), when known.
+    #[must_use]
+    pub fn model_context_window(&self) -> Option<u64> {
+        self.model_context_window
     }
 
     /// Enqueues an [`Input`] into its default bounded priority class (`A > B > C`).
@@ -303,25 +379,6 @@ impl<S: Store> Core<S> {
         let class = input.queue_class();
         self.queue.push(class, input)?;
         Ok(class)
-    }
-
-    /// Enqueues an [`Input`] into an explicit bounded priority [`QueueClass`].
-    pub fn enqueue_in_class(&mut self, class: QueueClass, input: Input) -> Result<(), CoreError> {
-        self.queue.push(class, input)?;
-        Ok(())
-    }
-
-    /// Pops and processes the highest-priority queued [`Input`] (`A > B > C`), if any.
-    pub fn step_queued(
-        &mut self,
-        now: Time,
-        doors: &mut dyn Doors,
-    ) -> Result<Option<Vec<Effect>>, CoreError> {
-        let Some((_class, input)) = self.queue.pop() else {
-            return Ok(None);
-        };
-        let effects = turn::execute_turn(self, input, now, doors)?;
-        Ok(Some(effects))
     }
 
     /// Enqueues `input` and executes one turn of the loop (draining the highest-priority queued item).
@@ -359,9 +416,9 @@ impl<S: Store> Core<S> {
     pub fn next_due_with_sleep_floor(&self, sleep_not_before: Time) -> Option<Time> {
         let wait_due = self.state.open_waits.values().map(|w| w.due_ms).min();
         let exp_due = self.state.expectation_book.next_due();
-        let sleep_due = if self.state.pending_sleep_run.is_none()
-            && self.state.unconsolidated_count >= self.config.sleep_min_episodes
-        {
+        let sleep_due = if let Some(run) = &self.state.pending_sleep_run {
+            Some(run.quiet_until.max(sleep_not_before))
+        } else if self.state.unconsolidated_count >= self.config.sleep_min_episodes {
             self.state.last_global_activity_ms.map(|last_act| {
                 let raw = last_act.saturating_add_ms(self.config.sleep_idle_ms);
                 if raw < sleep_not_before {
@@ -383,58 +440,6 @@ impl<S: Store> Core<S> {
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
         turn::run_startup_recovery(self, now, doors)
-    }
-
-    /// Attaches embedding vectors to an open expectation's free-text condition and syncs its cue.
-    pub fn set_expectation_embeddings(
-        &mut self,
-        expectation_id: EventId,
-        embeddings: Vec<TaggedEmbedding>,
-    ) {
-        if let Some(exp) = self
-            .state
-            .expectation_book
-            .expectations
-            .get_mut(&expectation_id)
-        {
-            exp.condition_embeddings = embeddings;
-            self.state.sync_expectation_entry(expectation_id);
-        }
-    }
-
-    /// Attaches act and/or expected-reply embeddings to an open `Response` prediction for `action_id`.
-    pub fn set_response_embeddings(
-        &mut self,
-        action_id: &ActionId,
-        act_embeddings: Vec<TaggedEmbedding>,
-        expected_reply_embeddings: Vec<TaggedEmbedding>,
-    ) {
-        for exp in self.state.expectation_book.expectations.values_mut() {
-            if exp.kind == monoharness_protocol::ExpectKind::Response
-                && exp.is_active()
-                && let Some(spec) = &mut exp.response_spec
-                && spec.action_id.as_ref() == Some(action_id)
-            {
-                if !act_embeddings.is_empty() {
-                    spec.act_embeddings = act_embeddings.clone();
-                }
-                if !expected_reply_embeddings.is_empty() {
-                    spec.expected_reply_embeddings = expected_reply_embeddings.clone();
-                }
-            }
-        }
-    }
-
-    /// Checks whether a candidate `PromiseMeta` conflicts with active promises in the expectation book.
-    #[must_use]
-    pub fn check_promise_conflict(
-        &self,
-        places: &[PlaceId],
-        meta: Option<&PromiseMeta>,
-    ) -> Option<PromiseConflict> {
-        self.state
-            .expectation_book
-            .check_conflict(places, meta, None)
     }
 
     /// Executes hybrid `VisibleScope`-filtered memory recall against the underlying [`Store`]
@@ -588,6 +593,329 @@ impl<S: Store> Core<S> {
         &self.recovery_report
     }
 
+    /// Hands out the unfinished work once: it is continued at most once per [`Core::open`].
+    pub(crate) fn take_interrupted(&mut self) -> Interrupted {
+        std::mem::take(&mut self.recovery_report.interrupted)
+    }
+
+    /// Whether the interrupted work recorded at [`Core::open`] is non-empty.
+    #[must_use]
+    pub fn has_unfinished_work(&self) -> bool {
+        !self.recovery_report.interrupted.is_empty()
+    }
+
+    /// The markers that started the turns which have not ended.
+    #[must_use]
+    pub fn open_turns(&self) -> Vec<EventId> {
+        let turns = self.state.turns.values();
+        turns.filter(|t| t.open).map(|t| t.started).collect()
+    }
+
+    /// Report of turn `turn_id`, or `None` while it is still open.
+    pub fn turn_report(
+        &self,
+        turn_id: &str,
+    ) -> Result<Option<monoharness_protocol::TaskReport>, CoreError> {
+        turn::turn_report(self, turn_id)
+    }
+
+    /// Appends a `context.compacted` marker covering `source_event_ids` with the exact
+    /// intersection audience and lowest (`Taint::join_min`) taint of its sources.
+    ///
+    /// Derives `through_seq` from the maximum effective sequence across `source_event_ids`
+    /// (for a source that is itself a `context.compacted` marker, uses that marker's
+    /// `through_seq` rather than its own append sequence so newer kept turns are never hidden).
+    /// `kept_event_ids` lists events with `seq <= through_seq` that stay visible directly after
+    /// the marker (e.g. a running turn's request). Returns an error if any source event is missing.
+    pub fn record_context_compaction(
+        &mut self,
+        place: PlaceId,
+        source_event_ids: Vec<EventId>,
+        kept_event_ids: Vec<EventId>,
+        summary: Option<&str>,
+        now: Time,
+    ) -> Result<Option<EventId>, CoreError> {
+        if source_event_ids.is_empty() {
+            return Ok(None);
+        }
+        let mut audiences = Vec::with_capacity(source_event_ids.len());
+        let mut taints = Vec::with_capacity(source_event_ids.len());
+        let mut max_seq = LogSeq::ZERO;
+        let mut target_id = None;
+        for &eid in &source_event_ids {
+            let Some(ev) = self.store().get(eid)? else {
+                return Err(CoreError::MissingSourceEvent(eid));
+            };
+            target_id = Some(ev.id);
+            let effective_seq = if let Some(marker) = self.state().compacted_summaries.get(&eid) {
+                marker.through_seq
+            } else if matches!(
+                &ev.detail,
+                Some(EventDetail::Verdict { label, .. })
+                    if label == context::CONTEXT_COMPACTED_LABEL
+            ) {
+                crate::mini_json::parse(&String::from_utf8_lossy(ev.payload.as_bytes()))
+                    .and_then(|v| {
+                        v.get("through_seq")
+                            .and_then(crate::mini_json::Value::as_u64)
+                            .map(LogSeq::new)
+                    })
+                    .unwrap_or(ev.seq)
+            } else {
+                ev.seq
+            };
+            if effective_seq > max_seq {
+                max_seq = effective_seq;
+            }
+            taints.push(ev.taint);
+            audiences.push(ev.audience);
+        }
+        let Some(target_event_id) = target_id else {
+            return Ok(None);
+        };
+        let audience = context::compaction_summary_audience(&audiences);
+        if audience.is_empty() {
+            return Ok(None);
+        }
+        let taint = Taint::join_min(taints);
+        let mut fields = vec![
+            ("through_seq".into(), crate::mini_json::u(max_seq.as_u64())),
+            (
+                "source_event_ids".into(),
+                crate::mini_json::Value::Arr(
+                    source_event_ids
+                        .iter()
+                        .map(|id| crate::mini_json::u(id.as_u64()))
+                        .collect(),
+                ),
+            ),
+        ];
+        if !kept_event_ids.is_empty() {
+            fields.push((
+                "kept_event_ids".into(),
+                crate::mini_json::Value::Arr(
+                    kept_event_ids
+                        .iter()
+                        .map(|id| crate::mini_json::u(id.as_u64()))
+                        .collect(),
+                ),
+            ));
+        }
+        match summary {
+            Some(text) => fields.push(("summary".into(), crate::mini_json::s(text))),
+            None => fields.push(("truncated".into(), crate::mini_json::Value::Bool(true))),
+        }
+        let payload = crate::mini_json::obj(fields);
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            self.state().soul_actor_id.clone(),
+            place,
+            audience,
+            OriginActor::new(self.state().soul_actor_id.clone()),
+            taint,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id,
+                label: context::CONTEXT_COMPACTED_LABEL.to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(Some(id))
+    }
+
+    /// Appends a quiet `channel.link` verdict pointing `place` to another conversation.
+    pub fn record_channel_link(
+        &mut self,
+        place: PlaceId,
+        audience: Audience,
+        payload_json: &str,
+        now: Time,
+    ) -> Result<EventId, CoreError> {
+        let soul_actor = self.state().soul_actor_id.clone();
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            soul_actor.clone(),
+            place,
+            audience,
+            OriginActor::new(soul_actor),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload_json.as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id: EventId::new(0),
+                label: "channel.link".to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(id)
+    }
+
+    /// Marks `event_ids` as retracted (hidden from future prompts and replayable) without
+    /// deleting raw audit records. Used when the owner redirects a message to another assistant.
+    pub fn record_retracted_events(
+        &mut self,
+        place: PlaceId,
+        audience: Audience,
+        event_ids: Vec<EventId>,
+        now: Time,
+    ) -> Result<Option<EventId>, CoreError> {
+        if event_ids.is_empty() {
+            return Ok(None);
+        }
+        let target_event_id = event_ids[0];
+        let soul_actor = self.state().soul_actor_id.clone();
+        let payload = crate::mini_json::obj(vec![(
+            "event_ids".into(),
+            crate::mini_json::Value::Arr(
+                event_ids
+                    .iter()
+                    .map(|id| crate::mini_json::u(id.as_u64()))
+                    .collect(),
+            ),
+        )]);
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            soul_actor.clone(),
+            place,
+            audience,
+            OriginActor::new(soul_actor),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id,
+                label: "message.retracted".to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(Some(id))
+    }
+
+    /// Persists a proactive message held for quiet hours or the daily cap inside Core's
+    /// commitment book so restart recovery and the normal timer deliver it once at
+    /// `scheduled_at_ms`, and `HardForget` of any source event removes it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_held_digest(
+        &mut self,
+        action_id: ActionId,
+        place: PlaceId,
+        audience: Audience,
+        capability_id: CapabilityId,
+        payload: OpaquePayload,
+        scheduled_at_ms: Time,
+        reason: &str,
+        caused_by: Vec<EventId>,
+        now: Time,
+    ) -> Result<EventId, CoreError> {
+        let origin_event_id = caused_by.first().copied().unwrap_or(EventId::new(0));
+        let exp_id = EventId::new(self.state.last_seq.as_u64().saturating_add(1).max(1));
+        let expiry_ms =
+            Time::from_millis(scheduled_at_ms.as_millis().saturating_add(7 * 86_400_000));
+        let people: Vec<ActorId> = audience
+            .members
+            .iter()
+            .filter(|a| *a != &self.state.soul_actor_id)
+            .cloned()
+            .collect();
+        let rec = EventRecord::new_root(
+            EventKind::ExpectationOpened,
+            now,
+            self.state.soul_actor_id.clone(),
+            place.clone(),
+            audience,
+            OriginActor::new(self.state.soul_actor_id.clone()),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            payload,
+            Vec::new(),
+            Some(EventDetail::ExpectationRecordOpened {
+                expectation_id: exp_id,
+                origin_event_id,
+                target_event_id: origin_event_id,
+                kind: monoharness_protocol::ExpectKind::Promise,
+                places: vec![place],
+                people,
+                domain: None,
+                condition: format!("{}{reason}", expectations::DIGEST_CONDITION_PREFIX),
+                condition_embeddings: Vec::new(),
+                due_ms: scheduled_at_ms,
+                expiry_ms,
+                recurrence: None,
+                promise_meta: None,
+                urgency_weight: 0.0,
+                action_id: Some(action_id),
+                capability_id: Some(capability_id),
+                channel: None,
+                lat_min_ms: 0,
+                lat_max_ms: 0,
+                delta_pred: None,
+                sigma_channel: None,
+                correlation_id: None,
+                declared_sensor: false,
+                act_embeddings: Vec::new(),
+                expected_reply_embeddings: Vec::new(),
+                is_judged_silence: false,
+                silence_propensity: None,
+                silence_sender: None,
+                stakes: 0.0,
+                medium: None,
+                about_ids: caused_by,
+                accept_done_receipt: false,
+                expected_latency_ms: 0,
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(id)
+    }
+
+    /// Returns the recorded [`TurnCause`] and place of the turn that issued `request_id`.
+    #[must_use]
+    pub fn turn_cause_and_place_for_request(
+        &self,
+        request_id: EventId,
+    ) -> Option<(TurnCause, PlaceId)> {
+        turn::logical::turn_cause_and_place_for_request(self, request_id)
+    }
+
+    /// The turn whose model asked for `action_id`, while the action is held or running.
+    #[must_use]
+    pub fn turn_of_action(
+        &self,
+        action_id: &monoharness_protocol::ActionId,
+    ) -> Option<turn::logical::ActionTurn> {
+        turn::logical::turn_of_action(self, action_id)
+    }
+
+    /// Brings a plan up to date that the shell held back: messages that joined its turn since
+    /// and the newest events of its place. Returns item audiences for the context door, or
+    /// `None` when the turn has ended and the plan must not be sent.
+    pub fn refresh_waiting_plan(
+        &mut self,
+        plan: &mut ContextPlan,
+        now: Time,
+    ) -> Result<Option<Vec<(EventId, Audience)>>, CoreError> {
+        turn::refresh_waiting_plan(self, plan, now)
+    }
+
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).
     pub fn set_soul_actor_id(&mut self, actor_id: ActorId) {
         self.state.soul_actor_id = actor_id;
@@ -603,11 +931,6 @@ impl<S: Store> Core<S> {
             trimmed.to_owned()
         };
         self.state.local_cron_mapper = mapper;
-    }
-
-    /// Configures the frozen `A-14` logistic `dialogue_act_gap` head `(w_gap, b_gap)`.
-    pub fn set_dialogue_act_head(&mut self, head: Option<FrozenDialogueActHead>) {
-        self.state.dialogue_act_head = head;
     }
 
     /// Sets the daily budget usage and limit (`budget_used_ratio = (used / limit).clamp(0, 1)`).
@@ -632,16 +955,6 @@ impl<S: Store> Core<S> {
     /// Registers or updates a distilled procedural skill entry (`Tool RAG` procedure store).
     pub fn register_procedure(&mut self, proc_entry: ProcedureEntry) {
         self.state.register_procedure(proc_entry);
-    }
-
-    /// Configures the model knowledge cutoff metadata surfaced in `ContextPlan` (`7.1`).
-    pub fn set_knowledge_cutoff(&mut self, cutoff: Option<String>) {
-        self.state.knowledge_cutoff = cutoff;
-    }
-
-    /// Configures a per-domain logistic calibration offset used by `calibrate_confidence_0_20`.
-    pub fn set_domain_calibration(&mut self, domain: DomainId, offset: f64) {
-        self.state.domain_calibration_offsets.insert(domain, offset);
     }
 
     /// Runs Trace-Pinned Replay verification over the underlying store from the latest snapshot.
@@ -698,37 +1011,6 @@ impl<S: Store> Core<S> {
             domain,
             now,
         )
-    }
-
-    /// Records a discounted `R-32` vicarious peer convention observation (`10.3`).
-    pub fn record_convention_observation(
-        &mut self,
-        place: PlaceId,
-        pattern_id: impl Into<String>,
-        peer_actor: ActorId,
-        domain: Option<DomainId>,
-        observed_score: f64,
-        now: Time,
-    ) -> Result<EventId, CoreError> {
-        turn::record_convention_event(
-            self,
-            place,
-            pattern_id.into(),
-            peer_actor,
-            domain,
-            observed_score,
-            now,
-        )
-    }
-
-    /// Applies a post-sleep `consolidate` verbatim-vs-gist verification verdict (`10.2`).
-    pub fn verify_gist_conflict(
-        &mut self,
-        gist_id: EventId,
-        conflict_detected: bool,
-        now: Time,
-    ) -> Result<EventId, CoreError> {
-        turn::apply_gist_verification_verdict(self, gist_id, conflict_detected, now)
     }
 
     /// Executes an authorized `hard_forget` erasure inside `Core`, releasing vectors,
@@ -807,11 +1089,6 @@ impl<S: Store> Core<S> {
             self.state.apply_event(&rec);
         }
         Ok(extracted)
-    }
-
-    /// Links an outbound action to an extracted procedure so receipts drive CUSUM tracking (`14.3`).
-    pub fn link_action_to_procedure(&mut self, action_id: ActionId, procedure_id: EventId) {
-        self.state.procedure_links.insert(action_id, procedure_id);
     }
 
     /// Records a failure episode observation for future contrastive lesson clustering (`14.1`).

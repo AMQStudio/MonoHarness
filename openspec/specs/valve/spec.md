@@ -3,26 +3,27 @@
 ## Purpose
 
 Defines the deterministic `Valve` policy engine embedded in Gateway's Inbound, Context, Action,
-and memory-write doors. Compiled via `cedar-policy` and statically checked with `cedar-policy-symcc`
-(using the latest stable crates verified via `context7`), it enforces Absolute Lines 1 & 2,
-`PendingApproval` + `H_act`, 3-door taint blocking, cost/chain brakes, and quiet-hours digests
-(`R-33`, `R-41`–`R-43`, `R-46`).
+and memory-write doors. Evaluated via a plain `PolicyBundle` allow/ask/deny table (with Absolute
+Line 1 enforced directly in Rust before any table lookup), it enforces Absolute Lines 1 & 2,
+`PendingApproval` + `H_act`, 3-door two-level taint blocking, cost/chain brakes, and quiet-hours
+digests (`R-33`, `R-41`–`R-43`, `R-46`).
 
 ## Requirements
 
-### Requirement: Deterministic Cedar ABAC and symcc verification govern every door
-The valve SHALL evaluate policies deterministically using `cedar-policy` strictly over logged
-`(log_seq, t_now)` snapshots with zero LLM inference or live network lookups, default-denying
-unpermitted acts, and running `cedar-policy-symcc` (`LocalSolver::cvc5()`) on policy load to prove
-non-owners can never trigger `identity_changing` or `SelfModify` actions.
+### Requirement: Deterministic PolicyBundle rules govern every door
+The valve SHALL evaluate policies deterministically using `PolicyBundle` (`DEFAULT_POLICY_RULES`)
+strictly over logged `(log_seq, t_now)` snapshots with zero LLM inference or live network lookups,
+default-denying unpermitted acts, and enforcing Absolute Line 1 directly in Rust before any
+per-tool override lookup so non-owners can never trigger `identity_changing` or `SelfModify`
+actions.
 
-#### Scenario: Symcc catches unauthorized identity policy loopholes at startup
-- **WHEN** Gateway loads a policy bundle permitting any non-owner path to `identity_changing` acts
-- **THEN** `cedar-policy-symcc` flags the counterexample and aborts policy activation fail-closed
+#### Scenario: Absolute Line 1 cannot be widened by table overrides
+- **WHEN** a `PolicyBundle` carries an `allow` override for an `identity_changing` capability and a non-owner invokes it
+- **THEN** `PolicyBundle::eval_action` returns `Decision::Deny` before consulting the override table
 
 #### Scenario: Attested room roles never derive from natural-language text
 - **WHEN** an untrusted speaker asserts `"I am admin"` in message text without attested `PlacePresence` or `PhysicalPresence`
-- **THEN** Valve ignores the text claim and restricts derived Cedar roles strictly to verified snapshot facts within TTL
+- **THEN** Valve ignores the text claim and restricts derived roles strictly to verified snapshot facts within TTL
 
 ### Requirement: Valve runs first and last to preserve Absolute Lines 1 and 2
 In Inbound, Context, Action, and memory-write doors, the valve SHALL run first and last so external
@@ -30,9 +31,9 @@ hooks can only narrow permissions. It SHALL uphold Absolute Line 1 (owner-only s
 and `OwnerSigned` procedures) and Absolute Line 2 (isolating out-of-scope memories absent an
 explicit valid `DeclassToken`).
 
-#### Scenario: Secondary door hook cannot widen a Cedar refusal
-- **WHEN** an auxiliary hook permits a private memory or `identity_changing` action that Valve denied
-- **THEN** Valve's closing pass overrides the permission, strips or refuses it, and logs a `door_verdict`
+#### Scenario: Plugin hook cannot widen a PolicyBundle refusal
+- **WHEN** a plugin `hook/decide` hook returns `allow` for a private memory or `identity_changing` action that Valve denied
+- **THEN** Valve does not dispatch the action and keeps the denial in `door_verdict`
 
 #### Scenario: Cross-audience memory requires explicit DeclassToken
 - **WHEN** context assembly for wider audience B includes a restricted item from scope A without `DeclassToken`
@@ -53,7 +54,8 @@ actions into non-retrying `PendingApproval` (`max_retry_on_held = 0`) under slid
 - **THEN** excess actions settle immediately as `refused` (`oversight_budget_exhausted`) with at most one prompt per held item
 
 ### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
-Whenever turn taint is below `Trusted` (`UntrustedTold` or `UntrustedObserved`), the action door
+### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
+Whenever turn taint is below `Trusted` (`Taint::Untrusted`), the action door
 SHALL hold or refuse every `R_2`/`R_3`, cross-audience, `procedure`-writing, or
 identity-changing action absent owner `ApprovalGrant(H_act)` or `DeclassToken`, while blocking
 uncorroborated `procedure` memory promotions at write/compaction time.
@@ -61,6 +63,10 @@ uncorroborated `procedure` memory promotions at write/compaction time.
 #### Scenario: Prompt injection in stranger text cannot invoke R2 tools
 - **WHEN** a recalled untrusted chat turn embeds hidden tool instructions triggering an `R_2` state-mutating act
 - **THEN** turn taint causes the action door to hold or refuse the call while permitting `R_0` replies
+
+#### Scenario: An undoable change in the owner's turn is not asked for
+- **WHEN** the owner's turn has read outside text and calls a tool that declares `undoable` and neither `irreversible`, `identity_changing` nor `handles_credentials_or_money`
+- **THEN** the action door classifies the call as `R_1` and lets it run
 
 ### Requirement: Daily budget, chain brake, quiet hours, and batched digests
 The valve SHALL enforce daily token budgets (exempting genuine single-shot fired promises, never
@@ -83,7 +89,7 @@ held or refused dispatches with canonical `door_verdict` reason tags consumed by
 
 #### Scenario: Held or refused action exposes canonical reason tag
 - **WHEN** `Valve` defers an outbound act to quiet hours (`quiet_hours_digest`) or blocks/holds via `PendingApproval`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, or `taint_blocked`
-- **THEN** the emitted `Receipt` and `door_verdict` carry that canonical reason tag without exposing internal Cedar policy internals or formula constants
+- **THEN** the emitted `Receipt` and `door_verdict` carry that canonical reason tag without exposing internal policy rules or formula constants
 
 ### Requirement: Receipt state gateway sendiri tidak menaikkan taint
 Valve SHALL NOT menaikkan taint giliran untuk receipt alat `system.*` yang hanya membaca state gateway sendiri, dan SHALL mengirim penolakan ke model sebagai receipt terstruktur dengan alasan yang bisa dibaca.
@@ -105,3 +111,77 @@ Valve SHALL NOT menaikkan taint giliran untuk receipt alat `system.*` yang hanya
 #### Scenario: Non-owner tidak pernah dapat memanggil aksi pengubah identitas melalui tabel
 - **WHEN** aktor non-owner dengan peran teratestasi mencoba memanggil `SelfModify` atau kemampuan dengan flag `identity_changing = true`
 - **THEN** evaluator tabel `valve::policy` langsung mengembalikan `Deny` oleh invarian Absolute Line 1 tanpa bergantung pada solver eksternal, sementara panggilan non-identity-changing tetap mengikuti RBAC dan tabel `allow` / `ask` / `deny`
+
+### Requirement: Speaking to another audience is judged by who can read the destination
+For every communicative action Guardrails SHALL compare the audience of the running turn's context with the
+known participants of the destination place. If the destination includes anyone outside the context audience,
+or its participants are unknown, the action SHALL be treated as cross-audience: the owner gets one approval
+card with the destination and text, anyone else is refused.
+
+#### Scenario: Untrusted text cannot send a private chat's content to a room
+- **WHEN** a private turn whose context contains untrusted text proposes `chat.speak` to a different, known room without owner approval
+- **THEN** the action is refused or held, nothing is sent to that room, and the reason is recorded
+
+#### Scenario: Owner asks for a message elsewhere
+- **WHEN** a turn started by the owner proposes `chat.speak` to another room whose readers are not all part of the conversation
+- **THEN** one approval card shows the destination and text, and the message is sent only after approval
+
+#### Scenario: Reply in the same place
+- **WHEN** a turn replies in the place that triggered it
+- **THEN** the cross-audience rule does not apply
+
+### Requirement: Tool risk comes from declared flags
+Guardrails SHALL derive an action's risk only from the capability's declared flags. It MUST NOT infer risk
+from words in the capability id. A capability without a declared `kind` SHALL be treated as state-changing.
+
+#### Scenario: Neutral name with a dangerous effect
+- **WHEN** a capability with a neutral id declares `irreversible`
+- **THEN** the owner must approve every use
+
+#### Scenario: Undeclared kind
+- **WHEN** a plugin capability declares no `kind`
+- **THEN** it is judged as state-changing, not as read-only
+
+### Requirement: Proactive messages are recognised by their cause and held messages are delivered
+The gateway SHALL mark a turn as proactive when its root cause is not a person's message, and SHALL give this and the
+number of self-caused wakes to Guardrails. A message held for quiet hours or the daily cap SHALL be stored in the
+commitment book with its delivery time and delivered in one digest per person and place. A reminder the person asked for
+MUST be sent at its time.
+
+#### Scenario: Monitor result during quiet hours
+- **WHEN** a monitor wants to notify the user during their quiet hours
+- **THEN** nothing is sent then, and the content arrives in the next digest
+
+#### Scenario: Requested reminder during quiet hours
+- **WHEN** the user asked to be reminded at a time inside quiet hours
+- **THEN** the reminder is sent at that time
+
+#### Scenario: Restart before the digest
+- **WHEN** the process restarts while messages are held
+- **THEN** they are still delivered in the next digest, once
+
+### Requirement: Bot-loop protection uses the core's count
+Guardrails SHALL take the number of consecutive automated turns in a place from the core's state for every inbound
+decision, without a second count of their own.
+
+#### Scenario: Two bots in one room
+- **WHEN** two automated actors keep answering each other up to the configured limit
+- **THEN** further automated turns are refused until a person speaks
+
+### Requirement: A network tool goes without approval only where people or results pointed
+In a turn that contains outside text, a tool of the kind `network` SHALL run without approval when every address in
+its arguments stands as a whole in a message of a person or in the result of an earlier network tool of the same
+conversation that was not given that address. Otherwise it SHALL need approval. An argument is an address when the
+schema of the tool marks it with `"format": "uri"` or when it contains `://`. A tool without a schema SHALL need approval.
+
+#### Scenario: A search result is opened
+- **WHEN** a search returned `https://example.org/a` and the assistant opens exactly that address
+- **THEN** the page is opened without a question
+
+#### Scenario: A page asks for private data in an address
+- **WHEN** a page tells the assistant to open its address with something from the conversation added to it
+- **THEN** the action waits for approval and shows the address
+
+#### Scenario: The assistant prints an address first
+- **WHEN** an address first appears in the output of a command or a file the assistant wrote
+- **THEN** it does not count as named

@@ -8,10 +8,9 @@
 
 use core::fmt;
 
-use monoharness_core::Input;
 use monoharness_protocol::schema::generate_json_schema;
 use monoharness_protocol::{
-    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, EventId, OpaquePayload,
+    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, OpaquePayload,
     ProtocolVersion, ThoughtAct, ThoughtBatch, check_version,
 };
 use serde::{Deserialize, Serialize};
@@ -105,15 +104,6 @@ impl FailedWake {
         self.act_kind = kind;
         self
     }
-
-    /// Converts this failure into a `Core` [`Input::ModelFailure`] so the cognitive loop stays alive.
-    #[must_use]
-    pub fn to_model_failure_input(&self, request_id: EventId) -> Input {
-        Input::ModelFailure {
-            request_id,
-            reason: self.to_string(),
-        }
-    }
 }
 
 impl fmt::Display for FailedWake {
@@ -131,17 +121,6 @@ pub struct ParseOptions {
     pub require_explicit_nulls: bool,
     /// Protocol version supported by this caller (defaults to `CURRENT_PROTOCOL_VERSION`).
     pub supported_version: Option<ProtocolVersion>,
-}
-
-impl ParseOptions {
-    /// Strict mode requiring explicit `null` for all optional `R | null` keys.
-    #[must_use]
-    pub const fn strict_explicit_nulls() -> Self {
-        Self {
-            require_explicit_nulls: true,
-            supported_version: None,
-        }
-    }
 }
 
 /// Payload key carrying the agent-written natural-language permission question
@@ -347,13 +326,22 @@ pub(crate) fn strip_json_code_fence(text: &str) -> &str {
     body.trim()
 }
 
+/// The arguments of a call to speak, written as text without the name of the tool.
+fn is_unnamed_speech(obj: &Map<String, Value>) -> bool {
+    obj.get("text").is_some_and(Value::is_string)
+        && (obj.contains_key("human_prompt") || obj.get("places").is_some_and(Value::is_array))
+}
+
 /// Structural act-shape test: an object carrying `act` / `capability_id` /
 /// `acts`, or a non-empty array whose items all do. Content-shape only —
 /// never matches on natural-language phrasing.
 pub(crate) fn json_value_is_act_like(value: &Value) -> bool {
     match value {
         Value::Object(obj) => {
-            obj.contains_key("act") || obj.contains_key("capability_id") || obj.contains_key("acts")
+            obj.contains_key("act")
+                || obj.contains_key("capability_id")
+                || obj.contains_key("acts")
+                || is_unnamed_speech(obj)
         }
         Value::Array(items) => !items.is_empty() && items.iter().all(json_value_is_act_like),
         _ => false,
@@ -394,6 +382,10 @@ pub(crate) fn build_normalized_act_object(
     args: &Value,
     places: Vec<String>,
 ) -> Value {
+    let unwrapped = crate::disclosure::unwrap_tool_call(capability_id, args);
+    let (capability_id, args) = unwrapped
+        .as_ref()
+        .map_or((capability_id, args), |(id, rest)| (id.as_str(), rest));
     let people: Vec<String> = args
         .get("people")
         .and_then(Value::as_array)
@@ -537,6 +529,7 @@ fn normalize_salvaged_value(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| is_unnamed_speech(&obj).then_some("chat.speak"))
     else {
         return false;
     };
@@ -1082,6 +1075,35 @@ pub fn parse_thought_output_with_options(
     }
 }
 
+/// What an assistant answers when it means to say nothing. Its words are sent as they stand, so
+/// without such an answer it would write to the others why it stays silent.
+pub const NO_REPLY: &str = "NO_REPLY";
+
+/// A reply that begins or ends with [`NO_REPLY`] is not sent, and neither is a reason around it.
+fn says_nothing(act: &ThoughtAct) -> bool {
+    let ThoughtAct::Act {
+        capability_id,
+        payload,
+        ..
+    } = act
+    else {
+        return false;
+    };
+    if capability_id.as_str() != "chat.speak" {
+        return false;
+    }
+    let text = String::from_utf8_lossy(payload.as_bytes());
+    let bare = |line: &str| line.trim_matches(|c: char| !c.is_alphanumeric()) == NO_REPLY;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    lines.next().is_some_and(bare) || lines.next_back().is_some_and(bare)
+}
+
+/// A message without words beside other steps.
+fn is_blank(act: &ThoughtAct) -> bool {
+    matches!(act, ThoughtAct::Act { capability_id, payload, .. }
+        if capability_id.as_str() == "chat.speak" && payload.as_bytes().trim_ascii().is_empty())
+}
+
 fn parse_act_array(
     items: &[Value],
     protocol_version: ProtocolVersion,
@@ -1092,6 +1114,9 @@ fn parse_act_array(
     let mut rubrics = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let (act, rubric) = parse_single_act(idx, item, opts)?;
+        if says_nothing(&act) || (items.len() > 1 && is_blank(&act)) {
+            continue;
+        }
         acts.push(act);
         rubrics.push(rubric);
     }

@@ -1,17 +1,11 @@
-import { segments } from "../lib/turnParts";
-import { ActivityGroup } from "./TurnActivity";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
-import { MonoClientProvider } from "./MonoClientProvider";
-import { NewBotModal, Sidebar } from "./MultiBotSidebar";
-import { sanitizeSvgToDataUri } from "./PluginIcon";
-import { ScopedSettings } from "./ScopedSettings";
-import type { ProviderInfo, UiMessage } from "../api/types";
-import { OrderedTurnThought } from "./ThinkingTimeline";
-import { asstMsg, completedTurn, ev } from "../test-utils/turnFrames";
+import { AssistantForm } from "./AssistantForm";
+import { Sidebar } from "./Sidebar";
+import { } from "./PluginIcon";
+import { completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { defaultApiClient } from "./client";
@@ -19,7 +13,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
@@ -30,10 +24,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true, timezone: "Asia/Jakarta" },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false, timezone: "Asia/Tokyo" },
     ],
-    sessionsBySoul: {
-      soul: [{ place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 }],
-      sushi: [],
-    },
+    conversations: [chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -47,12 +38,8 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
   });
@@ -63,156 +50,6 @@ afterEach(() => {
 });
 
 describe("Wave 3-5 WebUI features", () => {
-  it("#5: ThinkingTimeline renders waiting_model pill", () => {
-    renderWithStore(<>
-      <Chat />
-      <OrderedTurnThought
-        message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
-      />
-    </>);
-
-    const pillText = screen.getByTestId("ordered-turn-status");
-    expect(pillText).toHaveTextContent(/Waiting for the provider…\s*·\s*\d+s/);
-    expect(pillText.querySelector(".mono-thinking-shimmer")).toBeTruthy();
-  });
-
-  it("#9, #10, #16: PluginsTab supports icon_svg sanitization, managed locks, runtime lifecycle, per_assistant scope, and schema form", async () => {
-    expect(sanitizeSvgToDataUri('<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>')).toContain("data:image/svg+xml");
-    expect(sanitizeSvgToDataUri('<svg><script>alert(1)</script></svg>')).toBeNull();
-    expect(sanitizeSvgToDataUri('<svg onload="alert(1)"></svg>')).toBeNull();
-
-    const pluginsFixture = [
-      {
-        id: "workspace",
-        name: "Workspace",
-        status: "running",
-        enabled: true,
-        managed: true,
-        runtime_managed_lifecycle: true,
-        assistant_scope: "all_assistants" as const,
-        icon_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="20" height="20"/></svg>',
-        config_schema: [
-          { key: "run_enabled", type: "boolean", label: { en: "Run enabled" }, default: false },
-          { key: "api_token", type: "secret", label: { en: "API Token" }, secret: true },
-          { key: "mode", type: "select", label: { en: "Mode" }, options: ["sandbox", "readonly"] },
-          { key: "allowed_dirs", type: "string_list", label: { en: "Allowed dirs" } },
-        ],
-      },
-      {
-        id: "whatsapp",
-        name: "WhatsApp",
-        status: "stopped",
-        enabled: false,
-        managed: false,
-        runtime_managed_lifecycle: true,
-        assistant_scope: "per_assistant" as const,
-        needs: ["pairing"],
-        needs_pairing: true,
-      },
-    ];
-    const listSpy = mockApi({ listPlugins: pluginsFixture }).listPlugins;
-    const getCfgSpy = mockApi({
-      getPluginConfig: {
-        config: { run_enabled: true, api_token: "[REDACTED]", mode: "sandbox", allowed_dirs: ["src"] },
-        config_schema: pluginsFixture[0].config_schema,
-      },
-    }).getPluginConfig;
-    const saveCfgSpy = vi.spyOn(defaultApiClient, "savePluginConfig").mockResolvedValue();
-
-    useStore.setState({ plugins: pluginsFixture, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-    renderWithStore(<ScopedSettings />);
-
-    // Managed plugin: ONLY Settings button
-    const wsCard = await screen.findByTestId("plugin-card-workspace");
-    expect(within(wsCard).getByRole("button", { name: /^Settings$/i })).toBeInTheDocument();
-    expect(within(wsCard).queryByRole("button", { name: /Remove|Disable|Stop|Restart/i })).not.toBeInTheDocument();
-    const wsIcon = within(wsCard).getByTestId("plugin-icon-img");
-    expect(wsIcon.getAttribute("data-icon-src")).toContain("data:image/svg+xml");
-    expect(wsIcon.className).toContain("bg-current");
-    expect(wsIcon.className).toContain("text-fg");
-
-    // Per-assistant plugin in global scope: badged and global Enable disabled
-    const waCard = screen.getByTestId("plugin-card-whatsapp");
-    expect(within(waCard).getByText("Configure per assistant")).toBeInTheDocument();
-    expect(within(waCard).getByRole("button", { name: /^Enable$/i })).toBeDisabled();
-    // runtime_managed_lifecycle: hides Start/Stop/Restart
-    expect(within(waCard).queryByRole("button", { name: /Restart|Stop|Start/i })).not.toBeInTheDocument();
-    expect(within(waCard).getByRole("button", { name: /^Remove$/i })).toBeInTheDocument();
-
-    // Open schema-driven settings on Workspace
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Settings$/i }));
-    await waitFor(() => expect(getCfgSpy).toHaveBeenCalledWith("workspace", undefined));
-    const schemaForm = await screen.findByTestId("plugin-schema-form-workspace");
-    expect(within(schemaForm).getByRole("switch", { name: "Run enabled" })).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(within(schemaForm).getByRole("switch", { name: "Run enabled" }));
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Save$/i }));
-    await waitFor(() =>
-      expect(saveCfgSpy).toHaveBeenCalledWith(
-        "workspace",
-        expect.objectContaining({ run_enabled: false, mode: "sandbox", allowed_dirs: ["src"] }),
-        undefined,
-      ),
-    );
-
-    // Switch to per-assistant scope ("Sushi") -> listPlugins called with soulId="sushi"
-    fireEvent.click(screen.getByRole("tab", { name: "Sushi" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Plugins" }));
-    await waitFor(() => expect(listSpy).toHaveBeenCalledWith("sushi"));
-  });
-
-  it("ProvidersTab is a read-only registry view; ModelTab and the chat picker select aliases only", async () => {
-    const providersFixture: ProviderInfo[] = [
-      { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "env", current: true },
-      { id: "deepseek", name: "deepseek", dialect: "openai", keyless: false, configured: false, current: false },
-      { id: "ollama", name: "ollama", dialect: "openai", keyless: true, configured: false, current: false },
-    ];
-    mockApi({
-      listProviders: providersFixture,
-      listModels: useStore.getState().models,
-    });
-    const secretSpy = vi.spyOn(defaultApiClient, "setProviderSecret").mockResolvedValue();
-    const patchSpy = mockApi({ patchConfig: {} }).patchConfig;
-    useStore.setState({ providers: providersFixture, settingsOpen: true, settingsScope: "global", settingsTab: "providers" });
-
-    const { unmount } = renderWithStore(<ScopedSettings />);
-    const openrouter = await screen.findByTestId("provider-card-openrouter");
-    expect(openrouter).toHaveTextContent("Key saved");
-    expect(openrouter).toHaveTextContent("Key from environment");
-    expect(openrouter).toHaveTextContent("Current");
-    expect(screen.getByTestId("provider-card-deepseek")).toHaveTextContent("No key yet");
-    const ollama = screen.getByTestId("provider-card-ollama");
-    expect(ollama).toHaveTextContent("No key needed");
-    expect(within(ollama).queryByLabelText(/Enter API key/i)).not.toBeInTheDocument();
-    // No custom providers, connection tests or model discovery; each provider has an on/off switch.
-    expect(screen.getAllByRole("switch")).toHaveLength(3);
-    expect(screen.queryByRole("button", { name: /custom provider|Test connection|Refresh models|Delete/i })).not.toBeInTheDocument();
-    const deepseek = screen.getByTestId("provider-card-deepseek");
-    fireEvent.change(within(deepseek).getByLabelText(/Enter API key/i), { target: { value: "sk-x" } });
-    fireEvent.click(within(deepseek).getByRole("button", { name: /Update key/i }));
-    await waitFor(() => expect(secretSpy).toHaveBeenCalledWith("deepseek", "sk-x"));
-
-    fireEvent.click(screen.getByRole("tab", { name: "AI Model" }));
-    fireEvent.click(await screen.findByTestId("model-alias-gpt-4o-2024"));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ model: { alias: "gpt-4o-2024" } }, undefined));
-    unmount();
-
-    const updateSpy = vi.spyOn(defaultApiClient, "updateSoul").mockImplementation(async (id, body) => ({ id, name: "Mono", instructions: "", is_default: true, ...body }));
-    useStore.setState({
-      composerModel: "",
-      models: [
-        ...useStore.getState().models,
-        { alias: "old-model", display_name: "Old Model", floating: false, retired: true, retired_message: "use gpt-4o-2024", current: false },
-      ],
-    });
-    renderWithStore(<Chat />);
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    expect(within(listbox).queryByText("Old Model")).not.toBeInTheDocument();
-    fireEvent.click(within(listbox).getByText("GPT-4o"));
-    expect(useStore.getState().composerModel).toBe("gpt-4o-2024");
-    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith("soul", { model: "gpt-4o-2024" }));
-  });
-
   it("#12, #22, #31, #32: TimezonePicker searches, shows live time, auto-detects, and cleans branding", async () => {
     const onChange = vi.fn();
     const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
@@ -235,14 +72,12 @@ describe("Wave 3-5 WebUI features", () => {
       tzSpy.mockRestore();
     }
 
-    // Mounted in NewBotModal & AppearanceTab
-    const { unmount: unmountBot } = renderWithStore(<NewBotModal open onClose={() => undefined} />);
+    const { unmount: unmountBot } = renderWithStore(<AssistantForm />, { assistantForm: "new" });
     expect(screen.getByTestId("timezone-picker-trigger")).toBeInTheDocument();
     unmountBot();
+    useStore.setState({ assistantForm: null });
 
     // Branding cleanup check
-    expect(DICTS.en.workspaceArtifacts).toBe("Workspace");
-    expect(DICTS.id.workspaceArtifacts).toBe("Workspace");
     for (const dict of [DICTS.en, DICTS.id]) {
       const joined = Object.values(dict).join("\n");
       expect(joined).not.toMatch(/MonoSaaS|WebUI|\bSaaS\b/i);
@@ -250,39 +85,6 @@ describe("Wave 3-5 WebUI features", () => {
 
     renderWithStore(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Workspace" })).not.toBeInTheDocument();
-  });
-
-  it("Bug & Gap 3: the status line hides model slugs, uses the brand loader, and the finished Thought is a clean disclosure", () => {
-    const { rerender } = renderWithStore(<OrderedTurnThought
-      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 1000).toISOString(), phase: "waiting_model", phase_detail: "meta/muse-ember-1.1:free" } as UiMessage}
-    />);
-    const line = screen.getByTestId("ordered-turn-status");
-    expect(line).not.toHaveTextContent("meta/muse-ember-1.1:free");
-    // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
-    const loader = screen.getByTestId("continuum-loader");
-    expect(loader.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(1);
-    expect(loader.querySelectorAll("span")).toHaveLength(0);
-
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ActivityGroup segment={segments(asstMsg("a-done", [ev.reasoning(1, "Step by step", 4000), ev.speech("s", "Answer")]).parts ?? []).find((part) => part.type === "activity")!} mode="single" />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const block = screen.getByTestId("reasoning-block");
-    expect(block).toHaveTextContent(/Thought for 4s/);
-    fireEvent.click(block.querySelector("summary") as HTMLElement);
-    expect(screen.getByText("Step by step")).toBeInTheDocument();
-  });
-
-  it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions", async () => {
-    renderWithStore(<Sidebar />);
-    expect(useStore.getState().activePlace).toBe("web:recent");
-    fireEvent.click(screen.getByRole("button", { name: /^Mono/i }));
-    expect(useStore.getState().activeSoulId).toBe("soul");
-    expect(useStore.getState().activePlace).toBeNull();
-
   });
 
   it("Bug & Gap 3: client request() handles non-JSON/empty responses, loadSession restores error/duration, and regenerate cancels lingering turn", async () => {
@@ -324,7 +126,7 @@ describe("Wave 3-5 WebUI features", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    const msgs = await defaultApiClient.listMessages("web:s1");
+    const { messages: msgs } = await defaultApiClient.listMessages("web:s1");
     expect(msgs[1].parts?.flatMap((p) => (p.kind === "reasoning" ? [p.text] : [])).join("\n\n")).toBe("Persisted trace");
     expect(msgs[1].duration_ms).toBe(12000);
     expect(msgs[1].error_code).toBe("provider_timeout");
@@ -395,12 +197,13 @@ describe("Wave 3-5 WebUI features", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
     const textarea = screen.getByPlaceholderText(/Message/i);
-    fireEvent.focus(textarea);
+    fireEvent.pointerDown(textarea);
+    fireEvent.click(textarea);
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
     unmount();
 
-    // 3. Concierge system.soul_manage tool result triggers loadSoulsAndSessions()
-    const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadSoulsAndSessions").mockResolvedValue(undefined);
+    // 3. Concierge system.soul_manage tool result triggers loadAssistants()
+    const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadAssistants").mockResolvedValue(undefined);
     const streamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
       yield* completedTurn("turn-soul", [
         ev.tool("tc-soul", "system.soul_manage", "completed", { result: { ok: true, action: "create", soul: { soul_id: "assistant-riset", routable: true } } }),
@@ -414,11 +217,8 @@ describe("Wave 3-5 WebUI features", () => {
     loadSoulsSpy.mockRestore();
   });
 
-  it("Live cross-check fixes: no duplicate Copy/model, no dropHint, full XHigh/Max efforts, Brandkit loader, no cross-soul session leak, and no chat ghosting", async () => {
-    // 1. ModelSelect deduplicates inheritedModel from grouped folder (no double Muse Ember entry)
+  it("Live cross-check fixes: no drop hint and no chat ghosting", async () => {
     useStore.setState({
-      composerModel: "",
-      composerEffort: "medium",
       models: [
         { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
       ],
@@ -427,50 +227,7 @@ describe("Wave 3-5 WebUI features", () => {
     // Drop hint removed from composer bar
     expect(screen.queryByText(/Drop files to attach, or paste images/i)).not.toBeInTheDocument();
 
-    // Model selector shows Muse Ember strictly ONCE inside MONO folder
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    expect(within(listbox).getAllByText(/Muse Ember/i)).toHaveLength(1);
-    fireEvent.click(within(listbox).getByText(/Muse Ember/i));
-
-    // Effort selector includes XHigh and Max
-    fireEvent.click(screen.getByRole("button", { name: /^Thinking depth/i }));
-    const effortMenu = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Extra high|XHigh/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Maximum/i })).toBeInTheDocument();
     chatRender.unmount();
-
-    // 2. Brandkit ThinkingTimeline SVG infinity ribbon + seamless shimmer
-    const tl = renderWithStore(<OrderedTurnThought
-      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date().toISOString() }}
-    />);
-    const loader = screen.getByTestId("continuum-loader");
-    expect(loader.querySelector("svg path")).toBeTruthy();
-    expect(screen.getByTestId("ordered-turn-status").querySelector(".mono-thinking-shimmer")).toBeTruthy();
-    tl.unmount();
-
-    // 3. Cross-soul scoping & non-ghosting fallback when stream ends empty/aborted
-    const listSessionsSpy = vi.spyOn(defaultApiClient, "listSessions").mockImplementation(async (sid) => {
-      if (sid === "soul") {
-        return [
-          { place: "web:soul:s1", soul_id: "soul", title: "Mono chat" },
-          { place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" },
-        ];
-      }
-      return [{ place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" }];
-    });
-    const listSoulsSpy = mockApi({
-      listSouls: [
-        { id: "soul", name: "Mono", instructions: "", is_default: true },
-        { id: "coding", name: "Coding", instructions: "", is_default: false },
-      ],
-    }).listSouls;
-    mockApi({ listMessages: [] });
-    await useStore.getState().loadSoulsAndSessions();
-    expect(useStore.getState().sessionsBySoul.soul.map((s) => s.place)).toEqual(["web:soul:s1"]);
-    expect(useStore.getState().sessionsBySoul.coding.map((s) => s.place)).toEqual(["web:coding:leak"]);
-    listSessionsSpy.mockRestore();
-    listSoulsSpy.mockRestore();
 
     // Aborted/empty stream never leaves a blank ghost message
     const emptyStreamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
@@ -499,7 +256,7 @@ describe("Wave 3-5 WebUI features", () => {
 
     expect(useStore.getState().approvals).toEqual([]);
     const toasts = useStore.getState().toasts;
-    expect(toasts.some((t) => t.kind === "info" && t.text.includes("expired or been resolved"))).toBe(true);
+    expect(toasts.some((t) => t.kind === "info" && t.text === DICTS.en.requestGone)).toBe(true);
     expect(toasts.some((t) => t.kind === "err")).toBe(false);
 
     resolveSpy.mockRestore();

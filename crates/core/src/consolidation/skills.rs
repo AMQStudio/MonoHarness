@@ -15,8 +15,6 @@ use crate::expectations::max_matching_cosine;
 
 const LESSON_MIN_EPISODES: usize = 2;
 const LESSON_MAX_CONTRASTS: usize = 3;
-const CREDENCE_LAMBDA_DOMAIN: f64 = 0.98;
-const CREDENCE_PERIOD_MS: u64 = 86_400_000;
 const PROC_GAMMA_BETA: f64 = 0.95;
 const PROC_CUSUM_N_MIN_LOCK: u64 = 5;
 const PROC_CUSUM_K_DRIFT: f64 = 0.1;
@@ -537,34 +535,6 @@ impl SkillBook {
         Some(entry)
     }
 
-    /// Updates a lesson's Beta credence from later outcome evidence.
-    pub fn update_lesson_credence(
-        &mut self,
-        lesson_id: EventId,
-        supported: bool,
-        weight: f64,
-        now_ms: Time,
-    ) -> Option<f64> {
-        let lesson = self.lessons.get_mut(&lesson_id)?;
-        if !weight.is_finite() || weight <= 0.0 {
-            return Some(lesson.credence.expected());
-        }
-        let (pos, neg) = if supported {
-            (weight, 0.0)
-        } else {
-            (0.0, weight)
-        };
-        lesson.credence.apply_evidence(
-            pos,
-            neg,
-            now_ms,
-            CREDENCE_LAMBDA_DOMAIN,
-            CREDENCE_PERIOD_MS,
-        );
-        lesson.updated_at_ms = now_ms;
-        Some(lesson.credence.expected())
-    }
-
     /// Extracts a new procedure from a reached cross-place goal chain (`Active`) or a single-room
     /// multi-session repeating pattern (`Trial` when `distinct_episodes >= 2`) (`A-11`, `SkillForge`).
     pub fn extract_procedure_from_goal_chain(
@@ -866,24 +836,6 @@ impl SkillBook {
         self.procedures
             .iter()
             .map(|(&pid, proc_entry)| (pid, proc_entry.ucb_score(total, ucb_c)))
-            .collect()
-    }
-
-    /// Exports active and retired procedures into `ContextPlan` tool-selection entries (`R-38`, `R-40`).
-    #[must_use]
-    pub fn context_entries(&self) -> Vec<ProcedureEntry> {
-        self.procedures
-            .values()
-            .map(TrackedProcedure::to_context_entry)
-            .collect()
-    }
-
-    /// Returns active lessons strictly permitted by `scope` at `now_ms` (`C-3`).
-    #[must_use]
-    pub fn visible_lessons(&self, scope: &VisibleScope, now_ms: Time) -> Vec<&LessonEntry> {
-        self.lessons
-            .values()
-            .filter(|l| l.active && scope.allows(&l.audience, Some(l.lesson_id), now_ms))
             .collect()
     }
 
@@ -1337,7 +1289,14 @@ mod tests {
             Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
             Some(PlaceId::new("room:public")),
         );
-        let visible_to_bob = book.visible_lessons(&bob_scope, Time::from_millis(2_000));
+        let visible_to_bob: Vec<_> = book
+            .lessons
+            .values()
+            .filter(|l| {
+                l.active
+                    && bob_scope.allows(&l.audience, Some(l.lesson_id), Time::from_millis(2_000))
+            })
+            .collect();
         assert_eq!(visible_to_bob.len(), 1);
         assert_eq!(visible_to_bob[0].lesson_id, EventId::new(200));
 

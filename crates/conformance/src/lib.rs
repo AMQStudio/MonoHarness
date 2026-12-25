@@ -1,5 +1,5 @@
 //! Standalone black-box Waist-1 / Waist-2 conformance TCK runner (`monoharness-conformance`).
-//! Runs Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01`) over real NDJSON `stdio`
+//! Runs Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01..03`) over real NDJSON `stdio`
 //! JSON-RPC 2.0 against a spawned child body; writes deterministic `compatibility.json` reports.
 //! May call `core`, `protocol`, `store`. Invariants: black box only, no in-memory shortcuts; no
 //! runtime crate depends on it.
@@ -21,10 +21,10 @@ use monoharness_protocol::{
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult,
     BlobPutParams, BlobPutResult, BodyDiscoverParams, BodyDiscoverResult, BodyHeartbeatParams,
     BodyHeartbeatResult, BodyId, BodyShutdownParams, BodyShutdownResult, BodyStatus,
-    CURRENT_PROTOCOL_VERSION, CapabilityId, HAct, JSONRPC_VERSION, MetaValue, OpaquePayload,
-    PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId, StateQueryParams, StateQueryResult,
-    StateQueryStatus, Time, Waist2ErrorCode, Waist2Headers, Waist2Method, Waist2Request,
-    Waist2Response, sort_capabilities,
+    CURRENT_PROTOCOL_VERSION, CapabilityId, HAct, HookDecideResult, HookEvent, JSONRPC_VERSION,
+    MetaValue, OpaquePayload, PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId,
+    StateQueryParams, StateQueryResult, StateQueryStatus, Time, Waist2ErrorCode, Waist2Headers,
+    Waist2Method, Waist2Request, Waist2Response, sort_capabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_millis(2_500);
+/// Longest `timeout_ms` a hook may declare.
+const HOOK_TIMEOUT: Duration = Duration::from_millis(5_000);
 const CRASH_RECOVERY_BOUND_MS: u64 = 5_000;
 const METHOD_NOT_FOUND_CODE: i32 = -32601;
 
@@ -282,16 +284,36 @@ impl ChildRpcSession {
     where
         R: serde::de::DeserializeOwned,
     {
+        let id = self.send_request(method, params_val)?;
+        let raw = self.next_response(method, Instant::now() + timeout)?;
+        let resp: Waist2Response<R> = serde_json::from_value(raw)
+            .map_err(|e| format!("invalid JSON-RPC response for {method}: {e}"))?;
+        if resp.jsonrpc != JSONRPC_VERSION {
+            return Err(format!(
+                "invalid jsonrpc field '{}', expected '{JSONRPC_VERSION}'",
+                resp.jsonrpc
+            ));
+        }
+        if resp.id != Some(id) {
+            return Err(format!("mismatched JSON-RPC response id {:?}", resp.id));
+        }
+        Ok(resp)
+    }
+
+    /// Sends a request without waiting for its response.
+    fn send_request(&mut self, method: Waist2Method, params: Value) -> Result<RpcId, String> {
         let id = RpcId::Int(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
-
-        let req = Waist2Request::new(Some(id.clone()), method, params_val);
+        let req = Waist2Request::new(Some(id.clone()), method, params);
         let wire =
             serde_json::to_string(&req).map_err(|e| format!("encode request failed: {e}"))?;
-
         self.send_line(&wire)?;
+        Ok(id)
+    }
 
-        let deadline = Instant::now() + timeout;
+    /// Returns the next response, whichever request it answers. Requests of the body are
+    /// recorded and acknowledged on the way.
+    fn next_response(&mut self, method: Waist2Method, deadline: Instant) -> Result<Value, String> {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -344,18 +366,7 @@ impl ChildRpcSession {
                 continue;
             }
 
-            let resp: Waist2Response<R> = serde_json::from_value(raw)
-                .map_err(|e| format!("invalid JSON-RPC response for {method}: {e}"))?;
-            if resp.jsonrpc != JSONRPC_VERSION {
-                return Err(format!(
-                    "invalid jsonrpc field '{}', expected '{JSONRPC_VERSION}'",
-                    resp.jsonrpc
-                ));
-            }
-            if resp.id != Some(id) {
-                return Err(format!("mismatched JSON-RPC response id {:?}", resp.id));
-            }
-            return Ok(resp);
+            return Ok(raw);
         }
     }
 
@@ -570,6 +581,12 @@ pub fn run_body_conformance(
             CheckStatus::Skip,
             "deferred to future milestone: optional extended body hints",
         ));
+
+        // B-MAY-02: a plugin that takes part in decisions answers hook/decide in time.
+        checks.push(run_b_may_02(&mut session, &probe));
+
+        // B-MAY-03: requests sent without waiting are answered once each, in the declared way.
+        checks.push(run_b_may_03(&mut session, &probe));
     }
 
     session.shutdown_and_wait(discover_opt.map(|d| d.body_id));
@@ -1475,6 +1492,7 @@ fn run_b_must_05(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Conforma
         resolved_at_ms: Time::from_millis(1_000),
         signature: None,
         out_of_band_channel: false,
+        reason: None,
     };
     match session.call::<ApprovalResolveParams, ApprovalResolveResult>(
         Waist2Method::ApprovalResolve,
@@ -1603,6 +1621,7 @@ fn run_b_must_05(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Conforma
         resolved_at_ms: Time::from_millis(1_100),
         signature: None,
         out_of_band_channel: false,
+        reason: None,
     };
     match session.call::<ApprovalResolveParams, ApprovalResolveResult>(
         Waist2Method::ApprovalResolve,
@@ -2160,6 +2179,112 @@ fn run_b_should_03(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Confor
     )
 }
 
+fn run_b_may_02(session: &mut ChildRpcSession, probe: &ProbeTarget) -> ConformanceCheckResult {
+    const ID: &str = "B-MAY-02";
+    const TITLE: &str = "hook/decide answers allow or deny within the longest hook time limit";
+
+    let question = json!({
+        "headers": Waist2Headers::new("tck-b-may-02-hook"),
+        "event": HookEvent::BeforeAction,
+        "capability_id": probe.capability_id,
+        "action_id": "tck-act-hook-01",
+        "payload": b"{}".to_vec()
+    });
+    let answer = session.call_raw_with_timeout::<HookDecideResult>(
+        Waist2Method::HookDecide,
+        question,
+        HOOK_TIMEOUT,
+    );
+    let (status, detail) = match answer {
+        Ok(resp) => match (resp.result, resp.error) {
+            (Some(_), _) => (CheckStatus::Pass, "hook/decide answered".to_owned()),
+            (None, Some(err)) if is_method_not_found(&err) => (
+                CheckStatus::Skip,
+                format!("target does not implement hook/decide: {}", err.message),
+            ),
+            (None, Some(err)) => (
+                CheckStatus::Fail,
+                format!("hook/decide returned code {}: {}", err.code, err.message),
+            ),
+            (None, None) => (
+                CheckStatus::Fail,
+                "hook/decide returned neither a result nor an error".to_owned(),
+            ),
+        },
+        Err(err) => (CheckStatus::Fail, err),
+    };
+    check_result(ID, TITLE, status, detail)
+}
+
+fn run_b_may_03(session: &mut ChildRpcSession, probe: &ProbeTarget) -> ConformanceCheckResult {
+    const ID: &str = "B-MAY-03";
+    const TITLE: &str = "actions sent without waiting are answered once each, in order unless the body declares concurrent";
+    match pipelined_actions(session, probe) {
+        Ok(detail) => check_result(ID, TITLE, CheckStatus::Pass, detail),
+        Err(err) => check_result(ID, TITLE, CheckStatus::Fail, err),
+    }
+}
+
+fn pipelined_actions(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Result<String, String> {
+    let discover = json!({ "headers": Waist2Headers::new("tck-b-may-03-discover") });
+    session.send_request(Waist2Method::BodyDiscover, discover)?;
+    let found = session.next_response(
+        Waist2Method::BodyDiscover,
+        Instant::now() + DEFAULT_RPC_TIMEOUT,
+    )?;
+    let concurrent = found["result"]["_meta"]["concurrent"] == true;
+
+    let mut sent = Vec::new();
+    for call in 1..=3 {
+        let params = ActionExecuteParams {
+            headers: Waist2Headers::new(format!("tck-b-may-03-{call}")),
+            action_id: ActionId::new(format!("tck-act-pipelined-{call}")),
+            capability_id: probe.capability_id.clone(),
+            places: vec![probe.place_id.clone()],
+            audience: Audience::new([ActorId::new("per_tck_actor")]),
+            payload: OpaquePayload::from_bytes(b"pipelined-probe".as_slice()),
+            timeout_ms: Some(5_000),
+            h_act: None,
+        };
+        let params = serde_json::to_value(params).map_err(|e| e.to_string())?;
+        sent.push(json!(
+            session.send_request(Waist2Method::ActionExecute, params)?
+        ));
+    }
+    let heartbeat = json!({
+        "headers": Waist2Headers::new("tck-b-may-03-heartbeat"),
+        "body_id": probe.body_id,
+        "status": "ready",
+        "timestamp_ms": 1
+    });
+    sent.push(json!(
+        session.send_request(Waist2Method::BodyHeartbeat, heartbeat)?
+    ));
+
+    let deadline = Instant::now() + DEFAULT_RPC_TIMEOUT;
+    let mut answered = Vec::new();
+    for _ in &sent {
+        let reply = session.next_response(Waist2Method::ActionExecute, deadline)?;
+        answered.push(reply["id"].clone());
+    }
+    let mut sorted = answered.clone();
+    sorted.sort_by_key(Value::as_i64);
+    if sorted != sent {
+        return Err(format!(
+            "sent requests {sent:?}, but {answered:?} were answered"
+        ));
+    }
+    if !concurrent && answered != sent {
+        return Err(format!(
+            "the body does not declare concurrent, but answered out of order: {answered:?}"
+        ));
+    }
+    Ok(format!(
+        "answered {} requests, concurrent={concurrent}",
+        sent.len()
+    ))
+}
+
 /// Executes the standalone black-box Core TCK (`C-MUST-01..04`, plus `C-SHOULD-01..04`
 /// when `--level should` or `may`) against a spawned core fixture/binary speaking NDJSON `stdio`.
 pub fn run_core_conformance(
@@ -2200,13 +2325,6 @@ pub fn run_core_conformance(
         level,
         checks,
     })
-}
-
-/// Backward-compatible seam delegating to [`run_core_conformance`] when given a target binary.
-pub fn run_core_conformance_seam() -> Result<CompatibilityReport, ConformanceError> {
-    Err(ConformanceError::NotImplemented(
-        "pass --target <core-tck-harness> to run Core TCK (C-MUST-01..04)",
-    ))
 }
 
 struct CoreProbeSession {

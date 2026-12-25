@@ -12,7 +12,6 @@ fn select_caps_for_scope<S: Store>(
         .state()
         .skill_book
         .procedure_ucb_scores(DEFAULT_PROC_UCB_C);
-    let tool_budget = ToolSelectionBudget::from_config(core.config(), catalog.len());
     select_tools_for_context_with_ucb(
         &[],
         &[],
@@ -21,7 +20,7 @@ fn select_caps_for_scope<S: Store>(
         &proc_ucb_scores,
         scope,
         now,
-        tool_budget,
+        ToolSelectionBudget::default(),
     )
 }
 
@@ -51,7 +50,7 @@ pub(in crate::turn) fn task_segment_for<S: Store>(
             rec.kind,
             EventKind::Percept | EventKind::Action | EventKind::Thought
         )
-        || !scope.allows(&rec.audience, Some(rec.id), now)
+        || !scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
     {
         return Ok(None);
     }
@@ -130,7 +129,12 @@ pub(in crate::turn) fn build_task_plan<S: Store>(
     let scope =
         core.state()
             .visible_scope_for(trigger.audience.clone(), Some(trigger.place.clone()), now);
-    if !scope.allows(&trigger.audience, Some(trigger.id), now) {
+    if !scope.allows_in(
+        Some(&trigger.place),
+        &trigger.audience,
+        Some(trigger.id),
+        now,
+    ) {
         return Err("classification trigger event is not visible in scope".to_owned());
     }
     let selected_tools = select_caps_for_scope(core, &scope, now);
@@ -209,14 +213,11 @@ pub(in crate::turn) fn build_consolidate_plan<S: Store>(
     now: Time,
     items: Vec<EventId>,
 ) -> ContextPlan {
-    let selected_tools = select_caps_for_scope(core, &scope, now);
-    let working_memory = visible_working_memory(core.state(), &scope, now);
+    let working_memory = visible_working_memory(core.state(), &place, &scope, now);
     let trigger_seg = Some(trigger_segment(core, trigger));
+    // No tools and no principles: a summary needs neither, and they would be most of the prompt.
     let sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
-        slot_0_principles: core.state().principles.clone(),
-        static_core_caps: selected_tools.static_core,
-        dynamic_caps: selected_tools.dynamic_caps,
         working_memory,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
@@ -343,9 +344,12 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                     maybe_extract_procedure_from_goal(core, &exp, &tr_cause_fallback(&exp), now)?;
                 }
                 if let Some(ev) = &trigger_ev {
-                    let mut wake_effects = wake_reasoning_for_event_with_extra(
+                    let cause = exp.turn_cause();
+                    let mut wake_effects = super::super::logical::start_proactive(
                         core,
                         ev,
+                        cause,
+                        &[],
                         &[expectation_id],
                         now,
                         doors,
@@ -510,9 +514,12 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                 if let Some(ev) = &trigger_ev {
                     let gate = core.state().appraise_percept_record(ev);
                     if gate.outcome == DecisionOutcome::Go {
-                        let mut wake_effects = wake_reasoning_for_event_with_extra(
+                        let cause = exp.turn_cause();
+                        let mut wake_effects = super::super::logical::start_proactive(
                             core,
                             ev,
+                            cause,
+                            &[],
                             &[expectation_id],
                             now,
                             doors,

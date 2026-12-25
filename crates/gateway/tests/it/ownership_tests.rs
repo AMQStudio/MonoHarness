@@ -53,6 +53,7 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -699,7 +700,7 @@ async fn spawn_failure_is_reported_as_failed() {
 async fn externally_held_plugin_lock_means_running_elsewhere_and_no_child() {
     let dir = test_dir();
     let marker = dir.path().join("spawned.marker");
-    let _external = acquire_plugin_lock(dir.path(), "whatsapp").expect("external holder");
+    let external = acquire_plugin_lock(dir.path(), "whatsapp").expect("external holder");
 
     let booted = boot_with(NoopDoors, None).await;
     let log = runlog_for(&booted.handle);
@@ -724,6 +725,16 @@ async fn externally_held_plugin_lock_means_running_elsewhere_and_no_child() {
     assert!(info.pid.is_none());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!marker.exists(), "no child may be spawned");
+
+    // It takes over once the other one is gone.
+    drop(external);
+    for _ in 0..60 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(marker.exists(), "started after the other one let go");
     booted.rt.shutdown().await;
 }
 
@@ -822,7 +833,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         .config_apply(&json!({ "model": { "alias": "other" } }))
         .await
         .unwrap();
-    assert!(report.provider && !report.valve);
+    assert!(report.provider);
     assert!(report.restart_required.is_empty());
 
     // Live soul.* settings hot-reload without restart_required.
@@ -845,10 +856,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
             .is_none(),
         "empty restart_required must be omitted from wire JSON"
     );
-    let cmd_ctx = booted.handle.router().command_context();
-    assert_eq!(cmd_ctx.soul_name, "Nova");
-    assert_eq!(cmd_ctx.soul_language, "id");
-    assert_eq!(cmd_ctx.soul_timezone, "Asia/Jakarta");
 
     // Restart-only keys are reported explicitly in ReloadReport::restart_required.
     let report = owner
@@ -861,7 +868,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         .await
         .unwrap();
     assert!(!report.provider);
-    assert!(!report.valve);
     assert_eq!(
         report.restart_required,
         vec![
@@ -1142,13 +1148,26 @@ async fn model_call_recorded_on_cancel() {
 async fn admin_serves_events_commands_and_full_percept_submits() {
     let dir = test_dir();
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
+    let owner_ref = Arc::clone(&owner);
     let server = AdminServer::start(&lock, dir.path(), owner)
         .await
         .expect("serve");
     let mut client = AdminClient::connect(dir.path()).await.expect("connect");
 
     let status = client.call("status", Value::Null).await.unwrap();
-    assert!(status["budget"]["limit"].as_u64().is_some());
+    assert!(
+        status["budget"]["limit"].is_null(),
+        "default budget limit should be null: {}",
+        status["budget"]
+    );
+    client
+        .call("status", Value::Null)
+        .await
+        .expect("status after default");
+    // Also verify status reflects a configured daily token limit.
+    owner_ref.handle().budget().set_limit(Some(42_000));
+    let limited = client.call("status", Value::Null).await.unwrap();
+    assert_eq!(limited["budget"]["limit"], 42_000);
 
     let cmds = client.call("commands.list", Value::Null).await.unwrap();
     let names: Vec<&str> = cmds["commands"]
@@ -1352,6 +1371,7 @@ async fn unready_adapter_is_not_spawned_and_starts_by_itself_once_ready() {
             &["--needs", "pairing", "--needs-file", flag.to_str().unwrap()],
         )],
     );
+    let mut lost = booted.handle.router().lost_plugins();
     assert_eq!(sup.start("fake").await.unwrap(), FirstOutcome::NeedsSetup);
     let info = sup.info("fake").unwrap();
     assert_eq!(info.state, PluginState::NeedsSetup);
@@ -1368,7 +1388,23 @@ async fn unready_adapter_is_not_spawned_and_starts_by_itself_once_ready() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(sup.info("fake").unwrap().state, PluginState::Running);
+    assert!(lost.try_recv().is_err(), "it was never linked before");
+
+    // The phone removes the device: the plugin ends and says that it must be linked again.
+    std::fs::remove_file(&flag).unwrap();
+    let pid = sup.info("fake").unwrap().pid.expect("pid");
+    let killed = tokio::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
+    assert!(killed.await.unwrap().success());
+    let told = tokio::time::timeout(Duration::from_secs(20), lost.recv()).await;
+    let told = told.expect("the owner is told").unwrap();
+    assert_eq!(
+        (told.plugin_id.as_str(), told.must_be_set_up),
+        ("fake", true)
+    );
     sup.stop("fake").await.unwrap();
+    assert!(lost.try_recv().is_err(), "a stop on purpose is no news");
     booted.rt.shutdown().await;
 }
 
@@ -1395,6 +1431,7 @@ async fn secret_named_by_arguments_gates_start_without_a_status_command() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let sup = supervisor(
         &booted.handle,

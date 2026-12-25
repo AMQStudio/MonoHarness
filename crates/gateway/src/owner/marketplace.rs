@@ -9,16 +9,84 @@ impl GatewayOwner {
     }
 
     /// Loads the configured external plugin catalog (`schema_version: 2`).
-    pub fn load_plugin_catalog(&self) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
+    pub async fn load_plugin_catalog(
+        &self,
+    ) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
         let url = self.plugin_catalog_url();
-        crate::marketplace::load_catalog_from_url(&url, &self.data_dir)
-            .map_err(|e| AdminError::server(e.to_string()))
+        let data_dir = self.data_dir.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            crate::marketplace::load_catalog_from_url(&url, &data_dir)
+        })
+        .await
+        .map_err(|e| AdminError::server(format!("catalog task failed: {e}")))?
+        .map_err(|e| AdminError::server(e.to_string()))?;
+        // Known by the name and logo of the catalog until they run and tell their own.
+        let router = self.handle.router();
+        let language = self.config_snapshot().soul.language.clone();
+        for entry in &loaded.catalog.entries {
+            if router.plugin_look(&entry.id).is_none() {
+                let names = &entry.display_name;
+                let look = crate::plugin_looks::PluginLook {
+                    name: names.get(&language).or_else(|| names.get("en")).cloned(),
+                    visual: crate::plugins::PluginVisualMetadata {
+                        icon_svg: entry.icon_svg.clone(),
+                        summary: entry.summary.clone(),
+                        ..Default::default()
+                    },
+                };
+                router.remember_plugin_look(&entry.id, look);
+            }
+        }
+        let about = |e: &crate::marketplace::PluginCatalogEntry| {
+            let line = e.summary.get("en").or_else(|| e.summary.values().next());
+            line.map_or_else(String::new, |s| s.chars().take(120).collect())
+        };
+        let entries = loaded.catalog.entries.iter();
+        self.handle
+            .set_apps_to_have(entries.map(|e| (e.id.clone(), about(e))).collect());
+        Ok(loaded)
+    }
+
+    /// Reads the catalog once in the background, so that assistants know what can be installed.
+    pub fn look_at_catalog(self: &Arc<Self>) {
+        if !self.plugin_catalog_url().trim().is_empty() {
+            let owner = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(e) = owner.load_plugin_catalog().await {
+                    owner.runlog().warn("marketplace", &e.message);
+                }
+            });
+        }
+    }
+
+    pub(crate) async fn is_in_catalog(&self, plugin_id: &str) -> bool {
+        self.load_plugin_catalog()
+            .await
+            .is_ok_and(|loaded| loaded.catalog.find_entry(plugin_id).is_some())
+    }
+
+    /// Plugins that are here or can be installed, for an assistant: only ids and state. What a
+    /// catalog says about them was written by others, and must not reach an assistant as fact.
+    pub(crate) async fn plugins_to_have(&self) -> Vec<Value> {
+        let mut plugins: Vec<Value> = self
+            .effective_plugins()
+            .iter()
+            .map(|p| json!({ "id": p.id, "installed": true, "enabled": p.enabled }))
+            .collect();
+        if let Ok(loaded) = self.load_plugin_catalog().await {
+            for entry in &loaded.catalog.entries {
+                if !plugins.iter().any(|p| p["id"] == entry.id.as_str()) {
+                    plugins.push(json!({ "id": entry.id, "installed": false, "summary": entry.summary.get("en") }));
+                }
+            }
+        }
+        plugins
     }
 
     /// `marketplace.catalog`: entries from the configured `plugin_catalog_url`
     /// (with cache fallback and local configured/enabled status).
-    pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
-        let loaded = self.load_plugin_catalog()?;
+    pub async fn marketplace_catalog(&self) -> Result<Value, AdminError> {
+        let loaded = self.load_plugin_catalog().await?;
         let declared = self.declared_plugins();
         let locale = self.config_snapshot().soul.language.clone();
         let locale_opt = (!locale.trim().is_empty()).then_some(locale.as_str());
@@ -27,6 +95,7 @@ impl GatewayOwner {
             .catalog
             .entries
             .iter()
+            .filter(|entry| !self.supervisor.is_builtin(&entry.id))
             .map(|entry| {
                 let mut val = entry.to_query_value(locale_opt);
                 let configured = declared.iter().any(|cp| cp.id == entry.id);
@@ -52,8 +121,12 @@ impl GatewayOwner {
     }
 
     /// `marketplace.info`: one entry from the configured `plugin_catalog_url`.
-    pub fn marketplace_info(&self, id: &str, locale: Option<&str>) -> Result<Value, AdminError> {
-        let loaded = self.load_plugin_catalog()?;
+    pub async fn marketplace_info(
+        &self,
+        id: &str,
+        locale: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let loaded = self.load_plugin_catalog().await?;
         let entry = loaded
             .catalog
             .find_entry(id)
@@ -76,38 +149,7 @@ impl GatewayOwner {
         }))
     }
 
-    /// Registers an on-disk plugin binary into `[plugins.<id>]` without overwriting other plugins.
-    pub async fn register_local_plugin_install(
-        &self,
-        target: &str,
-        command_path: &std::path::Path,
-        explicit_enabled: Option<bool>,
-    ) -> Result<Value, AdminError> {
-        let trimmed = target.trim();
-        if trimmed.is_empty() {
-            return Err(AdminError::invalid_params("missing string param 'id'"));
-        }
-        let (enabled, report) = self
-            .apply_installed_plugin_registration(
-                trimmed,
-                command_path,
-                "capability",
-                explicit_enabled,
-            )
-            .await?;
-        Ok(json!({
-            "ok": true,
-            "id": trimmed,
-            "plugin_id": trimmed,
-            "installed": true,
-            "preinstalled": true,
-            "command": command_path.display().to_string(),
-            "enabled": enabled,
-            "reloaded": report,
-        }))
-    }
-
-    async fn apply_installed_plugin_registration(
+    pub(super) async fn apply_installed_plugin_registration(
         &self,
         plugin_id: &str,
         command_path: &std::path::Path,
@@ -157,7 +199,7 @@ impl GatewayOwner {
             let id = spec.default_plugin_id();
             (id, spec, "capability".to_owned())
         } else {
-            let loaded = self.load_plugin_catalog()?;
+            let loaded = self.load_plugin_catalog().await?;
             let entry = loaded.catalog.find_entry(trimmed).ok_or_else(|| {
                     AdminError::invalid_params(format!(
                         "plugin '{trimmed}' was not found in the configured catalog; pass 'owner/repo' or a local binary path"
@@ -167,6 +209,11 @@ impl GatewayOwner {
                 .map_err(AdminError::server)?;
             (entry.id.clone(), spec, entry.kind.as_str().to_owned())
         };
+        if self.supervisor.is_builtin(&plugin_id) {
+            return Err(AdminError::invalid_params(format!(
+                "'{plugin_id}' is built into MonoHarness and cannot be replaced by an installed plugin"
+            )));
+        }
 
         let ver_owned = version.map(ToOwned::to_owned);
         let pid_clone = plugin_id.clone();

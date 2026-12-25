@@ -2,7 +2,7 @@ import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 
 export function DeleteChatModal({
@@ -33,7 +33,7 @@ export function DeleteChatModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={t.deleteChatTitle}>
+    <Dialog open={open} onClose={onClose} title={t.deleteChatTitle}>
       <div className="space-y-4 px-5 py-4" data-testid="delete-chat-modal">
         <div className="flex items-start gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-err/15 text-err" aria-hidden="true">
@@ -67,6 +67,6 @@ export function DeleteChatModal({
           </Button>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 }

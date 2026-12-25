@@ -40,10 +40,22 @@ llama.cpp, vLLM) and Palepale. Each preset carries an id, a display name, `diale
 `api_key_env` (absent for keyless providers, written as `keyless = true`), the behavior flags
 and the retry policy a `[providers.<id>]` table needs; there is no provider-specific code.
 Discovery metadata from the old catalog (`discovery`, `key_header`, `extra_headers`,
-`discovery_url`, `model_id_prefix`, `default_model`) stays preset-only and is not written to
-the registry.
+`discovery_url`, `model_id_prefix`) and setup metadata (`recommended_models`, `local`, `key_url`)
+stay preset-only and are not written to the registry.
 
-- `GET /api/providers/presets` lists the presets (`id`, `display_name`, `dialect`, `keyless`, `added`).
+- `GET /api/providers/presets` lists the presets (`id`, `display_name`, `dialect`, `keyless`,
+  `key_url`, `added`).
+- `GET /api/setup/detect` lists access that already exists: `{detected: [{id, display_name, source}]}`
+  with `source` `saved`, `env` or `local`. Local servers are asked for their models only on the
+  loopback address of presets with `local = true`, and only while no model can answer.
+- `POST /api/setup/connect` with `{provider_id | base_url, api_key?, model_id?}` tests an account with
+  one completion of at most 16 output tokens. Models are tried in the order `recommended_models`,
+  then the provider's list, up to four. On success it saves the provider, the key and a model alias,
+  selects that alias and returns `{provider, model_id, alias}`. A completion without visible text
+  counts as success, because a reasoning model may use the limit for reasoning. On failure it returns
+  `422` with `{code, error, models}` and writes nothing. Hosted mode refuses both endpoints.
+  Other accounts that have no key any more are turned off (`enabled = false`), because the registry
+  does not load with an account in use that has no key. Connecting such an account turns it on again.
 - `POST /api/providers` with `{preset_id, api_key?}` writes `[providers.<id>]` from the preset
   into the live `models.toml` (existing content and comments are kept), stores `api_key` in
   `secrets.toml` through the usual key path, re-validates the registry and rebuilds the live
@@ -57,22 +69,22 @@ the registry.
   `false`; without `api_key_env` the provider is written keyless.
 - `PATCH /api/providers/<id>` with `{enabled}` writes the flag the same way and rebuilds the
   routes. `GET /api/providers` reports `enabled` per provider.
-- `GET /api/providers/<id>/models` lists discovered models (OpenAI-compatible `/models`, cached
-  until registry reload) together with existing registry aliases routed through that provider.
-  Discovery reads `reasoning_efforts`, `capabilities`, `supported_parameters`,
-  `default_max_output_tokens`, and `max_output_tokens` (including `top_provider.max_completion_tokens`).
+- `GET /api/providers/<id>/models` lists the models of the account together with the aliases routed
+  through that provider. Discovery works for every dialect. It reads thinking levels, output limits,
+  the context size and the price when the provider lists them.
 - `PATCH /api/providers/<id>/models` with `{model_id, enabled}` enables a model by writing a new
   immutable alias to `models.toml` and updating sibling `models.lock` (preserving existing locked
-  fingerprints), or un-retires an existing alias. Disabling retires the alias (`retired = true`)
+  fingerprints), or un-retires an existing alias. The new alias keeps the discovered `efforts`,
+  `max_output`, `context_window` and `price`. Disabling retires the alias (`retired = true`)
   so `models.lock` stays valid.
 
-In **Settings → AI Providers**, each provider renders as a collapsible folder with a provider
-on/off toggle and per-model toggles showing normalized effort levels and advertised output limits.
+**Settings → Models** lists the connected accounts. Each row has a switch and says how the last call
+ended; **Manage** opens the account with a switch per model.
 
 ## Discovery and output limits
 
-For OpenAI-compatible providers, `/models` discovery results are cached in memory per provider
-and cleared on registry reload. When a route has no explicit `[model] max_output_tokens`
+A model list stays in memory for ten minutes. After a failure the last list stays and the provider
+is asked again half a minute later. When a route has no explicit `[model] max_output_tokens`
 configured, outgoing requests use the discovered `default_max_output_tokens` (clamped to
 `max_output_tokens` when both are reported) or `max_output_tokens` before falling back to
 `model.output_limits`. Effort lists are normalized per model family (for example DeepSeek
@@ -81,10 +93,20 @@ collapses to `off`/`low`/`high`/`max`).
 ## Models (settings are optional)
 
 `[models."<alias>"]` with `routes = [{ provider, model, ...overrides }]`. Optional keys:
-`display_name`, `family`, `efforts`, `max_output`, `context_window`, `capabilities`, and the flag overrides
+`display_name`, `family`, `efforts`, `max_output`, `context_window`, `price`, `capabilities`, and the flag overrides
 `nested_reasoning`, `response_format`, `named_tool_choice`, `parallel_tool_calls`,
 `output_limit_param`. Precedence per field: **route > model > provider**. `dialect`, `base_url`
 and `api_key_env` can only be set on a provider (`override_not_allowed`).
+
+`price = { input = 0.5, cached_input = 0.05, output = 2.0 }` is in dollars per million tokens;
+`cached_input` is optional. A price under `[model.prices]` in `monoharness.toml` comes first. Without
+any price the app shows tokens and says that the price is not known.
+
+A conversation is summarised when a prompt passes 80% of `context_window`, and at 160,000 tokens at the
+latest. A model without `context_window` counts as one with 128,000.
+
+An own server starts with the cheapest model that a built-in provider also recommends. Without such a
+model, its own order counts.
 
 ## Immutable aliases
 
@@ -116,6 +138,9 @@ upstream model id. A DeepSeek model accepts only `none`, `low`, `high` and `max`
 recorded on each `model_call` event as `effort`.
 
 ## Long calls
+
+A server that ignores `stream: true` and sends one ordinary JSON answer works too: the answer is used
+as it is, and later calls to that endpoint do not ask for a stream. Text then appears all at once.
 
 A model call is never cut off for taking long, reasoning a lot or streaming quietly; only the
 user's Stop ends it. `runtime.model_timeout_ms` defaults to `0` (no limit); setting a value

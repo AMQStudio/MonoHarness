@@ -9,7 +9,6 @@ use monoharness_gateway::{
     AdminServer, LockError, PluginEnvContext, acquire_data_dir_lock, load_or_init_gateway_env,
     load_plugin_env_secrets,
 };
-use monoharness_protocol::ActorId;
 use monoharness_reason::{ModelProvider, ScriptedModelProvider};
 use monoharness_web::{AppState, AuthState, WebConfig};
 
@@ -84,18 +83,11 @@ pub(crate) fn cmd_web(
     let rbac_enabled = loaded.config.rbac.is_some();
     let plugin_env =
         load_plugin_env_secrets(&loaded.paths.secrets_path).map_err(|e| e.to_string())?;
-    let with_plugins = args.with_plugins;
     let no_open = args.no_open;
     let web_port = args.port;
     let dev_proxy = args.dev_proxy.clone();
 
     rt.block_on(async move {
-        let known_actors: Vec<ActorId> = loaded
-            .config
-            .persons
-            .iter()
-            .map(|p| p.actor_id.clone())
-            .collect();
         let BootedGateway {
             runtime,
             store_dir,
@@ -108,7 +100,6 @@ pub(crate) fn cmd_web(
             &loaded,
             BootGatewayParams {
                 data_dir: args.data_dir,
-                known_actors,
                 provider_override,
                 json_mode: false,
             },
@@ -136,9 +127,8 @@ pub(crate) fn cmd_web(
         let admin = AdminServer::start(&data_dir_lock, &store_dir, Arc::clone(&owner))
             .await
             .map_err(|e| format!("failed to serve the admin socket: {e}"))?;
-        if with_plugins {
-            supervisor.start_enabled().await;
-        }
+        supervisor.start_enabled().await;
+        owner.start_assistant_plugins();
         let auth = Arc::new(AuthState::generate(web_port));
         let state = AppState::new(
             Arc::clone(&owner),
@@ -165,9 +155,8 @@ pub(crate) fn cmd_web(
         writeln!(out, "{}", web.boot_url).map_err(|e| e.to_string())?;
         writeln!(
             out,
-            "monoharness web running (data_dir={}, with_plugins={})",
-            store_dir.display(),
-            with_plugins
+            "monoharness web running (data_dir={})",
+            store_dir.display()
         )
         .map_err(|e| e.to_string())?;
         let _ = out.flush();

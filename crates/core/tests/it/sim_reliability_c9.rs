@@ -1,15 +1,16 @@
 use std::fmt::Write as _;
 
 use monoharness_core::{
-    CapabilityCatalogEntry, Core, CoreConfig, CoreError, Effect, Input, MAX_RECEIPT_ARTIFACTS,
-    MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS, MemStore, ModelPurpose, NoopDoors,
-    RECEIPT_SPILLOVER_THRESHOLD_BYTES, RecordSimAttemptParams, SimAttemptOutcome,
-    SimModelCondition, SkillBook, Store,
+    CapabilityCatalogEntry, ContextPlan, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect,
+    EventDetail, Input, MAX_RECEIPT_ARTIFACTS, MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS,
+    MemStore, ModelPurpose, NoopDoors, RECEIPT_SPILLOVER_THRESHOLD_BYTES, RecordSimAttemptParams,
+    SimAttemptOutcome, SimModelCondition, SkillBook, Store,
 };
 use monoharness_protocol::{
-    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
-    DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId, Receipt, ReceiptOutcome,
-    TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time, VisibleScope,
+    Action, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CapabilitySchemaHash, DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
+    Receipt, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
+    VisibleScope,
 };
 
 fn t(ms: u64) -> Time {
@@ -32,6 +33,7 @@ fn cap_entry(id: &str, communicative: bool, pin_static_core: bool) -> Capability
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
             sensed_effect: None,
+            parameters: None,
         },
         is_static_core: pin_static_core,
         owner_signed: true,
@@ -71,6 +73,21 @@ fn extract_dispatched(effects: &[Effect]) -> Vec<monoharness_protocol::Action> {
             _ => None,
         })
         .collect()
+}
+
+/// The newest tool result that `plan` shows.
+fn shown_result(
+    core: &Core<MemStore>,
+    plan: &monoharness_core::ContextPlan,
+) -> monoharness_core::EventRecord {
+    plan.sections
+        .transcript
+        .iter()
+        .chain(&plan.sections.trigger)
+        .filter_map(|segment| core.store().get(segment.event_id?).ok()?)
+        .filter(|event| event.kind == monoharness_core::EventKind::Receipt)
+        .max_by_key(|event| event.id)
+        .expect("a tool result in the prompt")
 }
 
 #[test]
@@ -319,6 +336,7 @@ fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_ha
     assert!(!entry.attempts[0].accepted);
     assert!(entry.attempts[1].accepted);
 
+    crate::logical_turn::finish_turns(&mut core, 1_990)?;
     // Next wake for owner retrieves the SIM lesson into ContextPlan!
     let eff_next = core.step(
         Input::Percept(Box::new(owner_percept(
@@ -498,9 +516,9 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         .pop()
         .expect("dispatched shell.exec");
 
-    // Generate > 6 KiB multi-line output (120 lines).
+    // Generate > 16 KiB multi-line output (240 lines).
     let mut big_output = String::new();
-    for line_no in 1..=120 {
+    for line_no in 1..=240 {
         let _ = writeln!(
             big_output,
             "LOG_LINE_{line_no:03}: compiling module_{line_no} with deterministic trace payload padding 0123456789abcdef"
@@ -533,7 +551,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         .next()
         .expect("stored artifact");
     let short_hash = &full_hash[..16];
-    assert_eq!(art.total_lines, 120);
+    assert_eq!(art.total_lines, 240);
     assert_eq!(art.content, big_output.trim());
 
     let wake_plan = extract_reason_plan(&eff_rec).expect("follow-up wake");
@@ -543,10 +561,10 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
             .dynamic_caps
             .iter()
             .any(|c| c.id.as_str() == "receipt.read"),
-        "artifact.read should be disclosed when visible artifact exists"
+        "receipt.read is disclosed to read the spilled receipt"
     );
-    let trig_id = wake_plan.trigger_event_id.expect("receipt trigger id");
-    let trig_rec = core.store().get(trig_id)?.expect("stored receipt event");
+    let trig_id = wake_plan.trigger_event_id.expect("request id");
+    let trig_rec = shown_result(&core, wake_plan);
     let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes());
     assert!(trig_text.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES);
     assert!(trig_text.contains(&format!("[artifact:blake3:{short_hash}")));
@@ -578,8 +596,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         "artifact.read must execute internally without Effect::Dispatch"
     );
     let read_plan = extract_reason_plan(&eff_read).expect("artifact.read follow-up wake");
-    let read_receipt_id = read_plan.trigger_event_id.expect("read receipt id");
-    let read_rec = core.store().get(read_receipt_id)?.expect("read receipt");
+    let read_rec = shown_result(&core, read_plan);
     let read_text = String::from_utf8_lossy(read_rec.payload.as_bytes());
     assert!(read_text.len() <= 4_096);
     assert!(read_text.contains("40: LOG_LINE_040"));
@@ -597,13 +614,15 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
     guest_p.addressees = vec![ActorId::new("soul")];
     let eff_guest = core.step(Input::Percept(Box::new(guest_p)), t(2_000), &mut doors)?;
     let guest_plan = extract_reason_plan(&eff_guest).expect("guest wake");
+    // The tool is listed from the enabled capabilities, not from what artifacts exist, so its
+    // listing says nothing about the owner's receipts; reading one is what stays closed.
     assert!(
-        !guest_plan
+        guest_plan
             .sections
             .dynamic_caps
             .iter()
             .any(|c| c.id.as_str() == "receipt.read"),
-        "guest must not see artifact.read for owner-only artifacts"
+        "the tool list does not move with another actor's artifacts"
     );
     let guest_req = guest_plan.trigger_event_id.expect("guest req");
     let eff_guest_read = core.step(
@@ -625,8 +644,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         &mut doors,
     )?;
     let guest_read_plan = extract_reason_plan(&eff_guest_read).expect("guest read follow-up");
-    let guest_rec_id = guest_read_plan.trigger_event_id.expect("guest receipt id");
-    let guest_rec = core.store().get(guest_rec_id)?.expect("guest receipt");
+    let guest_rec = shown_result(&core, guest_read_plan);
     let guest_rec_text = String::from_utf8_lossy(guest_rec.payload.as_bytes());
     assert!(guest_rec_text.contains("artifact not found or outside visible scope"));
     assert!(!guest_rec_text.contains("LOG_LINE_"));
@@ -642,7 +660,11 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
 
     // Verify LRU eviction cap (MAX_RECEIPT_ARTIFACTS = 64).
     for i in 0..(MAX_RECEIPT_ARTIFACTS + 5) {
-        let content = format!("artifact_{i}_padding_{}", "x".repeat(4_200));
+        crate::logical_turn::finish_turns(&mut core, 3_995 + (i as u64) * 10)?;
+        let content = format!(
+            "artifact_{i}_padding_{}",
+            "x".repeat(RECEIPT_SPILLOVER_THRESHOLD_BYTES + 100)
+        );
         let eff_p = core.step(
             Input::Percept(Box::new(owner_percept(
                 &format!("run {i}"),
@@ -784,6 +806,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
         }
     }
 
+    crate::logical_turn::finish_turns(&mut core, 2_900)?;
     // 2. Non-automated human Percept resets the place's tool fingerprint ring.
     let eff_reset = core.step(
         Input::Percept(Box::new(owner_percept("Try again with fresh run", 3_000))),
@@ -897,7 +920,7 @@ fn error_doom_loop_trips_after_five_same_target_failures_and_evicted_pinned_tool
         &[],
         &scope,
         t(150),
-        ToolSelectionBudget::from_config(&CoreConfig::default(), entries.len()),
+        ToolSelectionBudget::default(),
     );
     assert_eq!(selected.static_core.len(), 4);
     assert!(
@@ -1091,9 +1114,9 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
         .pop()
         .expect("dispatched shell.exec");
 
-    // One giant JSON line > 4 KiB (the exact shape that used to loop forever).
+    // One giant JSON line > 16 KiB (the exact shape that used to loop forever).
     let mut json_line = String::from("{\"items\":[");
-    for i in 0..200 {
+    for i in 0..600 {
         if i > 0 {
             json_line.push(',');
         }
@@ -1208,11 +1231,13 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
     assert!(text.contains("artifact_grep"), "{text}");
     assert!(text.contains("NEEDLE_150"), "{text}");
 
-    // 4. head on the single long line still yields a next cursor.
+    // 4. Explicit byte slice smaller than the single long line yields a next cursor.
     let eff = core.step(
         Input::ModelResult {
             request_id: req,
-            acts: vec![read_act(format!("{{\"hash\":\"{short}\",\"head\":1}}"))],
+            acts: vec![read_act(format!(
+                "{{\"hash\":\"{short}\",\"offset_bytes\":0,\"limit_bytes\":2000}}"
+            ))],
         },
         t(1_600),
         &mut doors,
@@ -1261,5 +1286,201 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn receipt_read_returns_20kb_result_whole_in_one_call() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = CoreConfig::default();
+    let mut core = Core::open(MemStore::new(), cfg)?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(CapabilityCatalogEntry {
+        descriptor: CapabilityDescriptor {
+            id: CapabilityId::new("system.config_inspect"),
+            description: "Inspect configuration".to_owned(),
+            places: vec![PlaceId::new("room:owner")],
+            flags: CapabilityFlags {
+                kind: Some(monoharness_protocol::CapabilityKind::Read),
+                spill: true,
+                ..CapabilityFlags::default()
+            },
+            typical_latency_ms: 5,
+            capability_schema_hash: CapabilitySchemaHash::new("h-cfg"),
+            sensed_effect: None,
+            parameters: None,
+        },
+        is_static_core: false,
+        owner_signed: true,
+        active: true,
+        audience: Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        embedding: None,
+    });
+
+    // ~20 KB result spread across 400 lines (exceeds both 4 KB preview and old 120-line default).
+    let mut big = String::new();
+    for i in 1..=400 {
+        big.push_str(&format!(
+            "line_{i:03}_key=value_{i:03}_padding_0123456789abcdef0123456789abcdef\n"
+        ));
+    }
+    assert!(
+        big.len() > 20_000 && big.len() < 30_000,
+        "len={}",
+        big.len()
+    );
+
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("room:owner"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"inspect config"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let eff = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    let req = extract_reason_plan(&eff)
+        .expect("wake")
+        .trigger_event_id
+        .expect("req");
+    let eff2 = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("system.config_inspect"),
+                places: vec![PlaceId::new("room:owner")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"{}"),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let action_id = eff2
+        .iter()
+        .find_map(|e| match e {
+            Effect::Dispatch(a) if a.capability_id.as_str() == "system.config_inspect" => {
+                Some(a.action_id.clone())
+            }
+            _ => None,
+        })
+        .expect("dispatch");
+    let eff3 = core.step(
+        Input::Receipt(Receipt {
+            action_id,
+            capability_id: CapabilityId::new("system.config_inspect"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some(big.clone()),
+            termination_reason: None,
+            progress: None,
+            delivered_units: None,
+            h_act: None,
+            timestamp_ms: t(1_200),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+    let plan3 = extract_reason_plan(&eff3).expect("wake with spilled preview");
+    let hash_hex = core
+        .state()
+        .receipt_artifacts
+        .keys()
+        .next()
+        .expect("stored artifact")
+        .clone();
+    let short_hash = &hash_hex[..16];
+    let trig_rec = shown_result(&core, plan3);
+    let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes()).to_string();
+    assert!(
+        !trig_text.contains("limit_bytes=4000"),
+        "preview pointer must not nudge the model to read in 4000-byte chunks: {trig_text}"
+    );
+    let req3 = plan3.trigger_event_id.expect("req3");
+    let eff4 = core.step(
+        Input::ModelResult {
+            request_id: req3,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("receipt.read"),
+                places: vec![PlaceId::new("room:owner")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(
+                    format!(r#"{{"hash":"{short_hash}"}}"#).as_bytes(),
+                ),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    let read_plan = extract_reason_plan(&eff4).expect("wake after receipt.read");
+    let read_rec = shown_result(&core, read_plan);
+    let read_text = String::from_utf8_lossy(read_rec.payload.as_bytes());
+    assert!(read_text.contains("1: line_001_key="), "missing start");
+    assert!(
+        read_text.contains("400: line_400_key="),
+        "single receipt.read must return the entire 20 KB result whole; got len={}",
+        read_text.len()
+    );
+    assert!(
+        !read_text.contains("[next_cursor:"),
+        "single receipt.read must not paginate a 20 KB result"
+    );
+    Ok(())
+}
+
+#[test]
+fn context_door_refusal_records_door_reason_on_turn_failed()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct RefuseBudgetContext;
+    impl Doors for RefuseBudgetContext {
+        fn inbound(&mut self, _p: &mut Percept) -> DoorDecision {
+            DoorDecision::Allow
+        }
+        fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+            DoorDecision::Refuse {
+                rule: "valve.context.budget_guard".to_owned(),
+                reason: "budget_exhausted".to_owned(),
+            }
+        }
+        fn action(&mut self, _a: &mut Action) -> DoorDecision {
+            DoorDecision::Allow
+        }
+    }
+
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = RefuseBudgetContext;
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("web:soul"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"hello"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let _ = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    let events = core.store().read_in_order(None, 64)?;
+    let failed_payload = events
+        .iter()
+        .find_map(|ev| match &ev.detail {
+            Some(EventDetail::Verdict { label, .. }) if label == "turn.failed" => {
+                serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes()).ok()
+            }
+            _ => None,
+        })
+        .expect("turn.failed marker");
+    assert_eq!(
+        failed_payload["reason"].as_str(),
+        Some("budget_exhausted"),
+        "turn.failed must carry the door reason, got {failed_payload}"
+    );
     Ok(())
 }

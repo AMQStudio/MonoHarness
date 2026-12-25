@@ -24,9 +24,6 @@ const CONV_PEER_FLOOR: f64 = 0.2;
 const CONV_ALPHA_0: f64 = 1.0;
 const CONV_BETA_0: f64 = 1.0;
 const CONV_LAMBDA: f64 = 0.95;
-const CONV_TAU: f64 = 4.0;
-const CONV_KAPPA: f64 = 1.0;
-const CONV_BIAS_MAX: f64 = 0.5;
 
 /// Anchored Beta-Bernoulli credence `(alpha, beta)` with continuous-time relaxation toward `(alpha_0, beta_0)`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -61,19 +58,6 @@ impl BetaCredence {
         }
     }
 
-    /// Creates a Beta credence initialized at explicit `(alpha, beta)` while anchored at `(alpha_0, beta_0)`.
-    #[must_use]
-    pub fn with_counts(alpha_0: f64, beta_0: f64, alpha: f64, beta: f64, now_ms: Time) -> Self {
-        let mut s = Self::from_prior(alpha_0, beta_0, now_ms);
-        if alpha.is_finite() && alpha > 0.0 {
-            s.alpha = alpha;
-        }
-        if beta.is_finite() && beta > 0.0 {
-            s.beta = beta;
-        }
-        s
-    }
-
     /// Posterior expected probability `E = alpha / (alpha + beta)`.
     #[must_use]
     pub fn expected(&self) -> f64 {
@@ -83,24 +67,6 @@ impl BetaCredence {
         } else {
             (self.alpha / denom).clamp(0.0, 1.0)
         }
-    }
-
-    /// Posterior Beta variance `alpha * beta / (n^2 * (n + 1))`.
-    #[must_use]
-    pub fn variance(&self) -> f64 {
-        let n = self.alpha + self.beta;
-        let denom = n * n * (n + 1.0);
-        if denom <= 0.0 || !denom.is_finite() {
-            0.25
-        } else {
-            (self.alpha * self.beta / denom).max(0.0)
-        }
-    }
-
-    /// Effective sample size above prior: `(alpha - alpha_0) + (beta - beta_0)`.
-    #[must_use]
-    pub fn effective_evidence(&self) -> f64 {
-        ((self.alpha - self.alpha_0).max(0.0)) + ((self.beta - self.beta_0).max(0.0))
     }
 
     /// Relaxes `(alpha, beta)` toward `(alpha_0, beta_0)` by `lambda_domain ^ (dt / period)`.
@@ -167,13 +133,6 @@ impl BeliefRecord {
     #[must_use]
     pub const fn is_current(&self) -> bool {
         self.replaced_by.is_none() && self.valid_to_ms.is_none() && !self.erased
-    }
-
-    /// Returns `true` if this claim carries untrusted taint or lacks `k_corrob` corroboration.
-    #[must_use]
-    pub fn is_uncorroborated_stranger_claim(&self, k_corrob: usize) -> bool {
-        self.basis == MemoryBasis::Told
-            && (self.taint != Taint::Trusted || self.corroborating_actors.len() < k_corrob.max(1))
     }
 }
 
@@ -368,14 +327,6 @@ impl BeliefBook {
         Some(cred)
     }
 
-    /// Returns `(fast_expected, slow_expected)` preference credence expectations decayed to `now_ms`.
-    #[must_use]
-    pub fn effective_preference_at(&self, belief_id: EventId, now_ms: Time) -> Option<(f64, f64)> {
-        let slow = self.item_credence_at(belief_id, now_ms)?;
-        let fast = self.fast_credence_at(belief_id, now_ms).unwrap_or(slow);
-        Some((fast.expected(), slow.expected()))
-    }
-
     /// Registers or updates the gateway-supplied reliability prior `(alpha_0, beta_0)` for `actor`.
     pub fn set_actor_prior(&mut self, actor: ActorId, alpha_0: f64, beta_0: f64) {
         let a0 = if alpha_0.is_finite() && alpha_0 > 0.0 {
@@ -425,28 +376,6 @@ impl BeliefBook {
             .or_else(|| self.item_credences.get(&item_id).copied())?;
         cred.decay_toward_prior(now_ms, CREDENCE_LAMBDA_DOMAIN, CREDENCE_PERIOD_MS);
         Some(cred)
-    }
-
-    /// Computes discounted convention preference bias in `[-CONV_BIAS_MAX, +CONV_BIAS_MAX]`.
-    #[must_use]
-    pub fn convention_bias_at(&self, place: &PlaceId, pattern_id: &str, now_ms: Time) -> f64 {
-        let Some(mut cred) = self
-            .conventions
-            .get(&(place.clone(), pattern_id.to_owned()))
-            .copied()
-        else {
-            return 0.0;
-        };
-        cred.decay_toward_prior(now_ms, CONV_LAMBDA, CREDENCE_PERIOD_MS);
-        let mu = cred.expected().clamp(1e-6, 1.0 - 1e-6);
-        let n_eff = cred.effective_evidence();
-        let nu = n_eff / (n_eff + CONV_TAU);
-        let raw = CONV_KAPPA * nu * (mu / (1.0 - mu)).ln();
-        if raw.is_finite() {
-            raw.clamp(-CONV_BIAS_MAX, CONV_BIAS_MAX)
-        } else {
-            0.0
-        }
     }
 
     /// Applies a single `BeliefLogEntry` deterministically onto the projection maps.
@@ -910,26 +839,6 @@ impl BeliefBook {
             self.apply_log_entry(entry, true);
         }
     }
-
-    /// Rebuilds an identical `BeliefBook` strictly by replaying its `log_entries` and `actor_priors`.
-    #[must_use]
-    pub fn rebuild_from_log(&self) -> Self {
-        let mut rebuilt = Self {
-            actor_priors: self.actor_priors.clone(),
-            ..Self::default()
-        };
-        let mut ordered = self.log_entries.clone();
-        ordered.sort_by(|a, b| {
-            a.timestamp_ms()
-                .cmp(&b.timestamp_ms())
-                .then_with(|| a.seq().cmp(&b.seq()))
-                .then_with(|| a.event_id().cmp(&b.event_id()))
-        });
-        for entry in ordered {
-            rebuilt.apply_log_entry(entry, true);
-        }
-        rebuilt
-    }
 }
 
 #[cfg(test)]
@@ -1034,16 +943,27 @@ mod tests {
             },
             true,
         );
-        let (fast_now, slow_now) = book
-            .effective_preference_at(EventId::new(21), Time::from_millis(t0 + 3_000))
-            .expect("credence");
+        let now_t = Time::from_millis(t0 + 3_000);
+        let slow_now = book
+            .item_credence_at(EventId::new(21), now_t)
+            .expect("slow")
+            .expected();
+        let fast_now = book
+            .fast_credence_at(EventId::new(21), now_t)
+            .expect("fast")
+            .expected();
         assert!((fast_now - slow_now).abs() < 1e-9);
         assert!(fast_now > 0.90);
 
         let t_7d = Time::from_millis(t0 + 3_000 + 7 * CREDENCE_PERIOD_MS);
-        let (fast_7d, slow_7d) = book
-            .effective_preference_at(EventId::new(21), t_7d)
-            .expect("7d credence");
+        let slow_7d = book
+            .item_credence_at(EventId::new(21), t_7d)
+            .expect("7d slow")
+            .expected();
+        let fast_7d = book
+            .fast_credence_at(EventId::new(21), t_7d)
+            .expect("7d fast")
+            .expected();
         // Fast (0.80^7 ≈ 0.21) decays significantly further back toward prior 0.5 than slow (0.98^7 ≈ 0.87).
         assert!(
             fast_7d < slow_7d - 0.10,
@@ -1052,8 +972,9 @@ mod tests {
         assert!(fast_7d > 0.5 && slow_7d > 0.85);
 
         // 3. OwnerSigned IdentityAnchor & principles never decay (lambda = 1.0).
-        let mut invariant_cred =
-            BetaCredence::with_counts(1.0, 1.0, 11.0, 1.0, Time::from_millis(t0));
+        let mut invariant_cred = BetaCredence::from_prior(1.0, 1.0, Time::from_millis(t0));
+        invariant_cred.alpha = 11.0;
+        invariant_cred.beta = 1.0;
         let expected_before = invariant_cred.expected();
         invariant_cred.decay_toward_prior(t_7d, 1.0, CREDENCE_PERIOD_MS);
         assert_eq!(
@@ -1084,16 +1005,5 @@ mod tests {
         };
         assert!(principle.payload.forbid_identity_change);
         assert_eq!(anchor.signer, ActorId::new("owner"));
-
-        // 4. Log rebuild preserves domain isolation and fast credences identically.
-        let rebuilt = book.rebuild_from_log();
-        assert_eq!(
-            rebuilt.active_claims_by_domain,
-            book.active_claims_by_domain
-        );
-        assert_eq!(
-            rebuilt.effective_preference_at(EventId::new(21), t_7d),
-            Some((fast_7d, slow_7d))
-        );
     }
 }

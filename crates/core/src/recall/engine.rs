@@ -53,6 +53,38 @@ pub enum RecallTimeMode {
     IncludeSuperseded,
 }
 
+/// The talk at hand, and with a private one all private talks: whoever tells the assistant a name
+/// in one app expects it to be known in the next. Every group is a talk of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerbatimFrom {
+    place: PlaceId,
+    private: bool,
+    /// How the names of places begin that are groups also when only one person is in them.
+    group_prefixes: Vec<String>,
+}
+
+impl VerbatimFrom {
+    #[must_use]
+    pub fn talk_at(place: PlaceId, audience: &Audience, group_prefixes: &[String]) -> Self {
+        let mut from = Self {
+            place,
+            private: false,
+            group_prefixes: group_prefixes.to_vec(),
+        };
+        from.private = from.is_private(&from.place, audience);
+        from
+    }
+
+    fn is_private(&self, place: &PlaceId, audience: &Audience) -> bool {
+        let place = place.as_str();
+        audience.members.len() <= 2 && !self.group_prefixes.iter().any(|p| place.starts_with(p))
+    }
+
+    fn has(&self, place: &PlaceId, audience: &Audience) -> bool {
+        place == &self.place || (self.private && self.is_private(place, audience))
+    }
+}
+
 /// Query specification for [`run_recall`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecallQuery {
@@ -81,6 +113,10 @@ pub struct RecallQuery {
     /// Optional post-`VisibleScope` inclusive timestamp window `(after_ms, before_ms)`.
     #[serde(default)]
     pub time_range_filter: Option<(Time, Time)>,
+    /// When set, only these talks give their messages word for word; the others give their
+    /// summaries. A message of another group reads like a part of the talk at hand.
+    #[serde(default)]
+    pub verbatim: Option<VerbatimFrom>,
 }
 
 impl RecallQuery {
@@ -106,15 +142,24 @@ impl RecallQuery {
             query_text: None,
             place_filter: None,
             time_range_filter: None,
+            verbatim: None,
         }
     }
 
-    /// Creates a [`RecallQuery`] scoped to `visible_scope` that excludes superseded memories (`RD-Forget`).
-    #[must_use]
-    pub fn current_only(visible_scope: VisibleScope) -> Self {
-        let mut q = Self::new(visible_scope);
-        q.time_mode = RecallTimeMode::CurrentOnly;
-        q
+    /// Whether this query may show `entry` at all.
+    fn may_show(&self, entry: &MemoryEntry, now_ms: Time) -> bool {
+        !entry.erased
+            && (entry.is_gist
+                || self
+                    .verbatim
+                    .as_ref()
+                    .is_none_or(|from| from.has(&entry.place, &entry.audience)))
+            && self.visible_scope.allows_in(
+                Some(&entry.place),
+                &entry.audience,
+                Some(entry.event_id),
+                now_ms,
+            )
     }
 }
 
@@ -155,19 +200,6 @@ pub struct RecallResult {
     /// Subset of `recalled_event_ids` explicitly cited in reasoning/acts.
     #[serde(default)]
     pub cited_event_ids: Vec<EventId>,
-}
-
-impl RecallResult {
-    /// Records downstream cited event IDs, strictly restricting to recalled items and preserving order.
-    pub fn mark_cited(&mut self, cited: &[EventId]) {
-        let (_, cited_from_recalled) =
-            partition_recalled_and_cited(&self.recalled_event_ids, cited);
-        for id in cited_from_recalled {
-            if !self.cited_event_ids.contains(&id) {
-                self.cited_event_ids.push(id);
-            }
-        }
-    }
 }
 
 /// Separates surfaced `recalled_ids` into `(recalled_only, cited_from_recalled)` preserving order.
@@ -216,12 +248,8 @@ fn visible_text_hits<S: Store>(
         let exhausted = hits.len() < want;
         let mut visible = Vec::with_capacity(limit);
         for (eid, score) in hits {
-            let seen = resolve_memory_entry(store, state, eid)?.is_some_and(|entry| {
-                !entry.erased
-                    && query
-                        .visible_scope
-                        .allows(&entry.audience, Some(entry.event_id), now_ms)
-            });
+            let seen = resolve_memory_entry(store, state, eid)?
+                .is_some_and(|entry| query.may_show(&entry, now_ms));
             if seen {
                 visible.push((eid, score));
                 if visible.len() == limit {
@@ -258,16 +286,13 @@ pub fn run_recall<S: Store>(
     } else {
         let mut ids = Vec::new();
         for (&eid, entry) in &state.memory_entries {
-            if Some(eid) == query.query_event_id || entry.erased {
+            if Some(eid) == query.query_event_id {
                 continue;
             }
             if query.time_mode == RecallTimeMode::CurrentOnly && entry.superseded_by.is_some() {
                 continue;
             }
-            if query
-                .visible_scope
-                .allows(&entry.audience, Some(entry.event_id), now_ms)
-            {
+            if query.may_show(entry, now_ms) {
                 ids.push(eid);
             }
         }
@@ -475,13 +500,7 @@ pub fn run_recall<S: Store>(
         let Some(entry) = resolve_memory_entry(store, state, eid)? else {
             continue;
         };
-        if entry.erased {
-            continue;
-        }
-        if !query
-            .visible_scope
-            .allows(&entry.audience, Some(entry.event_id), now_ms)
-        {
+        if !query.may_show(&entry, now_ms) {
             continue;
         }
         // RD-Forget temporal visibility filter runs strictly AFTER VisibleScope projection.
@@ -830,11 +849,12 @@ mod tests {
         let cfg = CoreConfig::default();
 
         // CurrentOnly excludes superseded entry 10.
-        let mut q_curr = RecallQuery::current_only(scope.clone());
+        let mut q_curr = RecallQuery::new(scope.clone());
+        q_curr.time_mode = RecallTimeMode::CurrentOnly;
         assert_eq!(q_curr.time_mode, RecallTimeMode::CurrentOnly);
         assert_eq!(RecallTimeMode::default(), RecallTimeMode::CurrentOnly);
         q_curr.query_embeddings = emb.clone();
-        let mut res_curr = run_recall(&store, &state, &q_curr, now, &cfg).unwrap();
+        let res_curr = run_recall(&store, &state, &q_curr, now, &cfg).unwrap();
         assert_eq!(res_curr.recalled_event_ids, vec![EventId::new(11)]);
         assert!(res_curr.cited_event_ids.is_empty());
         assert_eq!(res_curr.items.len(), 1);
@@ -844,7 +864,7 @@ mod tests {
         let mut q_all = RecallQuery::new(scope);
         q_all.time_mode = RecallTimeMode::IncludeSuperseded;
         q_all.query_embeddings = emb;
-        let mut res_all = run_recall(&store, &state, &q_all, now, &cfg).unwrap();
+        let res_all = run_recall(&store, &state, &q_all, now, &cfg).unwrap();
         assert_eq!(
             res_all.recalled_event_ids,
             vec![EventId::new(11), EventId::new(10)]
@@ -855,14 +875,15 @@ mod tests {
         assert!(res_all.items.iter().all(|i| i.event_id != EventId::new(99)));
 
         // Recalled vs cited tracking filters strictly to recalled_event_ids.
-        res_all.mark_cited(&[EventId::new(11), EventId::new(999)]);
-        assert_eq!(res_all.cited_event_ids, vec![EventId::new(11)]);
-        assert_eq!(
-            res_all.recalled_event_ids,
-            vec![EventId::new(11), EventId::new(10)]
+        let (recalled_only, cited_from_recalled) = partition_recalled_and_cited(
+            &res_all.recalled_event_ids,
+            &[EventId::new(11), EventId::new(999)],
         );
-        res_curr.mark_cited(&[EventId::new(10)]);
-        assert!(res_curr.cited_event_ids.is_empty());
+        assert_eq!(cited_from_recalled, vec![EventId::new(11)]);
+        assert_eq!(recalled_only, vec![EventId::new(10)]);
+        let (_, cited_curr) =
+            partition_recalled_and_cited(&res_curr.recalled_event_ids, &[EventId::new(10)]);
+        assert!(cited_curr.is_empty());
     }
 
     #[test]
@@ -1049,6 +1070,7 @@ mod tests {
                     answered: 0.0,
                     channel: None,
                     peer_expertise_margin: None,
+                    history_start: None,
                 }),
             );
             let eid = store.append(rec).unwrap();
@@ -1123,6 +1145,38 @@ mod tests {
         query.wake_people = vec![ActorId::new("alice")];
         query.limit = 10;
         query
+    }
+
+    #[test]
+    fn a_group_gives_its_summaries_and_not_its_messages_to_other_talks() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        for (id, place) in [
+            (20, "app:one"),
+            (21, "app:two"),
+            (22, "group:a"),
+            (23, "group:b"),
+        ] {
+            state.upsert_memory_entry(wake_entry_at(id, place));
+        }
+        let mut summary = wake_entry_at(24, "group:b");
+        summary.is_gist = true;
+        state.upsert_memory_entry(summary);
+        let shown = |from: Option<&str>| {
+            let mut query = wake_context_query();
+            let audience = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+            let groups = ["group:".to_owned()];
+            query.verbatim =
+                from.map(|at| VerbatimFrom::talk_at(PlaceId::new(at), &audience, &groups));
+            let now = Time::from_millis(5_000);
+            let res = run_recall(&store, &state, &query, now, &CoreConfig::default()).unwrap();
+            let mut ids: Vec<u64> = res.items.iter().map(|i| i.event_id.as_u64()).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(shown(None), [20, 21, 22, 23, 24]);
+        assert_eq!(shown(Some("app:one")), [20, 21, 24]);
+        assert_eq!(shown(Some("group:a")), [22, 24]);
     }
 
     #[test]
@@ -1383,6 +1437,7 @@ mod tests {
                     answered: 0.0,
                     channel: None,
                     peer_expertise_margin: None,
+                    history_start: None,
                 }),
             );
             let eid = store.append(rec).unwrap();

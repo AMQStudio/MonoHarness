@@ -133,13 +133,19 @@
                 "slug": "audio-video-media"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Reading skill",
-                "id": "Membaca skill"
-              },
-              "completed_label_i18n": {
-                "en": "Read skill",
-                "id": "Membaca skill"
+              "action": {
+                "kind": "read",
+                "label": "Read Skill SOP",
+                "activity": {
+                  "en": {
+                    "running": "Reading a guide",
+                    "done": "Read a guide"
+                  },
+                  "id": {
+                    "running": "Membaca panduan",
+                    "done": "Panduan dibaca"
+                  }
+                }
               }
             }
           }
@@ -176,13 +182,19 @@
                 "enabled": true
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Reading skill",
-                "id": "Membaca skill"
-              },
-              "completed_label_i18n": {
-                "en": "Read skill",
-                "id": "Membaca skill"
+              "action": {
+                "kind": "read",
+                "label": "Read Skill SOP",
+                "activity": {
+                  "en": {
+                    "running": "Reading a guide",
+                    "done": "Read a guide"
+                  },
+                  "id": {
+                    "running": "Membaca panduan",
+                    "done": "Panduan dibaca"
+                  }
+                }
               }
             }
           }
@@ -209,13 +221,20 @@
                 "command": "ls -la; ls -la remotion-r6 2>/dev/null; which chromium chromium-browser google-chrome 2>/dev/null; df -h . | tail -1"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; ls -la remotion-r6 2>/dev/null; which chromium chromium-browser google-chrome 2>/dev/null; df -h . | tail -1"
               }
             }
           }
@@ -248,13 +267,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; ls -la remotion-r6 2>/dev/null; which chromium chromium-browser google-chrome 2>/dev/null; df -h . | tail -1"
               }
             }
           }
@@ -283,13 +309,20 @@
               },
               "is_error": true,
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "pwd; ls -la; ls -la remotion-r6 2>/dev/null; node -v; npm -v; which chromium; df -h . | tail -1; ls /opt/mono-cache 2>/dev/null | head; npm ping 2>&1 | tail -3"
               }
             }
           }
@@ -321,13 +354,20 @@
               },
               "is_error": true,
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "pwd; ls -la; ls -la remotion-r6 2>/dev/null; node -v; npm -v; which chromium; df -h . | tail -1; ls /opt/mono-cache 2>/dev/null | head; npm ping 2>&1 | tail -3"
               }
             }
           }
@@ -351,13 +391,19 @@
               "name": "workspace.env_info",
               "state": "running",
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Inspecting workspace",
-                "id": "Memeriksa workspace"
-              },
-              "completed_label_i18n": {
-                "en": "Inspected workspace",
-                "id": "Memeriksa workspace"
+              "action": {
+                "kind": "read",
+                "label": "Inspect Environment",
+                "activity": {
+                  "en": {
+                    "running": "Looking at the workspace",
+                    "done": "Looked at the workspace"
+                  },
+                  "id": {
+                    "running": "Memeriksa ruang kerja",
+                    "done": "Memeriksa ruang kerja"
+                  }
+                }
               }
             }
           }
@@ -381,13 +427,19 @@
               "name": "workspace.env_info",
               "state": "completed",
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Inspecting workspace",
-                "id": "Memeriksa workspace"
-              },
-              "completed_label_i18n": {
-                "en": "Inspected workspace",
-                "id": "Memeriksa workspace"
+              "action": {
+                "kind": "read",
+                "label": "Inspect Environment",
+                "activity": {
+                  "en": {
+                    "running": "Looking at the workspace",
+                    "done": "Looked at the workspace"
+                  },
+                  "id": {
+                    "running": "Memeriksa ruang kerja",
+                    "done": "Memeriksa ruang kerja"
+                  }
+                }
               }
             }
           }
@@ -414,13 +466,20 @@
                 "command": "ls -la; echo '---CACHE---'; ls /opt/mono-cache 2>/dev/null; echo '---STORE---'; ls /opt/mono-cache/pnpm-store 2>/dev/null | head; echo '---NPM---'; npm config get cache; echo '---NET---'; timeout 8 npm ping 2>&1 | tail -3; echo '---TMP---'; df -h /tmp | tail -1"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; echo '---CACHE---'; ls /opt/mono-cache 2>/dev/null; echo '---STORE---'; ls /opt/mono-cache/pnpm-store 2>/dev/null | head; echo '---NPM---'; npm config get cache; echo '---NET---'; timeout 8 npm ping 2>&1 | tail -3; echo '---TMP---'; df -h /tmp | tail -1"
               }
             }
           }
@@ -453,13 +512,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; echo '---CACHE---'; ls /opt/mono-cache 2>/dev/null; echo '---STORE---'; ls /opt/mono-cache/pnpm-store 2>/dev/null | head; echo '---NPM---'; npm config get cache; echo '---NET---'; timeout 8 npm ping 2>&1 | tail -3; echo '---TMP---'; df -h /tmp | tail -1"
               }
             }
           }
@@ -487,13 +553,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "mkdir -p /tmp/remotion-deps remotion-r6/src && cd /tmp/remotion-deps && npm init -y >/dev/null 2>&1 && npm install remotion @remotion/cli react react-dom --no-audit --no-fund --loglevel=error 2>&1 | tail -5; echo EXIT=$?; ls /tmp/remotion-deps/node_modules | head -20"
               }
             }
           }
@@ -527,13 +600,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "mkdir -p /tmp/remotion-deps remotion-r6/src && cd /tmp/remotion-deps && npm init -y >/dev/null 2>&1 && npm install remotion @remotion/cli react react-dom --no-audit --no-fund --loglevel=error 2>&1 | tail -5; echo EXIT=$?; ls /tmp/remotion-deps/node_modules | head -20"
               }
             }
           }
@@ -702,13 +782,19 @@
             "enabled": true
           },
           "plugin_id": "gateway",
-          "label_i18n": {
-            "en": "Reading skill",
-            "id": "Membaca skill"
-          },
-          "completed_label_i18n": {
-            "en": "Read skill",
-            "id": "Membaca skill"
+          "action": {
+            "kind": "read",
+            "label": "Read Skill SOP",
+            "activity": {
+              "en": {
+                "running": "Reading a guide",
+                "done": "Read a guide"
+              },
+              "id": {
+                "running": "Membaca panduan",
+                "done": "Panduan dibaca"
+              }
+            }
           }
         },
         {
@@ -732,13 +818,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls -la; ls -la remotion-r6 2>/dev/null; which chromium chromium-browser google-chrome 2>/dev/null; df -h . | tail -1"
           }
         },
         {
@@ -761,13 +854,20 @@
           },
           "is_error": true,
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "pwd; ls -la; ls -la remotion-r6 2>/dev/null; node -v; npm -v; which chromium; df -h . | tail -1; ls /opt/mono-cache 2>/dev/null | head; npm ping 2>&1 | tail -3"
           }
         },
         {
@@ -782,13 +882,19 @@
           "name": "workspace.env_info",
           "state": "completed",
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Inspecting workspace",
-            "id": "Memeriksa workspace"
-          },
-          "completed_label_i18n": {
-            "en": "Inspected workspace",
-            "id": "Memeriksa workspace"
+          "action": {
+            "kind": "read",
+            "label": "Inspect Environment",
+            "activity": {
+              "en": {
+                "running": "Looking at the workspace",
+                "done": "Looked at the workspace"
+              },
+              "id": {
+                "running": "Memeriksa ruang kerja",
+                "done": "Memeriksa ruang kerja"
+              }
+            }
           }
         },
         {
@@ -812,13 +918,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls -la; echo '---CACHE---'; ls /opt/mono-cache 2>/dev/null; echo '---STORE---'; ls /opt/mono-cache/pnpm-store 2>/dev/null | head; echo '---NPM---'; npm config get cache; echo '---NET---'; timeout 8 npm ping 2>&1 | tail -3; echo '---TMP---'; df -h /tmp | tail -1"
           }
         },
         {
@@ -843,13 +956,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "mkdir -p /tmp/remotion-deps remotion-r6/src && cd /tmp/remotion-deps && npm init -y >/dev/null 2>&1 && npm install remotion @remotion/cli react react-dom --no-audit --no-fund --loglevel=error 2>&1 | tail -5; echo EXIT=$?; ls /tmp/remotion-deps/node_modules | head -20"
           }
         },
         {

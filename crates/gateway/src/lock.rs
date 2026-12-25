@@ -133,11 +133,3 @@ pub fn acquire_data_dir_lock(data_dir: &Path) -> Result<DataDirLock, LockError> 
 pub fn acquire_plugin_lock(data_dir: &Path, plugin_id: &str) -> Result<FileLock, LockError> {
     acquire_file_lock(&data_dir.join("plugins").join(format!("{plugin_id}.lock")))
 }
-
-/// Returns the pid recorded in `<data_dir>/gateway.lock`, if any (informational only).
-#[must_use]
-pub fn read_data_dir_lock_pid(data_dir: &Path) -> Option<u32> {
-    std::fs::read_to_string(data_dir.join(GATEWAY_LOCK_FILENAME))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-}

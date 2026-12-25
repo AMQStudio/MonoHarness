@@ -2,32 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoharness_core::{
-    DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq,
-};
+use monoharness_core::{EventKind, EventRecord, LogSeq};
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityId, DeclassToken, EventId,
     OriginActor, OwnerSigned, PendingApproval, PlaceId, Taint, Time,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::ActionRiskMetadata;
-
 /// Verified place-level room presence attested by a body (`room_presence_ttl_s = 300 s`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestedPlacePresence {
     pub actor: ActorId,
     pub place: PlaceId,
-    pub attested_at: Time,
-}
-
-/// Verified physical co-location presence attested by a body (`physical_presence_ttl_s = 15 s`,
-/// `physical_room_radius_m = 4.0 m`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AttestedPhysicalPresence {
-    pub actor: ActorId,
-    pub place: PlaceId,
-    pub distance_m: f64,
     pub attested_at: Time,
 }
 
@@ -53,6 +39,47 @@ pub struct MemoryWriteRequest {
     pub target_event_id: Option<EventId>,
 }
 
+/// A message to a place other than the conversation it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeaksElsewhere {
+    pub action_id: ActionId,
+    /// Who reads the destination; `None` when nobody knows.
+    pub readers: Option<Audience>,
+}
+
+/// A look into one of the owner's things that the owner allows somebody else: this tool with
+/// these values, and no others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub tool: String,
+    pub with: BTreeMap<String, String>,
+    /// The assistant that has the thing; without it, the one that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+}
+
+/// Values a shared call may have besides those the owner named: where to read on, and the words
+/// that would ask for permission.
+const FREE_VALUES: &[&str] = &["offset", "limit", "human_prompt"];
+
+impl Share {
+    /// Whether `payload` for `tool` is exactly this look.
+    #[must_use]
+    pub fn covers(&self, tool: &str, payload: &[u8]) -> bool {
+        let Ok(serde_json::Value::Object(asked)) = serde_json::from_slice(payload) else {
+            return false;
+        };
+        self.tool == tool
+            && (self.with.iter())
+                .all(|(key, value)| asked.get(key).and_then(|v| v.as_str()) == Some(value))
+            && (asked.keys())
+                .all(|key| self.with.contains_key(key) || FREE_VALUES.contains(&key.as_str()))
+    }
+}
+
+/// The entry of [`ValveSnapshot::limited`] that counts for everybody.
+pub const EVERYBODY: &str = "everybody";
+
 /// Pure, replayable `(log_seq, t_now)` snapshot of facts consumed by `Valve`.
 ///
 /// No ambient clock, network, or LLM state is ever consulted outside this snapshot.
@@ -63,13 +90,15 @@ pub struct ValveSnapshot {
     pub state_epoch: u64,
     pub owner_actor_id: Option<ActorId>,
     pub known_actors: BTreeSet<ActorId>,
+    /// People who may only talk and look at what the owner shows them, with what that is.
+    #[serde(default)]
+    pub limited: BTreeMap<ActorId, Vec<Share>>,
     /// Unregistered senders seen in the event log (guests); rebuilt by replay, never kept only
     /// in process memory.
     #[serde(default)]
     pub guest_actors: BTreeSet<ActorId>,
     pub capabilities: BTreeMap<CapabilityId, CapabilityDescriptor>,
     pub place_presences: Vec<AttestedPlacePresence>,
-    pub physical_presences: Vec<AttestedPhysicalPresence>,
     pub item_audiences: BTreeMap<EventId, Audience>,
     pub logged_declass_tokens: Vec<OwnerSigned<DeclassToken>>,
     pub daily_tokens_used: u64,
@@ -81,21 +110,29 @@ pub struct ValveSnapshot {
     pub turn_taint: Taint,
     pub quiet_hours_active: bool,
 
-    // Risk, cross-audience, embodied, and quiet-hours timezone facts
+    // Risk, cross-audience, and quiet-hours timezone facts
     pub active_context_audience: Option<Audience>,
-    pub capability_risk_metadata: BTreeMap<CapabilityId, ActionRiskMetadata>,
-    pub action_risk_metadata: BTreeMap<ActionId, ActionRiskMetadata>,
-    pub embodied_places: BTreeSet<PlaceId>,
-    pub current_urgency: Option<f64>,
-    pub action_urgencies: BTreeMap<ActionId, f64>,
-    pub active_recipient: Option<ActorId>,
+    /// The action that speaks outside its own conversation, set right before it is judged.
+    #[serde(default)]
+    pub speaks_elsewhere: Option<SpeaksElsewhere>,
+    /// The network action that goes only to addresses a person or an earlier result named, set
+    /// right before it is judged.
+    #[serde(default)]
+    pub to_known_address: Option<ActionId>,
+    /// Assistant's configured IANA timezone used for quiet hours and digest slots.
+    #[serde(default = "default_utc_tz")]
+    pub assistant_timezone: String,
     pub recipient_timezones: BTreeMap<ActorId, String>,
 
-    // Event-sourced automated peer loop brake & A2A hop tracking
+    // Automated peer loop brake & A2A hop tracking (synced from CoreState)
     pub automated_actors: BTreeSet<ActorId>,
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     pub current_a2a_hop: Option<u8>,
     pub action_a2a_hops: BTreeMap<ActionId, u8>,
+}
+
+fn default_utc_tz() -> String {
+    "UTC".to_owned()
 }
 
 impl Default for ValveSnapshot {
@@ -105,6 +142,13 @@ impl Default for ValveSnapshot {
 }
 
 impl ValveSnapshot {
+    /// What the owner shows `actor`, who is not the owner.
+    pub fn shown_to(&self, actor: &ActorId) -> impl Iterator<Item = &Share> {
+        let own = self.limited.get(actor);
+        let all = self.limited.get(&ActorId::new(EVERYBODY));
+        own.into_iter().chain(all).flatten()
+    }
+
     /// Creates an empty deterministic snapshot at `(log_seq, t_now)`.
     #[must_use]
     pub fn new(log_seq: LogSeq, t_now: Time) -> Self {
@@ -114,10 +158,10 @@ impl ValveSnapshot {
             state_epoch: 0,
             owner_actor_id: None,
             known_actors: BTreeSet::new(),
+            limited: BTreeMap::new(),
             guest_actors: BTreeSet::new(),
             capabilities: BTreeMap::new(),
             place_presences: Vec::new(),
-            physical_presences: Vec::new(),
             item_audiences: BTreeMap::new(),
             logged_declass_tokens: Vec::new(),
             daily_tokens_used: 0,
@@ -129,12 +173,9 @@ impl ValveSnapshot {
             turn_taint: Taint::Trusted,
             quiet_hours_active: false,
             active_context_audience: None,
-            capability_risk_metadata: BTreeMap::new(),
-            action_risk_metadata: BTreeMap::new(),
-            embodied_places: BTreeSet::new(),
-            current_urgency: None,
-            action_urgencies: BTreeMap::new(),
-            active_recipient: None,
+            speaks_elsewhere: None,
+            to_known_address: None,
+            assistant_timezone: default_utc_tz(),
             recipient_timezones: BTreeMap::new(),
             automated_actors: BTreeSet::new(),
             consecutive_automated_turns_by_place: BTreeMap::new(),
@@ -176,84 +217,13 @@ impl ValveSnapshot {
         }
     }
 
-    /// Derives `automated_actors` and `consecutive_automated_turns_by_place` purely from
-    /// the canonical event log (`ARCHITECTURE.md` event-sourced projection), resetting a place's
-    /// counter to `0` on any admitted non-automated turn.
-    pub fn replay_peer_loop_from_events(
+    /// Synchronizes automated peer loop state directly from Core's projection.
+    pub fn sync_peer_loop_state(
         &mut self,
-        events: &[EventRecord],
-        soul_actor_id: &ActorId,
+        automated_actors: BTreeSet<ActorId>,
+        consecutive_by_place: BTreeMap<PlaceId, u32>,
     ) {
-        self.automated_actors.clear();
-        self.consecutive_automated_turns_by_place.clear();
-
-        let mut self_caused_ids: BTreeSet<EventId> = BTreeSet::new();
-        let mut blocked_ids: BTreeSet<EventId> = BTreeSet::new();
-        for rec in events {
-            if rec.kind == EventKind::Decision
-                && let Some(EventDetail::Decision {
-                    target_event_id,
-                    outcome,
-                    reason,
-                    ..
-                }) = &rec.detail
-            {
-                if *reason == Some(DecisionReason::SelfCaused) {
-                    self_caused_ids.insert(*target_event_id);
-                }
-                if *outcome == DecisionOutcome::DoorBlocked {
-                    blocked_ids.insert(*target_event_id);
-                }
-            }
-        }
-
-        for rec in events {
-            match rec.kind {
-                EventKind::ActorFacts => {
-                    if let Ok(entry) =
-                        monoharness_core::state::decode_actor_facts_entry(rec.payload.as_bytes())
-                    {
-                        if entry.automated_peer {
-                            self.automated_actors.insert(rec.actor.clone());
-                        } else {
-                            self.automated_actors.remove(&rec.actor);
-                        }
-                    }
-                }
-                EventKind::HardForget => {
-                    if let Some(EventDetail::HardForget {
-                        target_actor_ids, ..
-                    }) = &rec.detail
-                    {
-                        for actor in target_actor_ids {
-                            self.automated_actors.remove(actor);
-                        }
-                    }
-                }
-                EventKind::Percept => {
-                    if self_caused_ids.contains(&rec.id) || blocked_ids.contains(&rec.id) {
-                        continue;
-                    }
-                    if self.automated_actors.contains(&rec.actor) || &rec.actor == soul_actor_id {
-                        let count = self
-                            .consecutive_automated_turns_by_place
-                            .entry(rec.place.clone())
-                            .or_insert(0);
-                        *count = count.saturating_add(1);
-                    } else {
-                        self.consecutive_automated_turns_by_place
-                            .insert(rec.place.clone(), 0);
-                    }
-                }
-                EventKind::Action => {
-                    let count = self
-                        .consecutive_automated_turns_by_place
-                        .entry(rec.place.clone())
-                        .or_insert(0);
-                    *count = count.saturating_add(1);
-                }
-                _ => {}
-            }
-        }
+        self.automated_actors = automated_actors;
+        self.consecutive_automated_turns_by_place = consecutive_by_place;
     }
 }

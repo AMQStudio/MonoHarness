@@ -31,6 +31,26 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
                     .to_owned();
                 let stats = stats_map.get(&id).cloned().unwrap_or_default();
                 inject_memory_stats(obj, &stats);
+                let limit = obj.remove("daily_limit").unwrap_or(Value::Null);
+                let (trouble, today, month) = s
+                    .owner
+                    .handle()
+                    .soul_health()
+                    .snapshot(&id, now_ms(&s.owner));
+                obj.insert(
+                    "trouble".to_owned(),
+                    trouble.map_or(Value::Null, |t| {
+                        serde_json::to_value(t).unwrap_or(Value::Null)
+                    }),
+                );
+                obj.insert(
+                    "usage".to_owned(),
+                    json!({
+                        "today": today.usd, "month": month.usd, "limit": limit,
+                        "tokens_today": today.tokens, "tokens_month": month.tokens,
+                        "unpriced": month.unpriced_tokens > 0,
+                    }),
+                );
             }
         }
     }
@@ -72,13 +92,42 @@ fn normalize_soul_params(params: &mut Map<String, Value>) {
     let timezone = take_str(params, "timezone").filter(|v| !v.trim().is_empty());
     let alias = take_str(params, "model").filter(|v| !v.trim().is_empty());
     let effort = take_str(params, "effort").filter(|v| !v.trim().is_empty());
-    if instructions.is_none() && timezone.is_none() && alias.is_none() && effort.is_none() {
+    let peers = params.get("peers").and_then(Value::as_bool);
+    let look = params.get("look").filter(|v| v.is_object()).cloned();
+    let daily_limit = params.get("daily_limit").cloned();
+    let bio_null = params.get("bio").is_some_and(Value::is_null);
+    let avatar_null = params.get("avatar_url").is_some_and(Value::is_null);
+    if instructions.is_none()
+        && timezone.is_none()
+        && alias.is_none()
+        && effort.is_none()
+        && peers.is_none()
+        && look.is_none()
+        && daily_limit.is_none()
+        && !bio_null
+        && !avatar_null
+    {
         return;
     }
     let mut patch = match params.get("config_patch") {
         Some(Value::Object(m)) => m.clone(),
         _ => Map::new(),
     };
+    if let Some(p) = peers {
+        patch.insert("peers".to_owned(), json!(p));
+    }
+    if let Some(l) = look {
+        patch.insert("look".to_owned(), l);
+    }
+    if let Some(dl) = daily_limit {
+        patch.insert("daily_limit".to_owned(), dl);
+    }
+    if bio_null {
+        patch.insert("bio".to_owned(), Value::Null);
+    }
+    if avatar_null {
+        patch.insert("avatar_url".to_owned(), Value::Null);
+    }
     if instructions.is_some() || timezone.is_some() {
         let mut soul = match patch.get("soul") {
             Some(Value::Object(m)) => m.clone(),
@@ -170,7 +219,7 @@ pub async fn souls_update_handler(
             params.insert("expected_epoch".to_owned(), json!(epoch));
         }
         let candidate = with_idempotency(Value::Object(params.clone()));
-        match s.owner.souls_update(&candidate) {
+        match s.owner.souls_update(&candidate).await {
             Ok(v) => return ok_json(v),
             Err(e) => {
                 let stale = e.message.contains("epoch mismatch");
@@ -188,11 +237,11 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
     if id == default_soul_id(&s.owner) {
         return err_json(StatusCode::BAD_REQUEST, "cannot_delete_default_soul");
     }
-    match s
-        .owner
-        .souls_delete(&with_idempotency(json!({ "soul_id": id })))
-    {
+    // An unknown assistant has no epoch; the registry then answers with its own error.
+    let params = json!({ "soul_id": id, "expected_epoch": soul_epoch(&s.owner, &id).unwrap_or(0) });
+    match s.owner.souls_delete(&with_idempotency(params)) {
         Ok(v) => {
+            s.chats.lock().await.drop_soul(&id);
             crate::routes::sessions::emit_plugin_event(
                 &s,
                 "soul.deleted",

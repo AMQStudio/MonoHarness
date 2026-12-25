@@ -12,9 +12,7 @@ use crate::ports::{Doors, Store};
 use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{
-    append_and_apply, join_min_taint, wake_reasoning_for_expectation, wake_reasoning_without_recall,
-};
+use super::context_emit::{append_and_apply, join_min_taint, wake_reasoning_for_expectation};
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_PROMISE_RETRY_MAX: u32 = 3;
@@ -22,33 +20,41 @@ const DEFAULT_PROMISE_RETRY_BASE_MS: u64 = 1_000;
 
 use super::wake::flush_deferred_dependents;
 
-fn find_action_or_held_event_by_id<S: Store>(
-    store: &S,
+pub(super) fn find_action_or_held_event_by_id<S: Store>(
+    core: &Core<S>,
     action_id: &ActionId,
 ) -> Result<Option<EventRecord>, CoreError> {
-    let events = store.read_in_order(None, usize::MAX)?;
-    let mut held_match: Option<EventRecord> = None;
-    for ev in events.into_iter().rev() {
-        match (&ev.kind, &ev.detail) {
-            (EventKind::Action, Some(EventDetail::Action { action_id: aid, .. }))
-                if aid == action_id =>
-            {
-                return Ok(Some(ev));
-            }
-            (
-                EventKind::Receipt,
-                Some(EventDetail::Receipt {
-                    action_id: aid,
-                    outcome: ReceiptOutcome::Held,
-                    ..
-                }),
-            ) if aid == action_id && held_match.is_none() => {
-                held_match = Some(ev);
-            }
-            _ => {}
-        }
+    if let Some(inflight) = core.state().in_flight_actions.get(action_id)
+        && let Some(ev) = core.store().get(inflight.event_id)?
+    {
+        return Ok(Some(ev));
     }
-    Ok(held_match)
+    if let Some(pending) = core.state().pending_approvals.get(action_id)
+        && let Some(ev) = core.store().get(pending.event_id)?
+    {
+        return Ok(Some(ev));
+    }
+    Ok(None)
+}
+
+/// Adds to a result how often the same call has given it, from the third time in a row.
+fn with_repeat_notice<S: Store>(
+    core: &Core<S>,
+    action_id: monoharness_protocol::EventId,
+    receipt: &monoharness_protocol::Receipt,
+    payload: OpaquePayload,
+) -> Result<OpaquePayload, CoreError> {
+    let times = match core.store().get(action_id)? {
+        Some(action) => super::logical::times_repeated(core, &action, receipt)?,
+        None => 1,
+    };
+    if times < 3 {
+        return Ok(payload);
+    }
+    let notice = format!("\nsame result as before ({times} times)");
+    Ok(OpaquePayload::from_bytes(
+        [payload.as_bytes(), notice.as_bytes()].concat(),
+    ))
 }
 
 pub(super) fn handle_receipt_input<S: Store>(
@@ -95,7 +101,7 @@ pub(super) fn handle_receipt_input<S: Store>(
                 }
             }
             None if was_pending_approval => {
-                match find_action_or_held_event_by_id(core.store(), &receipt.action_id)? {
+                match find_action_or_held_event_by_id(core, &receipt.action_id)? {
                     Some(p) => (
                         p.place.clone(),
                         p.audience.clone(),
@@ -145,10 +151,11 @@ pub(super) fn handle_receipt_input<S: Store>(
     // A tool's output is content from outside (a web page, a file, a plugin) whatever the
     // trust of the turn that asked for it, so a receipt that carries it never inherits the
     // owner's Trusted taint: actions it leads to go through the taint quarantine.
-    // The gateway's own `system.*` tools report only its own state (settings, souls,
+    // The gateway's own tools about itself report only its own state (settings, souls,
     // plan, status), so their receipts are not outside content and do not taint.
     let carries_tool_output = receipt.detail.as_deref().is_some_and(|d| !d.is_empty())
         && !is_gateway_state_capability(receipt.capability_id.as_str())
+        && receipt.capability_id.as_str() != super::workers::TASK_START
         && !core
             .state()
             .capability_descriptors
@@ -156,6 +163,8 @@ pub(super) fn handle_receipt_input<S: Store>(
             .is_some_and(|d| d.flags.communicative);
     let taint = if carries_tool_output {
         join_min_taint(taint, Taint::Untrusted)
+    } else if receipt.capability_id.as_str() == super::workers::TASK_START {
+        super::workers::taint_of_report(core, taint, &receipt.action_id)
     } else {
         taint
     };
@@ -180,6 +189,21 @@ pub(super) fn handle_receipt_input<S: Store>(
         }
         Some(txt) => OpaquePayload::from_bytes(txt.as_bytes()),
         None => OpaquePayload::default(),
+    };
+    let speaks = core
+        .state()
+        .capability_descriptors
+        .get(&receipt.capability_id)
+        .is_some_and(|d| d.flags.communicative);
+    let receipt_payload = match cause_id {
+        _ if speaks && was_pending_approval && receipt.outcome == ReceiptOutcome::Done => {
+            let sent = "The owner allowed this message and it was sent. Do not send it again. ";
+            OpaquePayload::from_bytes([sent.as_bytes(), receipt_payload.as_bytes()].concat())
+        }
+        Some(id) if receipt.outcome == ReceiptOutcome::Done && !receipt_payload.is_empty() => {
+            with_repeat_notice(core, id, &receipt, receipt_payload)?
+        }
+        _ => receipt_payload,
     };
 
     let mut rec = EventRecord::new_root(
@@ -306,59 +330,61 @@ pub(super) fn handle_receipt_input<S: Store>(
     }
 
     let logical_turn = super::logical::for_event(core, &stored)?;
+    if receipt.outcome == ReceiptOutcome::Done
+        && core
+            .state()
+            .capability_catalog
+            .get(&receipt.capability_id)
+            .is_some_and(|c| c.descriptor.flags.communicative)
+        && let Some(turn) = &logical_turn
+        && let Some(entry) = core.state().turns.get(&turn.id)
+        && entry.cause == crate::state::TurnCause::Digest
+    {
+        let digest_ids = entry.digest_ids.clone();
+        for exp_id in digest_ids {
+            if let Some(exp) = core
+                .state()
+                .expectation_book
+                .expectations
+                .get(&exp_id)
+                .filter(|e| e.is_active())
+                .cloned()
+            {
+                let place = exp
+                    .places
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| stored.place.clone());
+                let kept_rec = EventRecord::derived_from(
+                    &stored,
+                    EventKind::ExpectationChanged,
+                    now,
+                    ActorId::new("core"),
+                    place,
+                    exp.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::ExpectationTransition {
+                        expectation_id: exp.expectation_id,
+                        action_id: Some(receipt.action_id.clone()),
+                        h_act: receipt.h_act.clone(),
+                        from_state: Some(exp.state),
+                        to_state: ExpectationLifecycleState::Kept,
+                    }),
+                );
+                append_and_apply(core, kept_rec)?;
+            }
+        }
+    }
     let mut effects =
         handle_receipt_expectations(core, &stored, &receipt, now, doors, logical_turn.is_none())?;
     if let Some(turn) = &logical_turn {
         effects.extend(super::logical::settle(
             turn, core, &stored, &receipt, now, doors,
         )?);
-        return Ok(effects);
     }
-
-    // Wake follow-up reasoning for non-communicative tool receipts carrying output or
-    // refusal/failure diagnostics so the model can synthesize a reply or self-correct.
-    let has_actionable_feedback = match receipt.outcome {
-        ReceiptOutcome::Done => receipt_payload_text.is_some() || was_pending_approval,
-        ReceiptOutcome::Refused => true,
-        ReceiptOutcome::Failed => {
-            (!non_fault && receipt_payload_text.is_some()) || was_pending_approval
-        }
-        ReceiptOutcome::Held | ReceiptOutcome::Unknown => false,
-    };
-    if effects.is_empty()
-        && cause_id.is_some()
-        && (is_non_comm_tool
-            || was_pending_approval
-            || (receipt.capability_id.as_str() == "chat.send_media"
-                && receipt.outcome != ReceiptOutcome::Done))
-        && has_actionable_feedback
-    {
-        let mut wake_trigger = stored.clone();
-        let mut extra_ids = vec![stored.id];
-        if let Some(cid) = cause_id {
-            extra_ids.push(cid);
-        }
-        if let Some(action_eid) = cause_id
-            && let Ok(Some(action_ev)) = core.store().get(action_eid)
-        {
-            let conv_place = action_ev
-                .caused_by
-                .first()
-                .and_then(|tid| core.store().get(*tid).ok().flatten())
-                .map(|thought_ev| thought_ev.place)
-                .unwrap_or(action_ev.place);
-            wake_trigger.place = conv_place;
-            for ancestor_id in &action_ev.caused_by {
-                if !extra_ids.contains(ancestor_id) {
-                    extra_ids.push(*ancestor_id);
-                }
-            }
-        }
-        let mut follow_up =
-            wake_reasoning_without_recall(core, &wake_trigger, &extra_ids, now, doors)?;
-        effects.append(&mut follow_up);
-    }
-
     Ok(effects)
 }
 
@@ -408,9 +434,10 @@ pub(super) fn handle_cancel_action_input<S: Store>(
                 ),
             }
         } else if let Some(pa) = core.state().pending_approvals.get(&action_id) {
-            match find_action_or_held_event_by_id(core.store(), &action_id)? {
+            let pa_cap = pa.capability_id.clone();
+            match find_action_or_held_event_by_id(core, &action_id)? {
                 Some(p) => (
-                    pa.capability_id.clone(),
+                    pa_cap,
                     p.place.clone(),
                     p.audience.clone(),
                     p.origin_actor.clone(),
@@ -495,9 +522,13 @@ pub(super) fn handle_cancel_action_input<S: Store>(
         timestamp_ms: now,
     };
     let logical_turn = super::logical::for_event(core, &stored)?;
-    let mut effects = vec![Effect::Cancel {
-        action_id: synth_receipt.action_id.clone(),
-    }];
+    let mut effects = Vec::new();
+    // No plugin runs a task; its own turn is stopped at the end of this step.
+    if synth_receipt.capability_id.as_str() != super::workers::TASK_START {
+        effects.push(Effect::Cancel {
+            action_id: synth_receipt.action_id.clone(),
+        });
+    }
     effects.extend(handle_receipt_expectations(
         core,
         &stored,
@@ -861,7 +892,12 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
         return Ok(());
     };
 
-    let active_goal_if_unset = if core.state().working_memory.active_goal.is_none() {
+    let active_goal_if_unset = if core
+        .state()
+        .working_memory
+        .get(&stored_receipt.place)
+        .is_none_or(|wm| wm.active_goal.is_none())
+    {
         let soul_id = core.state().soul_actor_id.clone();
         action_ev
             .caused_by
@@ -892,7 +928,12 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
         return Ok(());
     };
 
-    let mut preview = core.state().working_memory.clone();
+    let mut preview = core
+        .state()
+        .working_memory
+        .get(&stored_receipt.place)
+        .cloned()
+        .unwrap_or_default();
     preview.apply_update(
         &update,
         stored_receipt.id,
@@ -922,14 +963,19 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
 }
 
 /// Capabilities of the built-in gateway concierge that report only the gateway's own
-/// state. Their receipts never carry content from other people, the web, files or plugins.
-/// The plugin catalog (third-party repository text) and schedules (text others may have
-/// asked for) are left out on purpose: they can carry outside content.
+/// state. Their receipts never carry content from other people, the web or files, and of a plugin
+/// only what it says about its own setup.
+/// Schedules (text others may have asked for) are left out on purpose: they can carry outside
+/// content. Of the plugin catalog an assistant gets only the ids, never its text.
 const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
     "system.subscription_info",
+    "system.plugin_config",
+    "system.plugin_manage",
     "system.soul_manage",
+    "harness.state",
+    "harness.change",
 ];
 
 fn is_gateway_state_capability(capability_id: &str) -> bool {

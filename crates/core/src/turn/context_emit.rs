@@ -1,16 +1,16 @@
 //! Sans-IO cognitive loop turn execution, record-first enforcement, and crash recovery.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, ModalitySlot,
+    CapabilityId, CapabilityKind, CapabilitySchemaHash, ChannelId, EventId, ExpectKind,
     OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason,
     Time, VisibleScope, sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
-use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
+use crate::consolidation::DEFAULT_PROC_UCB_C;
 use crate::context::{
     CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
     CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
@@ -23,24 +23,27 @@ use crate::event::{
 };
 use crate::expectations::{ExpectationRecord, PendingClassifyKind, is_positive_verdict_label};
 use crate::ports::{ContextPlan, DoorDecision, Doors, ModelPurpose, Store};
-use crate::recall::{MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall};
+use crate::recall::{
+    MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, VerbatimFrom, run_recall,
+};
 use crate::state::{CoreState, WakeSnapshotRecord};
 use crate::working_memory::{
-    WorkingMemoryState, is_web_or_mcp_capability, is_workspace_or_shell_capability,
-    parse_working_memory_update_json,
+    WorkingMemoryState, parse_working_memory_update_json, reads_the_web, runs_commands,
 };
 use crate::{Core, CoreError, Effect};
 
 use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
 mod artifact_read;
+pub(in crate::turn) use self::artifact_read::finish_core_read;
 use self::artifact_read::*;
+mod tool_describe;
+use self::tool_describe::execute_tool_describe_act;
 mod tasks;
 pub(in crate::turn) use self::tasks::*;
 
 const ANCHOR_CHECK_INTERVAL_WAKES: u64 = 32;
 const AUTO_RECALL_MIN_SCORE: f64 = 0.05;
-const WORKING_SET_FULL_OBS_LIMIT: usize = 12;
-const PLACE_TAIL_LIMIT: usize = 16;
+const TRANSCRIPT_READ_CHUNK: usize = 64;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
 
 /// Scales the auto-recall item limit monotonically with the active model's context window.
@@ -78,19 +81,7 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    wake_reasoning_for_event_inner(core, trigger, extra_items, true, now, doors)
-}
-
-/// Wakes reasoning for a continuation step after a tool receipt / background job result
-/// without re-running automatic memory recall within the same turn.
-pub(super) fn wake_reasoning_without_recall<S: Store>(
-    core: &mut Core<S>,
-    trigger: &EventRecord,
-    extra_items: &[EventId],
-    now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Vec<Effect>, CoreError> {
-    wake_reasoning_for_event_inner(core, trigger, extra_items, false, now, doors)
+    wake_reasoning_about(core, &[trigger], trigger, extra_items, now, doors)
 }
 
 fn build_auto_recall_query_text(
@@ -101,7 +92,7 @@ fn build_auto_recall_query_text(
 ) -> Option<String> {
     let body = String::from_utf8_lossy(trigger.payload.as_bytes());
     let body = body.trim();
-    let title = visible_working_memory(state, scope, now)
+    let title = visible_working_memory(state, &trigger.place, scope, now)
         .and_then(|wm| wm.active_goal)
         .map(|g| g.trim().to_owned())
         .filter(|g| !g.is_empty());
@@ -113,14 +104,20 @@ fn build_auto_recall_query_text(
     }
 }
 
-fn wake_reasoning_for_event_inner<S: Store>(
+/// Asks the model about `triggers`, oldest first and never empty. The answer comes back under
+/// the id of `request`, an event that belongs to the turn.
+pub(super) fn wake_reasoning_about<S: Store>(
     core: &mut Core<S>,
-    trigger: &EventRecord,
+    triggers: &[&EventRecord],
+    request: &EventRecord,
     extra_items: &[EventId],
-    run_auto_recall: bool,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    let [earlier @ .., trigger] = triggers else {
+        return Ok(Vec::new());
+    };
+    let trigger = *trigger;
     let scope =
         core.state()
             .visible_scope_for(trigger.audience.clone(), Some(trigger.place.clone()), now);
@@ -141,24 +138,31 @@ fn wake_reasoning_for_event_inner<S: Store>(
             wake_people.push(m.clone());
         }
     }
-    let effective_recall_limit = adaptive_recall_limit(None, core.config().max_recalled_memories);
+    let effective_recall_limit = adaptive_recall_limit(
+        core.model_context_window(),
+        core.config().max_recalled_memories,
+    );
 
-    let recall =
-        if !run_auto_recall || !core.config().auto_recall_enabled || effective_recall_limit == 0 {
-            crate::recall::RecallResult::default()
-        } else {
-            let mut query = RecallQuery::new(scope.clone());
-            query.query_event_id = Some(trigger.id);
-            query.query_text = build_auto_recall_query_text(trigger, core.state(), &scope, now);
-            query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
-            query.query_embeddings = query_embeddings.clone();
-            query.wake_place = Some(trigger.place.clone());
-            query.wake_people = wake_people;
-            query.limit = effective_recall_limit;
-            query.record_uses = true;
-            query.time_mode = RecallTimeMode::CurrentOnly;
-            run_recall(core.store(), core.state(), &query, now, core.config())?
-        };
+    let recall = if !core.config().auto_recall_enabled || effective_recall_limit == 0 {
+        crate::recall::RecallResult::default()
+    } else {
+        let mut query = RecallQuery::new(scope.clone());
+        query.query_event_id = Some(trigger.id);
+        query.query_text = build_auto_recall_query_text(trigger, core.state(), &scope, now);
+        query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
+        query.query_embeddings = query_embeddings.clone();
+        query.wake_place = Some(trigger.place.clone());
+        query.wake_people = wake_people;
+        query.limit = effective_recall_limit;
+        query.record_uses = true;
+        query.time_mode = RecallTimeMode::CurrentOnly;
+        query.verbatim = Some(VerbatimFrom::talk_at(
+            trigger.place.clone(),
+            &trigger.audience,
+            core.group_prefixes(),
+        ));
+        run_recall(core.store(), core.state(), &query, now, core.config())?
+    };
 
     let filtered_items: Vec<RecalledItem> = recall
         .items
@@ -166,10 +170,11 @@ fn wake_reasoning_for_event_inner<S: Store>(
         .filter(|item| item.total_score >= AUTO_RECALL_MIN_SCORE)
         .collect();
 
-    let mut plan = assemble_full_context_plan(
+    let (mut plan, known_audiences) = assemble_full_context_plan(
         core,
         trigger,
-        trigger.id,
+        earlier,
+        request,
         &trigger.place,
         scope,
         &query_embeddings,
@@ -178,23 +183,29 @@ fn wake_reasoning_for_event_inner<S: Store>(
         now,
     )?;
 
-    run_context_door_and_emit(core, trigger, &mut plan, now, doors)
+    run_context_door_and_emit(core, trigger, &mut plan, &known_audiences, now, doors)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn assemble_full_context_plan<S: Store>(
     core: &mut Core<S>,
     trigger: &EventRecord,
-    trigger_event_id: EventId,
+    earlier_triggers: &[&EventRecord],
+    request: &EventRecord,
     place: &PlaceId,
     scope: VisibleScope,
     query_embeddings: &[TaggedEmbedding],
     recalled_items: &[RecalledItem],
     extra_items: &[EventId],
     now: Time,
-) -> Result<ContextPlan, CoreError> {
+) -> Result<(ContextPlan, BTreeMap<EventId, Audience>), CoreError> {
     let soul_id = core.state().soul_actor_id.clone();
-    let logical_turn = super::logical::for_event(core, trigger)?;
+    let trigger_event_id = request.id;
+    let logical_turn = super::logical::for_event(core, request)?;
+    let turn_progress = match &logical_turn {
+        Some(turn) => turn.read(core)?,
+        None => super::logical::Progress::default(),
+    };
     let receipt_cues = if logical_turn.is_some() {
         Vec::new()
     } else {
@@ -211,13 +222,15 @@ fn assemble_full_context_plan<S: Store>(
             query_terms.push(w.to_owned());
         }
     }
-    let catalog = core.state().effective_capability_catalog();
+    let mut catalog = core.state().effective_capability_catalog();
+    if turn_progress.task_tools.is_some() {
+        catalog.retain(|c| super::workers::allows(&turn_progress, c.descriptor.id.as_str()));
+    }
     let procs: Vec<ProcedureEntry> = core.state().procedures.values().cloned().collect();
     let proc_ucb_scores = core
         .state()
         .skill_book
         .procedure_ucb_scores(DEFAULT_PROC_UCB_C);
-    let tool_budget = ToolSelectionBudget::from_config(core.config(), catalog.len());
     let mut selected_tools: SelectedToolSet = select_tools_for_context_with_ucb(
         &query_terms,
         query_embeddings,
@@ -226,18 +239,15 @@ fn assemble_full_context_plan<S: Store>(
         &proc_ucb_scores,
         &scope,
         now,
-        tool_budget,
+        ToolSelectionBudget::default(),
     );
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
-    maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
-    maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
-    maybe_disclose_concierge_caps(&catalog, &mut selected_tools.dynamic_caps);
-    maybe_disclose_workspace_and_media_caps(
-        &catalog,
-        &scope,
-        now,
-        &mut selected_tools.dynamic_caps,
-    );
+    maybe_disclose_artifact_read(&catalog, &mut selected_tools.dynamic_caps);
+    if logical_turn.is_some()
+        && let Some(tool) = super::workers::task_tool(&turn_progress, &catalog, core.state())
+    {
+        disclose_core_tool(&mut selected_tools, tool);
+    }
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -306,138 +316,38 @@ fn assemble_full_context_plan<S: Store>(
         .collect();
     commitments.sort_by_key(|c| (c.due_ms.as_millis(), c.expectation_id.as_u64()));
 
-    // 5. Working set & Place tail from visible non-erased log records.
-    let all_records = core.store().read_after_seq(None, usize::MAX)?;
-    let recalled_set: BTreeSet<EventId> = recalled_items.iter().map(|r| r.event_id).collect();
-    let trigger_causes: BTreeSet<EventId> = trigger.caused_by.iter().copied().collect();
-
-    let mut chain_thoughts_actions: Vec<ContextSegment> = Vec::new();
-    let mut obs_candidates: Vec<&EventRecord> = Vec::new();
-    let mut place_tail_candidates: Vec<&EventRecord> = Vec::new();
-
-    for rec in &all_records {
-        if rec.id == trigger.id || rec.id == trigger_event_id {
-            continue;
-        }
-        let erased = core
-            .state()
-            .memory_entries
-            .get(&rec.id)
-            .is_some_and(|m| m.erased);
-        if erased || !scope.allows(&rec.audience, Some(rec.id), now) {
-            continue;
-        }
-        let in_chain = core.state().active_chains.contains(&rec.id)
-            || trigger_causes.contains(&rec.id)
-            || extra_items.contains(&rec.id);
-        let is_soul_step =
-            rec.actor == soul_id && matches!(rec.kind, EventKind::Thought | EventKind::Action);
-        let is_continuation_item = logical_turn.is_some() && extra_items.contains(&rec.id);
-        if is_continuation_item
-            && matches!(rec.kind, EventKind::Receipt | EventKind::ActionFeedback)
-        {
-            chain_thoughts_actions.push(segment_from_event(
-                ContextSlotKind::WorkingSet,
-                rec,
-                &soul_id,
-                Some(MemoryBasis::Observed),
-                false,
-                "turn_result",
-            ));
-        } else if ((logical_turn.is_none() && in_chain)
-            || is_continuation_item
-            || (is_soul_step && &rec.place == place))
-            && matches!(rec.kind, EventKind::Thought | EventKind::Action)
-        {
-            chain_thoughts_actions.push(segment_from_event(
-                ContextSlotKind::WorkingSet,
-                rec,
-                &soul_id,
-                Some(MemoryBasis::SelfCaused),
-                false,
-                "working_set_soul",
-            ));
-        } else if (is_continuation_item || (logical_turn.is_none() && in_chain))
-            && rec.kind == EventKind::Percept
-        {
-            obs_candidates.push(rec);
-        }
-
-        // The place tail is what was said and done at the place: percepts and the soul's own
-        // actions. Core bookkeeping (decisions, withholds, expectation records, model calls,
-        // receipts) is never conversation and must not displace it or leak gate internals.
-        if &rec.place == place
-            && !recalled_set.contains(&rec.id)
-            && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-            && !rec.payload.is_empty()
-        {
-            place_tail_candidates.push(rec);
-        }
-    }
-
-    let full_obs_limit = WORKING_SET_FULL_OBS_LIMIT;
-    let total_obs = obs_candidates.len();
-    let mut working_set = chain_thoughts_actions;
-    for (idx, rec) in obs_candidates.into_iter().enumerate() {
-        let is_recent = total_obs.saturating_sub(idx) <= full_obs_limit;
-        working_set.push(segment_from_event(
-            ContextSlotKind::WorkingSet,
-            rec,
+    // 5. Append-only visible transcript for this place (optional summary + messages, tool calls,
+    //    and tool results strictly in ascending LogSeq order).
+    let mut exclude_transcript: BTreeSet<EventId> = BTreeSet::new();
+    exclude_transcript.insert(trigger.id);
+    exclude_transcript.insert(trigger_event_id);
+    exclude_transcript.extend(earlier_triggers.iter().map(|event| event.id));
+    let (transcript, mut known_audiences, mut notes, turn_root_ids, running_turn_message_ids) =
+        collect_transcript(
+            core,
+            place,
+            &scope,
+            &exclude_transcript,
+            extra_items,
             &soul_id,
-            Some(MemoryBasis::Observed),
-            !is_recent,
-            if is_recent {
-                "working_set_obs_full"
-            } else {
-                "working_set_obs_ref"
-            },
-        ));
+            now,
+        )?;
+    known_audiences
+        .entry(trigger.id)
+        .or_insert_with(|| trigger.audience.clone());
+    for event in earlier_triggers {
+        known_audiences
+            .entry(event.id)
+            .or_insert_with(|| event.audience.clone());
     }
+    notes.dedup();
 
-    let tail_limit = PLACE_TAIL_LIMIT;
-    let trigger_thread = core
-        .state()
-        .episode_book
-        .thread_for_event(trigger.id)
-        .or_else(|| {
-            trigger
-                .caused_by
-                .iter()
-                .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
-        });
-    let selected_tail = select_thread_aware_place_tail(
-        &place_tail_candidates,
-        trigger_thread,
-        &core.state().episode_book,
-        tail_limit,
-    );
-    let place_tail: Vec<ContextSegment> = selected_tail
-        .into_iter()
-        .map(|rec| {
-            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
-            let is_same_thread = trigger_thread.is_some()
-                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
-            segment_from_event(
-                ContextSlotKind::PlaceTail,
-                rec,
-                &soul_id,
-                basis,
-                false,
-                if is_same_thread {
-                    "place_tail_thread"
-                } else {
-                    "place_tail"
-                },
-            )
-        })
-        .collect();
-
-    // 6. Recalled & Trigger segments (deduplicate against items already in active context).
+    // 6. Recalled & Trigger segments (deduplicate against items already in transcript).
     let mut already_in_context: BTreeSet<EventId> = BTreeSet::new();
     already_in_context.insert(trigger.id);
     already_in_context.insert(trigger_event_id);
     already_in_context.extend(extra_items.iter().copied());
-    for seg in working_set.iter().chain(place_tail.iter()) {
+    for seg in &transcript {
         if let Some(eid) = seg.event_id {
             already_in_context.insert(eid);
         }
@@ -447,19 +357,13 @@ fn assemble_full_context_plan<S: Store>(
         .filter(|item| !already_in_context.contains(&item.event_id))
         .map(|item| segment_from_recalled(item, &soul_id))
         .collect();
-    let trigger_seg = Some(segment_from_event(
-        ContextSlotKind::Trigger,
-        trigger,
-        &soul_id,
-        core.state()
-            .memory_entries
-            .get(&trigger.id)
-            .map(|m| m.basis),
-        false,
-        "trigger",
-    ));
+    let trigger_seg = Some(trigger_segment(core, trigger));
+    let coalesced_triggers = earlier_triggers
+        .iter()
+        .map(|event| trigger_segment(core, event))
+        .collect();
 
-    let working_memory = visible_working_memory(core.state(), &scope, now);
+    let working_memory = visible_working_memory(core.state(), place, &scope, now);
     let mut sim_query_parts = query_terms;
     if let Some(goal) = working_memory
         .as_ref()
@@ -476,6 +380,14 @@ fn assemble_full_context_plan<S: Store>(
         .map(|(entry, _)| SimLessonContextItem::from_problem(entry))
         .collect();
 
+    let mut turn_note = turn_progress.note();
+    if turn_progress.task_tools.is_none() {
+        let running_tasks = super::workers::running_tasks(core, place)?;
+        if !running_tasks.is_empty() {
+            turn_note.get_or_insert_default().running_tasks = running_tasks;
+        }
+    }
+
     let mut sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
         slot_0_principles: core.state().principles.clone(),
@@ -489,15 +401,19 @@ fn assemble_full_context_plan<S: Store>(
         source_cards,
         commitments,
         working_memory,
-        working_set,
+        transcript,
         working_set_cues: receipt_cues,
         recalled,
-        place_tail,
+        notes,
+        turn_root_ids,
+        running_turn_message_ids,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
+        turn_restarted: turn_progress.restarted,
+        turn_note,
         trigger: trigger_seg,
-        coalesced_triggers: Vec::new(),
+        coalesced_triggers,
         task: None,
         budget_bytes: core.config().max_context_bytes,
         total_estimated_bytes: 0,
@@ -527,15 +443,11 @@ fn assemble_full_context_plan<S: Store>(
     if trigger.id.as_u64() != 0 {
         visible_ids.insert(trigger.id);
     }
+    visible_ids.extend(earlier_triggers.iter().map(|event| event.id));
     for &cid in &trigger.caused_by {
         visible_ids.insert(cid);
     }
-    for seg in sections
-        .working_set
-        .iter()
-        .chain(sections.recalled.iter())
-        .chain(sections.place_tail.iter())
-    {
+    for seg in sections.transcript.iter().chain(sections.recalled.iter()) {
         if let Some(eid) = seg.event_id {
             visible_ids.insert(eid);
         }
@@ -575,18 +487,61 @@ fn assemble_full_context_plan<S: Store>(
         dropped_items,
         static_prefix_digest: [0u8; 32],
         valve_self_snapshot: None,
+        turn_allocated,
     };
     plan.refresh_static_prefix_digest();
-    Ok(plan)
+    Ok((plan, known_audiences))
+}
+
+fn trigger_segment<S: Store>(core: &Core<S>, event: &EventRecord) -> ContextSegment {
+    let state = core.state();
+    segment_from_event(
+        ContextSlotKind::Trigger,
+        event,
+        &state.soul_actor_id,
+        state.memory_entries.get(&event.id).map(|m| m.basis),
+        false,
+        "trigger",
+    )
+}
+
+/// Brings a plan up to date that had to wait before it is sent: it shows the messages that
+/// joined its turn since, and the newest events of its place. Returns the audiences of the
+/// events it shows, or `None` when the turn has ended and nothing is to be sent.
+pub(crate) fn refresh_waiting_plan<S: Store>(
+    core: &mut Core<S>,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> Result<Option<Vec<(EventId, Audience)>>, CoreError> {
+    if let Some(request_id) = plan.trigger_event_id
+        && let Some(request) = core.store().get(request_id)?
+        && let Some(turn) = super::logical::for_event(core, &request)?
+    {
+        if turn.read(core)?.terminal {
+            return Ok(None);
+        }
+        for message in turn.take_input(core, &request, now)? {
+            if let Some(snapshot) = core.state_mut().active_wake_snapshots.get_mut(&request_id) {
+                snapshot.visible_ids.insert(message.id);
+            }
+            let earlier = plan
+                .sections
+                .trigger
+                .replace(trigger_segment(core, &message));
+            plan.sections.coalesced_triggers.extend(earlier);
+        }
+    }
+    refresh_transcript(core, plan, now).map(Some)
 }
 
 fn visible_working_memory(
     state: &CoreState,
+    place: &PlaceId,
     scope: &VisibleScope,
     now: Time,
 ) -> Option<WorkingMemoryState> {
-    let wm = &state.working_memory;
-    if wm.is_empty() {
+    let wm = state.working_memory.get(place)?;
+    if wm.is_empty() || wm.is_finished() {
         return None;
     }
     if wm.audience.is_empty() || scope.allows(&wm.audience, wm.last_event_id, now) {
@@ -596,17 +551,39 @@ fn visible_working_memory(
     }
 }
 
-/// Discloses built-in `working_memory.update` whenever workspace/file/shell/web/search/MCP
-/// capabilities are active in `catalog`, keeping non-tool chat contexts identical.
+/// Declared flags of the tools the core runs itself; `None` for every other capability. No body
+/// advertises these tools, so Guardrails read their flags here.
+#[must_use]
+pub fn core_tool_flags(capability_id: &str) -> Option<CapabilityFlags> {
+    let kind = match capability_id {
+        "working_memory.update" => CapabilityKind::Write,
+        id if is_core_run_read(id) || super::workers::is_task_capability(id) => {
+            CapabilityKind::Read
+        }
+        _ => return None,
+    };
+    Some(CapabilityFlags {
+        kind: Some(kind),
+        ..CapabilityFlags::default()
+    })
+}
+
+/// Reads the core answers itself in the same step: no body runs them and they are not work the
+/// soul did on its own.
+#[must_use]
+pub(crate) fn is_core_run_read(capability_id: &str) -> bool {
+    matches!(capability_id, "receipt.read" | "tool.describe")
+}
+
+/// Discloses built-in `working_memory.update` whenever there is a tool that works, keeping
+/// contexts of plain conversation identical.
 fn maybe_disclose_working_memory_update(
     catalog: &[crate::context::CapabilityCatalogEntry],
     selected: &mut SelectedToolSet,
 ) {
-    let has_tool_workflow = catalog.iter().any(|c| {
-        c.active
-            && (is_workspace_or_shell_capability(c.descriptor.id.as_str())
-                || is_web_or_mcp_capability(c.descriptor.id.as_str()))
-    });
+    let has_tool_workflow = catalog
+        .iter()
+        .any(|c| c.active && (runs_commands(&c.descriptor) || reads_the_web(&c.descriptor)));
     if !has_tool_workflow {
         return;
     }
@@ -620,166 +597,53 @@ fn maybe_disclose_working_memory_update(
     }
     let wm_cap = CapabilityDescriptor {
         id: CapabilityId::new("working_memory.update"),
-        description: "Persist structured working memory JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]} using places=[trigger place].".to_owned(),
+        description: "Persist the plan of work with several steps; a question or a single note needs none. Send it in the same answer as the next tool call or the reply, never alone: a step for the plan alone makes the person wait. What waits for the person is blocked. JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]}".to_owned(),
         places: Vec::new(),
-        flags: CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: false,
-            pin_static_core: false,
-            ..CapabilityFlags::default()
-        },
+        flags: core_tool_flags("working_memory.update").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:working_memory.update:v1"),
-        sensed_effect: None,
-    };
+        sensed_effect: None, parameters: None };
+    disclose_core_tool(selected, wm_cap);
+}
+
+fn disclose_core_tool(selected: &mut SelectedToolSet, tool: CapabilityDescriptor) {
     if selected.static_core.len() < 4 {
-        selected.static_core.push(wm_cap);
+        selected.static_core.push(tool);
         sort_capabilities(&mut selected.static_core);
     } else {
-        selected.dynamic_caps.push(wm_cap);
+        selected.dynamic_caps.push(tool);
     }
 }
 
-/// Discloses attachment-handling capabilities whenever a `SensorBlob`
-/// attachment or staged workspace file arrives on the trigger percept:
-/// - PDF attachments disclose `pdf.*` (avoiding nondeterministic BM25 misses).
-/// - Staged/non-PDF attachments (`.pptx`, `.docx`, `.xlsx`, `.csv`, `.zip`, etc.)
-///   disclose capabilities whose declared `CapabilityKind` metadata is `Read` or
-///   `Exec`, or whose `spill` flag is set, so the agent can inspect them without
-///   hardcoding plugin capability names.
-fn maybe_disclose_attachment_caps(
-    catalog: &[CapabilityCatalogEntry],
-    trigger: &EventRecord,
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    use monoharness_protocol::CapabilityKind;
-
-    let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
-    let lower = raw_text.to_ascii_lowercase();
-    let has_staged_ws = lower.contains("[staged_workspace_file:");
-    let has_non_pdf_ext = [
-        ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".tsv", ".zip", ".tar", ".gz",
-        ".json", ".xml", ".md", ".txt", ".py", ".js", ".ts", ".rs", ".html", ".yaml", ".yml",
-    ]
-    .iter()
-    .any(|ext| lower.contains(ext));
-    let has_sensor_blob = trigger
-        .attachments
-        .iter()
-        .any(|a| a.modality_slot == ModalitySlot::SensorBlob);
-    if !has_sensor_blob && !has_staged_ws {
-        return;
-    }
-
-    let mentions_pdf = lower.contains(".pdf") || lower.contains("application/pdf");
-    let disclose_pdf = has_sensor_blob && (mentions_pdf || (!has_staged_ws && !has_non_pdf_ext));
-    let disclose_file_tools = has_staged_ws || has_non_pdf_ext;
-
-    let mut push_if_missing = |desc: &CapabilityDescriptor| {
-        if !dynamic_caps.iter().any(|c| c.id == desc.id) {
-            dynamic_caps.push(desc.clone());
-        }
-    };
-
-    if disclose_pdf {
-        for cap in catalog {
-            if cap.active && cap.descriptor.id.as_str().starts_with("pdf.") {
-                push_if_missing(&cap.descriptor);
-            }
-        }
-    }
-    if disclose_file_tools {
-        for cap in catalog {
-            if cap.active
-                && (matches!(
-                    cap.descriptor.flags.kind,
-                    Some(CapabilityKind::Read | CapabilityKind::Exec)
-                ) || cap.descriptor.flags.spill)
-            {
-                push_if_missing(&cap.descriptor);
-            }
-        }
-    }
-}
-
-/// Discloses built-in `receipt.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
-/// receipt spillover entry is visible in `scope`.
+/// Discloses built-in `receipt.read` once some capability can return output worth reading back.
+/// It follows the enabled capabilities alone, so the tool list does not move when a receipt
+/// spills; it is listed directly when a capability declares long output, by name otherwise.
 fn maybe_disclose_artifact_read(
-    state: &CoreState,
-    scope: &VisibleScope,
-    now: Time,
+    catalog: &[CapabilityCatalogEntry],
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
-    let has_visible_artifact = state
-        .receipt_artifacts
-        .values()
-        .any(|art| scope.allows(&art.audience, None, now));
-    if !has_visible_artifact || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
+    let tools = || {
+        catalog.iter().filter(|c| {
+            c.active && !c.descriptor.flags.gateway_internal && !c.descriptor.flags.communicative
+        })
+    };
+    if tools().next().is_none() || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
         return;
     }
-    dynamic_caps.push(CapabilityDescriptor {
+    let mut descriptor = receipt_read_descriptor();
+    descriptor.flags.on_demand = !tools().any(|c| c.descriptor.flags.spill);
+    dynamic_caps.push(descriptor);
+}
+
+fn receipt_read_descriptor() -> CapabilityDescriptor {
+    CapabilityDescriptor {
         id: CapabilityId::new("receipt.read"),
-        description: "Read a spilled tool receipt like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
+        description: "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} returns up to 32 KB by default; pass offset_bytes/limit_bytes (larger on request) or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail. The output includes a next_cursor when more remains.".to_owned(),
         places: Vec::new(),
-        flags: CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: false,
-            pin_static_core: false,
-            ..CapabilityFlags::default()
-        },
+        flags: core_tool_flags("receipt.read").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
-        sensed_effect: None,
-    });
-}
-
-/// Discloses active `system.*` concierge capabilities in `[DYNAMIC_CAPABILITIES]` so
-/// owner-authenticated places (including `web:*` App Mono chats) can invoke Mono
-/// self-awareness and management tools directly. Valve's Line 1 context door strips
-/// all `system.*` capabilities for non-owner callers.
-fn maybe_disclose_concierge_caps(
-    catalog: &[CapabilityCatalogEntry],
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    for cap in catalog {
-        if cap.active
-            && (cap.descriptor.id.as_str().starts_with("system.")
-                || cap.descriptor.id.as_str() == "skill.read")
-            && !cap.descriptor.flags.gateway_internal
-            && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
-        {
-            dynamic_caps.push(cap.descriptor.clone());
-        }
-    }
-}
-
-/// Ensures active, scope-visible capabilities carrying declared kind/spill metadata
-/// and `chat.send_media` remain disclosed in `dynamic_caps` even when
-/// `ToolSelectionBudget::k_cap` (`<= 8`) fills with other tools, so native tool
-/// calling always exposes them.
-fn maybe_disclose_workspace_and_media_caps(
-    catalog: &[CapabilityCatalogEntry],
-    scope: &VisibleScope,
-    now: Time,
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    for cap in catalog {
-        if !cap.active || cap.descriptor.flags.gateway_internal {
-            continue;
-        }
-        if !cap.audience.is_empty() && !scope.allows(&cap.audience, None, now) {
-            continue;
-        }
-        let id = cap.descriptor.id.as_str();
-        let keep = cap.descriptor.flags.kind.is_some()
-            || cap.descriptor.flags.spill
-            || id == "chat.send_media";
-        if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
-            dynamic_caps.push(cap.descriptor.clone());
-        }
-    }
+        sensed_effect: None, parameters: None }
 }
 
 /// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates
@@ -822,7 +686,7 @@ fn blend_short_trigger_thread_embeddings(
         if mem.erased || mem.embeddings.is_empty() {
             continue;
         }
-        if !scope.allows(&mem.audience, Some(mem.event_id), now) {
+        if !scope.allows_in(Some(&mem.place), &mem.audience, Some(mem.event_id), now) {
             continue;
         }
         let weight = DECAY_WEIGHTS[blended_count];
@@ -863,6 +727,7 @@ fn run_context_door_and_emit<S: Store>(
     core: &mut Core<S>,
     cause: &EventRecord,
     plan: &mut ContextPlan,
+    known_audiences: &BTreeMap<EventId, Audience>,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -874,8 +739,7 @@ fn run_context_door_and_emit<S: Store>(
         .sections
         .recalled
         .iter()
-        .chain(plan.sections.working_set.iter())
-        .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.transcript.iter())
     {
         if let Some(id) = seg.event_id {
             item_ids.insert(id);
@@ -883,13 +747,25 @@ fn run_context_door_and_emit<S: Store>(
     }
     let mut item_audiences = Vec::with_capacity(item_ids.len());
     for id in item_ids {
-        if let Some(ev) = core.store().get(id)? {
+        if let Some(aud) = known_audiences.get(&id) {
+            item_audiences.push((id, aud.clone()));
+        } else if let Some(ev) = core.store().get(id)? {
             item_audiences.push((id, ev.audience));
         }
     }
     doors.observe_item_audiences(&item_audiences);
 
     let door_decision = doors.context(plan);
+    // The door may add tools a person is allowed to use; a task still gets only its own.
+    let request = plan.trigger_event_id.map(|id| core.store().get(id));
+    if let Some(request) = request.transpose()?.flatten()
+        && let Some(turn) = super::logical::for_event(core, &request)?
+    {
+        let progress = turn.read(core)?;
+        let allowed = |c: &CapabilityDescriptor| super::workers::allows(&progress, c.id.as_str());
+        plan.sections.static_core_caps.retain(allowed);
+        plan.sections.dynamic_caps.retain(allowed);
+    }
     plan.refresh_static_prefix_digest();
     // Synchronize the active wake snapshot's disclosed capabilities with any capability
     // filtering or backfilling performed by the context door (e.g. Valve RBAC / Line-1).
@@ -920,7 +796,7 @@ fn run_context_door_and_emit<S: Store>(
                 .recalled
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.sections
-                .working_set
+                .transcript
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             if let Some(tid) = plan.trigger_event_id
                 && let Some(snap) = core.state_mut().active_wake_snapshots.get_mut(&tid)
@@ -1163,6 +1039,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     linked_exp_id: Option<EventId>,
     act_embeddings: &[TaggedEmbedding],
     expected_reply_embeddings: &[TaggedEmbedding],
+    audience_source: &EventRecord,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -1170,13 +1047,18 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     let capability_id = action.capability_id.clone();
     let action_id = action.action_id.clone();
 
-    match doors.action(&mut action) {
+    match super::destination::ask_action_door(core, &mut action, audience_source, doors)? {
         DoorDecision::Allow | DoorDecision::Strip { .. } => {
+            // A message belongs to the place it is sent to, a tool call to the conversation that
+            // made it: a tool's own place is only where it runs.
             let primary_place = action
                 .places
                 .first()
-                .cloned()
-                .unwrap_or_else(|| causing_thought.place.clone());
+                .filter(|_| {
+                    super::actions::is_communicative_capability(core.state(), &capability_id)
+                })
+                .unwrap_or(&causing_thought.place)
+                .clone();
             let action_rec = EventRecord::derived_from(
                 causing_thought,
                 EventKind::Action,
@@ -1232,16 +1114,27 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     now,
                 )?;
             } else if action.capability_id.as_str() == "receipt.read" {
-                if let Some(eff) = execute_artifact_read_act(
+                execute_artifact_read_act(core, &stored_action, &action, &primary_place, now)?;
+            } else if action.capability_id.as_str() == super::workers::TASK_START {
+                super::workers::queue(
                     core,
+                    causing_thought,
                     &stored_action,
                     &action,
                     &primary_place,
                     now,
-                    doors,
-                )? {
-                    effects.push(eff);
-                }
+                )?;
+            } else if action.capability_id.as_str() == super::workers::TASK_REPORT {
+                super::workers::accept_report(core, &stored_action, &action, &primary_place, now)?;
+            } else if action.capability_id.as_str() == "tool.describe" {
+                execute_tool_describe_act(
+                    core,
+                    causing_thought,
+                    &stored_action,
+                    &action,
+                    &primary_place,
+                    now,
+                )?;
             } else {
                 let cap_desc = core
                     .state()
@@ -1348,7 +1241,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     let resp_window_ms = body_declared_ms.max(1);
                     let accept_done_receipt = cap_desc
                         .as_ref()
-                        .map_or_else(|| people.is_empty(), |d| !d.flags.communicative);
+                        .map_or(people.is_empty(), |d| !d.flags.communicative);
                     let resp_exp_id =
                         EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
                     let resp_open = EventRecord::derived_from(
@@ -1448,7 +1341,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     action_id: action_id.clone(),
                     capability_id,
                     outcome: ReceiptOutcome::Held,
-                    reason_code: None,
+                    reason_code: Some(reason),
                     detail: None,
                     termination_reason: None,
                     progress: None,
@@ -1506,7 +1399,12 @@ fn execute_working_memory_update_act<S: Store>(
 ) -> Result<(), CoreError> {
     match parse_working_memory_update_json(action.payload.as_bytes()) {
         Ok(update) => {
-            let mut preview = core.state().working_memory.clone();
+            let mut preview = core
+                .state()
+                .working_memory
+                .get(primary_place)
+                .cloned()
+                .unwrap_or_default();
             preview.apply_update(
                 &update,
                 action_rec.id,
@@ -1594,48 +1492,47 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    if let Some(target_rec) = core.store().get(exp.target_event_id)? {
-        return wake_reasoning_for_event_with_extra(
-            core,
-            &target_rec,
-            &[exp.expectation_id],
-            now,
-            doors,
-        );
-    }
-    let place = exp
-        .places
-        .first()
-        .cloned()
-        .unwrap_or_else(|| PlaceId::new("core:expectation"));
-    let scope = core
-        .state()
-        .visible_scope_for(exp.audience.clone(), Some(place.clone()), now);
-    let synth = EventRecord::new_root(
-        EventKind::ExpectationChanged,
-        now,
-        ActorId::new("core"),
-        place.clone(),
-        exp.audience.clone(),
-        OriginActor::new(core.state().soul_actor_id.clone()),
-        Taint::Trusted,
-        NumericFeatures::default(),
-        OpaquePayload::default(),
-        Vec::new(),
-        None,
-    );
-    let mut plan = assemble_full_context_plan(
-        core,
-        &synth,
-        exp.expectation_id,
-        &place,
-        scope,
-        &exp.condition_embeddings,
-        &[],
-        &[exp.expectation_id],
-        now,
-    )?;
-    run_context_door_and_emit(core, &synth, &mut plan, now, doors)
+    wake_reasoning_for_expectations(core, exp, &[exp.expectation_id], now, doors)
+}
+
+pub(super) fn wake_reasoning_for_expectations<S: Store>(
+    core: &mut Core<S>,
+    exp: &ExpectationRecord,
+    related: &[EventId],
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    let subject = match core.store().get(exp.target_event_id)? {
+        Some(target) => target,
+        None => {
+            let place = exp
+                .places
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PlaceId::new("core:expectation"));
+            let about = EventRecord::new_root(
+                EventKind::ExpectationChanged,
+                now,
+                ActorId::new("core"),
+                place,
+                exp.audience.clone(),
+                OriginActor::new(core.state().soul_actor_id.clone()),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                None,
+            );
+            append_and_apply(core, about)?
+        }
+    };
+    let cause = exp.turn_cause();
+    let digest_ids = if cause == crate::state::TurnCause::Digest {
+        related
+    } else {
+        &[]
+    };
+    super::logical::start_proactive(core, &subject, cause, digest_ids, related, now, doors)
 }
 
 const fn taint_rank(t: Taint) -> u8 {
@@ -1797,249 +1694,500 @@ pub(super) fn record_act_refused_with_reason<S: Store>(
     Ok(())
 }
 
-/// Prioritizes `[PLACE_TAIL]` records sharing `trigger_thread` ahead of interleaved off-thread
-/// chatter while preserving chronological order within the selected `<= limit` slice.
-fn select_thread_aware_place_tail<'a>(
-    candidates: &[&'a EventRecord],
-    trigger_thread: Option<EventId>,
-    episode_book: &EpisodeBook,
-    limit: usize,
-) -> Vec<&'a EventRecord> {
-    if limit == 0 || candidates.is_empty() {
-        return Vec::new();
+fn is_visible_live<S: Store>(
+    core: &Core<S>,
+    rec: &EventRecord,
+    scope: &VisibleScope,
+    now: Time,
+) -> bool {
+    let state = core.state();
+    if state.erased_event_ids.contains(&rec.id) {
+        return false;
     }
-    let Some(tid) = trigger_thread else {
-        let start = candidates.len().saturating_sub(limit);
-        return candidates[start..].to_vec();
-    };
-    if candidates.len() <= limit {
-        return candidates.to_vec();
+    let erased = state.memory_entries.get(&rec.id).is_some_and(|m| m.erased);
+    !erased && scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
+}
+
+fn is_bookkeeping_capability(state: &CoreState, capability_id: &CapabilityId) -> bool {
+    capability_id.as_str() == "working_memory.update"
+        || state
+            .capability_catalog
+            .get(capability_id)
+            .is_some_and(|entry| entry.descriptor.flags.gateway_internal)
+}
+
+fn transcript_event_label(
+    state: &CoreState,
+    rec: &EventRecord,
+) -> Option<(&'static str, Option<MemoryBasis>)> {
+    match rec.kind {
+        EventKind::Percept => Some((
+            "transcript_user",
+            state.memory_entries.get(&rec.id).map(|m| m.basis),
+        )),
+        EventKind::Action => {
+            if let Some(EventDetail::Action { capability_id, .. }) = &rec.detail {
+                if super::actions::is_communicative_capability(state, capability_id) {
+                    return Some(("transcript_assistant", Some(MemoryBasis::SelfCaused)));
+                }
+                if is_bookkeeping_capability(state, capability_id) {
+                    return None;
+                }
+                return Some(("transcript_tool_call", Some(MemoryBasis::SelfCaused)));
+            }
+            Some(("transcript_assistant", Some(MemoryBasis::SelfCaused)))
+        }
+        EventKind::Receipt => {
+            if let Some(EventDetail::Receipt {
+                capability_id,
+                outcome,
+                h_act,
+                ..
+            }) = &rec.detail
+            {
+                // The assistant read that these words were held, so it also reads that they went out.
+                let was_held = h_act.is_some();
+                if *outcome == ReceiptOutcome::Done
+                    && !was_held
+                    && (super::actions::is_communicative_capability(state, capability_id)
+                        || is_bookkeeping_capability(state, capability_id))
+                {
+                    return None;
+                }
+                return Some(("transcript_tool_result", Some(MemoryBasis::Observed)));
+            }
+            Some(("transcript_tool_result", Some(MemoryBasis::Observed)))
+        }
+        _ => None,
+    }
+}
+
+/// Computes `safe[i] == true` iff no non-communicative, non-bookkeeping tool call is open
+/// immediately before `ordered[i]`.
+fn safe_cut_positions(state: &CoreState, ordered: &[EventRecord]) -> Vec<bool> {
+    let mut open_actions: BTreeSet<String> = BTreeSet::new();
+    let mut safe = Vec::with_capacity(ordered.len());
+    for rec in ordered {
+        safe.push(open_actions.is_empty());
+        match &rec.detail {
+            Some(EventDetail::Action {
+                action_id,
+                capability_id,
+                ..
+            }) if !super::actions::is_communicative_capability(state, capability_id)
+                && !is_bookkeeping_capability(state, capability_id) =>
+            {
+                open_actions.insert(action_id.as_str().to_owned());
+            }
+            Some(EventDetail::Receipt { action_id, .. }) => {
+                open_actions.remove(action_id.as_str());
+            }
+            _ => {}
+        }
+    }
+    safe
+}
+
+/// Estimates one event's contribution to the transcript byte budget.
+fn estimate_record_bytes(rec: &EventRecord) -> usize {
+    rec.payload.as_bytes().len().saturating_add(96)
+}
+
+type CollectedTranscript = (
+    Vec<ContextSegment>,
+    BTreeMap<EventId, Audience>,
+    Vec<String>,
+    BTreeSet<EventId>,
+    BTreeSet<EventId>,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn collect_transcript<S: Store>(
+    core: &mut Core<S>,
+    place: &PlaceId,
+    scope: &VisibleScope,
+    exclude_ids: &BTreeSet<EventId>,
+    extra_items: &[EventId],
+    soul_id: &ActorId,
+    now: Time,
+) -> Result<CollectedTranscript, CoreError> {
+    let budget_bytes = crate::context::transcript_budget_bytes(
+        core.model_context_window(),
+        core.config().max_context_bytes,
+    );
+
+    // 1. Pick the latest visible, non-erased compacted summary or cut marker for this place.
+    //    A marker is visible only if every reader in `scope` may read both the marker itself
+    //    and all source events it was derived from (no pre-link leak).
+    let mut best_summary: Option<(LogSeq, bool, Vec<EventId>, EventRecord)> = None;
+    let summary_candidates: Vec<_> = core
+        .state()
+        .compacted_summaries
+        .values()
+        .filter(|e| !e.erased && &e.place == place)
+        .cloned()
+        .collect();
+    for entry in summary_candidates {
+        let pre_link_source = entry
+            .source_event_ids
+            .iter()
+            .any(|src| scope.predates_link(*src, None));
+        if pre_link_source {
+            continue;
+        }
+        if !scope.allows_in(
+            Some(&entry.place),
+            &entry.audience,
+            Some(entry.event_id),
+            now,
+        ) {
+            continue;
+        }
+        let Some(rec) = core.store().get(entry.event_id)? else {
+            continue;
+        };
+        if !is_visible_live(core, &rec, scope, now) {
+            continue;
+        }
+        let replace = best_summary
+            .as_ref()
+            .is_none_or(|(prev_through, prev_truncated, _, _)| {
+                entry.through_seq > *prev_through
+                    || (*prev_truncated && !entry.truncated && entry.through_seq == *prev_through)
+            });
+        if replace {
+            best_summary = Some((
+                entry.through_seq,
+                entry.truncated,
+                entry.kept_event_ids,
+                rec,
+            ));
+        }
+    }
+    let summary_through = best_summary.as_ref().map(|(seq, _, _, _)| *seq);
+    let summary_truncated = best_summary.as_ref().is_some_and(|(_, t, _, _)| *t);
+
+    // 2. Read ALL conversation events strictly after `summary_through` in chunks backwards
+    //    using the `(place, seq)` index, stopping as soon as we reach `summary_through`.
+    const KINDS: [EventKind; 3] = [EventKind::Percept, EventKind::Action, EventKind::Receipt];
+    let mut records: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+    let mut seen_ids: BTreeSet<EventId> = BTreeSet::new();
+    let mut before: Option<LogSeq> = None;
+    let mut running_bytes: usize = 0;
+    let mut seen_turn_start = false;
+    loop {
+        let batch = core
+            .store()
+            .read_place_tail(place, &KINDS, before, TRANSCRIPT_READ_CHUNK)?;
+        if batch.is_empty() {
+            break;
+        }
+        let batch_len = batch.len();
+        let Some(batch_min_seq) = batch.iter().map(|r| r.seq).min() else {
+            break;
+        };
+        let mut hit_summary_floor = false;
+        let mut hit_budget_ceiling = false;
+        for rec in batch {
+            seen_ids.insert(rec.id);
+            if summary_through.is_some_and(|t| rec.seq <= t) {
+                hit_summary_floor = true;
+                continue;
+            }
+            if exclude_ids.contains(&rec.id) {
+                continue;
+            }
+            if matches!(rec.kind, EventKind::Percept | EventKind::Action) && rec.payload.is_empty()
+            {
+                continue;
+            }
+            if !is_visible_live(core, &rec, scope, now) {
+                continue;
+            }
+            if transcript_event_label(core.state(), &rec).is_none() {
+                continue;
+            }
+            if rec.kind == EventKind::Percept {
+                seen_turn_start = true;
+            }
+            running_bytes = running_bytes.saturating_add(estimate_record_bytes(&rec));
+            records.insert(rec.seq, rec);
+            // Stop scanning backwards once we have exceeded the transcript byte budget and
+            // seen at least one turn start so the read count never scales with total log length.
+            if best_summary.is_none() && seen_turn_start && running_bytes > budget_bytes {
+                hit_budget_ceiling = true;
+            }
+        }
+        if hit_summary_floor
+            || hit_budget_ceiling
+            || batch_len < TRANSCRIPT_READ_CHUNK
+            || batch_min_seq == LogSeq::ZERO
+        {
+            break;
+        }
+        before = Some(batch_min_seq);
     }
 
-    let mut same_thread: Vec<&'a EventRecord> = Vec::new();
-    let mut off_thread: Vec<&'a EventRecord> = Vec::new();
-    for &rec in candidates {
-        if episode_book.thread_for_event(rec.id) == Some(tid) {
-            same_thread.push(rec);
-        } else {
-            off_thread.push(rec);
+    // 3. Ensure the current turn's own events (receipts/root) are present.
+    for &eid in extra_items {
+        if exclude_ids.contains(&eid) || seen_ids.contains(&eid) {
+            continue;
+        }
+        let Some(rec) = core.store().get(eid)? else {
+            continue;
+        };
+        if !matches!(
+            rec.kind,
+            EventKind::Percept | EventKind::Action | EventKind::Receipt
+        ) {
+            continue;
+        }
+        if summary_through.is_some_and(|t| rec.seq <= t) {
+            continue;
+        }
+        if !is_visible_live(core, &rec, scope, now) {
+            continue;
+        }
+        if transcript_event_label(core.state(), &rec).is_none() {
+            continue;
+        }
+        records.insert(rec.seq, rec);
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    let mut ordered: Vec<EventRecord> = records.into_values().collect();
+    let mut total_bytes: usize = ordered.iter().map(estimate_record_bytes).sum();
+    if let Some((_, false, _, ref sum_rec)) = best_summary {
+        total_bytes = total_bytes.saturating_add(estimate_record_bytes(sum_rec));
+    }
+    if summary_truncated {
+        notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
+    }
+
+    // Load any events explicitly kept visible despite lying at or before `summary_through`
+    // (for example, the running turn's request during in-turn compaction).
+    let mut kept_records: Vec<EventRecord> = Vec::new();
+    if let Some((through, _, ref kept_ids, _)) = best_summary {
+        let mut by_seq: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+        for &eid in kept_ids {
+            if exclude_ids.contains(&eid) {
+                continue;
+            }
+            let Some(rec) = core.store().get(eid)? else {
+                continue;
+            };
+            if rec.seq > through {
+                continue;
+            }
+            if !is_visible_live(core, &rec, scope, now) {
+                continue;
+            }
+            if transcript_event_label(core.state(), &rec).is_none() {
+                continue;
+            }
+            by_seq.insert(rec.seq, rec);
+        }
+        kept_records = by_seq.into_values().collect();
+    }
+
+    // Collect turn roots for this place and all person messages belonging to the running turn
+    // (the root event plus every message that joined it).
+    let turn_root_ids: BTreeSet<EventId> = core
+        .state()
+        .turns
+        .values()
+        .filter(|t| &t.place == place)
+        .map(|t| t.root)
+        .filter(|root| {
+            exclude_ids.contains(root) || ordered.iter().chain(&kept_records).any(|r| r.id == *root)
+        })
+        .collect();
+    let mut running_turn_message_ids: BTreeSet<EventId> = BTreeSet::new();
+    if let Some(entry) = core
+        .state()
+        .turns
+        .values()
+        .filter(|t| &t.place == place && t.open)
+        .max_by_key(|t| t.started)
+    {
+        running_turn_message_ids.insert(entry.root);
+        for &mid in entry
+            .progress
+            .messages
+            .iter()
+            .chain(entry.progress.pending_input.iter())
+        {
+            if let Ok(Some(rec)) = core.store().get(mid)
+                && rec.kind == EventKind::Percept
+            {
+                running_turn_message_ids.insert(mid);
+            }
         }
     }
 
-    let same_start = same_thread.len().saturating_sub(limit);
-    let mut selected: Vec<&'a EventRecord> = same_thread[same_start..].to_vec();
-    let remaining = limit.saturating_sub(selected.len());
-    if remaining > 0 {
-        let off_start = off_thread.len().saturating_sub(remaining);
-        selected.extend_from_slice(&off_thread[off_start..]);
+    // 4. Last-resort cut when there is no summary and the transcript exceeds Core's byte budget.
+    //    Uses the exact same `split_indices_for_compaction` rule as Gateway's summary compaction:
+    //    only a turn's root starts a turn, and every message of the running turn stays verbatim.
+    if best_summary.is_none() && total_bytes > budget_bytes && ordered.len() > 1 {
+        let safe = safe_cut_positions(core.state(), &ordered);
+        let items: Vec<crate::context::CompactionItem> = ordered
+            .iter()
+            .enumerate()
+            .map(|(i, r)| crate::context::CompactionItem {
+                is_turn_root: r.kind == EventKind::Percept && turn_root_ids.contains(&r.id),
+                safe_before: safe[i],
+                is_turn_message: r.kind == EventKind::Percept
+                    && running_turn_message_ids.contains(&r.id),
+                cost: estimate_record_bytes(r),
+            })
+            .collect();
+        if let Some(split) = crate::context::split_indices_for_compaction(&items, budget_bytes) {
+            let cut_ids: Vec<EventId> = split.older.iter().map(|&i| ordered[i].id).collect();
+            let kept_ids: Vec<EventId> = split.kept.iter().map(|&i| ordered[i].id).collect();
+            if let Ok(Some(_)) =
+                core.record_context_compaction(place.clone(), cut_ids, kept_ids, None, now)
+            {
+                let mut new_kept: Vec<EventRecord> =
+                    split.kept.iter().map(|&i| ordered[i].clone()).collect();
+                kept_records.append(&mut new_kept);
+                ordered = ordered.split_off(split.recent_start);
+                notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
+            }
+        }
     }
-    selected.sort_by_key(|r| (r.timestamp_ms, r.seq, r.id));
-    selected
+
+    let mut audiences: BTreeMap<EventId, Audience> = BTreeMap::new();
+    let mut transcript: Vec<ContextSegment> = Vec::with_capacity(
+        ordered.len()
+            + kept_records.len()
+            + usize::from(best_summary.is_some() && !summary_truncated),
+    );
+    if let Some((_, false, _, sum_rec)) = best_summary {
+        audiences.insert(sum_rec.id, sum_rec.audience.clone());
+        transcript.push(segment_from_event(
+            ContextSlotKind::Transcript,
+            &sum_rec,
+            soul_id,
+            Some(MemoryBasis::Inferred),
+            false,
+            "transcript_summary",
+        ));
+    }
+    for rec in kept_records.into_iter().chain(ordered) {
+        let Some((label, basis)) = transcript_event_label(core.state(), &rec) else {
+            continue;
+        };
+        audiences.insert(rec.id, rec.audience.clone());
+        transcript.push(segment_from_event(
+            ContextSlotKind::Transcript,
+            &rec,
+            soul_id,
+            basis,
+            false,
+            label,
+        ));
+    }
+    Ok((
+        transcript,
+        audiences,
+        notes,
+        turn_root_ids,
+        running_turn_message_ids,
+    ))
+}
+
+/// Rebuilds `plan.sections.transcript` from events after the latest visible compaction marker,
+/// records a cut-only marker when over budget without a summary, reapplies the context budget,
+/// and returns the audiences of all events remaining in `plan`.
+fn refresh_transcript<S: Store>(
+    core: &mut Core<S>,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> Result<Vec<(EventId, Audience)>, CoreError> {
+    let Some(place) = plan
+        .place
+        .as_ref()
+        .or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        })
+        .cloned()
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(scope) = plan.visible_scope.clone() else {
+        return Ok(Vec::new());
+    };
+    let Some(trigger_id) = plan.trigger_event_id else {
+        return Ok(Vec::new());
+    };
+
+    let soul_id = core.state().soul_actor_id.clone();
+    let mut trigger_ids: BTreeSet<EventId> = plan
+        .sections
+        .coalesced_triggers
+        .iter()
+        .chain(plan.sections.trigger.iter())
+        .filter_map(|s| s.event_id)
+        .collect();
+    trigger_ids.insert(trigger_id);
+
+    plan.sections
+        .recalled
+        .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
+
+    let (transcript, known_audiences, notes, turn_root_ids, running_turn_message_ids) =
+        collect_transcript(core, &place, &scope, &trigger_ids, &[], &soul_id, now)?;
+    plan.sections.transcript = transcript;
+    plan.sections.turn_root_ids = turn_root_ids;
+    plan.sections.running_turn_message_ids = running_turn_message_ids;
+    plan.sections
+        .notes
+        .retain(|n| n != crate::context::NOTE_TRANSCRIPT_TRUNCATED);
+    for note in notes {
+        if !plan.sections.notes.contains(&note) {
+            plan.sections.notes.push(note);
+        }
+    }
+    let transcript_ids: BTreeSet<EventId> = plan
+        .sections
+        .transcript
+        .iter()
+        .filter_map(|s| s.event_id)
+        .collect();
+    plan.sections
+        .recalled
+        .retain(|s| s.event_id.is_none_or(|id| !transcript_ids.contains(&id)));
+    plan.sections.now_ms = now;
+    plan.dropped_items = enforce_context_budget(&mut plan.sections);
+
+    let mut item_ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
+    for seg in plan
+        .sections
+        .recalled
+        .iter()
+        .chain(plan.sections.transcript.iter())
+        .chain(plan.sections.coalesced_triggers.iter())
+        .chain(plan.sections.trigger.iter())
+    {
+        if let Some(eid) = seg.event_id {
+            item_ids.insert(eid);
+        }
+    }
+    let mut item_audiences = Vec::with_capacity(item_ids.len());
+    for id in item_ids {
+        if let Some(aud) = known_audiences.get(&id) {
+            item_audiences.push((id, aud.clone()));
+        } else if let Some(rec) = core.store().get(id)? {
+            item_audiences.push((id, rec.audience));
+        }
+    }
+    Ok(item_audiences)
 }
 
 /// The act payload as trimmed UTF-8 text, or `None` when it is not UTF-8 or blank.
 fn trimmed_payload(payload: &[u8]) -> Option<&str> {
     let trimmed = std::str::from_utf8(payload).ok()?.trim();
     (!trimmed.is_empty()).then_some(trimmed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::CoreConfig;
-    use crate::consolidation::EpisodeAdmitParams;
-    use monoharness_protocol::EmbeddingTag;
-
-    fn test_cap_entry(id: &str) -> CapabilityCatalogEntry {
-        CapabilityCatalogEntry {
-            descriptor: CapabilityDescriptor {
-                id: CapabilityId::new(id),
-                description: String::new(),
-                places: Vec::new(),
-                flags: CapabilityFlags::default(),
-                typical_latency_ms: 1,
-                capability_schema_hash: CapabilitySchemaHash::new("test:v1"),
-                sensed_effect: None,
-            },
-            is_static_core: false,
-            owner_signed: false,
-            active: true,
-            audience: Audience::empty(),
-            embedding: None,
-        }
-    }
-
-    #[test]
-    fn attachment_pdf_caps_disclosed_for_sensor_blob_trigger_only() {
-        use monoharness_protocol::AttachmentHandle;
-        let catalog = vec![
-            test_cap_entry("pdf.index"),
-            test_cap_entry("pdf.search"),
-            test_cap_entry("workspace.read"),
-        ];
-
-        // No attachment: nothing pinned.
-        let plain = dummy_rec(1, 1000, "alice");
-        let mut caps: Vec<CapabilityDescriptor> = Vec::new();
-        maybe_disclose_attachment_caps(&catalog, &plain, &mut caps);
-        assert!(caps.is_empty());
-
-        // SensorBlob attachment: pdf.* pinned, other caps untouched.
-        let mut with_pdf = dummy_rec(2, 1000, "alice");
-        with_pdf.attachments.push(AttachmentHandle {
-            handle_id: "att:per_owner:abc".to_owned(),
-            modality_slot: ModalitySlot::SensorBlob,
-            byte_len: 10,
-            expires_at_ms: Time::from_millis(9_999_999),
-            embed_model_ver: "test".to_owned(),
-            filename: None,
-        });
-        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
-        let ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, vec!["pdf.index", "pdf.search"]);
-
-        // Idempotent: a second pass does not duplicate.
-        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
-        assert_eq!(caps.len(), 2);
-    }
-
-    #[test]
-    fn non_pdf_staged_attachment_discloses_kind_tagged_tools_instead_of_pdf() {
-        use monoharness_protocol::{AttachmentHandle, CapabilityKind};
-        let mut read_cap = test_cap_entry("demo.read");
-        read_cap.descriptor.flags.kind = Some(CapabilityKind::Read);
-        let mut exec_cap = test_cap_entry("demo.exec");
-        exec_cap.descriptor.flags.kind = Some(CapabilityKind::Exec);
-        let mut spill_cap = test_cap_entry("demo.search");
-        spill_cap.descriptor.flags.spill = true;
-        let catalog = vec![
-            test_cap_entry("pdf.index"),
-            test_cap_entry("pdf.search"),
-            read_cap,
-            exec_cap,
-            spill_cap,
-        ];
-        let mut pptx_trigger = EventRecord::new_root(
-            EventKind::Percept,
-            Time::from_millis(120),
-            ActorId::new("per_owner"),
-            PlaceId::new("web:soul"),
-            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
-            OriginActor::new(ActorId::new("per_owner")),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::from_bytes(
-                b"Tolong bacakan\n[staged_workspace_file: path=\".uploads/deck.pptx\" filename=\"deck.pptx\"]",
-            ),
-            vec![AttachmentHandle {
-                handle_id: "att:soul:pptx1".to_owned(),
-                modality_slot: ModalitySlot::SensorBlob,
-                byte_len: 1024,
-                expires_at_ms: Time::from_millis(99_999),
-                embed_model_ver: "test".to_owned(),
-                filename: None,
-            }],
-            None,
-        );
-        let mut dyn_caps = Vec::new();
-        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        let ids: Vec<&str> = dyn_caps.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"demo.exec"));
-        assert!(ids.contains(&"demo.read"));
-        assert!(ids.contains(&"demo.search"));
-        assert!(!ids.contains(&"pdf.index"));
-
-        pptx_trigger.attachments.clear();
-        dyn_caps.clear();
-        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "demo.exec"));
-    }
-
-    fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {
-        let mut r = EventRecord::new_root(
-            EventKind::Percept,
-            Time::from_millis(ts_ms),
-            ActorId::new(actor),
-            PlaceId::new("room:group"),
-            Audience::new([
-                ActorId::new("alice"),
-                ActorId::new("bob"),
-                ActorId::new("soul"),
-            ]),
-            OriginActor::new(ActorId::new(actor)),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::from_bytes(b"hello".as_slice()),
-            Vec::new(),
-            None,
-        );
-        r.id = EventId::new(id);
-        r.seq = LogSeq::new(id);
-        r
-    }
-
-    #[test]
-    fn thread_aware_place_tail_prioritizes_trigger_thread_siblings_in_chronological_order() {
-        let cfg = CoreConfig::default();
-        let mut book = EpisodeBook::new();
-        let place = PlaceId::new("room:group");
-        let aud = Audience::new([
-            ActorId::new("alice"),
-            ActorId::new("bob"),
-            ActorId::new("carol"),
-            ActorId::new("soul"),
-        ]);
-        let tag = EmbeddingTag {
-            embed_model_ver: "egemma2-256".to_owned(),
-            dim_d: 4,
-            prompt_regime_id: "t_d".to_owned(),
-        };
-        let emb_a = TaggedEmbedding {
-            tag: tag.clone(),
-            values: vec![1.0, 0.0, 0.0, 0.0],
-        };
-        let emb_b = TaggedEmbedding {
-            tag,
-            values: vec![0.0, 1.0, 0.0, 0.0],
-        };
-
-        // 2 early Thread A messages (ids 1, 2), followed by 5 interleaved Thread B messages (ids 3..=7).
-        let mut records = Vec::new();
-        for (id, ts, actor, emb) in [
-            (1u64, 1_000u64, "alice", &emb_a),
-            (2, 2_000, "alice", &emb_a),
-            (3, 3_000, "bob", &emb_b),
-            (4, 4_000, "bob", &emb_b),
-            (5, 5_000, "bob", &emb_b),
-            (6, 6_000, "bob", &emb_b),
-            (7, 7_000, "bob", &emb_b),
-        ] {
-            book.admit_event_with_thread(
-                EpisodeAdmitParams {
-                    event_id: EventId::new(id),
-                    place: &place,
-                    timestamp_ms: Time::from_millis(ts),
-                    participants: BTreeSet::from([ActorId::new(actor)]),
-                    taint: Taint::Trusted,
-                    embeddings: std::slice::from_ref(emb),
-                    missed_expectation: false,
-                },
-                Some(&aud),
-                None,
-                &cfg,
-            );
-            records.push(dummy_rec(id, ts, actor));
-        }
-
-        let trigger_thread = book.thread_for_event(EventId::new(1));
-        assert_eq!(trigger_thread, Some(EventId::new(1)));
-        let refs: Vec<&EventRecord> = records.iter().collect();
-
-        // With limit = 3, naive tail would take [5, 6, 7] (losing Thread A completely!).
-        // Thread-aware tail keeps both Thread A siblings [1, 2] plus most recent off-thread [7],
-        // in strictly chronological order [1, 2, 7].
-        let selected = select_thread_aware_place_tail(&refs, trigger_thread, &book, 3);
-        let ids: Vec<u64> = selected.iter().map(|r| r.id.as_u64()).collect();
-        assert_eq!(ids, vec![1, 2, 7]);
-    }
 }

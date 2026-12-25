@@ -82,16 +82,6 @@ impl ActorCard {
         }
     }
 
-    #[must_use]
-    pub fn reliability_mean(&self) -> f64 {
-        let denom = self.reliability_alpha + self.reliability_beta;
-        if denom > 0.0 && denom.is_finite() {
-            (self.reliability_alpha / denom).clamp(0.0, 1.0)
-        } else {
-            0.5
-        }
-    }
-
     fn trim(&mut self, max_items: usize) {
         let cap = max_items.max(1);
         if self.witnessed.len() > cap {
@@ -293,33 +283,6 @@ impl SelfCalibrationStats {
         let raw_prob = (raw_conf_0_20.min(20) as f64) / 20.0;
         let bias = self.shrunk_bias();
         (raw_prob - bias).clamp(0.0, 1.0)
-    }
-}
-
-/// Audit verdict or principle consistency record (`R-35` Pillar 4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrincipleRecordSummary {
-    pub event_id: EventId,
-    pub consistent: bool,
-    pub timestamp_ms: Time,
-}
-
-/// Reasons a deterministic external-door recalibration check is triggered (`15.3`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecalibrationTrigger {
-    pub capability_status_changed: Vec<CapabilityId>,
-    pub budget_critical: bool,
-    pub calibration_shifted: bool,
-    pub contradiction_delta: u64,
-}
-
-impl RecalibrationTrigger {
-    #[must_use]
-    pub fn should_recalibrate(&self) -> bool {
-        !self.capability_status_changed.is_empty()
-            || self.budget_critical
-            || self.calibration_shifted
-            || self.contradiction_delta > 0
     }
 }
 
@@ -603,11 +566,8 @@ impl PerceptionLedger {
         } else {
             (lat_sum / u128::from(lat_count)).min(u128::from(u64::MAX)) as u64
         };
-        let budget_headroom_ratio = if self.daily_budget_limit <= 0.0 {
-            1.0
-        } else {
-            (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0)
-        };
+        let budget_headroom_ratio = (self.daily_budget_limit > 0.0)
+            .then(|| (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0));
         CoreSelfCard {
             reliability_alpha: alpha_sum,
             reliability_beta: beta_sum,
@@ -740,17 +700,6 @@ impl PerceptionLedger {
     pub fn remove_actor(&mut self, actor: &ActorId) {
         self.actors.remove(actor);
     }
-}
-
-/// Collects the deterministic set of non-soul participants required in `source_cards` (`15.1`):
-/// triggering/scope participants PLUS active expectation `people` and `promise_meta.promisee_ids`.
-#[must_use]
-pub fn collect_source_card_actors(
-    participants: &[ActorId],
-    expectations: &ExpectationBook,
-    soul_id: &ActorId,
-) -> BTreeSet<ActorId> {
-    collect_source_card_actors_in_scope(participants, expectations, soul_id, None, &[])
 }
 
 /// Collects non-soul participants for `source_cards`, gating active expectations through `VisibleScope`.

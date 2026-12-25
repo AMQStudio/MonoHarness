@@ -69,13 +69,18 @@
                 "kind": "form"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Asking for input",
-                "id": "Menanyakan klarifikasi"
-              },
-              "completed_label_i18n": {
-                "en": "Asked for input",
-                "id": "Menanyakan klarifikasi"
+              "action": {
+                "label": "Interactive User Prompt",
+                "activity": {
+                  "en": {
+                    "running": "Asking you a question",
+                    "done": "Asked you a question"
+                  },
+                  "id": {
+                    "running": "Mengajukan pertanyaan",
+                    "done": "Pertanyaan diajukan"
+                  }
+                }
               }
             }
           }
@@ -106,13 +111,18 @@
                 "status": "awaiting_user_interaction"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Asking for input",
-                "id": "Menanyakan klarifikasi"
-              },
-              "completed_label_i18n": {
-                "en": "Asked for input",
-                "id": "Menanyakan klarifikasi"
+              "action": {
+                "label": "Interactive User Prompt",
+                "activity": {
+                  "en": {
+                    "running": "Asking you a question",
+                    "done": "Asked you a question"
+                  },
+                  "id": {
+                    "running": "Mengajukan pertanyaan",
+                    "done": "Pertanyaan diajukan"
+                  }
+                }
               }
             }
           }
@@ -293,13 +303,20 @@
                 "path": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                },
+                "subject": "."
               }
             }
           }
@@ -330,13 +347,20 @@
                 "count": 0
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                },
+                "subject": "."
               }
             }
           }
@@ -360,13 +384,19 @@
               "name": "workspace.glob",
               "state": "running",
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Finding files",
-                "id": "Mencari berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Found files",
-                "id": "Mencari berkas"
+              "action": {
+                "kind": "read",
+                "label": "Find Files",
+                "activity": {
+                  "en": {
+                    "running": "Finding files named {subject}",
+                    "done": "Found files named {subject}"
+                  },
+                  "id": {
+                    "running": "Mencari berkas bernama {subject}",
+                    "done": "Mencari berkas bernama {subject}"
+                  }
+                }
               }
             }
           }
@@ -390,13 +420,19 @@
               "name": "workspace.glob",
               "state": "completed",
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Finding files",
-                "id": "Mencari berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Found files",
-                "id": "Mencari berkas"
+              "action": {
+                "kind": "read",
+                "label": "Find Files",
+                "activity": {
+                  "en": {
+                    "running": "Finding files named {subject}",
+                    "done": "Found files named {subject}"
+                  },
+                  "id": {
+                    "running": "Mencari berkas bernama {subject}",
+                    "done": "Mencari berkas bernama {subject}"
+                  }
+                }
               }
             }
           }
@@ -423,13 +459,19 @@
                 "path": ""
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -460,13 +502,19 @@
                 "count": 0
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -494,13 +542,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "find . -type f -not -path './.git/*' -not -path './node_modules/*' | head -100"
               }
             }
           }
@@ -534,13 +589,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "find . -type f -not -path './.git/*' -not -path './node_modules/*' | head -100"
               }
             }
           }
@@ -567,13 +629,19 @@
                 "path": ""
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -604,13 +672,19 @@
                 "count": 0
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -638,13 +712,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; ls -la .uploads 2>/dev/null; find . -maxdepth 3 -type f | head -50"
               }
             }
           }
@@ -678,13 +759,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -la; ls -la .uploads 2>/dev/null; find . -maxdepth 3 -type f | head -50"
               }
             }
           }
@@ -711,13 +799,19 @@
                 "path": ""
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -748,13 +842,19 @@
                 "count": 0
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -782,13 +882,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -laR .uploads .artifacts 2>/dev/null | head -50; echo '---'; find . -type f 2>/dev/null | head -50"
               }
             }
           }
@@ -822,13 +929,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls -laR .uploads .artifacts 2>/dev/null | head -50; echo '---'; find . -type f 2>/dev/null | head -50"
               }
             }
           }
@@ -855,13 +969,19 @@
                 "path": ""
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -892,13 +1012,19 @@
                 "count": 0
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Listing files",
-                "id": "Melihat isi direktori"
-              },
-              "completed_label_i18n": {
-                "en": "Listed files",
-                "id": "Melihat isi direktori"
+              "action": {
+                "kind": "read",
+                "label": "List Directory",
+                "activity": {
+                  "en": {
+                    "running": "Looking in {subject}",
+                    "done": "Looked in {subject}"
+                  },
+                  "id": {
+                    "running": "Melihat isi {subject}",
+                    "done": "Melihat isi {subject}"
+                  }
+                }
               }
             }
           }
@@ -926,13 +1052,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "find /workspace /tmp -maxdepth 4 -type f \\( -iname '*.txt' -o -iname '*.md' -o -iname '*.docx' -o -iname '*.pdf' -o -iname '*.json' -o -iname '*.csv' \\) 2>/dev/null | head -40; echo '---'; ls -la /workspace 2>/dev/null"
               }
             }
           }
@@ -966,13 +1099,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "find /workspace /tmp -maxdepth 4 -type f \\( -iname '*.txt' -o -iname '*.md' -o -iname '*.docx' -o -iname '*.pdf' -o -iname '*.json' -o -iname '*.csv' \\) 2>/dev/null | head -40; echo '---'; ls -la /workspace 2>/dev/null"
               }
             }
           }
@@ -1020,13 +1160,18 @@
                 "kind": "form"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Asking for input",
-                "id": "Menanyakan klarifikasi"
-              },
-              "completed_label_i18n": {
-                "en": "Asked for input",
-                "id": "Menanyakan klarifikasi"
+              "action": {
+                "label": "Interactive User Prompt",
+                "activity": {
+                  "en": {
+                    "running": "Asking you a question",
+                    "done": "Asked you a question"
+                  },
+                  "id": {
+                    "running": "Mengajukan pertanyaan",
+                    "done": "Pertanyaan diajukan"
+                  }
+                }
               }
             }
           }
@@ -1057,13 +1202,18 @@
                 "status": "awaiting_user_interaction"
               },
               "plugin_id": "gateway",
-              "label_i18n": {
-                "en": "Asking for input",
-                "id": "Menanyakan klarifikasi"
-              },
-              "completed_label_i18n": {
-                "en": "Asked for input",
-                "id": "Menanyakan klarifikasi"
+              "action": {
+                "label": "Interactive User Prompt",
+                "activity": {
+                  "en": {
+                    "running": "Asking you a question",
+                    "done": "Asked you a question"
+                  },
+                  "id": {
+                    "running": "Mengajukan pertanyaan",
+                    "done": "Pertanyaan diajukan"
+                  }
+                }
               }
             }
           }
@@ -1237,13 +1387,18 @@
             "status": "awaiting_user_interaction"
           },
           "plugin_id": "gateway",
-          "label_i18n": {
-            "en": "Asking for input",
-            "id": "Menanyakan klarifikasi"
-          },
-          "completed_label_i18n": {
-            "en": "Asked for input",
-            "id": "Menanyakan klarifikasi"
+          "action": {
+            "label": "Interactive User Prompt",
+            "activity": {
+              "en": {
+                "running": "Asking you a question",
+                "done": "Asked you a question"
+              },
+              "id": {
+                "running": "Mengajukan pertanyaan",
+                "done": "Pertanyaan diajukan"
+              }
+            }
           }
         },
         {
@@ -1333,13 +1488,20 @@
             "count": 0
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Listing files",
-            "id": "Melihat isi direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Listed files",
-            "id": "Melihat isi direktori"
+          "action": {
+            "kind": "read",
+            "label": "List Directory",
+            "activity": {
+              "en": {
+                "running": "Looking in {subject}",
+                "done": "Looked in {subject}"
+              },
+              "id": {
+                "running": "Melihat isi {subject}",
+                "done": "Melihat isi {subject}"
+              }
+            },
+            "subject": "."
           }
         },
         {
@@ -1354,13 +1516,19 @@
           "name": "workspace.glob",
           "state": "completed",
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Finding files",
-            "id": "Mencari berkas"
-          },
-          "completed_label_i18n": {
-            "en": "Found files",
-            "id": "Mencari berkas"
+          "action": {
+            "kind": "read",
+            "label": "Find Files",
+            "activity": {
+              "en": {
+                "running": "Finding files named {subject}",
+                "done": "Found files named {subject}"
+              },
+              "id": {
+                "running": "Mencari berkas bernama {subject}",
+                "done": "Mencari berkas bernama {subject}"
+              }
+            }
           }
         },
         {
@@ -1382,13 +1550,19 @@
             "count": 0
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Listing files",
-            "id": "Melihat isi direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Listed files",
-            "id": "Melihat isi direktori"
+          "action": {
+            "kind": "read",
+            "label": "List Directory",
+            "activity": {
+              "en": {
+                "running": "Looking in {subject}",
+                "done": "Looked in {subject}"
+              },
+              "id": {
+                "running": "Melihat isi {subject}",
+                "done": "Melihat isi {subject}"
+              }
+            }
           }
         },
         {
@@ -1413,13 +1587,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "find . -type f -not -path './.git/*' -not -path './node_modules/*' | head -100"
           }
         },
         {
@@ -1441,13 +1622,19 @@
             "count": 0
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Listing files",
-            "id": "Melihat isi direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Listed files",
-            "id": "Melihat isi direktori"
+          "action": {
+            "kind": "read",
+            "label": "List Directory",
+            "activity": {
+              "en": {
+                "running": "Looking in {subject}",
+                "done": "Looked in {subject}"
+              },
+              "id": {
+                "running": "Melihat isi {subject}",
+                "done": "Melihat isi {subject}"
+              }
+            }
           }
         },
         {
@@ -1472,13 +1659,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls -la; ls -la .uploads 2>/dev/null; find . -maxdepth 3 -type f | head -50"
           }
         },
         {
@@ -1500,13 +1694,19 @@
             "count": 0
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Listing files",
-            "id": "Melihat isi direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Listed files",
-            "id": "Melihat isi direktori"
+          "action": {
+            "kind": "read",
+            "label": "List Directory",
+            "activity": {
+              "en": {
+                "running": "Looking in {subject}",
+                "done": "Looked in {subject}"
+              },
+              "id": {
+                "running": "Melihat isi {subject}",
+                "done": "Melihat isi {subject}"
+              }
+            }
           }
         },
         {
@@ -1531,13 +1731,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls -laR .uploads .artifacts 2>/dev/null | head -50; echo '---'; find . -type f 2>/dev/null | head -50"
           }
         },
         {
@@ -1559,13 +1766,19 @@
             "count": 0
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Listing files",
-            "id": "Melihat isi direktori"
-          },
-          "completed_label_i18n": {
-            "en": "Listed files",
-            "id": "Melihat isi direktori"
+          "action": {
+            "kind": "read",
+            "label": "List Directory",
+            "activity": {
+              "en": {
+                "running": "Looking in {subject}",
+                "done": "Looked in {subject}"
+              },
+              "id": {
+                "running": "Melihat isi {subject}",
+                "done": "Melihat isi {subject}"
+              }
+            }
           }
         },
         {
@@ -1590,13 +1803,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "find /workspace /tmp -maxdepth 4 -type f \\( -iname '*.txt' -o -iname '*.md' -o -iname '*.docx' -o -iname '*.pdf' -o -iname '*.json' -o -iname '*.csv' \\) 2>/dev/null | head -40; echo '---'; ls -la /workspace 2>/dev/null"
           }
         },
         {
@@ -1629,13 +1849,18 @@
             "status": "awaiting_user_interaction"
           },
           "plugin_id": "gateway",
-          "label_i18n": {
-            "en": "Asking for input",
-            "id": "Menanyakan klarifikasi"
-          },
-          "completed_label_i18n": {
-            "en": "Asked for input",
-            "id": "Menanyakan klarifikasi"
+          "action": {
+            "label": "Interactive User Prompt",
+            "activity": {
+              "en": {
+                "running": "Asking you a question",
+                "done": "Asked you a question"
+              },
+              "id": {
+                "running": "Mengajukan pertanyaan",
+                "done": "Pertanyaan diajukan"
+              }
+            }
           }
         },
         {

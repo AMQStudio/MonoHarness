@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use clap::Parser;
-use monoharness_cli::{
-    Cli, Commands, WebArgs, canonical_h_act_details, execute_cli, is_web_invocation,
-};
+use monoharness_cli::{Cli, Commands, WebArgs, canonical_h_act_details, execute_cli};
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
 };
@@ -1315,26 +1313,22 @@ fn web_subcommand_parses_flags_accurately() {
         "--port",
         "4199",
         "--no-open",
-        "--with-plugins",
         "--data-dir",
         "/tmp/wd",
         "--dev-proxy",
         "http://127.0.0.1:5173",
     ])
     .expect("monoharness web flags must parse");
-    assert!(is_web_invocation(&cli));
     match cli.command {
         Some(Commands::Web(WebArgs {
             port,
             no_open,
             data_dir,
-            with_plugins,
             dev_proxy,
         })) => {
             assert_eq!(port, 4199);
             assert!(no_open);
             assert_eq!(data_dir, Some(PathBuf::from("/tmp/wd")));
-            assert!(with_plugins);
             assert_eq!(dev_proxy.as_deref(), Some("http://127.0.0.1:5173"));
         }
         other => panic!("expected Commands::Web, got {other:?}"),
@@ -1424,4 +1418,21 @@ fn first_run_writes_registry_once() {
         std::fs::read_to_string(&models_path).expect("read preserved models.toml"),
         custom_models
     );
+}
+
+#[test]
+fn config_that_names_no_registry_uses_the_models_file_beside_it() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("monoharness.toml");
+    std::fs::write(&cfg_path, "version = 1\n").expect("write config");
+
+    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("load config");
+
+    let models_path = tmp.path().join("models.toml");
+    assert_eq!(
+        env.config.registry.path.as_deref(),
+        Some(models_path.as_path())
+    );
+    assert!(models_path.exists());
 }

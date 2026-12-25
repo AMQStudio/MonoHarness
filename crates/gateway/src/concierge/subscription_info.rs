@@ -27,7 +27,7 @@ pub(super) async fn handle_subscription_info(
         "daily_token_budget": model.daily_token_budget,
         "providers": providers_summary,
         "usage": usage,
-        "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in App Mono to view billing details, change plans, or manage top-ups.",
+        "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in MonoHarness to view billing details, change plans, or manage top-ups.",
     }))
 }
 

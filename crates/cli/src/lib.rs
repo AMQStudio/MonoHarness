@@ -70,6 +70,12 @@ pub enum Commands {
     Delegations(DelegationsArgs),
     /// Inspect, record, or forget shared user memory facts (`list`, `record`, `forget`).
     UserMemory(UserMemoryArgs),
+    /// Internal stdio entrypoint for the built-in workspace extension.
+    #[command(hide = true, name = "__builtin-workspace")]
+    BuiltinWorkspace {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Default, Args)]
@@ -164,9 +170,6 @@ pub struct WebArgs {
     /// Optional data/store directory override for this session.
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Auto-start configured enabled plugins on launch.
-    #[arg(long)]
-    pub with_plugins: bool,
     /// Frontend dev-server base URL for asset proxying (e.g. http://127.0.0.1:5173).
     #[arg(long)]
     pub dev_proxy: Option<String>,
@@ -671,19 +674,14 @@ pub enum UserMemorySubcommand {
 }
 
 /// Result returned by [`execute_cli`] indicating exit status (0 = success, non-zero = error).
+/// Runs the built-in workspace extension over stdio without holding a global stdout lock.
+pub fn run_builtin_workspace(args: &[String]) {
+    monoharness_workspace::stdio::run_stdio(args);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliOutcome {
     pub exit_code: u8,
-}
-
-/// Returns `true` when `cli` launches the WebUI: explicit `monoharness web`,
-/// or bare `monoharness` in an interactive TTY without `--json`.
-pub fn is_web_invocation(cli: &Cli) -> bool {
-    matches!(cli.command, Some(Commands::Web(_)))
-        || (cli.command.is_none()
-            && !cli.json
-            && std::io::stdin().is_terminal()
-            && std::io::stdout().is_terminal())
 }
 
 /// Runs the parsed [`Cli`] command, writing stdout to `out` and errors/cues to `err`.
@@ -742,6 +740,10 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         }
         Some(Commands::UserMemory(args)) => {
             commands::souls::cmd_user_memory(config_opt, json_mode, args, out)
+        }
+        Some(Commands::BuiltinWorkspace { args }) => {
+            monoharness_workspace::stdio::run_stdio(&args);
+            Ok(0)
         }
     };
 

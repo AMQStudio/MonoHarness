@@ -56,3 +56,14 @@ TUI SHALL provide a Marketplace view that queries `marketplace.catalog` and `mar
 #### Scenario: TUI Marketplace lists and installs an official production plugin
 - **WHEN** the operator opens `/marketplace`, inspects `web-search`, and triggers install against a Gateway configured with mock or release assets
 - **THEN** the binary is verified and installed and `[plugins.web-search]` is written to `monoharness.toml`
+
+### Requirement: An App Speaks to the Assistant It Is Linked To
+Messages of an app that is linked to one assistant SHALL go to that assistant, and its answers SHALL go out through that app. The main assistant MAY read those chats for the owner; other assistants SHALL NOT. A change of the assistant (character, name, model) SHALL NOT end the link.
+
+#### Scenario: A question arrives at an app of another assistant
+- **WHEN** WhatsApp is linked to the assistant Mia and somebody writes there
+- **THEN** Mia gets the message with herself as the one who is addressed, and the main assistant gets none
+
+#### Scenario: The assistant is changed while its app is linked
+- **WHEN** the owner changes the character of Mia
+- **THEN** the program of her app goes on, without a new link

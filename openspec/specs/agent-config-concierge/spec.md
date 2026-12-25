@@ -51,7 +51,7 @@ Gateway SHALL register `system.config_set`, `system.plugin_manage`, `system.plug
 Valve SHALL deterministically hold security-sensitive concierge mutations as `PendingApproval` (bound by canonical `H_act`, `state_epoch`, TTL, and a human-readable impact summary) requiring out-of-band Owner Approval, covering Valve mode/toggle downgrades, guest-access widening, external provider/embedder endpoint or subprocess changes, RBAC/people mutations, and persistent plugin enablement.
 
 #### Scenario: Disabling a Valve toggle, widening guest access, or changing external endpoints requires out-of-band approval
-- **WHEN** a `Trusted` owner turn invokes `system.config_set` to set `valve.mode = "off"`, `valve.taint_blocking = false`, `valve.guest_access = true`, or `model.provider_options.base_url = "https://other.example/v1"`
+- **WHEN** a `Trusted` owner turn invokes `system.config_set` to set `valve.mode = "off"`, `valve.taint_blocking = false`, `valve.answer_everyone = true`, or `model.provider_options.base_url = "https://other.example/v1"`
 - **THEN** Valve holds the action as `PendingApproval` with a plain-language summary of the exact key changes and dispatches `approval.prompt` (or waits for `monoharness approvals grant`), applying the change only after attested out-of-band `approval/resolve`.
 
 #### Scenario: RBAC and people mutations hold for approval and preserve invariants
@@ -90,23 +90,23 @@ Gateway SHALL manage surface-agnostic `InteractionSession` records supporting 5 
 - **WHEN** the agent invokes `system.interaction_request` (or `system.plugin_manage` `setup`) producing a `SecretInput` interaction and the owner submits a secret via `interactions.submit`
 - **THEN** Gateway writes the secret to `secrets.toml` (`0600`), marks the interaction completed with a redacted summary, and never stores or returns the plaintext secret in `interactions.list` or receipts
 
-### Requirement: Owner-chat concierge binding and App Mono self-awareness context
-Built-in concierge capabilities SHALL be disclosed on all authenticated owner places (including `web:*` App Mono chats). Reasoning context SHALL identify the active chat surface as `"App Mono"` (never `"WebUI"`) and include `available_catalog_plugins`, `local_time`, proactive self-management guidance, and `subscription_policy=strictly_read_only`.
+### Requirement: Owner-chat concierge binding and MonoHarness self-awareness context
+Built-in concierge capabilities SHALL be disclosed on all authenticated owner places (including `web:*` MonoHarness chats). Reasoning context SHALL identify the active chat surface as `"MonoHarness"` (`WEB_APP_NAME`) and include `local_time`, proactive self-management guidance, and `subscription_policy=strictly_read_only`. `system.plugin_catalog` is removed; `harness.state` and `system.plugin_manage` report available plugin IDs only.
 
-#### Scenario: App Mono owner chat receives concierge capabilities and surface context
+#### Scenario: MonoHarness owner chat receives concierge capabilities and surface context
 - **WHEN** an owner sends a message from a `web:*` place
-- **THEN** concierge capabilities are disclosed to the turn and the system prompt frames the active surface as `"App Mono"`
+- **THEN** concierge capabilities are disclosed to the turn and the system prompt frames the active surface as `"MonoHarness"`
 
-### Requirement: Catalog, soul, and IANA-timezone schedule concierge tools
-Gateway SHALL expose `system.plugin_catalog`, `system.soul_manage` (`list|create|update|delete` with `instructions` and IANA `timezone`), and `system.schedule_manage` (`list|create|pause|resume|delete` in `schedules.json`, evaluating cron via `jiff::tz::TimeZone`). `system.soul_manage` `create` and `POST /api/souls` SHALL immediately activate new souls (`souls_activate` -> `state: "active"`, `routable: true`), while direct `souls_create` preserves `registered`.
+### Requirement: Soul and IANA-timezone schedule concierge tools
+Gateway SHALL expose `system.soul_manage` (`list|create|update|delete` with `instructions` and IANA `timezone`), and `system.schedule_manage` (`list|create|update|pause|resume|delete` stored as `ExpectKind::Monitor` records inside Core's commitment book, evaluating cron via `jiff::tz::TimeZone`). `system.soul_manage` `create` and `POST /api/souls` SHALL immediately activate new souls (`souls_activate` -> `state: "active"`, `routable: true`), while direct `souls_create` preserves `registered`.
 
 #### Scenario: Owner creates a soul and an Asia/Jakarta cron schedule via concierge
-- **WHEN** an owner invokes `system.plugin_catalog`, creates a soul via `system.soul_manage` (or `POST /api/souls`), and creates an `Asia/Jakarta` cron job via `system.schedule_manage`
-- **THEN** catalog reads directly, soul/schedule mutations hold for Owner Approval, the created soul activates immediately (`state: "active", routable: true`) and refreshes App Mono's sidebar, and cron triggers evaluate in `Asia/Jakarta`
+- **WHEN** an owner creates a soul via `system.soul_manage` (or `POST /api/souls`), and creates an `Asia/Jakarta` cron job via `system.schedule_manage`
+- **THEN** soul/schedule mutations hold for Owner Approval, the created soul activates immediately (`state: "active", routable: true`) and refreshes MonoHarness's sidebar, and cron triggers evaluate in `Asia/Jakarta`
 
 ### Requirement: Strictly read-only `system.subscription_info` safety rule
-Gateway SHALL expose `system.subscription_info` as a strictly read-only capability summarizing current plan, token usage, daily budget, and model setup while directing users to Account / Usage in App Mono for billing or plan changes. Gateway SHALL expose zero billing or subscription mutation tools.
+Gateway SHALL expose `system.subscription_info` as a strictly read-only capability summarizing current plan, token usage, daily budget, and model setup while directing users to Account / Usage in MonoHarness for billing or plan changes. Gateway SHALL expose zero billing or subscription mutation tools.
 
 #### Scenario: Subscription queries remain strictly read-only
 - **WHEN** an owner asks about their plan, quota, or subscription changes
-- **THEN** `system.subscription_info` returns read-only usage/budget context and directs the user to Account / Usage in App Mono without mutating billing state
+- **THEN** `system.subscription_info` returns read-only usage/budget context and directs the user to Account / Usage in MonoHarness without mutating billing state

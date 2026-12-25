@@ -170,7 +170,11 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
         Time::from_millis(10_000),
         OpaquePayload::from_bytes(b"Can you check my calendar?"),
     );
-    let report = pq.enrich_percept_sync(&mut percept);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let report = rt.block_on(pq.enrich_percept_async(&mut percept));
     assert!(report.degraded_reason.is_none());
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(percept.embeddings.len(), 1);
@@ -511,6 +515,7 @@ fn generate_capability_catalog(n_caps: usize) -> Vec<CapabilityDescriptor> {
             typical_latency_ms: 25,
             capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
             sensed_effect: None,
+            parameters: None,
         });
     }
     out
@@ -732,6 +737,7 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),
         sensed_effect: None,
+        parameters: None,
     };
 
     index.index_capabilities(

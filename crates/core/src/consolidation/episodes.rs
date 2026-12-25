@@ -193,34 +193,6 @@ impl EpisodeBook {
             .map(|ep| canonical_participants_hash(&ep.participants))
     }
 
-    /// Returns currently active (non-`Sealed`) thread records strictly within `(place, audience)`.
-    #[must_use]
-    pub fn active_threads_for_scope(
-        &self,
-        place: &PlaceId,
-        audience: &Audience,
-    ) -> Vec<&EpisodeRecord> {
-        let aud_hash = canonical_audience_hash(audience);
-        let Some(slot_ids) = self.active_slots.get(&(place.clone(), aud_hash)) else {
-            return Vec::new();
-        };
-        slot_ids
-            .iter()
-            .filter_map(|id| self.episodes.get(id))
-            .filter(|ep| ep.state != EpisodeState::Sealed)
-            .collect()
-    }
-
-    /// Admits a recorded event into its place's episode stream using deterministic 3W multi-slot
-    /// disentanglement, using `params.participants` as fallback audience scope.
-    pub fn admit_event(
-        &mut self,
-        params: EpisodeAdmitParams<'_>,
-        config: &CoreConfig,
-    ) -> EpisodeEventOutcome {
-        self.admit_event_with_thread(params, None, None, config)
-    }
-
     /// Admits a recorded event with optional explicit `audience` scope and `reply_to` fast-path
     /// into up to [`MAX_ACTIVE_THREADS_PER_SCOPE`] active slots per `(PlaceId, CanonicalAudienceHash)`.
     pub fn admit_event_with_thread(
@@ -413,30 +385,6 @@ impl EpisodeBook {
             sealed_episode_id,
             is_boundary,
         }
-    }
-
-    /// Returns sealed, consolidated episode IDs eligible for tier-2 temporal rollup strictly
-    /// within `(place, canonical_audience_hash(audience))` (never crossing audience boundaries).
-    #[must_use]
-    pub fn tier2_temporal_rollup_candidates(
-        &self,
-        place: &PlaceId,
-        audience: &Audience,
-    ) -> Vec<EventId> {
-        let aud_hash = canonical_audience_hash(audience);
-        let mut cands: Vec<(Time, EventId)> = self
-            .episodes
-            .values()
-            .filter(|ep| {
-                &ep.place == place
-                    && ep.state == EpisodeState::Sealed
-                    && ep.consolidated
-                    && self.audience_hash_for_episode(ep.episode_id) == Some(aud_hash)
-            })
-            .map(|ep| (ep.start_ms, ep.episode_id))
-            .collect();
-        cands.sort_by_key(|&(start, id)| (start, id));
-        cands.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Soft-closes qualifying `Open` tails at `t_snapshot` into `Provisional` across all active slots.
@@ -1081,9 +1029,17 @@ mod tests {
         }
         assert_eq!(sealed_first, Some(a1.episode_id));
         assert_eq!(book.episodes[&a1.episode_id].state, EpisodeState::Sealed);
-        assert!(
-            book.active_threads_for_scope(&place, &group_aud).len() <= MAX_ACTIVE_THREADS_PER_SCOPE
-        );
+        let aud_hash = canonical_audience_hash(&group_aud);
+        let active_count = book.active_slots.get(&(place, aud_hash)).map_or(0, |ids| {
+            ids.iter()
+                .filter(|id| {
+                    book.episodes
+                        .get(id)
+                        .is_some_and(|ep| ep.state != EpisodeState::Sealed)
+                })
+                .count()
+        });
+        assert!(active_count <= MAX_ACTIVE_THREADS_PER_SCOPE);
     }
 
     #[test]
@@ -1136,19 +1092,15 @@ mod tests {
             "identical embeddings/place must never merge across distinct audiences"
         );
 
-        // Seal & consolidate both -> tier2_temporal_rollup_candidates strictly audience-locked!
+        // Seal & consolidate both, then hard-forget private episode.
         book.episodes.get_mut(&pub_ep.episode_id).unwrap().state = EpisodeState::Sealed;
         book.mark_episode_consolidated(pub_ep.episode_id, EventId::new(1000));
         book.episodes.get_mut(&priv_ep.episode_id).unwrap().state = EpisodeState::Sealed;
         book.mark_episode_consolidated(priv_ep.episode_id, EventId::new(2000));
 
-        assert_eq!(
-            book.tier2_temporal_rollup_candidates(&place, &aud_pub),
-            vec![pub_ep.episode_id]
-        );
-        assert_eq!(
-            book.tier2_temporal_rollup_candidates(&place, &aud_priv),
-            vec![priv_ep.episode_id]
+        assert_ne!(
+            book.audience_hash_for_episode(pub_ep.episode_id),
+            book.audience_hash_for_episode(priv_ep.episode_id)
         );
 
         // Hard-forget private episode scrubs active_slots, event_threads, and episode_audiences cleanly.
@@ -1156,13 +1108,6 @@ mod tests {
         assert!(!book.episodes.contains_key(&priv_ep.episode_id));
         assert!(!book.episode_audiences.contains_key(&priv_ep.episode_id));
         assert!(book.thread_for_event(priv_ep.episode_id).is_none());
-        assert!(
-            book.tier2_temporal_rollup_candidates(&place, &aud_priv)
-                .is_empty()
-        );
-        assert_eq!(
-            book.tier2_temporal_rollup_candidates(&place, &aud_pub),
-            vec![pub_ep.episode_id]
-        );
+        assert!(book.episodes.contains_key(&pub_ep.episode_id));
     }
 }

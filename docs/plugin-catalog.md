@@ -34,10 +34,12 @@ See [`catalog.example.json`](catalog.example.json) for a minimal example.
 | `entries[].display_name` | object | yes | Map of locale tag to display name (at least one non-empty entry). |
 | `entries[].summary` | object | yes | Map of locale tag to short description (at least one non-empty entry). |
 | `entries[].icon_svg` | string | no | Optional self-contained inline `<svg>` icon. |
-| `entries[].kind` | string | yes | `"adapter"` or `"capability"`. |
+| `entries[].kind` | string | yes | `"adapter"` or `"capability"` (`GET /api/plugins` exposes these as `"link"` and `"tool"`). |
 
 Unknown fields are rejected. Security never depends on catalog contents: binary integrity comes
-from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guardrails.
+from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guardrails. The built-in
+workspace (`crates/workspace`) is compiled into `monoharness` and omitted from the catalog and
+`GET /api/plugins`.
 
 ## Using the Catalog
 
@@ -45,6 +47,6 @@ from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guar
 - Gateway admin RPC: `marketplace.catalog` and `marketplace.info`.
 - WebUI: the Plugins tab displays catalog entries when `plugin_catalog_url` is configured, and
   always allows installing directly from `owner/repo`.
-- Concierge: `system.plugin_manage` never auto-registers plugins. Calling `enable`, `start`, or
-  `setup` for an uninstalled plugin returns `NOT_INSTALLED` with an install hint (and the catalog
-  `repo` when present).
+- Assistants: `system.plugin_manage` with action `install` and the id installs a plugin of the
+  catalog, and `setup` shows the person a card with the next step. `enable`, `start` and `setup` of a
+  plugin that is not installed return `NOT_INSTALLED` with a hint for the assistant.

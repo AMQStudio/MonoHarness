@@ -1,6 +1,6 @@
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Input } from "../ui/input";
+import { Input } from "../ui/field";
 
 export interface TableSheet {
   name: string;
@@ -55,7 +55,7 @@ export function DataTableView({
             className="h-7 pl-8 text-xs"
           />
         </div>
-        <span className="shrink-0 font-mono text-[11px] text-mutedfg">
+        <span className="shrink-0 font-mono text-2xs text-mutedfg">
           {filtered.length} {filtered.length === 1 ? "row" : "rows"} · {colCount} cols
         </span>
       </div>
@@ -75,11 +75,11 @@ export function DataTableView({
           </thead>
           <tbody>
             {visibleRows.map((row, rIdx) => (
-              <tr key={rIdx} className="border-b border-border/60 last:border-b-0 hover:bg-surface2/50">
+              <tr key={rIdx} className="border-b border-border/60 last:border-b-0 hover:bg-hover">
                 {Array.from({ length: colCount }, (_, cIdx) => (
                   <td
                     key={cIdx}
-                    className="max-w-64 truncate border-r border-border/50 px-2.5 py-1.5 font-mono text-[11px] text-fg2 last:border-r-0"
+                    className="max-w-64 truncate border-r border-border/50 px-2.5 py-1.5 font-mono text-2xs text-fg2 last:border-r-0"
                     title={row[cIdx] ?? ""}
                   >
                     {row[cIdx] ?? ""}
@@ -91,7 +91,7 @@ export function DataTableView({
         </table>
       </div>
       {filtered.length > MAX_RENDERED_ROWS ? (
-        <p className="text-[11px] text-mutedfg">
+        <p className="text-2xs text-mutedfg">
           Showing first {MAX_RENDERED_ROWS} of {filtered.length} matching rows.
         </p>
       ) : null}

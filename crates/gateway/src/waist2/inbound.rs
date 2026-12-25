@@ -150,6 +150,7 @@ impl BodyRouter {
         // Normalize platform-supplied timestamps when skewed relative to the local Gateway clock
         // (> 2s drift, e.g. WSL clock skew vs WhatsApp/Telegram server time) so Core's event log
         // stays monotonically ordered on one clock.
+        let written = percept.timestamp_ms;
         if body_id.is_some() {
             let gw_now = self.clock.now();
             if percept
@@ -208,6 +209,24 @@ impl BodyRouter {
             }
         }
 
+        // What was written before the app was connected is kept for searching, not heard.
+        if let Some(bid) = body_id
+            && monoharness_valve::AppMarks::of(&percept).history
+            && let Some(archive) = self.archive()
+        {
+            let soul = {
+                let st = self.inner.lock_unpoisoned("router lock");
+                st.body_soul.get(bid).cloned().unwrap_or_default()
+            };
+            let kept =
+                tokio::task::spawn_blocking(move || archive.keep(&soul, &percept, written)).await;
+            return match kept {
+                Ok(Ok(())) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+                Ok(Err(e)) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
+                Err(e) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
+            };
+        }
+
         // Correlate a completion to the authenticated body that received the original
         // action. Client-supplied place, audience, and soul do not determine continuation.
         if let Ok(completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
@@ -263,6 +282,26 @@ impl BodyRouter {
             return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, "reserved percept channel");
         }
 
+        // An app that is linked to one assistant speaks to that one. It knows no name for the
+        // assistant but `soul`, which is what the main one is called.
+        let holder = body_id
+            .and_then(|bid| self.body_soul(bid))
+            .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
+        if let Some(holder) = &holder {
+            let (called, own) = (
+                monoharness_protocol::ActorId::new(crate::souls::DEFAULT_SOUL_ID),
+                monoharness_protocol::ActorId::new(holder),
+            );
+            if percept.audience.members.remove(&called) {
+                percept.audience.members.insert(own.clone());
+            }
+            for actor in percept.addressees.iter_mut().chain(&mut percept.named) {
+                if *actor == called {
+                    *actor = own.clone();
+                }
+            }
+        }
+
         // Seam 4.3: canonical κ(b, a) identity resolution if wired.
         // Keep the sender's raw account ID for direct gateway slash commands (`/whoami`),
         // while pseudonymizing unmapped WhatsApp guest phone numbers (`wa:user:...`) to
@@ -278,10 +317,17 @@ impl BodyRouter {
         if let Some(bid) = body_id {
             let pseudonymize = claims_reserved_actor || raw_actor.as_str().contains(":user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
-                match id_seam.resolve_registered(bid, raw_actor.as_str()) {
+                percept.linked_since =
+                    id_seam.linked_without_history_since(bid, raw_actor.as_str());
+                let somebody = match id_seam.resolve_registered(bid, raw_actor.as_str()) {
                     Some(canonical) => canonical,
                     None if pseudonymize => id_seam.register_guest_alias(bid, raw_actor.as_str()),
                     None => raw_actor.clone(),
+                };
+                if is_group_message(&percept) {
+                    id_seam.in_group(&somebody, percept.place.as_str())
+                } else {
+                    somebody
                 }
             } else if pseudonymize {
                 crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
@@ -290,16 +336,13 @@ impl BodyRouter {
             };
             if resolved != raw_actor {
                 percept.actor = resolved.clone();
-                if let Some(origin) = &percept.origin_actor
-                    && origin.actor_id() == &raw_actor
-                {
-                    percept.origin_actor =
-                        Some(monoharness_protocol::OriginActor::new(resolved.clone()));
-                }
                 if percept.audience.members.remove(&raw_actor) {
                     percept.audience.members.insert(resolved);
                 }
             }
+            // An app speaks for who wrote there, and for nobody else.
+            percept.origin_actor = (percept.origin_actor)
+                .map(|_| monoharness_protocol::OriginActor::new(percept.actor.clone()));
         }
 
         // Slash commands from an adapter are answered here, with no model call, for every
@@ -393,7 +436,19 @@ impl BodyRouter {
             }
         }
 
-        if let Err(err) = self.ingress.try_submit(Input::Percept(Box::new(percept))) {
+        if body_id.is_some() && percept.addressees.is_empty() {
+            let weigh = self
+                .inner
+                .lock_unpoisoned("router lock")
+                .unaddressed
+                .clone();
+            if weigh.is_some_and(|weigh| weigh.send((holder.clone(), percept.clone())).is_ok()) {
+                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            }
+        }
+
+        let input = Input::Percept(Box::new(percept));
+        if let Err(err) = self.ingress.try_submit_for_soul(holder, input, None) {
             return serialize_err_response(
                 rpc_id,
                 RPC_BACKPRESSURE,
@@ -625,4 +680,9 @@ impl BodyRouter {
             Err(werr) => serde_json::to_string(&Waist2Response::<Value>::err(rpc_id, werr)).ok(),
         }
     }
+}
+
+fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
+    serde_json::from_slice::<Value>(percept.payload.as_bytes())
+        .is_ok_and(|message| message["chat_kind"].as_str() == Some("group"))
 }
