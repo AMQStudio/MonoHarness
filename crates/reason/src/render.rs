@@ -2,6 +2,7 @@
 //! slot-0 `IdentityAnchor` (`R-48`), progressive `Tool RAG` rendering (`R-38`),
 //! absolute UTC timestamps, and exhaustive zero-drift `[SELF_GUIDE]` synthesis (`7.6`).
 
+use jiff::ToSpan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -84,8 +85,8 @@ pub fn format_when(time: Time, tz_name: Option<&str>) -> String {
         .unwrap_or_else(|| format_absolute_utc(time))
 }
 
-/// Today, tomorrow and the next two Mondays by name: from these a model finds the day of any near
-/// date, which it otherwise guesses.
+/// The coming week day by day, and the Monday after it: a model that has to count to the day of a
+/// near date guesses it.
 fn days_ahead(time: Time, tz_name: &str) -> Option<String> {
     let tz = jiff::tz::TimeZone::get(tz_name.trim()).ok()?;
     let ms = i64::try_from(time.as_millis()).ok()?;
@@ -93,16 +94,19 @@ fn days_ahead(time: Time, tz_name: &str) -> Option<String> {
         .ok()?
         .to_zoned(tz)
         .date();
-    let monday = today.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
-    let after = monday.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
     let named = |date: jiff::civil::Date| date.strftime("%A %-d %B %Y").to_string();
-    let day = |date: jiff::civil::Date| date.strftime("%-d %B %Y").to_string();
+    let week: Vec<_> = (today.series(1.day()).skip(2).take(6))
+        .map(|date| date.strftime("%A %-d %B").to_string())
+        .collect();
+    let monday = (today.checked_add(7.days()).ok()?)
+        .nth_weekday(1, jiff::civil::Weekday::Monday)
+        .ok()?;
     Some(format!(
-        "today: {}; tomorrow: {}; next Mondays: {}, {}\ntime zone: {}, also of every time you give or read; \"tomorrow\" or \"this week\" in a message counts from the day it was written",
+        "today: {}; tomorrow: {}; then {}; the Monday after: {}\ntime zone: {}, also of every time you give or read; \"tomorrow\" or \"this week\" in a message counts from the day it was written",
         named(today),
         named(today.tomorrow().ok()?),
-        day(monday),
-        day(after),
+        week.join(", "),
+        monday.strftime("%-d %B %Y"),
         sanitize_single_line(tz_name),
     ))
 }
@@ -2366,7 +2370,13 @@ mod tests {
         // Friday 25 December 2026, 04:42 in Jakarta.
         let now = Time::from_millis(1_798_148_520_000);
         let days = days_ahead(now, "Asia/Jakarta").expect("zone");
-        assert!(days.starts_with("today: Friday 25 December 2026; tomorrow: Saturday 26 December 2026; next Mondays: 28 December 2026, 4 January 2027"), "{days}");
+        let first = days.lines().next();
+        assert_eq!(
+            first,
+            Some(
+                "today: Friday 25 December 2026; tomorrow: Saturday 26 December 2026; then Sunday 27 December, Monday 28 December, Tuesday 29 December, Wednesday 30 December, Thursday 31 December, Friday 1 January; the Monday after: 4 January 2027"
+            )
+        );
         assert_eq!(
             format_when(now, Some("Asia/Jakarta")),
             "2026-12-25T04:42:00+07:00 Fri"
