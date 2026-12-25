@@ -20,6 +20,18 @@ The web server adds more, through the same single owner task:
 - each open browser tab does the same **every 400 ms per soul**, even when nothing happens;
 - starting a chat turn reads and JSON-encodes all events only to count them.
 
+Measured again on the finished program: one long chat through the web API, with a stand-in model that answers at
+once (debug build, so the numbers are not those of the table above; before is the state of 24 December):
+
+| Events in the log | A message, before | after | Opening the chat, before | after | Memory, before | after |
+|---|---|---|---|---|---|---|
+| 500 | 75 ms | 64 ms | 74 ms | 41 ms | 130 MB | 87 MB |
+| 2,100 | 225 ms | 112 ms | 304 ms | 109 ms | 295 MB | 114 MB |
+| 5,500 | 585 ms | 186 ms | 737 ms | 115 ms | 600 MB | 124 MB |
+| 8,700 | – | 273 ms | – | 100 ms | – | 143 MB |
+
+What still grows is the request to the model (27 KB to 166 KB), because the test never fills the context window.
+
 `read_events_after(cursor)` already exists and returns only new events.
 
 ## What Changes

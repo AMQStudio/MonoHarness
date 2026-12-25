@@ -10,6 +10,6 @@
 - [x] 5. `context.compacted` event, 80% rule, retry after a "too long" error with a scripted provider.
       `cargo test -p monoharness-gateway compaction`
 - [x] 6. Recall and cost gates. `cargo run -p monoharness-conformance -- eval`; update golden files in one commit.
-- [ ] 7. Live check: ten-message chat, cached tokens per message; a long chat with a small configured window.
+- [x] 7. Live check: ten-message chat, cached tokens per message; a long chat with a small configured window.
 - [ ] 8. Docs, `CHANGELOG.md` (breaking prompt layout), MonoDocs EN/ID,
       `openspec validate conversation-transcript --strict`, `bash scripts/ci-local.sh --full`.

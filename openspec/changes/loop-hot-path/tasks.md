@@ -13,7 +13,7 @@
       `cargo test -p monoharness-reason` and `cargo test -p monoharness-core context`
 - [x] 7. Gateway: delete `refresh_coalesced_plan`'s own tail logic and the replay on soul switch.
       `cargo test -p monoharness-gateway coalesced`
-- [ ] 8. Repeat the measurement in the proposal and record before and after.
+- [x] 8. Repeat the measurement in the proposal and record before and after.
 - [ ] 9. `CHANGELOG.md`, docs, `openspec validate loop-hot-path --strict`, `bash scripts/ci-local.sh --full`.
 
 Tasks 2–3 are independent of 4–7 and give the largest gain for an open browser; merge them first.

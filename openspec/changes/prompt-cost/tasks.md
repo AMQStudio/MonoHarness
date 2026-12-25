@@ -11,7 +11,7 @@
       `cargo test -p monoharness-gateway on_demand_index_respects_permissions`
 - [x] 6. Cost gate: fixed "hello" request, request bytes at or below 17,000 (about 4,500 tokens).
       `cargo test -p monoharness-gateway hello_request_stays_within_budget`
-- [ ] 7. Live check with the allowed model: "hello" tokens, cached tokens on the second turn, ten administration
+- [x] 7. Live check with the allowed model: "hello" tokens, cached tokens on the second turn, ten administration
       requests. Write the numbers in the pull request.
 - [ ] 8. Docs, `CHANGELOG.md`, MonoDocs EN/ID, `openspec validate prompt-cost --strict`,
       `bash scripts/ci-local.sh --full`.
