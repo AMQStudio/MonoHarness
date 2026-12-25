@@ -1,13 +1,12 @@
 //! Groups of connected apps that the owner opened by name. People there do not call the assistant,
 //! so what nobody addressed is weighed: is it something the assistant should answer?
 //!
-//! A model weighs, but not for every message. In a quiet group it is asked soon. In a busy one
-//! [`super::small_talk`] sorts first: small talk needs no question, what reads like a question is
-//! asked soon, and the rest is collected. In doubt the assistant waits, so that people can answer
-//! themselves, and looks again. What people there did not want answered is remembered.
+//! A model weighs, but not for every message. In a quiet group it is asked at once. In a busy one
+//! it is asked less often: soon about what has a question mark, later about everything else
+//! together. In doubt the assistant waits, so that people can answer themselves, and looks again.
+//! What people there did not want answered is remembered.
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use monoharness_core::Input;
@@ -17,7 +16,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::chats::both_sides;
-use super::small_talk::{Need, Subject};
 use crate::GatewayOwner;
 use monoharness_reason::channel_routing::{
     GroupQuestion, GroupVerdict, build_group_request, parse_group_output,
@@ -27,7 +25,7 @@ use monoharness_reason::channel_routing::{
 const PAUSE: Duration = Duration::from_secs(2);
 /// The longest pause between two questions to the model in a busy group.
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
-/// So long a message that is likely not for the assistant, or a doubtful one, is kept back.
+/// So long a message without a question mark in a busy group, or a doubtful one, is kept back.
 const LATER: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(45);
 /// More questions to the model than this within [`BUSY_FOR`] make a group busy.
@@ -36,8 +34,6 @@ const BUSY_FOR: Duration = Duration::from_mins(3);
 const RECENT: usize = 20;
 /// More than this waiting in one group is a flood: it is kept in the chat and not weighed.
 const MOST_WAITING: usize = 200;
-/// After an answer nobody called for, so many messages are looked at for "not you".
-const WATCHED: usize = 5;
 const MOST_LESSONS: usize = 5;
 const LESSONS_FILE: &str = "group_lessons.json";
 
@@ -99,12 +95,34 @@ impl Held {
     }
 }
 
+/// How soon the model has to look at a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// Only pictures of faces, or no words at all.
+    Never,
+    Later,
+    Soon,
+}
+
+impl Need {
+    fn of(percept: &Percept, is_busy: bool) -> Self {
+        match words(percept) {
+            Some((_, text, _)) if text.chars().any(char::is_alphanumeric) => {
+                if is_busy && !text.contains(['?', '？', '؟']) {
+                    Self::Later
+                } else {
+                    Self::Soon
+                }
+            }
+            _ => Self::Never,
+        }
+    }
+}
+
 /// What is known about a group while the program runs.
 #[derive(Default)]
 struct Habits {
     weighed: VecDeque<Instant>,
-    subject: Option<(String, Option<Arc<Subject>>)>,
-    watched: usize,
 }
 
 impl Habits {
@@ -120,55 +138,11 @@ impl Habits {
         (PAUSE * u32::try_from(busy).unwrap_or(u32::MAX).min(100)).min(LONGEST_PAUSE)
     }
 
-    /// Finds out what each new message needs.
-    async fn sort(&mut self, owner: &GatewayOwner, instructions: &str, held: &mut [Held]) {
-        let is_busy = self.is_busy();
-        let new: Vec<&mut Held> = held.iter_mut().filter(|h| h.need.is_none()).collect();
-        let embedder = (owner.handle().pre_queue_service()).map(|service| service.embedder());
-        let (true, false, Some(embedder)) = (is_busy, new.is_empty(), embedder) else {
-            new.into_iter().for_each(|h| h.need = Some(Need::Question));
-            return;
-        };
-        let texts: Vec<Option<String>> = (new.iter())
-            .map(|h| words(&h.percept).map(|(_, text, _)| text))
-            .collect();
-        let known = (self.subject.take()).filter(|(of, _)| of == instructions);
-        let instructions = instructions.to_owned();
-        let sorted = tokio::task::spawn_blocking(move || {
-            let subject = known.and_then(|(_, subject)| subject);
-            let subject =
-                subject.or_else(|| Subject::of(embedder.as_ref(), &instructions).map(Arc::new));
-            let need = |text: &Option<String>| match (&subject, text) {
-                (_, None) => Need::SmallTalk,
-                (Some(subject), Some(text)) => subject.need(embedder.as_ref(), text),
-                (None, Some(_)) => Need::Question,
-            };
-            let needs: Vec<Need> = texts.iter().map(need).collect();
-            (needs, (instructions, subject))
-        });
-        let needs = match sorted.await {
-            Ok((needs, subject)) => {
-                self.subject = Some(subject);
-                needs
-            }
-            Err(_) => vec![Need::Question; new.len()],
-        };
-        for (held, need) in new.into_iter().zip(needs) {
-            // "Not you" reads like small talk.
-            let is_watched = self.watched > 0;
-            self.watched = self.watched.saturating_sub(1);
-            held.need = Some(match need {
-                Need::SmallTalk if is_watched => Need::Unclear,
-                need => need,
-            });
-        }
-    }
-
     fn is_due(&self, held: &[Held]) -> bool {
         let rested = (self.weighed.back()).is_none_or(|last| last.elapsed() >= self.pause());
         let ready = || held.iter().filter(|h| !h.is_kept_back());
-        ready().any(|h| h.need == Some(Need::Question) && rested || h.since.elapsed() >= LATER)
-            || ready().next().is_some() && ready().all(|h| h.need == Some(Need::SmallTalk))
+        ready().any(|h| h.need == Some(Need::Soon) && rested || h.since.elapsed() >= LATER)
+            || ready().next().is_some() && ready().all(|h| h.need == Some(Need::Never))
     }
 }
 
@@ -204,14 +178,17 @@ async fn listen(
         }
         let (soul, name) = owner.assistant_at(linked.as_deref(), place);
         let instructions = instructions_there(&owner, &soul, place);
-        habits.sort(&owner, &instructions, &mut held).await;
+        let is_busy = habits.is_busy();
+        for held in &mut held {
+            (held.need).get_or_insert_with(|| Need::of(&held.percept, is_busy));
+        }
         if !habits.is_due(&held) {
             continue;
         }
         let (kept, batch): (Vec<Held>, Vec<Held>) = held.into_iter().partition(Held::is_kept_back);
         held = kept;
-        let is_small_talk = |h: &Held| h.need == Some(Need::SmallTalk);
-        let verdict = if batch.iter().all(is_small_talk) {
+        let is_wordless = |h: &Held| h.need == Some(Need::Never);
+        let verdict = if batch.iter().all(is_wordless) {
             GroupVerdict::default()
         } else {
             habits.weighed.push_back(Instant::now());
@@ -230,7 +207,7 @@ async fn listen(
                 GroupVerdict {
                     answer: batch
                         .iter()
-                        .rposition(|h| !is_small_talk(h))
+                        .rposition(|h| !is_wordless(h))
                         .into_iter()
                         .collect(),
                     ..GroupVerdict::default()
@@ -243,11 +220,10 @@ async fn listen(
         for (i, mut item) in batch.into_iter().enumerate() {
             if verdict.answer.contains(&i) {
                 item.percept.addressees = vec![ActorId::new(&soul)];
-                habits.watched = WATCHED;
             } else if verdict.wait.contains(&i) && !item.has_waited {
                 item.has_waited = true;
                 item.since = Instant::now();
-                item.need = Some(Need::Unclear);
+                item.need = Some(Need::Later);
                 held.push(item);
                 continue;
             }
@@ -374,7 +350,7 @@ async fn weigh(
             continue;
         };
         match held.need {
-            Some(Need::SmallTalk) => aside.push((from, text)),
+            Some(Need::Never) => aside.push((from, text)),
             _ if held.has_waited => new.push((i, from, format!("{text} (waited)"))),
             _ => new.push((i, from, text)),
         }
@@ -448,29 +424,44 @@ mod tests {
     fn weighed(times: usize) -> Habits {
         Habits {
             weighed: std::iter::repeat_n(Instant::now(), times).collect(),
-            ..Habits::default()
         }
     }
 
     #[test]
     fn a_busy_group_is_asked_about_less_often_and_a_quiet_one_at_once() {
         assert_eq!(weighed(QUIET).pause(), Duration::ZERO);
-        assert!(weighed(QUIET).is_due(&[held(Need::Question, 0, false)]));
+        assert!(weighed(QUIET).is_due(&[held(Need::Soon, 0, false)]));
         assert_eq!(weighed(QUIET + 3).pause(), PAUSE * 3);
         assert_eq!(weighed(90).pause(), LONGEST_PAUSE);
-        assert!(!weighed(90).is_due(&[held(Need::Question, 0, false)]));
-        assert!(weighed(90).is_due(&[held(Need::Question, 30, false)]));
+        assert!(!weighed(90).is_due(&[held(Need::Soon, 0, false)]));
+        assert!(weighed(90).is_due(&[held(Need::Soon, 30, false)]));
     }
 
     #[test]
-    fn what_is_likely_not_for_it_waits_and_small_talk_alone_needs_no_model() {
+    fn what_can_wait_is_collected_and_what_has_no_words_needs_no_model() {
         let habits = weighed(0);
-        assert!(!habits.is_due(&[held(Need::Unclear, 5, false)]));
-        assert!(habits.is_due(&[held(Need::Unclear, 30, false)]));
-        assert!(habits.is_due(&[held(Need::SmallTalk, 0, false)]));
+        assert!(!habits.is_due(&[held(Need::Later, 5, false)]));
+        assert!(habits.is_due(&[held(Need::Later, 30, false)]));
+        assert!(habits.is_due(&[held(Need::Never, 0, false)]));
         // Doubtful once: people get their time, whatever else is said meanwhile.
-        assert!(!habits.is_due(&[held(Need::Unclear, 5, true)]));
-        assert!(held(Need::Unclear, 5, true).is_kept_back());
-        assert!(!held(Need::Unclear, 30, true).is_kept_back());
+        assert!(!habits.is_due(&[held(Need::Later, 5, true)]));
+        assert!(held(Need::Later, 5, true).is_kept_back());
+        assert!(!held(Need::Later, 30, true).is_kept_back());
+    }
+
+    #[test]
+    fn in_a_busy_group_a_question_mark_is_looked_at_first() {
+        let need = |text: &str, is_busy: bool| {
+            let mut held = held(Need::Soon, 0, false);
+            let said =
+                serde_json::json!({ "chat_kind": "group", "sender_name": "Joko", "text": text });
+            held.percept.payload =
+                monoharness_protocol::OpaquePayload::from_bytes(said.to_string().as_bytes());
+            Need::of(&held.percept, is_busy)
+        };
+        assert_eq!(need("when is the meeting?", true), Need::Soon);
+        assert_eq!(need("see you there", true), Need::Later);
+        assert_eq!(need("see you there", false), Need::Soon);
+        assert_eq!(need("👍👍", false), Need::Never);
     }
 }

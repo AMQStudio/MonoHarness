@@ -50,8 +50,8 @@
 - In a group of a connected app that you named under "May get answers" (`valve.always_answer`), an
   assistant answers what people ask without being called. A small request to the model weighs what
   was said; news, thanks and what people ask each other stay without an answer. In a busy group the
-  model is asked less often: EmbeddingGemma 2 on your computer sorts out small talk and finds what
-  reads like a question. In doubt the assistant waits half a minute for people to answer themselves.
+  model is asked less often: soon about what has a question mark, and twice a minute at most about
+  the rest together. In doubt the assistant waits half a minute for people to answer themselves.
   When somebody there says "not you", it remembers that for the group.
 - **Breaking:** EmbeddingGemma 2 is what search in memory uses unless you set something else
   (`embed.backend = "embeddinggemma2"`). It runs in the program itself, on the processor, without

@@ -42,7 +42,6 @@ mod harness_change;
 mod interaction_request;
 mod open_groups;
 mod people_manage;
-mod small_talk;
 pub use people_manage::persons_patch_json;
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
