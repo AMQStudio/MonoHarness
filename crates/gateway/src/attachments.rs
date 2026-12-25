@@ -1,5 +1,5 @@
 //! Scope-keyed `BLAKE3` AEAD-at-rest attachment custody, `<= 256 KiB` inline stripping,
-//! `blob/put`/`blob/get` staging (`60 s` TTL, SHA-256 verification), SQLite `attachment_refs`,
+//! `blob/put`/`blob/get` staging (10 minutes, SHA-256 verification), SQLite `attachment_refs`,
 //! and synchronous `hard_forget` cascade erasure (`4.4`, `R-37`).
 
 use crate::sync_util::UnpoisonedMutexExt;
@@ -25,7 +25,7 @@ use crate::clock::Clock;
 use crate::seams::SeamError;
 use crate::secrets::AttachmentSecrets;
 
-/// Default out-of-band staging TTL (`60 s`).
+/// Default out-of-band staging TTL (10 minutes).
 pub const STAGING_TTL_MS: u64 = 600_000;
 
 /// Default persisted attachment handle expiry (`365` days if not specified).
@@ -542,7 +542,7 @@ impl AttachmentStore {
         })
     }
 
-    /// Stages an out-of-band blob via Waist-2 `blob/put` with SHA-256 verification and `60 s` TTL.
+    /// Stages an out-of-band blob via Waist-2 `blob/put` with SHA-256 verification and a time to live of 10 minutes.
     pub fn put_staged_blob(
         &mut self,
         scope_id: Option<&str>,

@@ -307,6 +307,11 @@ mod tests {
         assert!(archive.before("soul", place, Before::END, 9).is_empty());
         let chats = archive.chats("soul");
         assert_eq!((chats.len(), chats[2].1), (3, 0), "there, with no message");
+        let said = chats[2].0.message().expect("a chat of an app");
+        assert_eq!(
+            (said.chat.as_deref(), said.text.as_str()),
+            (Some("Pengurus"), "")
+        );
 
         let given = archive.give("", "mia", "wa:dm:").expect("given");
         assert_eq!((given, archive.has("soul", ratna)), (5, false));
