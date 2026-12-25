@@ -151,7 +151,7 @@ describe("the list of conversations", () => {
     const contributions = { sidebar_views: [view(0)], chat_panels: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] };
     show({ contributions });
     expect(screen.getByRole("button", { name: "Scheduled" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apps" }));
     expect(useStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "plugins" });
     fireEvent.click(screen.getByRole("button", { name: "View 0" }));
     expect(useStore.getState().panel).toBe("demo:v0");

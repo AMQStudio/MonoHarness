@@ -27,6 +27,8 @@
   shown as an error to the owner.
 - Words written in place of pressing a button on a request stay in the chat as a message and are
   answered once. Before, they disappeared from the screen.
+- On screen, plugins are called "Apps"; what makes one differ from another stays in the groups
+  Links and Abilities. Files, commands and the developer documentation still say plugin.
 - A repeating schedule always runs in its own conversation with its instruction. Before, the kernel could
   notice its time first and spend the turn on something else, without a word to the owner.
 - A model that is unavailable for a moment, or asks to try again after some seconds, is asked again
