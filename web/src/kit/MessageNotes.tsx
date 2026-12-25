@@ -192,7 +192,7 @@ export function KeptNote({ message }: { message: UiMessage }) {
   return (
     <p className={NOTE} data-testid="kept-line">
       <Sparkles aria-hidden="true" /><span className="truncate">{t.keptLine.replace("{text}", message.kept.text)}</span>
-      <button type="button" className={cn(focusRing, "shrink-0 rounded-sm font-medium text-fg2 underline-offset-2 hover:underline")} onClick={() => void attempt(() => api.forgetKept(message.id)).then((ok) => { if (ok) patch(message.id, { kept: undefined }); })}>{t.takeBack}</button>
+      <button type="button" className={cn(focusRing, "min-h-6 shrink-0 rounded-sm font-medium text-fg2 underline-offset-2 hover:underline")} onClick={() => void attempt(() => api.forgetKept(message.id)).then((ok) => { if (ok) patch(message.id, { kept: undefined }); })}>{t.takeBack}</button>
     </p>
   );
 }
@@ -272,8 +272,8 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
     let now: Partial<Proposal> = {};
     const ok = await attempt(async () => { now = await api.decideProposal(proposal.proposal_id, action, action === "apply" ? secret : undefined); });
     setBusy(false);
-    setSecret("");
     if (!ok) return;
+    setSecret("");
     patch(messageId, { proposal: { ...proposal, ...now } });
     if (action !== "cancel") void reload();
   };

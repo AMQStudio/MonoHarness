@@ -20,8 +20,7 @@ import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus 
 import { onPageSleep, pageAsleep } from "./lib/pageSleep";
 import {
   applyTheme, isSetupSkipped, persistActivePlace, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
-  storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme,
-} from "./store-persist";
+  storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme, forgetInBrowser } from "./store-persist";
 import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
@@ -44,8 +43,6 @@ function lineOf(messages: readonly UiMessage[]): string {
 
 const channelId = (place: string) => place.replace(/^web:ch-/, "");
 
-let activeAbortController: AbortController | null = null;
-let userCancelledStream = false;
 let msgSeq = 0;
 function nextMsgId(prefix: "user" | "assistant"): string {
   msgSeq += 1;
@@ -98,12 +95,23 @@ function patchLastPage(s: State, place: string, page: MessagePage, messages = pa
   return { ...patchPlaceMessagesState(s, place, () => messages), olderByPlace: withOlder(s, place, page.older) };
 }
 
-/** Reads the last page, and the ones before it as far back as the messages that are here. */
-async function readAsFarAs(first: string | undefined, place: string): Promise<MessagePage> {
+/** `page` in front of the messages that are here, each of them once. */
+function putBefore(page: UiMessage[], here: UiMessage[]): UiMessage[] {
+  const known = new Set(here.map((m) => m.id));
+  return [...page.filter((m) => !known.has(m.id)), ...here];
+}
+
+/** How many messages may have come since a chat was read. */
+const NEWER_AT_MOST = 60;
+
+/** Reads the last page, and the ones before it as far back as the messages that are `shown`. The
+ * first of them may be gone, or never have reached the server. */
+async function readAsFarAs(shown: UiMessage[], place: string): Promise<MessagePage> {
   let { messages, older } = await api.listMessages(place);
-  while (older && first && !messages.some((m) => m.id === first)) {
+  const isAllHere = () => messages.length >= shown.length + NEWER_AT_MOST || messages.some((m) => m.id === shown[0].id);
+  while (older && shown.length > 0 && !isAllHere()) {
     const page = await api.listMessages(place, older);
-    messages = [...page.messages, ...messages];
+    messages = putBefore(page.messages, messages);
     older = page.older;
   }
   return { messages, older };
@@ -115,6 +123,19 @@ type StreamingStateLike = {
   isStreaming?: boolean;
   activePlace?: string | null;
 };
+
+/** Files that go with the next message in the open chat. */
+export function pendingHere(s: Pick<State, "pendingAttachments" | "activePlace">): PendingAttachment[] {
+  return s.pendingAttachments.filter((p) => (p.place ?? s.activePlace) === s.activePlace);
+}
+
+function withoutPending(s: State, done: readonly PendingAttachment[]): Pick<State, "pendingAttachments"> {
+  for (const { previewUrl } of done) if (previewUrl) URL.revokeObjectURL(previewUrl);
+  return { pendingAttachments: s.pendingAttachments.filter((p) => !done.includes(p)) };
+}
+
+/** Ends what `init` listens to; it may run again in the same page. */
+let stopListening = () => {};
 
 function uploadsReady(pending: readonly PendingAttachment[]): boolean {
   return pending.every((p) => p.handle && !p.uploading && !p.error);
@@ -172,7 +193,7 @@ function rereadMessages(place: string, set: (partial: Partial<State> | ((s: Stat
   if (selectIsPlaceStreaming(get(), place)) { changedMeanwhile.add(place); return; }
   changedMeanwhile.delete(place);
   // What changed can be an older message.
-  void readAsFarAs(messagesForPlace(get(), place)[0]?.id, place).then((page) => {
+  void readAsFarAs(messagesForPlace(get(), place), place).then((page) => {
     if (selectIsPlaceStreaming(get(), place)) changedMeanwhile.add(place);
     else set((s) => ({ ...patchPlaceMessagesState(s, place, (shown) => [...page.messages, ...unsent(shown, page.messages)]), olderByPlace: withOlder(s, place, page.older) }));
   }).then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
@@ -313,9 +334,7 @@ async function consumeChatStream(
   reattachAttempts = 2,
 ) {
   const controller = new AbortController();
-  activeAbortController = controller;
   abortControllersByPlace.set(place, controller);
-  userCancelledStream = false;
   cancelledPlaces.delete(place);
   // A parked turn (waiting on a card/job) keeps its stream open without locking the composer.
   const startsParked = getParkedStatus(get, place, assistantId);
@@ -502,7 +521,7 @@ async function consumeChatStream(
       }
     }
   } catch (e) {
-    const aborted = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
+    const aborted = controller.signal.aborted && !resting && cancelledPlaces.has(place);
     if (!aborted && !turnId) {
       const raw = e instanceof Error ? e.message : "Stream failed";
       const friendly = DICTS[get().resolvedLocale].errorGeneric;
@@ -519,7 +538,7 @@ async function consumeChatStream(
   } finally {
     openStreams.delete(stream);
     cancelScheduledRender();
-    const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
+    const cancelledByUser = controller.signal.aborted && !resting && cancelledPlaces.has(place);
     const parked = view.status === "requires_action";
     // A stream that ends without a terminal status (network drop, idle close) resumes from the cursor.
     const reconnecting = Boolean(turnId && !terminal && !cancelledByUser && !receivedError);
@@ -562,10 +581,6 @@ async function consumeChatStream(
     });
     if (abortControllersByPlace.get(place) === controller) abortControllersByPlace.delete(place);
     cancelledPlaces.delete(place);
-    if (activeAbortController === controller) {
-      activeAbortController = null;
-      userCancelledStream = false;
-    }
     if (reconnecting && turnId && !resting) {
       const resumeId = turnId;
       const cursor = view.last_seq;
@@ -584,7 +599,7 @@ async function consumeChatStream(
             attemptsLeft,
           );
         }, RECONNECT_DELAY_MS);
-      } else {
+      } else if (get().activePlace === place) {
         void get().selectSession(place);
       }
     }
@@ -1018,7 +1033,10 @@ export const useStore = create<State>((set, get) => ({
   },
   logout: async () => {
     await api.logout().catch(() => undefined);
+    forgetInBrowser();
     set({ auth: { registered: get().auth?.registered ?? true, authenticated: false, username: get().auth?.username } });
+    // Whoever signs in next starts with an empty page: no chats, files or open answers of this account.
+    window.location.reload();
   },
 
   init: async () => {
@@ -1075,6 +1093,7 @@ export const useStore = create<State>((set, get) => ({
         reattachActiveTurns(running, get().activePlace, set, get);
       }
     }
+    stopListening();
     // What happened meanwhile was not heard here.
     const catchUp = () => {
       const { activePlace } = get();
@@ -1084,13 +1103,12 @@ export const useStore = create<State>((set, get) => ({
       void get().loadApprovals();
       void get().loadSchedules();
     };
-    onPageSleep((asleep) => {
+    const stopSleep = onPageSleep((asleep) => {
       if (asleep) restStreams(get);
       else catchUp();
     });
     let heardBefore = false;
-    // One subscription for the lifetime of the page.
-    api.subscribeEvents((ev) => {
+    const stopEvents = api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
       if (evType.includes("soul") || evType.includes("agent_created") || evType.includes("agent_deleted")) {
         void get().loadAssistants();
@@ -1199,6 +1217,7 @@ export const useStore = create<State>((set, get) => ({
       if (heardBefore) catchUp();
       heardBefore = true;
     });
+    stopListening = () => { stopSleep(); stopEvents(); };
   },
 
   loadConversations: async () => {
@@ -1237,7 +1256,7 @@ export const useStore = create<State>((set, get) => ({
     if (!before) return Promise.resolve(false);
     const load = api.listMessages(place, before).then((page) => {
       if (get().olderByPlace[place] !== before) return true;
-      set((s) => ({ ...patchPlaceMessagesState(s, place, (here) => [...page.messages, ...here]), olderByPlace: withOlder(s, place, page.older) }));
+      set((s) => ({ ...patchPlaceMessagesState(s, place, (here) => putBefore(page.messages, here)), olderByPlace: withOlder(s, place, page.older) }));
       return true;
     }).catch(() => false).finally(() => loadingOlder.delete(place));
     loadingOlder.set(place, load);
@@ -1485,6 +1504,7 @@ export const useStore = create<State>((set, get) => ({
       const tooLarge = file.size > MAX_ATTACHMENT_BYTES;
       return {
         id: `file-${++pendingCount}`,
+        place: get().activePlace,
         file,
         previewUrl: !tooLarge && file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
         ...(tooLarge ? { error: t.fileTooLarge } : {}),
@@ -1506,11 +1526,7 @@ export const useStore = create<State>((set, get) => ({
     );
   },
   removePending: (id) =>
-    set((s) => {
-      const removed = s.pendingAttachments.find((x) => x.id === id);
-      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
-      return { pendingAttachments: s.pendingAttachments.filter((x) => x !== removed) };
-    }),
+    set((s) => withoutPending(s, s.pendingAttachments.filter((x) => x.id === id))),
 
   setDraft: (text) => set((s) => {
     const place = s.activePlace ?? "";
@@ -1521,15 +1537,16 @@ export const useStore = create<State>((set, get) => ({
   }),
   submit: async (text) => {
     const trimmed = text.trim();
-    const { activePlace: place, approvals, pendingAttachments, aim, replyTo } = get();
-    if (!trimmed || !uploadsReady(pendingAttachments)) return;
+    const { activePlace: place, approvals, aim, replyTo } = get();
+    const pending = pendingHere(get());
+    if (!trimmed || !uploadsReady(pending)) return;
     get().setDraft("");
     const [request] = requestsOf(approvals, place);
     if (request) {
       await get().resolveApproval(request.id, "denied", trimmed);
     } else if (place && abortControllersByPlace.has(place)) {
-      set({ pendingAttachments: [], aim: null, replyTo: null });
-      await sendToOpenTurn(place, trimmed, pendingAttachments.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
+      set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
+      await sendToOpenTurn(place, trimmed, pending.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
     } else {
       await get().sendMessage(trimmed);
     }
@@ -1539,7 +1556,7 @@ export const useStore = create<State>((set, get) => ({
     if (!trimmed) return;
     // Attachments upload on add; never send while one is still uploading,
     // failed, or missing its handle (chips stay visible for retry/removal).
-    const pending = opts?.place ? [] : get().pendingAttachments;
+    const pending = opts?.place ? [] : pendingHere(get());
     if (!uploadsReady(pending)) {
       if (pending.some((p) => p.error)) {
         get().toast("err", DICTS[get().resolvedLocale].uploadFailed);
@@ -1555,7 +1572,7 @@ export const useStore = create<State>((set, get) => ({
     const uploaded = [...reattached, ...uploadedFromPending];
     const to = opts?.place ? null : get().aim;
     const replyTo = opts?.place ? null : get().replyTo;
-    if (!opts?.place) set({ pendingAttachments: [], aim: null, replyTo: null });
+    if (!opts?.place) set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
@@ -1622,13 +1639,9 @@ export const useStore = create<State>((set, get) => ({
       await Promise.race([api.cancelChat(place).catch(() => undefined), pause(STOP_GRACE_MS)]);
       while (controller && abortControllersByPlace.get(place) === controller && Date.now() < deadline) await pause(20);
       if (controller && abortControllersByPlace.get(place) === controller) {
-        userCancelledStream = true;
         cancelledPlaces.add(place);
         controller.abort();
       }
-    } else {
-      userCancelledStream = true;
-      activeAbortController?.abort();
     }
     set((s) => {
       const nextProc = { ...s.processingPlaces };

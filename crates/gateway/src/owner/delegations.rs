@@ -70,6 +70,11 @@ impl GatewayOwner {
                 &task.sender_soul_id,
                 &task.receiver_soul_id,
                 task.place.as_deref(),
+                if task.from_others {
+                    monoharness_protocol::Taint::Untrusted
+                } else {
+                    monoharness_protocol::Taint::Trusted
+                },
             )
             .await;
         let refused = match started {
@@ -171,6 +176,8 @@ impl GatewayOwner {
                     &receiver,
                     &sender,
                     Some(src_place),
+                    // The other one may have read anything meanwhile.
+                    monoharness_protocol::Taint::Untrusted,
                 );
                 let _ = handle
                     .submit_and_wait_to_soul(&sender, Input::Percept(Box::new(percept)))

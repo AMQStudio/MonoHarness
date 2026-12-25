@@ -70,7 +70,9 @@ impl CommandContext {
     #[must_use]
     pub fn is_reserved_actor(&self, actor: &ActorId) -> bool {
         let id = actor.as_str();
-        id == "soul" || id == "core" || id.starts_with("per_") || self.is_registered(actor)
+        matches!(id, "owner" | "person" | "soul" | "core")
+            || id.starts_with("per_")
+            || self.is_registered(actor)
     }
 }
 

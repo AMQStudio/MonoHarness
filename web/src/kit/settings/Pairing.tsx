@@ -15,6 +15,7 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
   const [error, setError] = useState<string>();
   const live = useInteraction(card);
   const paired = live?.state.status === "completed";
+  const over = live === null || live?.state.status === "cancelled";
   // Nobody can answer the card once the page is left.
   useEffect(() => () => { if (card) void api.cancelInteraction(card).catch(() => undefined); }, [api, card]);
   useEffect(() => { if (paired) void onPaired(); }, [paired]);
@@ -27,9 +28,9 @@ export function Pairing({ pluginId, soulId, onPaired }: { pluginId: string; soul
   return (
     <div data-testid="pairing">
       <SettingRow label={paired ? t.paired : t.setPairLabel} hint={paired ? undefined : t.setPairHint} error={error}>
-        {paired ? <Check className="size-4 text-ok" aria-hidden="true" /> : <Button size="sm" variant="outline" disabled={!!card} onClick={() => void start()}>{t.setPair}</Button>}
+        {paired ? <Check className="size-4 text-ok" aria-hidden="true" /> : <Button size="sm" variant="outline" disabled={!!card && !over} onClick={() => void start()}>{t.setPair}</Button>}
       </SettingRow>
-      <Reveal>{live && !paired ? <div className="pb-4"><ConnectSteps live={live} /></div> : null}</Reveal>
+      <Reveal>{live && !paired && !over ? <div className="pb-4"><ConnectSteps live={live} /></div> : null}</Reveal>
     </div>
   );
 }

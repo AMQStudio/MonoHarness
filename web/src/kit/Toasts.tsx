@@ -2,6 +2,7 @@ import { CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import { useStore } from "../store";
 import type { Toast } from "../store-types";
+import { IconButton } from "./ui/button";
 import { Stay, useStay } from "./ui/stay";
 import { useT } from "./useT";
 
@@ -38,7 +39,7 @@ function ToastRow({ toast }: { toast: Toast }) {
     >
       {toast.kind === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : toast.kind === "err" ? <XCircle className="size-4 shrink-0 text-err" /> : <Info className="size-4 shrink-0 text-mutedfg" />}
       <span className="min-w-0 flex-1 break-words">{toast.text}</span>
-      <button type="button" aria-label={t.close} onClick={() => dismiss(toast.id)} className="shrink-0 text-mutedfg hover:text-fg"><X className="size-3.5" /></button>
+      <IconButton size="icon-sm" className="-my-1 -mr-1.5" label={t.close} onClick={() => dismiss(toast.id)}><X aria-hidden="true" /></IconButton>
     </div>
   );
 }

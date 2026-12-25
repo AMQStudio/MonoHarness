@@ -1,7 +1,6 @@
 import { MessagePrimitive } from "@assistant-ui/react";
 import { Check, ChevronRight, Copy, FilePlus2, FileText, Globe, Info, Lightbulb, Shield, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../api/client";
 import type { TurnPart, UiMessage } from "../api/types";
 import { fileChanges } from "../lib/display";
 import { noteName, outcomeText, sentenceText, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
@@ -18,6 +17,7 @@ import { ScheduleLine } from "./ScheduleLine";
 import { TurnQuestionCard } from "./TurnQuestionCard";
 import { IconButton } from "./ui/button";
 import { UserAttachmentView, UserText } from "./UserMessageParts";
+import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
 const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
@@ -75,6 +75,7 @@ function Raw({ title, text: whole, plain }: { title: string; text: string; plain
 /** `alone`: the only step of its group, which opens with the group. */
 function StepRow({ step, alone }: { step: Step; alone: boolean }) {
   const t = useT();
+  const api = useMonoApi();
   const Icon = STEP_ICONS[step.icon];
   const outcome = outcomeText(step, t);
   const thought = step.icon === "thought";
@@ -98,7 +99,7 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
       {step.part.kind === "job" && step.part.state === "running" && step.part.place?.startsWith("task:") ? (
         <button
           type="button"
-          className={cn(focusRing, "shrink-0 rounded px-1.5 py-0.5 text-xs text-mutedfg hover:bg-hover hover:text-fg")}
+          className={cn(focusRing, "-my-0.5 shrink-0 rounded px-1.5 py-1 text-xs text-mutedfg hover:bg-hover hover:text-fg")}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();

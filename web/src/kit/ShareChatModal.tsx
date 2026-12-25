@@ -2,11 +2,11 @@ import { Link2, MessageCircle, Send, Share2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
-import { api } from "../api/client";
 import { type UiMessage } from "../api/types";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
+import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
 export interface ShareRequest {
@@ -39,6 +39,7 @@ export function ShareChatModal({
   onClose: () => void;
 }) {
   const t = useT();
+  const api = useMonoApi();
   const toast = useStore((s) => s.toast);
   const [scope, setScope] = useState<"message" | "conversation">(targetMessageId ? "message" : "conversation");
   const [urlsByScope, setUrlsByScope] = useState<{ message?: string; conversation?: string }>({});

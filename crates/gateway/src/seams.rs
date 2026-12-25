@@ -62,8 +62,12 @@ pub trait DoorController: Doors + Send {
     /// Synchronizes Core's `state_epoch` (`HardForget` counter) into the door controller.
     fn sync_state_epoch(&mut self, _state_epoch: u64) {}
 
-    /// Lets in the assistants of the same owner, whose messages the gateway itself delivers.
+    /// Lets in assistants of the same owner.
     fn admit_assistants(&mut self, _assistants: std::collections::BTreeSet<ActorId>) {}
+
+    /// Lets in the assistant that `message` comes from when the gateway itself delivers it: such a
+    /// message is the owner's or trusted, and has another origin than its sender.
+    fn admit_assistant(&mut self, _message: &Percept) {}
 
     /// The owner, when `action` looks at one of their things for somebody they show it to.
     fn shown_by(&self, _action: &Action) -> Option<ActorId> {
@@ -617,6 +621,14 @@ impl DoorController for ValveDoorController {
 
     fn admit_assistants(&mut self, assistants: std::collections::BTreeSet<ActorId>) {
         self.valve.snapshot_mut().known_actors.extend(assistants);
+    }
+
+    fn admit_assistant(&mut self, message: &Percept) {
+        let snapshot = self.valve.snapshot_mut();
+        let delivered = message.taint == Taint::Trusted || snapshot.is_owner(&message.actor);
+        if delivered && let Some(origin) = &message.origin_actor {
+            snapshot.known_actors.insert(origin.actor_id().clone());
+        }
     }
 
     fn shown_by(&self, action: &Action) -> Option<ActorId> {

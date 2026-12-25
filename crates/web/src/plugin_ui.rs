@@ -157,7 +157,7 @@ pub async fn ui_visibility_put_handler(
 fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id != ".."
+        && !id.starts_with('.')
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))

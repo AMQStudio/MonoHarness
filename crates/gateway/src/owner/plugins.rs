@@ -967,6 +967,10 @@ impl GatewayOwner {
                         )));
                     }
                 }
+            } else if let Some(key) = v.as_object().and_then(crate::plugins::secret_like_key) {
+                return Err(AdminError::invalid_params(format!(
+                    "'{key}' inside '{k}' looks like a secret; secrets have a field of their own"
+                )));
             } else {
                 non_secret_patch.insert(k.clone(), v.clone());
                 updated_keys.push(k.clone());

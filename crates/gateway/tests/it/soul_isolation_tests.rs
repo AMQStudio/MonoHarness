@@ -1128,6 +1128,31 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         .expect("the group is found by its name");
 }
 
+/// What an assistant read of others stays with what it asks another one for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![], None).await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    for (text, from_others) in [("from the owner", false), ("from a website", true)] {
+        let task = json!({
+            "sender_soul_id": "soul", "target_soul_id": "mia", "message": { "text": text },
+            "from_others": from_others, "idempotency_key": text,
+        });
+        (owner.delegations_submit_as(&task, "soul").await).expect("submitted");
+        let events = owner.handle().read_events_for_soul(Some("mia")).await;
+        let events = events.expect("events");
+        let said = events
+            .iter()
+            .find(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains(text))
+            .expect("the request");
+        assert_eq!(said.taint == Taint::Untrusted, from_others, "{text}");
+    }
+}
+
 /// Linking an app for one assistant switches it on for that one, and off for the main one, which
 /// has no link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

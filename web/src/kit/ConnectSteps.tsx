@@ -52,7 +52,12 @@ export function ConnectSteps({ live }: { live: Interaction }) {
   const phone = asks?.key === "phone";
 
   const again = async (params: Record<string, string>) => {
-    try { await api.interactionAgain(live.id, params); } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
+    try {
+      await api.interactionAgain(live.id, params);
+    } catch (e) {
+      setAsked(false);
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
   };
   const choose = (way: string) => {
     setTyping(way === "code");

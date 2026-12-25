@@ -28,6 +28,9 @@
 - An app that is linked to one of your assistants speaks to that assistant. Its messages went to the
   main one before. The app also stays linked when you change the assistant; it dropped out without a
   word. The main assistant can read those chats too, so you can ask it about them.
+- Fixed: a request from one assistant to another is no more trusted than what the sender had read, and what comes back counts as words of others.
+- Fixed: giving somebody a role over the API no longer removes what other people are limited to.
+- Fixed in the page: a file waits in the chat it was added in, signing out leaves nothing behind, and a chat opens where it was left.
 - A tool call that a provider passes on as text runs like any other and is not shown in the chat.
 - A schedule for another assistant runs in that assistant's own chat, not in the one where it was asked for.
 - Linking an app for one assistant switches it on for that assistant, and off for the main one when it has no link of its own.
@@ -374,6 +377,7 @@
 - **Breaking:** settings ids in the store and the address are `general`, `models`, `assistants`,
   `permissions`, `plugins` and `advanced`, with an optional `item`.
 - **Breaking:** `@monoharness/kit` exports `Settings` and `SETTINGS_SECTIONS` instead of
+  `ModelSelect`, `fuzzyScore` (now `matchScore`), `RbacState`, `ToolCallInfo`,
   `ScopedSettings`, `PluginsDirectoryPage`, `RuntimeHub`, `RbacMatrix`, `LightbulbGuide`,
   `ResetModal`, `GLOBAL_SETTINGS_TABS` and `BOT_SETTINGS_TABS`; `SchemaForm` takes only `query`, and
   `visibleSettingsTabs` is `visibleSettingsSections`.

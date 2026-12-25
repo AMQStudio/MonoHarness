@@ -234,6 +234,22 @@ pub async fn change_schedule(owner: &GatewayOwner, args: &Value) -> Result<Value
     }
 }
 
+/// Words of others may change what runs in the owner's own chats. For a schedule that works in
+/// another app the request has to name that place, on which the owner is asked for permission.
+fn unnamed_elsewhere(
+    args: &serde_json::Map<String, Value>,
+    sched: &PersistedSchedule,
+    taint: Taint,
+) -> Option<(ReceiptOutcome, Option<String>, Value)> {
+    let named = req_non_empty_str(args, "place") == Some(sched.place.as_str());
+    (taint == Taint::Untrusted && !named && !sched.place.starts_with("web:")).then(|| {
+        refuse(
+            "NAME_ITS_PLACE",
+            json!({ "code": "NAME_ITS_PLACE", "place": sched.place, "message": "this schedule works in another app: give its place too, and the owner is asked" }),
+        )
+    })
+}
+
 async fn update_schedule(
     owner: &GatewayOwner,
     args: &serde_json::Map<String, Value>,
@@ -250,6 +266,9 @@ async fn update_schedule(
             json!({ "code": "SCHEDULE_NOT_FOUND", "message": "this schedule no longer exists" }),
         );
     };
+    if let Some(refusal) = unnamed_elsewhere(args, &before, taint) {
+        return refusal;
+    }
     let now = owner.handle().clock().now();
     let mut args = args.clone();
     let timed = ["cron", "run_at_ms", "run_at", "delay_secs"]
@@ -310,7 +329,16 @@ async fn update_schedule(
         Ok(_) => done(
             json!({ "ok": true, "action": "update", "schedule": after, "at": local_day(&after) }),
         ),
-        Err(e) => failed("STORE_ERROR", e.to_string()),
+        Err(e) => {
+            // Never both of them.
+            let withdrawn = PersistedSchedule {
+                status: "deleted".to_owned(),
+                ..after
+            };
+            let state = Some(ExpectationLifecycleState::Cancelled);
+            let _ = commit_schedule_update(owner, opened, state, &withdrawn).await;
+            failed("STORE_ERROR", e.to_string())
+        }
     }
 }
 
@@ -579,6 +607,9 @@ pub(super) async fn handle_schedule_manage(
                     json!({ "code": "SCHEDULE_NOT_FOUND", "schedule_id": id }),
                 );
             };
+            if let Some(refusal) = unnamed_elsewhere(&args, &sched, taint) {
+                return refusal;
+            }
             let next_state = match action {
                 "delete" => {
                     sched.status = "deleted".to_owned();

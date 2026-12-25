@@ -104,7 +104,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
       <button
         type="button"
         onClick={() => copyToClipboard(code)}
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
+        className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
         aria-label={t.copyCode}
       >
         {isCopied ? <Check className="mono-swap size-3.5" /> : <Copy className="size-3.5" />}

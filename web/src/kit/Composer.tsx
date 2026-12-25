@@ -6,7 +6,8 @@ import { requestsAt, requestsOf } from "../lib/requests";
 import { PHONE } from "../lib/useMedia";
 import { cn } from "../lib/utils";
 import { chatName } from "../lib/chats";
-import { chatAt, selectIsPlaceStreaming, useStore } from "../store";
+import { useShallow } from "zustand/react/shallow";
+import { chatAt, selectIsPlaceStreaming, useStore, pendingHere } from "../store";
 import { AssistantState } from "./AssistantState";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSuggestions, useSuggestions } from "./ComposerSuggestions";
@@ -49,7 +50,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const conversations = useStore((s) => s.conversations);
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const souls = useStore((s) => s.souls);
-  const attachments = useStore((s) => s.pendingAttachments);
+  const attachments = useStore(useShallow(pendingHere));
   const addPendingFiles = useStore((s) => s.addPendingFiles);
   const connectionLost = useStore((s) => s.connectionLost);
   const managed = useStore((s) => s.deploymentMode) === "managed";

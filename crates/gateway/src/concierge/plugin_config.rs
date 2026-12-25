@@ -1,6 +1,6 @@
 //! `system.plugin_config`: the settings of one plugin.
 use super::*;
-use crate::plugins::is_secret_like_plugin_key;
+use crate::plugins::secret_like_key;
 
 pub(super) async fn handle_plugin_config(
     owner: &GatewayOwner,
@@ -70,7 +70,7 @@ pub(super) async fn handle_plugin_config(
                 );
             }
             // The person types a secret in a field of its own; it never passes the assistant.
-            if let Some(key) = patch.keys().find(|k| is_secret_like_plugin_key(k)) {
+            if let Some(key) = secret_like_key(&patch) {
                 return refuse(
                     "SECRET_KEY_FORBIDDEN",
                     json!({

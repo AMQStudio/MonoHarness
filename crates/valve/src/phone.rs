@@ -58,10 +58,12 @@ pub fn is_number_of(written: &str, account_id: &str) -> bool {
         .find(|(code, rest)| is_country_code(code) && rest.starts_with('0'))
         .map(|(code, rest)| format!("{code}{}", rest.trim_start_matches('0')));
     let at_home = |id: &str, number: &str| id.strip_suffix(number).is_some_and(is_country_code);
-    account_id
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|id| id.len() >= SHORTEST)
-        .any(|id| {
+    // The whole name of the account is the number; digits somewhere in a name are anybody's.
+    let name = account_id.split('@').next().unwrap_or_default();
+    let name = name.rsplit(':').next().unwrap_or_default();
+    Some(name.trim_start_matches('+'))
+        .filter(|id| id.len() >= SHORTEST && id.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|id| {
             let whole = digits.len() == bare.len() || abroad;
             (whole && (id == bare || without_zero.as_deref() == Some(id)))
                 || (!abroad && (at_home(id, bare) || at_home(id, &digits)))
@@ -89,6 +91,18 @@ mod tests {
                 assert!(is_number_of(&written, &id), "{written} is {id}");
             }
         }
+    }
+
+    #[test]
+    fn digits_inside_a_name_are_no_number() {
+        for id in [
+            "matrix:user:@6281230001111:evil.org",
+            "app:user:hasan-6281230001111",
+            "app:user:6281230001111x",
+        ] {
+            assert!(!is_number_of("0812-3000-1111", id), "{id}");
+        }
+        assert!(is_number_of("0812-3000-1111", "app:user:+6281230001111"));
     }
 
     #[test]

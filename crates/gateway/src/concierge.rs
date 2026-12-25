@@ -42,7 +42,7 @@ mod harness_change;
 mod interaction_request;
 mod open_groups;
 mod people_manage;
-pub(crate) use people_manage::persons_patch_json;
+pub use people_manage::persons_patch_json;
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;

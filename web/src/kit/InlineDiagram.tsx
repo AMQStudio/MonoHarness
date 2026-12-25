@@ -230,7 +230,7 @@ export const InlineDiagram = memo(function InlineDiagram({
             aria-selected={mode === "preview"}
             onClick={() => setMode("preview")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
               mode === "preview" ? "bg-surface text-fg" : "text-mutedfg hover:text-fg",
             )}
           >
@@ -243,7 +243,7 @@ export const InlineDiagram = memo(function InlineDiagram({
             aria-selected={mode === "code"}
             onClick={() => setMode("code")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
               mode === "code" ? "bg-surface text-fg" : "text-mutedfg hover:text-fg",
             )}
           >
@@ -258,7 +258,7 @@ export const InlineDiagram = memo(function InlineDiagram({
           <button
             type="button"
             onClick={() => copyToClipboard(code)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-2xs text-fg2 transition-colors hover:bg-surface hover:text-fg"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs text-fg2 transition-colors hover:bg-surface hover:text-fg"
             aria-label={isCopied ? t.copied : t.copy}
           >
             {isCopied ? <Check className="mono-swap size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}

@@ -8,7 +8,6 @@ use serde_json::{Map, Value};
 /// What a written call begins with, in the markup of the models known to do this.
 const BEGINS: [&str; 4] = [DSML, "<invoke name=", "<function_calls>", "<tool_call>"];
 const DSML: &str = "<｜DSML｜";
-const DSML_END: &str = "</｜DSML｜";
 
 /// Lets through the words of an answer while they arrive, and holds back what may be a written call.
 #[derive(Default)]
@@ -31,54 +30,71 @@ impl Words {
     }
 }
 
-/// The calls written in `text` and the words around them. `None` unless all of them are whole and
-/// name a tool that the model has, so that an answer about such markup stays an answer.
+/// The calls written at the end of `text` and the words before them. `None` unless all of them are
+/// whole and name a tool that the model has: an answer about such markup, or one that quotes it,
+/// stays an answer.
 pub(crate) fn take_calls(
     text: &str,
     is_offered: impl Fn(&str) -> bool,
 ) -> Option<(String, Vec<ToolCall>)> {
-    let begin = BEGINS.iter().filter_map(|b| text.find(b)).min()?;
-    let (before, written) = text.split_at(begin);
-    // With and without the space after the mark, and nothing else: values stay as they are.
-    let plain = [(DSML_END, "</"), (DSML, "<")]
-        .iter()
-        .fold(written.to_owned(), |text, (mark, tag)| {
-            text.replace(&format!("{mark} "), tag).replace(mark, tag)
-        });
-    let (calls, after) = if plain.starts_with("<tool_call>") {
-        json_calls(&plain)?
-    } else {
-        marked_calls(&plain)?
-    };
-    let all_known = !calls.is_empty() && calls.iter().all(|(name, _)| is_offered(name));
-    all_known.then(|| {
-        let calls = (calls.into_iter().enumerate())
-            .map(|(n, (fn_name, fn_arguments))| ToolCall {
-                call_id: format!("written_{n}"),
-                fn_name,
-                fn_arguments,
-                thought_signatures: None,
-            })
-            .collect();
-        let words = [before.trim(), after.trim()].join("\n\n");
-        (words.trim().to_owned(), calls)
+    let mut begins: Vec<_> = (BEGINS.iter())
+        .flat_map(|mark| text.match_indices(mark).map(|(at, _)| at))
+        .collect();
+    begins.sort_unstable();
+    begins.into_iter().find_map(|at| {
+        let (words, written) = text.split_at(at);
+        let is_quoted = words.matches("```").count() % 2 == 1;
+        let calls = if written.starts_with("<tool_call>") {
+            json_calls(written)?
+        } else if written.starts_with(DSML) {
+            marked_calls(written, "｜DSML｜")?
+        } else {
+            marked_calls(written, "")?
+        };
+        let all_known = !calls.is_empty() && calls.iter().all(|(name, _)| is_offered(name));
+        (all_known && !is_quoted).then(|| {
+            let calls = (calls.into_iter().enumerate())
+                .map(|(n, (fn_name, fn_arguments))| ToolCall {
+                    call_id: format!("written_{n}"),
+                    fn_name,
+                    fn_arguments,
+                    thought_signatures: None,
+                })
+                .collect();
+            (words.trim().to_owned(), calls)
+        })
     })
 }
 
 type Named = Vec<(String, Value)>;
 
-/// `<invoke name="…"><parameter name="…">…</parameter></invoke>`, one after another.
-fn marked_calls(text: &str) -> Option<(Named, &str)> {
+/// What follows the tag `name` at the beginning of `text`, whose names begin with `mark`.
+fn after_tag<'a>(text: &'a str, open: &str, mark: &str, name: &str) -> Option<&'a str> {
+    let tag = text.trim_start().strip_prefix(open)?.strip_prefix(mark)?;
+    tag.trim_start().strip_prefix(name)
+}
+
+/// The text before the closing tag `name`, and what follows it.
+fn until_closed<'a>(text: &'a str, mark: &str, name: &str) -> Option<(&'a str, &'a str)> {
+    text.match_indices("</").find_map(|(at, _)| {
+        let rest = after_tag(&text[at..], "</", mark, name)?;
+        Some((&text[..at], rest.strip_prefix('>')?))
+    })
+}
+
+/// `<invoke name="…"><parameter name="…">…</parameter></invoke>`, one after another until the end.
+fn marked_calls(text: &str, mark: &str) -> Option<Named> {
     let mut calls = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("<invoke name=\"") {
-        let (name, tail) = rest[at + "<invoke name=\"".len()..].split_once('"')?;
-        let (body, tail) = tail.split_once('>')?.1.split_once("</invoke>")?;
+    // What opens and closes the list of calls says nothing.
+    let mut rest = after_tag(text, "<", mark, "function_calls>").unwrap_or(text);
+    while let Some(tag) = after_tag(rest, "<", mark, "invoke name=\"") {
+        let (name, tail) = tag.split_once('"')?;
+        rest = tail.split_once('>')?.1;
         let mut args = Map::new();
-        for part in body.split("<parameter name=\"").skip(1) {
-            let (key, part) = part.split_once('"')?;
-            let (kind, value) = part.split_once('>')?;
-            let value = value.rsplit_once("</parameter>")?.0;
+        while let Some(tag) = after_tag(rest, "<", mark, "parameter name=\"") {
+            let (key, tail) = tag.split_once('"')?;
+            let (kind, tail) = tail.split_once('>')?;
+            let (value, tail) = until_closed(tail, mark, "parameter")?;
             let as_text = || Value::String(value.to_owned());
             let is_text = kind.contains("string=\"true\"");
             let value = if is_text {
@@ -87,21 +103,18 @@ fn marked_calls(text: &str) -> Option<(Named, &str)> {
                 serde_json::from_str(value).unwrap_or_else(|_| as_text())
             };
             args.insert(key.to_owned(), value);
+            rest = tail;
         }
+        rest = after_tag(rest, "</", mark, "invoke>")?;
         calls.push((name.to_owned(), Value::Object(args)));
-        rest = tail;
     }
-    // What closes the list of calls is no word of the answer.
-    let after = rest.trim_start();
-    let after = match after.strip_prefix("</").and_then(|tag| tag.split_once('>')) {
-        Some((_, after)) => after,
-        None => after,
-    };
-    Some((calls, after))
+    let end = rest.trim();
+    let is_closing = end.starts_with("</") && end.find('>') == Some(end.len() - 1);
+    (end.is_empty() || is_closing).then_some(calls)
 }
 
-/// `<tool_call>{"name": "…", "arguments": {…}}</tool_call>`, one after another.
-fn json_calls(text: &str) -> Option<(Named, &str)> {
+/// `<tool_call>{"name": "…", "arguments": {…}}</tool_call>`, one after another until the end.
+fn json_calls(text: &str) -> Option<Named> {
     let mut calls = Vec::new();
     let mut rest = text;
     while let Some(tail) = rest.trim_start().strip_prefix("<tool_call>") {
@@ -110,7 +123,7 @@ fn json_calls(text: &str) -> Option<(Named, &str)> {
         calls.push((call["name"].as_str()?.to_owned(), call["arguments"].take()));
         rest = tail;
     }
-    Some((calls, rest))
+    rest.trim().is_empty().then_some(calls)
 }
 
 #[cfg(test)]
@@ -140,11 +153,27 @@ mod tests {
     }
 
     #[test]
+    fn a_value_may_hold_markup_itself() {
+        let text = "Tentang <tool_call>: ini dia. <｜DSML｜invoke name=\"write\"><｜DSML｜parameter name=\"text\" string=\"true\">a </invoke> <parameter name=\"x\"> b</｜DSML｜parameter></｜DSML｜invoke>";
+        let (words, calls) = take_calls(text, |_| true).expect("a call");
+        assert_eq!(words, "Tentang <tool_call>: ini dia.");
+        assert_eq!(
+            calls[0].fn_arguments,
+            json!({ "text": "a </invoke> <parameter name=\"x\"> b" })
+        );
+    }
+
+    #[test]
     fn an_answer_about_the_markup_stays_an_answer() {
         assert!(take_calls(WRITTEN, |_| false).is_none(), "no such tool");
         let told = "Tulisan <｜DSML｜ tadi kode dari dalam, abaikan saja.";
         assert!(take_calls(told, |_| true).is_none());
         assert!(take_calls("2 < 3", |_| true).is_none());
+        let quoted = "Begini bentuknya:\n```\n<tool_call>{\"name\": \"look\", \"arguments\": {}}</tool_call>\n```";
+        assert!(take_calls(quoted, |_| true).is_none(), "an example");
+        let followed =
+            "<tool_call>{\"name\": \"look\", \"arguments\": {}}</tool_call> itu contohnya.";
+        assert!(take_calls(followed, |_| true).is_none(), "words after it");
     }
 
     #[test]

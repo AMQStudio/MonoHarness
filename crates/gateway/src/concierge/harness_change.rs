@@ -44,7 +44,7 @@ pub(super) fn is_owner_trusted(
     let ok = if owner_actors.is_empty() {
         origin == "owner" || origin == "per_owner"
     } else {
-        owner_actors.contains(&origin) || origin == "owner"
+        owner_actors.contains(&origin)
     };
     if !ok {
         return Err(format!(
@@ -296,15 +296,19 @@ pub(super) async fn handle_harness_change(
         clean_input.remove("from");
         clean_input.remove("secret");
         clean_input.remove("api_key");
-        let clean_input_val = Value::Object(clean_input);
+        let mut clean_input_val = Value::Object(clean_input);
 
-        if let Some(group) = clean_input_val["group"].as_str().filter(|g| !g.is_empty())
-            && let Err(message) = super::chats::group_named(owner, group).await
-        {
-            return refuse(
-                "GROUP_UNKNOWN",
-                json!({ "code": "GROUP_UNKNOWN", "id": action_id, "message": message }),
-            );
+        let mut group_id = None;
+        if let Some(group) = clean_input_val["group"].as_str().filter(|g| !g.is_empty()) {
+            match super::chats::group_named(owner, group).await {
+                Ok(id) => group_id = Some(id),
+                Err(message) => {
+                    return refuse(
+                        "GROUP_UNKNOWN",
+                        json!({ "code": "GROUP_UNKNOWN", "id": action_id, "message": message }),
+                    );
+                }
+            }
         }
 
         let from = match read_action_value(owner, action_id, &clean_input_val) {
@@ -317,6 +321,10 @@ pub(super) async fn handle_harness_change(
             }
         };
         let (of, to) = split_target(owner, &clean_input_val);
+        // The card shows the name; what is applied is the group that has it now.
+        if let Some(id) = group_id {
+            clean_input_val["group"] = json!(id);
+        }
         // A card that changes nothing makes people wonder what they missed.
         let is_so = to.as_ref().is_some_and(|to| only_changed(&from, to) == *to);
         if is_so && entry.secret_field.is_none() {

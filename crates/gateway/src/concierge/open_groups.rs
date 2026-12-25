@@ -18,6 +18,8 @@ use monoharness_reason::channel_routing::{GroupQuestion, build_group_request, pa
 const PAUSE: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(20);
 const RECENT: usize = 20;
+/// More than this waiting in one group is a flood: it is kept in the chat and not weighed.
+const MOST_WAITING: usize = 200;
 
 /// A group, and the assistant that its app is linked to.
 type Group = (Option<String>, PlaceId);
@@ -42,6 +44,12 @@ pub(super) async fn run_open_groups(
             continue;
         }
         let group = (linked, percept.place.clone());
+        let is_flood = (waiting.lock_unpoisoned("open groups lock").get(&group))
+            .is_some_and(|said| said.len() >= MOST_WAITING);
+        if is_flood {
+            hand_on(&owner, group.0, percept).await;
+            continue;
+        }
         let is_first = {
             let mut waiting = waiting.lock_unpoisoned("open groups lock");
             let is_first = !waiting.contains_key(&group);

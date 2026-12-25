@@ -794,13 +794,8 @@ fn process_one(
     doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
     sync_peer_loop_state(core.state(), doors);
-    // An assistant that hands something over is not a stranger. Only the gateway delivers trusted
-    // words of another origin.
-    if let Input::Percept(message) = &env.input
-        && message.taint == monoharness_protocol::Taint::Trusted
-        && let Some(origin) = &message.origin_actor
-    {
-        doors.admit_assistants([origin.actor_id().clone()].into());
+    if let Input::Percept(message) = &env.input {
+        doors.admit_assistant(message);
     }
     if let Input::Percept(message) = &env.input
         && monoharness_valve::AppMarks::of(message).is_owner_talking()

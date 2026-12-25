@@ -782,6 +782,9 @@ pub struct DelegationTask {
     /// The conversation the task runs in; the terminal when it has none.
     #[serde(default)]
     pub place: Option<String>,
+    /// The sender had read words of others when it wrote the message.
+    #[serde(default)]
+    pub from_others: bool,
     pub report: Option<monoharness_protocol::TaskReport>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -2249,6 +2252,7 @@ impl SoulRegistry {
             state: "queued".to_owned(),
             message_text: message.clone(),
             place: param_str(p, "place"),
+            from_others: p["from_others"] == true,
             report: None,
             error_code: None,
             error_message: None,

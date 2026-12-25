@@ -26,7 +26,8 @@ function listOf(value: unknown): string[] {
 /** The value as the plugin's config takes it, or undefined when there is nothing to save. */
 export function fieldValue(field: PluginConfigField, value: unknown): unknown {
   if (value === undefined || (isSecret(field) && value === SAVED_SECRET)) return undefined;
-  if (field.type === "number") return value === "" || !Number.isFinite(Number(value)) ? undefined : Number(value);
+  if (field.type === "number" && value === "") return field.required ? undefined : null;
+  if (field.type === "number") return Number.isFinite(Number(value)) ? Number(value) : undefined;
   if (field.type === "boolean") return Boolean(value);
   if (field.type === "string_list") return listOf(value);
   return value;

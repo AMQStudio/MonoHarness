@@ -108,3 +108,11 @@ export function persistDrafts(drafts: Record<string, string>) {
     localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
   } catch { /* storage can be full or switched off */ }
 }
+
+/** What this tab and browser keep of the account that signs out: its open chat, places in it, and drafts. */
+export function forgetInBrowser() {
+  try {
+    localStorage.removeItem(DRAFTS_KEY);
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("mono_")) sessionStorage.removeItem(key);
+  } catch { /* noop */ }
+}

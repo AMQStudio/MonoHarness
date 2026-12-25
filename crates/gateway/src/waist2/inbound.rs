@@ -336,16 +336,13 @@ impl BodyRouter {
             };
             if resolved != raw_actor {
                 percept.actor = resolved.clone();
-                if let Some(origin) = &percept.origin_actor
-                    && origin.actor_id() == &raw_actor
-                {
-                    percept.origin_actor =
-                        Some(monoharness_protocol::OriginActor::new(resolved.clone()));
-                }
                 if percept.audience.members.remove(&raw_actor) {
                     percept.audience.members.insert(resolved);
                 }
             }
+            // An app speaks for who wrote there, and for nobody else.
+            percept.origin_actor = (percept.origin_actor)
+                .map(|_| monoharness_protocol::OriginActor::new(percept.actor.clone()));
         }
 
         // Slash commands from an adapter are answered here, with no model call, for every

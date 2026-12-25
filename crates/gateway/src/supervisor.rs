@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use monoharness_protocol::BodyId;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -35,6 +35,8 @@ use crate::waist2::BodyRouter;
 
 /// Number of trailing stderr lines kept per plugin.
 pub const STDERR_TAIL_LINES: usize = 20;
+/// The longest line of a plugin that is written down in one piece, in bytes.
+const MOST_IN_A_LINE: u64 = 64 * 1024;
 
 const BODY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -1348,7 +1350,9 @@ async fn run_once(
                 let mut buf = Vec::new();
                 loop {
                     buf.clear();
-                    match reader.read_until(b'\n', &mut buf).await {
+                    // A line without an end is written down in pieces.
+                    let mut piece = (&mut reader).take(MOST_IN_A_LINE);
+                    match piece.read_until(b'\n', &mut buf).await {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let text = String::from_utf8_lossy(&buf);

@@ -475,11 +475,13 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 #[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
-    let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    let (name, port) = match host.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').unwrap_or_default(),
+        None => host.split_at(host.find(':').unwrap_or(host.len())),
     };
-    matches!(name, "127.0.0.1" | "localhost" | "::1")
+    let has_port =
+        port.is_empty() || (port.strip_prefix(':')).is_some_and(|port| port.parse::<u16>().is_ok());
+    has_port && matches!(name, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Extracts the value of cookie `name`, if present.

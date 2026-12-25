@@ -15,6 +15,8 @@ export type DeploymentMode = "local" | "managed";
 
 export interface PendingAttachment {
   id: string;
+  /** The chat it was added in; it waits there while another one is open. */
+  place?: string | null;
   file: File;
   previewUrl?: string;
   handle?: string;

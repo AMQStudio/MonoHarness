@@ -425,25 +425,8 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
         }
     }
     if let Some(actor_roles) = rbac.get("actor_roles").and_then(Value::as_object) {
-        let known_persons = state.owner.persons();
-        // PersonMappingConfig is Deserialize-only; project the fields the
-        // `[[person]]` parser reads.
-        let mut persons: Vec<Value> = known_persons
-            .iter()
-            .map(|p| {
-                json!({
-                    "actor_id": p.actor_id.as_str(),
-                    "name": p.name,
-                    "owner": p.is_owner,
-                    "accounts": p
-                        .accounts
-                        .iter()
-                        .map(|a| json!({ "body_id": a.body_id.as_str(), "account_id": a.account_id }))
-                        .collect::<Vec<_>>(),
-                    "roles": p.roles,
-                })
-            })
-            .collect();
+        let known = monoharness_gateway::concierge::persons_patch_json(&state.owner.persons());
+        let mut persons = known["person"].as_array().cloned().unwrap_or_default();
         for (actor, roles) in actor_roles {
             let Some(row) = persons
                 .iter_mut()

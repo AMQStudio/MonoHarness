@@ -174,6 +174,9 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
             look(&last.place, last.message());
         }
     }
+    if found.contains(named) {
+        return Ok(named.to_owned());
+    }
     match (found.pop_first(), found.is_empty()) {
         (Some(place), true) => Ok(place),
         (Some(_), false) => Err(format!(
@@ -422,8 +425,11 @@ pub(super) async fn handle_owner_tell(
     let now = owner.handle().clock().now().as_millis();
     {
         let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+        told.retain(|_, times| {
+            times.retain(|at| now.saturating_sub(*at) < 3_600_000);
+            !times.is_empty()
+        });
         let times = told.entry(prov.place.clone()).or_default();
-        times.retain(|at| now.saturating_sub(*at) < 3_600_000);
         if times.len() >= TOLD_PER_HOUR {
             return refuse(
                 "TOLD_ENOUGH",

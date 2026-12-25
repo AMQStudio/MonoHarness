@@ -1,12 +1,12 @@
 import { Check, Copy, CornerUpLeft, GitBranch, Hash, MoreHorizontal, Pencil, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useState } from "react";
-import { api } from "../api/client";
 import type { Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn } from "../lib/utils";
 import { IconButton } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { MenuItem } from "./ui/row";
+import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
 export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs = Date.now()): string | null {
@@ -39,6 +39,7 @@ export function MessageToolbar({ text, createdAt, onReply, onEdit, onRegenerate,
   align?: "start" | "end";
 }) {
   const t = useT();
+  const api = useMonoApi();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const [vote, setVote] = useState<"a" | "b" | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);

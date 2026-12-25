@@ -3430,6 +3430,28 @@ async fn an_account_shows_how_its_last_call_ended() {
     server.abort();
 }
 
+/// Giving somebody a role leaves alone what the owner allows other people.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_role_for_one_person_keeps_the_limits_of_another() {
+    let people = "[[person]]\nactor_id = \"per_owner\"\nowner = true\n[[person]]\nactor_id = \"per_sari\"\nname = \"Sari\"\nmay = \"ask for the opening hours\"\nsees = []\n[[person]]\nactor_id = \"per_budi\"\nname = \"Budi\"\n";
+    let env = boot_with_config(people).await;
+    let change = json!({ "actor_roles": { "per_budi": ["viewer"] } });
+    let (status, _, body) = call(
+        &env.app,
+        json_req("PATCH", "/api/rbac", &change, &env, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let persons = env.state.owner.persons();
+    let named = |id: &str| persons.iter().find(|p| p.actor_id.as_str() == id);
+    assert_eq!(named("per_budi").expect("Budi").roles, ["viewer"]);
+    let limits = named("per_sari").and_then(|p| p.limits.clone());
+    assert_eq!(
+        limits.expect("still limited").may,
+        "ask for the opening hours"
+    );
+}
+
 /// Changing an ability of one person is kept, and changes nobody else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_ability_changes_for_one_person_only() {

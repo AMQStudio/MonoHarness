@@ -15,7 +15,8 @@ pub struct UnseenTurn {
     pub first_event: usize,
 }
 
-/// What one assistant sends another: in the name of the owner's system, with its origin kept.
+/// What one assistant sends another: in the name of the owner's system, with its origin kept, and
+/// no more trusted than what the sender had read.
 pub(super) fn delegated_percept(
     owner: ActorId,
     now: monoharness_protocol::Time,
@@ -23,6 +24,7 @@ pub(super) fn delegated_percept(
     sender_soul_id: &str,
     receiver_soul_id: &str,
     place: Option<&str>,
+    taint: Taint,
 ) -> Percept {
     let target = ActorId::new(receiver_soul_id);
     let mut percept = Percept::minimal(
@@ -33,7 +35,7 @@ pub(super) fn delegated_percept(
         OpaquePayload::from_bytes(text.as_bytes()),
     );
     percept.origin_actor = Some(OriginActor::new(ActorId::new(sender_soul_id)));
-    percept.taint = Taint::Trusted;
+    percept.taint = taint;
     percept.addressees = vec![target];
     percept.length = Some(text.len() as u64);
     percept
@@ -235,6 +237,7 @@ impl GatewayOwner {
         sender_soul_id: &str,
         receiver_soul_id: &str,
         place: Option<&str>,
+        taint: Taint,
     ) -> Result<Value, AdminError> {
         let percept = delegated_percept(
             self.owner_actor.clone(),
@@ -243,6 +246,7 @@ impl GatewayOwner {
             sender_soul_id,
             receiver_soul_id,
             place,
+            taint,
         );
         self.submit_turn_percept(Some(receiver_soul_id), percept)
             .await

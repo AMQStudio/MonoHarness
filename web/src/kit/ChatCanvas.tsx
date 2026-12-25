@@ -327,7 +327,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
 
   function onViewportScroll() {
     const el = viewportRef.current;
-    if (!el) return;
+    // Until a chat is back where it was left, the page moves by itself.
+    if (!el || (activePlace && restoredPlaceRef.current !== activePlace)) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isNear = dist < 140;
     stickRef.current = isNear;

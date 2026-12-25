@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lateAnswerLast, useStore } from "./store";
+import { lateAnswerLast, pendingHere, useStore } from "./store";
 import { setMonoApiClient, type MonoApiClient } from "./kit/client";
 import type { AttachmentInfo, TurnEnvelope, UiMessage } from "./api/types";
+import { mockApi } from "./test-utils/mockApi";
 import { completedTurn, ev, frames, replyStream, streamOf } from "./test-utils/turnFrames";
 
 type StreamEvent = TurnEnvelope;
@@ -23,6 +24,7 @@ let streamTurnImpl: (turnId: string, after?: number) => AsyncGenerator<StreamEve
 function installFakeClient() {
   const fake = {
     uploadAttachment: (file: File) => uploadImpl(file),
+    listMessages: async () => ({ messages: [] }),
     streamTurn: (turnId: string, _signal?: AbortSignal, after?: number) => {
       streamTurnCalls.push({ turnId, after });
       return streamTurnImpl(turnId, after);
@@ -107,6 +109,34 @@ describe("upload-on-add attachments", () => {
     await useStore.getState().sendMessage("hello");
     expect(streamCalls).toHaveLength(0);
     expect(useStore.getState().pendingAttachments).toHaveLength(1);
+  });
+});
+
+describe("a file waits in the chat it was added in", () => {
+  it("does not go with a message to another chat", async () => {
+    useStore.getState().addPendingFiles([new File(["x"], "a.pdf", { type: "application/pdf" })]);
+    await vi.waitFor(() => expect(useStore.getState().pendingAttachments[0]?.handle).toBe(info.handle));
+    useStore.setState({ activePlace: "web:other", messages: [] });
+    expect(pendingHere(useStore.getState())).toEqual([]);
+    await useStore.getState().sendMessage("hello");
+    expect(streamCalls).toEqual([[]]);
+
+    useStore.setState({ activePlace: "web:test-place", messages: [] });
+    await useStore.getState().sendMessage("here it is");
+    expect(streamCalls[1]).toEqual([info.handle]);
+    expect(useStore.getState().pendingAttachments).toEqual([]);
+  });
+});
+
+describe("older messages", () => {
+  const page = (from: number, count: number): UiMessage[] => Array.from({ length: count }, (_, i) => ({ id: `m${from + i}`, role: "user", text: "x" }));
+
+  it("are there once when two pages overlap", async () => {
+    mockApi({ listMessages: { messages: page(0, 11), older: undefined } });
+    setMonoApiClient(null);
+    useStore.setState({ messages: page(10, 5), messagesByPlace: { "web:test-place": page(10, 5) }, olderByPlace: { "web:test-place": "c1" } });
+    await useStore.getState().loadOlder("web:test-place");
+    expect(useStore.getState().messages.map((m) => m.id)).toEqual(page(0, 15).map((m) => m.id));
   });
 });
 

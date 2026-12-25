@@ -1,6 +1,7 @@
 import { Loader2, RotateCcw, X } from "lucide-react";
 import { cn, formatBytes } from "../lib/utils";
-import { useStore } from "../store";
+import { useShallow } from "zustand/react/shallow";
+import { pendingHere, useStore } from "../store";
 import { AttachmentTypeBadge } from "./AttachmentTypeBadge";
 import { Button, IconButton } from "./ui/button";
 import { Each, Reveal } from "./ui/stay";
@@ -9,7 +10,7 @@ import { useT } from "./useT";
 /** Files that go with the next message. */
 export function PendingAttachments() {
   const t = useT();
-  const files = useStore((s) => s.pendingAttachments);
+  const files = useStore(useShallow(pendingHere));
   const retry = useStore((s) => s.retryPending);
   const remove = useStore((s) => s.removePending);
   return (

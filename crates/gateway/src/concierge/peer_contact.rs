@@ -52,6 +52,7 @@ struct Contact<'a> {
     place: String,
     turn_id: Option<String>,
     /// The answer comes later, on its own.
+    from_others: bool,
     handed: bool,
 }
 
@@ -119,6 +120,7 @@ impl<'a> Contact<'a> {
             }
         };
         let turn_id = prov.and_then(|p| p.turn_id.clone());
+        let from_others = prov.is_some_and(|p| p.taint == monoharness_protocol::Taint::Untrusted);
         Ok(Self {
             owner,
             from,
@@ -126,6 +128,7 @@ impl<'a> Contact<'a> {
             source,
             place,
             turn_id,
+            from_others,
             handed: false,
         })
     }
@@ -179,6 +182,7 @@ impl<'a> Contact<'a> {
                     "target_soul_id": self.to,
                     "message": { "text": message },
                     "place": self.place,
+                    "from_others": self.from_others,
                     "idempotency_key": format!("contact-{now_ms}-{}", &digest[..16]),
                 }),
                 &self.from,

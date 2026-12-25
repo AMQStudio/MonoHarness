@@ -1540,6 +1540,22 @@ pub fn is_secret_like_plugin_key(key: &str) -> bool {
         || lower.ends_with("_key")
 }
 
+/// The first key in `settings`, however deep, that looks like a secret.
+pub fn secret_like_key(settings: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    settings.iter().find_map(|(key, value)| {
+        if is_secret_like_plugin_key(key) {
+            return Some(key.as_str());
+        }
+        match value {
+            serde_json::Value::Object(inner) => secret_like_key(inner),
+            serde_json::Value::Array(items) => {
+                (items.iter().filter_map(|item| item.as_object())).find_map(secret_like_key)
+            }
+            _ => None,
+        }
+    })
+}
+
 fn toml_item_to_redacted_json(item: &toml_edit::Item) -> serde_json::Value {
     match item {
         toml_edit::Item::Value(v) => toml_val_to_redacted_json(v),
