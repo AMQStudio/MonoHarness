@@ -41,6 +41,15 @@ export function noteName(path: string): string | undefined {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : undefined;
 }
 
+/** A sentence that names notes by their file, as a person reads it: "Add to catatan/stok.md." is "Add to “Stok”.". */
+export function inNoteNames(text: string): string {
+  return text.split(" ").map((word) => {
+    const path = word.replace(/^[`"'(]/, "").replace(/[`"'),.;:]{1,3}$/, "");
+    const name = path.includes("/") ? noteName(path) : undefined;
+    return name ? word.replaceAll("`", "").replace(path, `“${name}”`) : word;
+  }).join(" ");
+}
+
 function fill(template: string, subject: string | undefined): Sentence {
   const [before, ...rest] = template.split("{subject}");
   return rest.length > 0 ? { before, subject, after: rest.join("{subject}") } : { before, after: "" };

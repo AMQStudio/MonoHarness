@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Circle, CircleDot, CircleSlash } from "lucide-react";
 import { useState } from "react";
 import type { TurnTaskInfo } from "../api/types";
+import { inNoteNames } from "../lib/steps";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { cn, focusRing } from "../lib/utils";
 import { Reveal } from "./ui/stay";
@@ -30,7 +31,7 @@ export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskI
   const current = at >= 0 ? at : rows.findIndex((row) => row.state === "next");
   const step = (n: number) => t.planStep.replace("{n}", String(n)).replace("{total}", String(rows.length));
   const title = live && current >= 0
-    ? <><span className="font-medium text-fg">{step(current + 1)}</span>{open ? null : ` ${rows[current].task.title}`}</>
+    ? <><span className="font-medium text-fg">{step(current + 1)}</span>{open ? null : ` ${inNoteNames(rows[current].task.title)}`}</>
     : <span className="font-medium text-fg">{t.planDone.replace("{n}", String(done)).replace("{total}", String(rows.length))}</span>;
   return (
     <section aria-label={t.plan} data-testid="turn-plan" className={cn("rounded-lg border border-border text-sm text-mutedfg", !folds && "px-3 py-2")}>
@@ -45,10 +46,10 @@ export function Plan({ tasks, live = false, halted = false }: { tasks: TurnTaskI
           {rows.map(({ task, state }) => {
             const Icon = ICONS[state];
             return (
-              <li key={task.id} className="flex items-start gap-2.5">
+              <li key={task.id} title={task.title} className="flex items-start gap-2.5">
                 <Icon className={cn("mt-0.5 size-4 shrink-0", state === "now" && "text-fg")} aria-hidden="true" />
                 <span className={cn("min-w-0 break-words", state === "now" ? "font-medium text-fg" : state === "next" && "text-fg2")}>
-                  <span className="sr-only">{labels[state]}: </span>{task.title}
+                  <span className="sr-only">{labels[state]}: </span>{inNoteNames(task.title)}
                   {state === "ended" ? <span className="text-mutedfg"> · {t.taskEnded}</span> : null}
                   {task.detail ? <span className="block font-normal text-mutedfg">{task.detail}</span> : null}
                 </span>

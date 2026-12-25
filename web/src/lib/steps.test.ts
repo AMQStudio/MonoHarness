@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ActionText, UiMessage } from "../api/types";
 import { DICTS } from "../i18n";
 import { asstMsg, ev, part } from "../test-utils/turnFrames";
-import { actionSentence, hasChanges, sentenceText, statusOf, summaryOf, turnBlocks } from "./steps";
+import { actionSentence, hasChanges, inNoteNames, sentenceText, statusOf, summaryOf, turnBlocks } from "./steps";
 import { fileChanges } from "./display";
 
 const t = DICTS.en;
@@ -145,4 +145,9 @@ describe("side task jobs", () => {
     );
     expect(status && sentenceText(status.sentence)).toBe("Task: Check docs · waiting for approval");
   });
+});
+
+it("names notes as people know them, and leaves everything else as it is", () => {
+  expect(inNoteNames("Add to catatan/utang-pelanggan.md, then `a/stok.csv`.")).toBe("Add to “Utang pelanggan”, then “Stok”.");
+  for (const same of ["Fix src/main.rs", "Read README.md", "Ask what they owe, and/or when"]) expect(inNoteNames(same)).toBe(same);
 });
