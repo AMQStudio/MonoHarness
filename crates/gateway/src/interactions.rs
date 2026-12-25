@@ -34,8 +34,6 @@ pub struct InteractionField {
     pub options: Vec<String>,
     #[serde(default)]
     pub default_value: Option<String>,
-    #[serde(default)]
-    pub required: bool,
 }
 
 /// The 5 universal interactive UI primitives supported across all client surfaces.

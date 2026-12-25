@@ -257,12 +257,25 @@ pub(super) fn close_unasked<S: Store>(
 }
 
 /// The running turn that `message` belongs to: the newest one of the same person in the same
-/// conversation. A turn that waits for an approval takes no messages.
+/// conversation. A turn that waits for an approval takes no messages but the one that answers its
+/// request in words, by quoting it.
 pub(super) fn running_for<S: Store>(
     core: &Core<S>,
     message: &EventRecord,
 ) -> Result<Option<LogicalTurn>, CoreError> {
     let state = core.state();
+    let mut quoted = None;
+    for id in &message.caused_by {
+        if let Some(
+            EventDetail::Action { action_id, .. } | EventDetail::Receipt { action_id, .. },
+        ) = core.store().get(*id)?.and_then(|event| event.detail)
+        {
+            quoted = Some(action_id);
+        }
+    }
+    let answers = |turn: &TurnEntry| {
+        (turn.progress.awaited()).any(|id| quoted.as_ref().is_some_and(|q| q.as_str() == id))
+    };
     let newest = state
         .turns
         .iter()
@@ -271,12 +284,13 @@ pub(super) fn running_for<S: Store>(
                 && turn.place == message.place
                 && turn.audience == message.audience
                 && turn.origin_actor == message.origin_actor
-                && !turn
-                    .progress
-                    .awaited()
-                    .any(|id| state.pending_approvals.contains_key(&ActionId::new(id)))
+                && (answers(turn)
+                    || !turn
+                        .progress
+                        .awaited()
+                        .any(|id| state.pending_approvals.contains_key(&ActionId::new(id))))
         })
-        .max_by_key(|(_, turn)| turn.started);
+        .max_by_key(|(_, turn)| (answers(turn), turn.started));
     let Some((id, entry)) = newest else {
         return Ok(None);
     };

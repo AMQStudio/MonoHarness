@@ -1910,6 +1910,21 @@ fn extract_retry_after_ms(headers: Option<&reqwest::header::HeaderMap>) -> Optio
         .and_then(|s| parse_retry_after_ms(s, SystemTime::now()))
 }
 
+/// The wait that an error names in its words, such as "Try again in 10s".
+fn asked_wait_ms(text: &str) -> Option<u64> {
+    let (_, rest) = text.split_once("try again in ")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = rest.split_at(digits);
+    let ms = if unit.starts_with("ms") {
+        1.0
+    } else if unit.trim_start().starts_with('s') {
+        1_000.0
+    } else {
+        return None;
+    };
+    Some((number.parse::<f64>().ok()? * ms) as u64)
+}
+
 /// The JSON body of a successful answer to a streaming request that was no event stream.
 fn plain_json_body(err: &GenaiError) -> Option<&str> {
     let GenaiError::WebStream { error, .. } = err else {
@@ -2118,7 +2133,10 @@ fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> Normaliz
                 || body_str.contains("invalid_api_key")
             {
                 (ProviderFailureClass::Authentication, false)
-            } else if body_str.contains("overloaded") || body_str.contains("server_error") {
+            } else if ["overloaded", "server_error", "unavailable"]
+                .iter()
+                .any(|word| body_str.contains(word))
+            {
                 (ProviderFailureClass::Server, true)
             } else {
                 (ProviderFailureClass::Server, false)
@@ -2127,7 +2145,7 @@ fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> Normaliz
                 class,
                 status_code: None,
                 retryable,
-                retry_after_ms: None,
+                retry_after_ms: asked_wait_ms(&body_str),
                 detail: err.to_string(),
             }
         }
@@ -2249,6 +2267,31 @@ mod tests {
             assert_eq!(norm.class, ProviderFailureClass::Server);
         }
         assert!(!normalize_genai_error(&mk("invalid api key format"), true).retryable);
+    }
+
+    #[test]
+    fn an_error_in_the_stream_that_asks_for_a_wait_is_tried_again_after_it() {
+        let said = |message: &str| {
+            let err = GenaiError::ChatResponse {
+                model_iden: ModelIden::new(AdapterKind::OpenAI, "m"),
+                body: json!({"code": "unavailable", "message": message, "retry": false}),
+            };
+            let norm = normalize_genai_error(&err, true);
+            assert!(norm.retryable, "{message}");
+            norm.retry_after_ms
+        };
+        let wait = said("This model is temporarily unavailable. Try again in 10s.");
+        assert_eq!(wait, Some(10_000));
+        assert_eq!(said("Please try again in 1.5s"), Some(1_500));
+        assert_eq!(said("Please try again in 200ms"), Some(200));
+        assert_eq!(said("Try again in 3 seconds"), Some(3_000));
+        for no_wait in [
+            "Try again in a while",
+            "Try again in 5 minutes",
+            "try again in 7",
+        ] {
+            assert_eq!(said(no_wait), None, "{no_wait}");
+        }
     }
 
     #[test]

@@ -77,7 +77,6 @@ fn parse_interaction_fields(
                         description: String::new(),
                         options: Vec::new(),
                         default_value: None,
-                        required: false,
                     });
                 }
                 continue;
@@ -118,17 +117,12 @@ fn parse_interaction_fields(
                 .or_else(|| obj.get("default"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let required = obj
-                .get("required")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             fields.push(crate::interactions::InteractionField {
                 key,
                 label,
                 description,
                 options,
                 default_value,
-                required,
             });
         }
     }
@@ -152,7 +146,6 @@ fn parse_interaction_fields(
                 description: String::new(),
                 options,
                 default_value: None,
-                required: true,
             });
         }
     }
@@ -281,7 +274,7 @@ pub(super) fn handle_interaction_request(
                     "INVALID_FORM_FIELDS",
                     json!({
                         "code": "INVALID_FORM_FIELDS",
-                        "message": "form requires a non-empty 'fields' array (or top-level 'options'/'choices'). Example: {\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}]}",
+                        "message": "form requires a non-empty 'fields' array (or top-level 'options'/'choices'). Example: {\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"]}]}",
                         "example": {
                             "kind": "form",
                             "title": "Pilih format",
@@ -289,8 +282,7 @@ pub(super) fn handle_interaction_request(
                             "fields": [{
                                 "key": "format",
                                 "label": "Format",
-                                "options": ["laporan", "ringkasan", "ide"],
-                                "required": true
+                                "options": ["laporan", "ringkasan", "ide"]
                             }]
                         },
                         "hint": "Pass fields as an array of objects with key, label, and optional options/choices. For a single choice question you may also pass top-level options: [\"a\",\"b\"]."
@@ -334,8 +326,7 @@ pub(super) fn handle_interaction_request(
                         "fields": [{
                             "key": "format",
                             "label": "Format",
-                            "options": ["laporan", "ringkasan", "ide"],
-                            "required": true
+                            "options": ["laporan", "ringkasan", "ide"]
                         }]
                     }
                 }),

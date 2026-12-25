@@ -52,7 +52,6 @@ impl PluginSetupStep {
             description: text("description"),
             options: Vec::new(),
             default_value: None,
-            required: false,
         })
     }
 }

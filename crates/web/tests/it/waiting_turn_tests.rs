@@ -187,12 +187,16 @@ async fn comes_last(env: &Env, turn: &str, beside: &str) {
 }
 
 async fn approve(env: &Env) {
+    resolve(env, &json!({ "approved": true })).await;
+}
+
+async fn resolve(env: &Env, answer: &Value) {
     let list = get(env, "/api/approvals").await;
     let id = list["approvals"][0]["action_id"]
         .as_str()
         .unwrap_or_else(|| panic!("a pending approval: {list}"));
     let path = format!("/api/approvals/{id}/resolve");
-    let request = json_req("POST", &path, &json!({ "approved": true }), env, true);
+    let request = json_req("POST", &path, answer, env, true);
     let (status, _, body) = call_with_headers(&env.app, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -296,6 +300,39 @@ async fn a_turn_that_waits_for_approval_waits_on_after_a_restart() {
     reloads_as(&env, now).await;
     approve(&env).await;
     comes_last(&env, &turn, &beside).await;
+    env.rt.shutdown().await;
+}
+
+/// Who writes in place of pressing a button sees their words in the chat, and one answer to them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn words_in_place_of_a_press_are_a_message_of_the_waiting_turn() {
+    let replies = Conversation::new([held(), speak(AFTER), speak(SECOND)], 1);
+    let env =
+        common::boot_with_approvals(common::test_dir("web-words-"), Vec::new(), replies).await;
+    let first = say(&env, "Remind me every day").await;
+    let turn = turn_of(&first.wait_for("a held action", waits).await);
+
+    let words = "Not every day, only on Monday";
+    let denied = json!({ "approved": false, "reason": words });
+    resolve(&env, &denied).await;
+    let body = first.wait_for("the answer", ended).await;
+    assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+    assert!(body.contains(AFTER) && !body.contains(SECOND), "{body}");
+    let parts = parts_and_status(&sse_envelopes(&body)).0;
+    let shown: Vec<_> = (parts.iter())
+        .filter(|part| part["kind"] == "message")
+        .map(|part| part["text"].clone())
+        .collect();
+    assert_eq!(shown, [words]);
+
+    let log = env.rt.handle().read_events().await.expect("events");
+    let asked = (log.iter()).filter(|e| e.kind == monoharness_core::EventKind::Percept);
+    assert_eq!(asked.count(), 2);
+    reloads_in_order(
+        &env,
+        vec![("user", &turn, ""), ("assistant", &turn, "completed")],
+    )
+    .await;
     env.rt.shutdown().await;
 }
 

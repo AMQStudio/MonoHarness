@@ -22,10 +22,20 @@
   linking a number of its own.
 - An assistant moves its own reminders, shows the owner a form or a code to link an app, without
   asking for permission first. A field for a secret still asks when others wrote in the turn.
+- A schedule waits until the assistant has finished in its conversation, for five minutes at most.
+  Before, several of them and a message of the owner could share one turn, and the silence of one was
+  shown as an error to the owner.
+- Words written in place of pressing a button on a request stay in the chat as a message and are
+  answered once. Before, they disappeared from the screen.
+- A repeating schedule always runs in its own conversation with its instruction. Before, the kernel could
+  notice its time first and spend the turn on something else, without a word to the owner.
+- A model that is unavailable for a moment, or asks to try again after some seconds, is asked again
+  after that time. Before, the turn failed and the owner had to press "Try again".
 - Someone put on `valve.never_answer` gets no answer any more, also not one that is being written.
 - `chats.read` says when an answer to a chat is being written at that moment.
 - A form asks every question it was given, each with a field of its own. Before, only the first
   question with choices was shown.
+- A form can be sent with one answer; the others may stay empty. Its fields have no `required` any more.
 
 ### Built-in workspace, reversible file changes, and plugin kinds
 
@@ -595,8 +605,8 @@
   line ("Read 3 items, ran 2 commands · 1 didn't work"); a click shows each step, the exact command
   and its raw output. The plan sits at the composer while the turn works and in the turn afterwards.
 - A request to approve is joined to the composer and shows the exact command, never cut, and every
-  other argument. Enter alone never allows. Typing an answer denies the request and gives the text
-  to the assistant as the reason. The approvals and handoffs drawers are gone.
+  other argument. Enter alone never allows. Typing an answer denies the request and sends the text
+  as a message. The approvals and handoffs drawers are gone.
 - A failure names its cause and the next step (update the key, change the model, continue). Stopping
   is not an error: the turn says whether something was changed and offers to continue.
 - Messages written while the assistant works are queued per chat and sent one by one after an

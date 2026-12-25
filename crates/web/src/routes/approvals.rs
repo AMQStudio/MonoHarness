@@ -291,7 +291,7 @@ pub async fn approval_resolve_handler(
         approved,
         resolved_at_ms,
     );
-    let params = monoharness_protocol::ApprovalResolveParams {
+    let mut params = monoharness_protocol::ApprovalResolveParams {
         headers: Waist2Headers::new(format!("web-{}", &crate::auth::random_hex_32()[..16])),
         action_id,
         h_act: h_act_typed,
@@ -301,7 +301,7 @@ pub async fn approval_resolve_handler(
         resolved_at_ms,
         signature: Some(signature),
         out_of_band_channel: true,
-        reason: reason.clone(),
+        reason,
     };
     let (mut soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
     let mut place = entry
@@ -315,13 +315,24 @@ pub async fn approval_resolve_handler(
         soul_id.clone_from(sid);
         place.clone_from(p);
     } else if !place.starts_with("web:")
-        && let Some(chat) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
+        && let Some((chat, _)) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
     {
         place = chat;
         if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
             soul_id = resolved_soul;
         }
     }
+    // Words in place of a press are a message of the chat: it stays there and is answered.
+    if params.reason.is_some()
+        && let Some(words) = body["reason"].as_str().map(str::trim)
+        && let Some((chat, record)) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
+        && (s.owner.turn_submit_answer(words, &chat, &soul_id, record))
+            .await
+            .is_ok()
+    {
+        params.reason = None;
+    }
+    let unsent = params.reason.clone();
     match s.owner.approvals_resolve(params).await {
         Ok(mut v) => {
             let followup_turn_id = origin.map(|(_, _, tid)| tid);
@@ -329,7 +340,7 @@ pub async fn approval_resolve_handler(
                 && v["applied"].as_bool().unwrap_or(true)
             {
                 s.turns
-                    .approval_resolved(tid, &id, approved, reason, now_ms(&s.owner));
+                    .approval_resolved(tid, &id, approved, unsent, now_ms(&s.owner));
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("turn_id".into(), json!(tid));
                     obj.insert("place".into(), json!(place));

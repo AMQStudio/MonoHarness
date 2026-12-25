@@ -265,8 +265,25 @@ impl GatewayOwner {
             Taint::Untrusted
         };
         let place = place.unwrap_or("cli:terminal");
-        self.submit_words(text, actor, place, channel, target_soul_id, taint)
+        let mut percept = self.words(text, actor, place, target_soul_id, taint);
+        percept.channel = channel.map(ChannelId::new);
+        self.submit_turn_percept(Some(target_soul_id), percept)
             .await
+    }
+
+    /// Sends what the owner wrote in answer to a request for approval, whose record is the event
+    /// `request`. It joins the turn that waits for the answer.
+    pub async fn turn_submit_answer(
+        &self,
+        text: &str,
+        place: &str,
+        soul_id: &str,
+        request: u64,
+    ) -> Result<Value, AdminError> {
+        let owner = self.owner_actor.clone();
+        let mut percept = self.words(text, owner, place, soul_id, Taint::Trusted);
+        percept.reply_to = Some(monoharness_protocol::EventId::new(request));
+        self.submit_turn_percept(Some(soul_id), percept).await
     }
 
     /// Starts the turn of a schedule, for the owner.
@@ -278,19 +295,18 @@ impl GatewayOwner {
         taint: Taint,
     ) -> Result<Value, AdminError> {
         let owner = self.owner_actor.clone();
-        self.submit_words(text, owner, place, None, soul_id, taint)
-            .await
+        let percept = self.words(text, owner, place, soul_id, taint);
+        self.submit_turn_percept(Some(soul_id), percept).await
     }
 
-    async fn submit_words(
+    fn words(
         &self,
         text: &str,
         actor: ActorId,
         place: &str,
-        channel: Option<&str>,
         target_soul_id: &str,
         taint: Taint,
-    ) -> Result<Value, AdminError> {
+    ) -> Percept {
         let target = ActorId::new(target_soul_id);
         let now = self.handle.clock().now();
         let mut percept = Percept::minimal(
@@ -303,9 +319,7 @@ impl GatewayOwner {
         percept.taint = taint;
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
-        percept.channel = channel.map(ChannelId::new);
-        self.submit_turn_percept(Some(target_soul_id), percept)
-            .await
+        percept
     }
 
     pub async fn turn_submit(

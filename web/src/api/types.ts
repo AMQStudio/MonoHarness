@@ -233,7 +233,6 @@ export interface TurnQuestionField {
   description?: string;
   options?: string[];
   default_value?: string | null;
-  required?: boolean;
 }
 
 export interface TurnQuestionItem {

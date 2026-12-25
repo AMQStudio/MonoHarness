@@ -456,7 +456,6 @@ mod tests {
                             "ide lain".to_owned(),
                         ],
                         default_value: None,
-                        required: true,
                     },
                     monoharness_gateway::interactions::InteractionField {
                         key: "ide_lain".to_owned(),
@@ -464,7 +463,6 @@ mod tests {
                         description: String::new(),
                         options: Vec::new(),
                         default_value: None,
-                        required: false,
                     },
                 ],
             },

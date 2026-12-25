@@ -246,18 +246,20 @@ pub(crate) fn messages(
     messages_from_events_for_soul(events, place, owner.owner_actor().as_str(), soul_id)
 }
 
-/// The web chat in which the action `action_id` was made. Reads the log of `soul_id` from its end.
+/// The web chat in which the action `action_id` was made, and the number of its record there. Reads
+/// the log of `soul_id` from its end.
 pub(crate) async fn chat_of_action(
     owner: &GatewayOwner,
     soul_id: &str,
     action_id: &str,
-) -> Option<String> {
+) -> Option<(String, u64)> {
     let all = owner.events_since_soul(0, Some(soul_id)).await.ok()?;
     all["events"].as_array()?.iter().rev().find_map(|ev| {
         let place = event_place(ev);
         let made_here = matches!(event_kind(ev).as_str(), "receipt" | "action")
             && detail_field(ev, "action_id").and_then(Value::as_str) == Some(action_id);
-        (made_here && place.starts_with("web:")).then_some(place)
+        let made_here = made_here && place.starts_with("web:");
+        made_here.then(|| (place, crate::sse::event_id_value(ev)))
     })
 }
 

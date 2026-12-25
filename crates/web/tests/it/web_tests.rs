@@ -2494,7 +2494,6 @@ async fn wave3_skills_fork_import_questions_attachments_and_manual_title() {
                 description: "Choose one".to_owned(),
                 options: vec!["Fast".to_owned(), "Accurate".to_owned()],
                 default_value: None,
-                required: true,
             }],
         },
         None,

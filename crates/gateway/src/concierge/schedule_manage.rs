@@ -2,15 +2,15 @@
 use super::*;
 
 use monoharness_core::ExpectationLifecycleState;
-use monoharness_protocol::{
-    CatchupPolicy, EventId, ExpectKind, PlaceId, RecurrenceSchedule, RecurrenceSpec, Taint, Time,
-};
+use monoharness_protocol::{EventId, ExpectKind, PlaceId, Taint, Time};
 
 const SCHEDULE_CONDITION_PREFIX: &str = "schedule:";
 const FIRED_PREFIX: &str = "[Scheduled: ";
 /// A watch starts when a chat has been quiet this long, or when its first new message is that old.
 const WATCH_QUIET_MS: u64 = 60_000;
 const WATCH_AT_MOST_MS: u64 = 300_000;
+/// How long a schedule waits for the assistant to finish what it does in the same conversation.
+const WAITS_AT_MOST_MS: u64 = 300_000;
 /// A watch has no time of its own.
 const NO_TIME_MS: u64 = u64::MAX / 4;
 
@@ -192,11 +192,9 @@ async fn open_schedule(
     owner: &GatewayOwner,
     sched: &PersistedSchedule,
 ) -> Result<u64, crate::runtime::GatewayError> {
-    let recurrence = sched.cron.clone().map(|expr| RecurrenceSpec {
-        schedule: RecurrenceSchedule::Cron(expr),
-        catchup: CatchupPolicy::CoalesceOne,
-    });
-    let expiry_ms = Time::from_millis(if recurrence.is_some() {
+    // The pump runs it, so the kernel does not get its times: with both, whoever came first would
+    // take the turn from the other, and only the pump knows the instruction.
+    let expiry_ms = Time::from_millis(if sched.cron.is_some() {
         u64::MAX / 2
     } else {
         sched.next_due_ms.saturating_add(86_400_000)
@@ -210,7 +208,7 @@ async fn open_schedule(
             Time::from_millis(sched.next_due_ms),
             expiry_ms,
             encode_schedule_condition(sched),
-            recurrence,
+            None,
         )
         .await;
     tell_watches(owner).await;
@@ -327,6 +325,18 @@ impl Seen {
     }
 }
 
+/// Whether the assistant is still busy in the conversation of `sched`. A schedule that joined that
+/// turn would mix its result, or its silence, with the answer to somebody else.
+async fn has_to_wait(
+    owner: &GatewayOwner,
+    sched: &PersistedSchedule,
+    since_ms: u64,
+    now_ms: u64,
+) -> bool {
+    let busy = owner.open_turn_at(&sched.soul_id, &sched.place).await;
+    now_ms.saturating_sub(since_ms) < WAITS_AT_MOST_MS && matches!(busy, Ok(Some(_)))
+}
+
 /// Reads on in the log for `sched` and says what waits for it.
 async fn look(owner: &GatewayOwner, sched: &PersistedSchedule, chat: &str, seen: &mut Seen) {
     let Ok((read, heard)) = super::chats::heard_after(owner, &sched.soul_id, seen.seq).await else {
@@ -373,6 +383,7 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 continue;
             }
             let mut fired = sched.clone();
+            let mut since_ms = sched.next_due_ms;
             if let Some(chat) = sched.watch.clone() {
                 let start = Seen {
                     seq: sched.watched_seq.unwrap_or_default(),
@@ -380,7 +391,8 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 };
                 let seen = watched.entry(sched.id.clone()).or_insert(start);
                 look(&owner, &sched, &chat, seen).await;
-                if !seen.is_due(now_ms) {
+                since_ms = seen.last_ms;
+                if !seen.is_due(now_ms) || has_to_wait(&owner, &sched, since_ms, now_ms).await {
                     continue;
                 }
                 fired.prompt = watch_prompt(&sched, &chat, *seen, now_ms);
@@ -389,7 +401,7 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                     seq: seen.seq,
                     ..Seen::default()
                 };
-            } else if now_ms < sched.next_due_ms {
+            } else if now_ms < since_ms || has_to_wait(&owner, &sched, since_ms, now_ms).await {
                 continue;
             }
             sched.last_run_ms = Some(now_ms);

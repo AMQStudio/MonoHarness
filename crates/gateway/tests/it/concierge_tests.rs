@@ -50,6 +50,7 @@ fn test_dir(prefix: &str) -> TempDir {
 struct QueueScriptedProvider {
     rules: StdMutex<Vec<ScriptedRule>>,
     captured: Arc<StdMutex<Vec<ModelRequest>>>,
+    thinks_ms: std::sync::atomic::AtomicU64,
 }
 
 struct ScriptedRule {
@@ -68,6 +69,7 @@ impl QueueScriptedProvider {
         Self {
             rules: StdMutex::new(Vec::new()),
             captured,
+            thinks_ms: Default::default(),
         }
     }
 
@@ -150,6 +152,8 @@ impl ModelProvider for QueueScriptedProvider {
     }
 
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let thinks = self.thinks_ms.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(thinks));
         self.captured
             .lock()
             .expect("captured")
@@ -2617,8 +2621,7 @@ async fn interaction_request_accepts_question_alias_choices_and_actionable_error
                 "fields": [{
                     "key": "format",
                     "label": "Format",
-                    "choices": ["laporan", "ringkasan", "ide"],
-                    "required": true
+                    "choices": ["laporan", "ringkasan", "ide"]
                 }]
             }),
             "ask clarification question with choices",
@@ -2998,4 +3001,96 @@ fn limits_of_people_are_known_when_the_app_starts() {
     cfg.persons.clear();
     assert!(doors.reload_valve(cfg.policy_sections()));
     assert!(doors.valve().snapshot().limited.is_empty());
+}
+
+/// Two things can notice that the time has come: the schedules and the kernel's own timer. The
+/// instruction has to reach the conversation either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let made = json!({
+        "action": "create", "cron": "0 8 * * *", "timezone": "Asia/Jakarta",
+        "prompt": "Look for news", "label": "News", "place": "web:soul",
+    });
+    let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+    let due = made.expect("created")["schedule"]["next_due_ms"]
+        .as_u64()
+        .expect("time");
+    let handle = h.rt.handle();
+    h.clock
+        .advance_by(due - handle.clock().now().as_millis() + 1);
+    handle
+        .submit_and_wait(monoharness_core::Input::Tick)
+        .await
+        .expect("tick");
+    let mut fired = Vec::new();
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = handle.read_events().await.expect("log");
+        fired = (log.iter())
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            .map(|e| {
+                (
+                    e.place.as_str().to_owned(),
+                    String::from_utf8_lossy(e.payload.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        if !fired.is_empty() {
+            break;
+        }
+    }
+    let wanted = (
+        "web:soul".to_owned(),
+        "[Scheduled: News] Look for news".to_owned(),
+    );
+    assert_eq!(fired, [wanted]);
+}
+
+/// What one schedule finds, or its silence, must not become the answer to another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn schedules_that_come_due_together_run_one_after_the_other() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let handle = h.rt.handle();
+    let mut due = 0;
+    for name in ["News", "Mail"] {
+        let made = json!({
+            "action": "create", "cron": "0 8 * * *", "timezone": "Asia/Jakarta",
+            "prompt": name, "label": name, "place": "web:soul",
+        });
+        let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+        due = made.expect("created")["schedule"]["next_due_ms"]
+            .as_u64()
+            .expect("time");
+    }
+    let slow = &h.provider.thinks_ms;
+    slow.store(1_000, std::sync::atomic::Ordering::Relaxed);
+    h.clock
+        .advance_by(due - handle.clock().now().as_millis() + 1);
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log = handle.read_events().await.expect("log");
+        seen = (log.iter())
+            .skip_while(|e| e.kind != monoharness_core::EventKind::Percept)
+            .filter_map(|e| match &e.detail {
+                _ if e.kind == monoharness_core::EventKind::Percept => Some("asked"),
+                Some(monoharness_core::EventDetail::Verdict { label, .. })
+                    if ["turn.input", "turn.completed", "turn.failed"]
+                        .contains(&label.as_str()) =>
+                {
+                    Some(if label == "turn.input" {
+                        "joined"
+                    } else {
+                        "ended"
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if seen.len() >= 4 {
+            break;
+        }
+    }
+    assert_eq!(seen, ["asked", "ended", "asked", "ended"]);
 }

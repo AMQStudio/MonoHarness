@@ -23,7 +23,7 @@ function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQu
   const [busy, setBusy] = useState(false);
   const said = (f: TurnQuestionField) => (values[f.key] ?? "").trim();
   const answers = fields.filter(said).map((f) => `${f.label}${/[?:]$/.test(f.label) ? "" : ":"} ${said(f)}`);
-  const complete = answers.length > 0 && fields.every((f) => !f.required || said(f));
+  const complete = answers.length > 0;
   const run = (act: Promise<void>) => { setBusy(true); void act.finally(() => setBusy(false)); };
   return (
     <form

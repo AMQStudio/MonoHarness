@@ -904,7 +904,9 @@ pub(crate) fn quote_when_late(
             .chars()
             .take(200)
             .collect();
-        answer["reply_to"] = json!({ "id": id, "from": "person", "text": text });
+        if question["schedule"].is_null() {
+            answer["reply_to"] = json!({ "id": id, "from": "person", "text": text });
+        }
         answer["timestamp_ms"] = at_ms.clone();
     }
     late
