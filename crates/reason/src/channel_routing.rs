@@ -481,6 +481,7 @@ pub fn build_group_request(model: &str, asked: &GroupQuestion<'_>) -> ModelReque
         "{name} is an assistant in the group \"{group}\" of a messaging app. Its owner wants it to answer there, and people do not know that they could call it. Which of the new messages does it answer? Return JSON ONLY: {{\"answer\":[<numbers>],\"wait\":[<numbers>],\"lesson\":null}}.\n\
          - It answers a question or a request to the group, or to nobody in particular, on a subject its instructions are about, also when they tell it to say that it does not know, to refuse or to pass it on. People often leave out the question mark.\n\
          - It does not answer what its instructions keep it out of in this group without a word (when they tell it whom to send people to, it answers that), what one person asks another, what a person has answered in a later new message, nor news, thanks, jokes, greetings among people and small talk.\n\
+         - Thanks, praise or a greeting that is plainly for {name} itself, such as right after its answer, goes into \"answer\" too: it then only gives a sign, a reaction without words.\n\
          - It answers when a message goes on with what it said itself and asks more.\n\
          - An answer among the recent messages does not settle a new message that asks the same again, whoever asks: it answers again.\n\
          - When several messages make up one question, only the last of them.\n\

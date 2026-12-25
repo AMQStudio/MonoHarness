@@ -1007,6 +1007,8 @@ pub struct OnlineInstallOutcome {
     pub integrity: &'static str,
     pub repo_slug: String,
     pub resolved_version: String,
+    /// The kind that the manifest of the release declares.
+    pub kind: Option<PluginKind>,
 }
 
 /// Parameters for online GitHub release installation.
@@ -1203,8 +1205,10 @@ pub fn install_from_github_release(
         req.plugin_id,
         final_bin_name,
     )?;
+    let mut kind = None;
     if let Some(plugin_dir) = installed_path.parent() {
         install_beside_program(&extracted_bin, &extract_dir, plugin_dir)?;
+        kind = crate::plugins::load_plugin_manifest(plugin_dir).and_then(|m| m.kind);
     }
 
     Ok(OnlineInstallOutcome {
@@ -1213,6 +1217,7 @@ pub fn install_from_github_release(
         integrity,
         repo_slug: req.repo.slug(),
         resolved_version,
+        kind,
     })
 }
 

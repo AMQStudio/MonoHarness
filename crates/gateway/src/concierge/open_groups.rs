@@ -312,6 +312,15 @@ async fn listen(
                 }
             })
         };
+        (owner.runlog()).info(
+            "groups",
+            &format!(
+                "{place}: {name} weighed {} new, answers {}, waits with {}",
+                batch.len(),
+                verdict.answer.len(),
+                verdict.wait.len()
+            ),
+        );
         if let Some(lesson) = &verdict.lesson {
             Lessons::of(&owner).learn(place, lesson);
         }

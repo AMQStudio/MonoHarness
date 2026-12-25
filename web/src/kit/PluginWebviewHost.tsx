@@ -10,14 +10,15 @@ import { findPanel, panelKey } from "./SidePanel";
 import { prefixApiUrl } from "../api/http";
 
 /** Host URL of one plugin blob; a plugin can only address its own blobs. */
-export function pluginBlobUrl(pluginId: string, handle: string): string {
-  return prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(handle)}`);
+export function pluginBlobUrl(pluginId: string, handle: string, soulId?: string | null): string {
+  const whose = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+  return prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(handle)}${whose}`);
 }
 
 /** Saves a plugin blob through the authenticated host origin (`mono:download`). */
-export function downloadPluginBlob(pluginId: string, handle: string, name?: string): void {
+export function downloadPluginBlob(pluginId: string, handle: string, name?: string, soulId?: string | null): void {
   const a = document.createElement("a");
-  a.href = pluginBlobUrl(pluginId, handle);
+  a.href = pluginBlobUrl(pluginId, handle, soulId);
   if (name) a.download = name;
   a.rel = "noopener";
   document.body.appendChild(a);
@@ -51,6 +52,7 @@ export function PluginMessagePartCard({
   const match = useStore((s) =>
     s.contributions?.message_parts?.find((c) => c.plugin_id === pluginId && c.id === partKind && Boolean(c.entry)),
   );
+  const soulId = useStore((s) => s.activeSoulId);
   if (match) {
     return (
       <div data-testid="plugin-part-webview" data-part-type={partType}>
@@ -70,7 +72,7 @@ export function PluginMessagePartCard({
   const mime = typeof obj.mime === "string" && obj.mime.trim() ? obj.mime.trim() : undefined;
   const blobHandle =
     typeof obj.blob_handle === "string" && obj.blob_handle.trim() ? obj.blob_handle.trim() : undefined;
-  const blobUrl = blobHandle ? pluginBlobUrl(pluginId, blobHandle) : undefined;
+  const blobUrl = blobHandle ? pluginBlobUrl(pluginId, blobHandle, soulId) : undefined;
   return (
     <div
       data-testid="plugin-part-fallback"
@@ -245,7 +247,7 @@ export function PluginWebviewHost({
       }
       if (data.type === "mono:download") {
         // The opaque frame has no session; the host downloads from its own origin.
-        if (typeof data.handle === "string" && data.handle) downloadPluginBlob(pluginId, data.handle, data.name);
+        if (typeof data.handle === "string" && data.handle) downloadPluginBlob(pluginId, data.handle, data.name, activeSoulId);
         return;
       }
       if (data.type === "mono:preview") {
@@ -257,7 +259,7 @@ export function PluginWebviewHost({
           name: str(req.name),
           mime: str(req.mime),
           text: str(req.text),
-          streamUrl: handle ? pluginBlobUrl(pluginId, handle) : undefined,
+          streamUrl: handle ? pluginBlobUrl(pluginId, handle, activeSoulId) : undefined,
         });
         return;
       }

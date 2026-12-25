@@ -1,5 +1,26 @@
 //! Assistants (souls): listing, per-assistant config, grants and lifecycle.
 use super::*;
+use crate::changes::{Did, Thing};
+
+/// The names of the parts of an assistant that `params` changes: `instructions, model`.
+fn parts_of(params: &Value) -> String {
+    let mut parts = Vec::new();
+    for (key, value) in params.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("soul_id" | "expected_epoch", _) => {}
+            ("config_patch", Value::Object(patch)) => {
+                for (key, value) in patch {
+                    match value.as_object().filter(|_| key == "soul") {
+                        Some(own) => parts.extend(own.keys().cloned()),
+                        None => parts.push(key.clone()),
+                    }
+                }
+            }
+            _ => parts.push(key.clone()),
+        }
+    }
+    parts.join(", ")
+}
 
 /// How long the choice of who answers may take before it is asked for a second time.
 const DIRECTOR_PATIENCE: std::time::Duration = std::time::Duration::from_millis(2_500);
@@ -370,6 +391,8 @@ impl GatewayOwner {
             .souls
             .lock_unpoisoned("souls registry lock")
             .create_soul(params, "owner", true, now_ms)?;
+        let name = created["display_name"].as_str().unwrap_or_default();
+        self.note_change(Did::Added, Thing::Assistant, name, "");
         // Live sidebar update (BUG-07): notify the web SSE bridge immediately so the
         // new bot appears without a reload.
         let hook = self
@@ -421,6 +444,7 @@ impl GatewayOwner {
     /// with the app's own `[model]`, `[valve]` and `[soul]`, so those parts go to the settings file.
     pub async fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
         self.check_model(params)?;
+        let about = parts_of(params);
         let mut params = params.clone();
         if params["soul_id"] == crate::souls::DEFAULT_SOUL_ID
             && let Some(patch) = params
@@ -438,7 +462,10 @@ impl GatewayOwner {
                 self.config_apply(&Value::Object(shared)).await?;
             }
         }
-        self.update_soul_record(&params)
+        let changed = self.update_soul_record(&params)?;
+        let name = changed["display_name"].as_str().unwrap_or_default();
+        self.note_change(Did::Changed, Thing::Assistant, name, &about);
+        Ok(changed)
     }
 
     pub fn set_channels_changed_hook(&self, hook: OwnerLiveHook) {
@@ -498,6 +525,7 @@ impl GatewayOwner {
             .channels()
             .lock_unpoisoned("channels store lock")
             .create(title, members, main, folder, level, director, now_ms)?;
+        self.note_change(Did::Added, Thing::Channel, &rec.title, "");
         self.notify_channels_changed();
         Ok(rec)
     }
@@ -512,6 +540,7 @@ impl GatewayOwner {
             .channels()
             .lock_unpoisoned("channels store lock")
             .update(id_or_place, patch)?;
+        self.note_change(Did::Changed, Thing::Channel, &rec.title, "");
         self.notify_channels_changed();
         Ok(rec)
     }
@@ -525,6 +554,7 @@ impl GatewayOwner {
             .channels()
             .lock_unpoisoned("channels store lock")
             .delete(id_or_place)?;
+        self.note_change(Did::Deleted, Thing::Channel, &rec.title, "");
         self.notify_channels_changed();
         Ok(rec)
     }
@@ -713,10 +743,12 @@ impl GatewayOwner {
 
     pub fn souls_delete(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
+        let name = self.soul_display_name(params["soul_id"].as_str().unwrap_or_default());
         let out = self
             .souls
             .lock_unpoisoned("souls registry lock")
             .delete_soul(params, "owner", true, now_ms)?;
+        self.note_change(Did::Deleted, Thing::Assistant, &name, "");
         if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
             && let Ok(changed) = self
                 .handle

@@ -38,6 +38,7 @@ mod approvals;
 mod dispatch;
 mod handle;
 mod memory_admin;
+mod owed;
 pub(crate) use self::memory_admin::extract_plain_message_text;
 mod soul;
 mod start;
@@ -137,6 +138,7 @@ struct OwnerTaskContext {
         (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
         Time,
     >,
+    owed: owed::Owed,
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
     soul_data_root: std::path::PathBuf,
@@ -666,7 +668,18 @@ async fn run_core_owner_task<S, F>(
                 coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
-        let mut question_ends: Option<Time> = None;
+        for (sid, percept) in ctx.owed.due(flush_now) {
+            let input = Input::Percept(Box::new(percept));
+            if let Err(err) = ctx.ingress.try_submit_for_soul(Some(sid), input, None) {
+                ctx.diagnostics.log(
+                    flush_now,
+                    LogLevel::Warn,
+                    "gateway.model",
+                    &format!("a message was not asked again: {err}"),
+                );
+            }
+        }
+        let mut question_ends: Option<Time> = ctx.owed.next();
         for (sid, soul) in souls.iter_mut() {
             let coord = wake_by_soul.entry(sid.clone()).or_default();
             // One millisecond later it has run out.
@@ -762,6 +775,15 @@ async fn run_core_owner_task<S, F>(
     }
 }
 
+/// Whether the assistant is meant: every message in a private chat, and in a group what is
+/// addressed to it. What the owner writes to people there is not.
+fn asks_for_an_answer(message: &monoharness_protocol::Percept) -> bool {
+    let said: serde_json::Value =
+        serde_json::from_slice(message.payload.as_bytes()).unwrap_or_default();
+    let is_group = matches!(said["chat_kind"].as_str(), Some("group" | "channel"));
+    said["from_me"] != true && (!is_group || !message.addressees.is_empty())
+}
+
 fn process_envelope(
     souls: &mut std::collections::BTreeMap<String, Soul>,
     target_id: &str,
@@ -853,6 +875,19 @@ fn process_one(
             message.place.clone(),
             message.audience.members.iter().cloned().collect(),
         )),
+        _ => None,
+    };
+    if let Input::Percept(message) = &env.input
+        && ctx.router.is_external_chat_place(&message.place)
+        && asks_for_an_answer(message)
+    {
+        ctx.owed
+            .heard(core.state().soul_actor_id.as_str(), message, now);
+    }
+    let answered_place = match &env.input {
+        Input::ModelResult { request_id, .. } => core
+            .turn_cause_and_place_for_request(*request_id)
+            .map(|(_, place)| place),
         _ => None,
     };
     doors.set_wake_hint(derive_wake_hint(core, &env.input));
@@ -1048,6 +1083,15 @@ fn process_one(
                 for entry in pq.core_capability_catalog() {
                     core.register_capability_item(entry);
                 }
+            }
+            let goes_on = effects.iter().any(|effect| match effect {
+                Effect::Model { .. } => true,
+                Effect::Dispatch(action) => action.capability_id.as_str() != "chat.speak",
+                _ => false,
+            });
+            let failed = new_events.iter().any(|ev| ev.kind == EventKind::Failure);
+            if let Some(place) = answered_place.filter(|_| !goes_on && !failed) {
+                ctx.owed.settled(&place);
             }
             let last_error = last_error_of_failed_turn(core, ctx, &new_events);
             let is_digest_turn = new_events.iter().any(|ev| {

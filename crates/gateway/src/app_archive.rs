@@ -29,10 +29,75 @@ pub struct Archived {
 }
 
 impl Archived {
+    /// Whether `soul` wrote it itself, so that its own log has it.
+    #[must_use]
+    pub fn is_said_by(&self, soul: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.payload)
+            .is_ok_and(|said| said["assistant"]["id"].as_str() == Some(soul))
+    }
+
     #[must_use]
     pub fn message(&self) -> Option<AppMessage> {
         AppMessage::read(&self.place, self.payload.as_bytes())
     }
+}
+
+/// Somebody who writes in a connected app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
+    /// It is the account that is linked.
+    pub me: bool,
+    /// The name is from the address book of the owner.
+    pub in_book: bool,
+}
+
+/// What an assistant wrote in connected apps and that arrived there: place, message and time. Kept
+/// for the assistant that takes the app over.
+#[must_use]
+pub(crate) fn answers_of(
+    log: &[monoharness_core::EventRecord],
+    soul: &str,
+    name: &str,
+) -> Vec<(String, String, Time)> {
+    use monoharness_core::{EventDetail, EventKind};
+    use monoharness_protocol::ReceiptOutcome;
+    let arrived: std::collections::BTreeSet<_> = (log.iter())
+        .filter_map(|event| match &event.detail {
+            Some(EventDetail::Receipt {
+                outcome: ReceiptOutcome::Done,
+                action_id,
+                ..
+            }) => Some(action_id),
+            _ => None,
+        })
+        .collect();
+    let answers = log.iter().filter_map(|event| {
+        let Some(EventDetail::Action {
+            capability_id,
+            action_id,
+            ..
+        }) = &event.detail
+        else {
+            return None;
+        };
+        let place = event.place.as_str();
+        let is_answer = event.kind == EventKind::Action
+            && capability_id.as_str() == "chat.speak"
+            && crate::concierge::chats::is_connected_app(place)
+            && arrived.contains(action_id);
+        is_answer.then(|| {
+            let said = serde_json::json!({
+                "type": "text",
+                "message_id": format!("said-{soul}-{}", event.seq.as_u64()),
+                "from_me": true,
+                "assistant": { "id": soul, "name": name },
+                "text": crate::runtime::extract_plain_message_text(event.payload.as_bytes()),
+            });
+            (place.to_owned(), said.to_string(), event.timestamp_ms)
+        })
+    });
+    answers.collect()
 }
 
 const COLUMNS: &str = "m.id, m.soul, m.place, m.at_ms, m.payload";
@@ -57,6 +122,21 @@ impl AppArchive {
                  UNIQUE (soul, place, message_id)
              );
              CREATE INDEX IF NOT EXISTS by_time ON messages (place, at_ms);
+             CREATE INDEX IF NOT EXISTS by_phone
+                 ON messages (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.sender_phone') END);
+             CREATE TABLE IF NOT EXISTS people (
+                 soul TEXT NOT NULL,
+                 place TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 PRIMARY KEY (soul, place)
+             );
+             CREATE TABLE IF NOT EXISTS accounts (
+                 account TEXT PRIMARY KEY,
+                 name TEXT,
+                 phone TEXT,
+                 is_own INTEGER NOT NULL,
+                 in_book INTEGER NOT NULL
+             );
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, tokenize = 'unicode61');",
         )?;
         Ok(Self { db: Mutex::new(db) })
@@ -80,7 +160,13 @@ impl AppArchive {
     /// # Errors
     /// When the archive cannot be written.
     pub fn give(&self, from: &str, to: &str, prefix: &str) -> rusqlite::Result<usize> {
-        self.db.lock_unpoisoned("app archive").execute(
+        let db = self.db.lock_unpoisoned("app archive");
+        db.execute(
+            "UPDATE OR REPLACE people SET soul = ?2
+             WHERE soul = ?1 AND substr(place, 1, length(?3)) = ?3",
+            [from, to, prefix],
+        )?;
+        db.execute(
             "UPDATE OR IGNORE messages SET soul = ?2
              WHERE soul = ?1 AND substr(place, 1, length(?3)) = ?3",
             [from, to, prefix],
@@ -99,7 +185,14 @@ impl AppArchive {
         written: Time,
     ) -> rusqlite::Result<()> {
         let payload = String::from_utf8_lossy(payload);
-        let native: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+        let mut native: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+        if native["type"] == "person" {
+            return self.know_person(soul, place, &native);
+        }
+        let members = (native["type"] == "chat").then(|| native["members"].take());
+        if let Some(members) = members.as_ref().and_then(serde_json::Value::as_array) {
+            self.know_members(members)?;
+        }
         let at = i64::try_from(written.as_millis()).unwrap_or(i64::MAX);
         // One that only says that the chat is there has no number, and is no message to show.
         let message_id = match native["message_id"].as_str() {
@@ -129,6 +222,129 @@ impl AppArchive {
             )?;
         }
         step.commit()
+    }
+
+    /// Remembers who the members of a group are, for those that the address book does not have.
+    fn know_members(&self, members: &[serde_json::Value]) -> rusqlite::Result<()> {
+        let mut db = self.db.lock_unpoisoned("app archive");
+        let step = db.transaction()?;
+        for member in members {
+            let accounts = member["accounts"].as_array().into_iter().flatten();
+            for account in accounts.filter_map(serde_json::Value::as_str) {
+                step.execute(
+                    "INSERT INTO accounts (account, name, phone, is_own, in_book)
+                     VALUES (?1, ?2, ?3, 0, 0)
+                     ON CONFLICT (account) DO UPDATE
+                     SET name = coalesce(excluded.name, name), phone = excluded.phone
+                     WHERE in_book = 0",
+                    params![account, member["name"].as_str(), member["phone"].as_str()],
+                )?;
+            }
+        }
+        step.commit()
+    }
+
+    /// Calls somebody what the owner calls them in the address book of the app, also in what they
+    /// wrote before.
+    fn know_person(
+        &self,
+        soul: &str,
+        place: &str,
+        person: &serde_json::Value,
+    ) -> rusqlite::Result<()> {
+        let Some(name) = person["sender_name"].as_str().filter(|n| !n.is_empty()) else {
+            return Ok(());
+        };
+        let is_own = person["me"] == true;
+        let mut db = self.db.lock_unpoisoned("app archive");
+        let step = db.transaction()?;
+        let accounts = person["accounts"].as_array().into_iter().flatten();
+        for account in accounts.filter_map(serde_json::Value::as_str) {
+            step.execute(
+                "INSERT OR REPLACE INTO accounts (account, name, phone, is_own, in_book)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+                params![account, name, person["sender_phone"].as_str(), is_own],
+            )?;
+        }
+        if is_own {
+            return step.commit();
+        }
+        step.execute(
+            "INSERT OR REPLACE INTO people (soul, place, name) VALUES (?1, ?2, ?3)",
+            [soul, place, name],
+        )?;
+        if let Some(phone) = person["sender_phone"].as_str() {
+            const THEIRS: &str = "soul = ?1
+                 AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.sender_phone') END = ?2
+                 AND json_extract(payload, '$.from_me') IS NOT 1
+                 AND json_extract(payload, '$.sender_name') IS NOT ?3";
+            step.execute(
+                &format!(
+                    "UPDATE words SET text = ?3 || ' ' || text
+                     WHERE rowid IN (SELECT id FROM messages WHERE {THEIRS})"
+                ),
+                [soul, phone, name],
+            )?;
+            step.execute(
+                &format!(
+                    "UPDATE messages SET payload = json_set(payload, '$.sender_name', ?3)
+                     WHERE {THEIRS}"
+                ),
+                [soul, phone, name],
+            )?;
+        }
+        step.commit()
+    }
+
+    /// Who has an account: called as in the address book, or as they call themselves in what they
+    /// wrote, or by their number.
+    pub fn person(&self, account: &str) -> Option<Person> {
+        let db = self.db.lock_unpoisoned("app archive");
+        db.query_row(
+            "SELECT coalesce(name,
+                 (SELECT json_extract(payload, '$.sender_name') FROM messages
+                  WHERE CASE WHEN json_valid(payload) THEN json_extract(payload, '$.sender_phone') END = phone
+                    AND json_extract(payload, '$.sender_name') IS NOT NULL
+                    AND json_extract(payload, '$.from_me') IS NOT 1
+                  LIMIT 1),
+                 phone), is_own, in_book
+             FROM accounts WHERE account = ?1",
+            [account.trim_start_matches('+')],
+            |row| {
+                Ok(row.get::<_, Option<String>>(0)?.map(|name| Person {
+                    name,
+                    me: row.get(1).unwrap_or_default(),
+                    in_book: row.get(2).unwrap_or_default(),
+                }))
+            },
+        )
+        .optional()
+        .unwrap_or_default()
+        .flatten()
+    }
+
+    /// `text` with names in place of the accounts that it mentions, and whom it mentions. `None`
+    /// when there is nothing to change.
+    pub fn with_names(&self, text: &str) -> Option<(String, Vec<serde_json::Value>)> {
+        let (mut out, mut mentions) = (String::new(), Vec::new());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once('@') {
+            out.push_str(before);
+            out.push('@');
+            let end = after
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let (account, more) = after.split_at(end);
+            if let Some(Person { name, me, .. }) = self.person(account) {
+                out.push_str(&name);
+                mentions.push(serde_json::json!({ "name": name, "me": me }));
+            } else {
+                out.push_str(account);
+            }
+            rest = more;
+        }
+        out.push_str(rest);
+        (!mentions.is_empty()).then_some((out, mentions))
     }
 
     /// Up to `limit` messages of `place` written before `before`, oldest first.
@@ -164,8 +380,20 @@ impl AppArchive {
         )
     }
 
-    /// What `place` is called in its latest message that names it.
+    /// What `place` is called: the name of its person in the address book, or the one in its latest
+    /// message that has one.
     pub fn title(&self, soul: &str, place: &str) -> Option<String> {
+        let known = (self.db.lock_unpoisoned("app archive"))
+            .query_row(
+                "SELECT name FROM people WHERE soul IN ('', ?1) AND place = ?2",
+                [soul, place],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or_default();
+        if known.is_some() {
+            return known;
+        }
         let recent = self.before(soul, place, Before::END, 200);
         recent.iter().rev().find_map(|m| m.message()?.chat)
     }
@@ -185,6 +413,39 @@ impl AppArchive {
             rows.collect()
         };
         read().unwrap_or_default()
+    }
+
+    /// One message by the id that its app gave it.
+    pub fn message(&self, place: &str, message_id: &str) -> Option<Archived> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM messages m WHERE m.place = ?1 AND m.message_id = ?2 LIMIT 1"
+        );
+        self.read(&sql, [place, message_id]).pop()
+    }
+
+    /// The message that was written at the place of `message` after it.
+    pub fn next(&self, message: &Archived) -> Option<Archived> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM messages m
+             WHERE m.place = ?1 AND m.message_id != '' AND (m.at_ms, m.id) > (?2, ?3)
+               AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.message_id') END IS NOT NULL
+             ORDER BY m.at_ms, m.id LIMIT 1"
+        );
+        let at = i64::try_from(message.at_ms).unwrap_or(i64::MAX);
+        self.read(&sql, params![message.place, at, message.id])
+            .pop()
+    }
+
+    /// The assistant that has the old messages of `place`; empty when they are everybody's.
+    pub fn holder(&self, place: &str) -> Option<String> {
+        let db = self.db.lock_unpoisoned("app archive");
+        db.query_row(
+            "SELECT soul FROM messages WHERE place = ?1 ORDER BY at_ms DESC, id DESC LIMIT 1",
+            [place],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap_or_default()
     }
 
     /// Whether a chat has anything here.
@@ -313,8 +574,55 @@ mod tests {
             (Some("Pengurus"), "")
         );
 
+        let plain = "no JSON at all".as_bytes();
+        (archive.keep_message("", "wa:group:1@g.us", plain, Time::from_millis(98))).expect("kept");
+        // The address book of the app names people, also in what they wrote before.
+        let person = serde_json::json!({"type": "person", "sender_name": "Bu Ratna Dewi", "sender_phone": "+628111", "accounts": ["73041086251252"], "history": true});
+        let silent = "wa:dm:628222@s.whatsapp.net";
+        let said = serde_json::json!({"type": "text", "message_id": "g2", "sender_name": "🦈", "sender_phone": "+628111", "text": "siap"});
+        for (at_place, payload) in [("wa:group:1@g.us", &said), (silent, &person)] {
+            (archive.keep_message(
+                "",
+                at_place,
+                payload.to_string().as_bytes(),
+                Time::from_millis(100),
+            ))
+            .expect("kept");
+        }
+        let last = archive.before("soul", "wa:group:1@g.us", Before::END, 1);
+        let from = last[0].message().expect("a message").from;
+        assert_eq!(from.as_deref(), Some("Bu Ratna Dewi"));
+        assert_eq!(archive.search("soul", "dewi", 5).len(), 1);
+        assert_eq!(
+            archive.title("soul", silent).as_deref(),
+            Some("Bu Ratna Dewi")
+        );
+        assert!(!archive.has("soul", silent), "a name is no chat");
+        let (text, mentions) = archive
+            .with_names("halo @73041086251252, a@b.c")
+            .expect("named");
+        assert_eq!(text, "halo @Bu Ratna Dewi, a@b.c");
+        assert_eq!(mentions[0]["me"], false);
+        assert_eq!(archive.with_names("harga @50000000"), None);
+        let group = serde_json::json!({"type": "chat", "chat_title": "Arisan", "text": "", "members": [
+            {"accounts": ["9757", "62822"], "name": null, "phone": "+62822"},
+            {"accounts": ["73041086251252"], "name": "Lain", "phone": "+628111"},
+        ]});
+        let at = Time::from_millis(1);
+        (archive.keep_message("", "wa:group:9@g.us", group.to_string().as_bytes(), at))
+            .expect("kept");
+        assert_eq!(archive.with_names("@9757").expect("named").0, "@+62822");
+        let named = archive.person("73041086251252").expect("known");
+        assert_eq!(
+            (named.name.as_str(), named.in_book),
+            ("Bu Ratna Dewi", true)
+        );
+
         let given = archive.give("", "mia", "wa:dm:").expect("given");
         assert_eq!((given, archive.has("soul", ratna)), (5, false));
+        assert_eq!(archive.holder(ratna).as_deref(), Some("mia"));
+        assert_eq!(archive.holder("wa:group:1@g.us").as_deref(), Some(""));
+        assert_eq!(archive.holder("wa:dm:0"), None);
         assert!(archive.has("mia", ratna) && archive.has("soul", "wa:group:1@g.us"));
     }
 }

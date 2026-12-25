@@ -254,6 +254,17 @@ export interface TurnQuestionItem {
 }
 
 /** What a plugin shows while it is being connected; it changes until `state` says how it ended. */
+/** One change of the app. It names what was changed and holds no value. */
+export interface Change {
+  at_ms: number;
+  /** The name of the assistant that did it; missing for the owner. */
+  by?: string;
+  did: "added" | "changed" | "deleted" | "switched_on" | "switched_off";
+  thing: "assistant" | "channel" | "app" | "settings";
+  name: string;
+  about?: string;
+}
+
 export interface Interaction {
   id: string;
   kind: { kind: string; qr_data?: string; code?: string; url?: string; message?: string };
@@ -407,6 +418,8 @@ export interface MessagePage {
 /** A message as a connected app knows it. Its bytes are attachments; without them only this is known. */
 export interface AppNative {
   type: "text" | "media" | "sticker" | "location" | "contact" | "poll_create";
+  message_id?: string;
+  mime_type?: string;
   kind?: "image" | "video" | "gif" | "voice" | "audio" | "document";
   seconds?: number;
   filename?: string;
@@ -421,6 +434,12 @@ export interface AppNative {
   question?: string;
   options?: string[];
   quoted_text?: string;
+  /** Who wrote what is quoted; `me` is the account of the plugin itself. */
+  quoted_from?: { name: string; me?: boolean };
+  /** Whom the text names with `@`; `me` is the account that the assistant answers from. */
+  mentions?: { name: string; me?: boolean }[];
+  /** Only the app itself may show it, and only once. */
+  seen_once?: boolean;
   /** Written before the app was connected. */
   history?: boolean;
 }

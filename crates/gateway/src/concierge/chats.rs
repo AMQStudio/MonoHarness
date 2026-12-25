@@ -19,6 +19,8 @@ pub struct AppMessage {
     pub phone: Option<String>,
     /// The owner wrote it in that app.
     pub from_me: bool,
+    /// The name of the assistant that wrote it, when it had the app before another one.
+    pub assistant: Option<String>,
     /// Its words. Something without words has a sign and what is known about it; a reaction, an
     /// edit or a deletion has none.
     pub text: String,
@@ -43,7 +45,8 @@ impl AppMessage {
             is_group: more["chat_kind"].as_str() == Some("group"),
             from,
             phone: name("sender_phone").filter(|_| !from_me),
-            from_me,
+            from_me: from_me && more["assistant"].is_null(),
+            assistant: more["assistant"]["name"].as_str().map(ToOwned::to_owned),
             text: text.trim().to_owned(),
         })
     }
@@ -112,6 +115,8 @@ impl Heard {
         }
         let from = if said.from_me {
             "the owner".to_owned()
+        } else if let Some(name) = said.assistant {
+            format!("{name}, the assistant here before")
         } else {
             said.from.unwrap_or_default()
         };
@@ -413,6 +418,12 @@ pub(super) async fn handle_chats_read(
         {
             let chat = chats.entry(last.place.clone()).or_default();
             chat.name.get_or_insert(name);
+        }
+    }
+    // Where only the owner wrote, the address book of the app knows the person.
+    if let Some(archive) = owner.handle().router().archive() {
+        for (place, chat) in chats.iter_mut().filter(|(_, chat)| chat.name.is_none()) {
+            chat.name = askers.iter().find_map(|soul| archive.title(soul, place));
         }
     }
     let mut chats: Vec<_> = chats.into_iter().collect();

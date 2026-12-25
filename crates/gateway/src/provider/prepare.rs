@@ -31,6 +31,7 @@ pub(crate) struct RenderRuntimeConfig {
     pub valve_mode: String,
     pub valve_answer_everyone: bool,
     pub valve_answers_others: bool,
+    pub valve_always_answer: Vec<String>,
     pub valve_toggles: BTreeMap<String, bool>,
     pub data_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
@@ -80,6 +81,7 @@ impl RenderRuntimeConfig {
             valve_answer_everyone: config.valve.answer_everyone,
             valve_answers_others: config.valve.answer_everyone
                 || !config.valve.always_answer.is_empty(),
+            valve_always_answer: config.valve.always_answer.clone(),
             valve_toggles,
             data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,
@@ -991,6 +993,8 @@ impl GatewayModelExecutor {
             rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
             rt_snap.answer_everyone = Some(rcfg.valve_answer_everyone);
             rt_snap.answers_others = rcfg.valve_answers_others;
+            rt_snap.always_answered = rcfg.valve_always_answer.clone();
+            rt_snap.answers_in = self.messaging_apps_of(soul_id, &rcfg);
             rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
             rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
             let synthetic_guest = ActorId::new("__guest_probe__");
@@ -1305,6 +1309,33 @@ impl GatewayModelExecutor {
             );
         }
         req
+    }
+
+    /// The names of the running messaging apps in which `soul_id` is the one who answers.
+    fn messaging_apps_of(&self, soul_id: &str, rcfg: &RenderRuntimeConfig) -> Vec<String> {
+        let Some(router) = &self.router else {
+            return Vec::new();
+        };
+        let supervisor = self
+            .plugin_supervisor
+            .read_unpoisoned("plugin supervisor lock");
+        let shared: BTreeMap<String, String> = (supervisor.iter())
+            .flat_map(|all| all.list())
+            .filter_map(|info| Some((info.body_id?, info.id)))
+            .collect();
+        let apps = router.connected_bodies().into_iter().filter_map(|body| {
+            let id = match router.body_soul(&body) {
+                Some(soul) if soul == soul_id => body.as_str().split('@').next()?.to_owned(),
+                None if soul_id == crate::souls::DEFAULT_SOUL_ID => {
+                    shared.get(body.as_str())?.clone()
+                }
+                _ => return None,
+            };
+            let is_app = rcfg.plugin_kinds.get(&id).map(String::as_str) == Some("adapter");
+            is_app.then(|| rcfg.plugin_display_names.get(&id).cloned().unwrap_or(id))
+        });
+        let names: BTreeSet<String> = apps.collect();
+        names.into_iter().collect()
     }
 
     /// Returns the shared [`DailyBudgetTracker`].

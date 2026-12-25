@@ -220,7 +220,18 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
             last = Some((at, soul));
         }
     }
+    // Nobody may have written there since the app was connected: then the old messages say whose it is.
+    let in_archive = || {
+        let archive = owner.handle().router().archive()?;
+        let holder = archive.holder(place)?;
+        Some(if holder.is_empty() {
+            default_soul_id(owner)
+        } else {
+            holder
+        })
+    };
     last.map(|(_, soul)| soul)
+        .or_else(in_archive)
         .or_else(|| resolve_soul_for_place(owner, place))
 }
 
@@ -231,6 +242,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/status", get(status_handler))
         .route("/conversations", get(conversations_handler))
+        .route("/chats/file", get(crate::plugin_ui::chat_file_handler))
         .route("/search", get(search_handler))
         .route("/channels", post(channels_create_handler))
         .route(
@@ -378,6 +390,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
                 .put(crate::plugin_ui::ui_visibility_put_handler),
         )
         .route("/activity", get(activity_handler))
+        .route("/changes", get(changes_handler))
         .route("/events/query", get(events_query_handler))
         .route("/events/{id}/explain", get(event_explain_handler))
         .route("/policy", get(policy_handler))

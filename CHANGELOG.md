@@ -4,6 +4,43 @@
 
 ### Promises and watched chats
 
+- Fixed: a messaging app installed from its GitHub address was taken for a tool, so its page had no
+  button to link it. A plugin now says what it is with `kind` in `mono.plugin.toml`, whichever way it is
+  installed from a release.
+- When the AI provider is away, a message in a connected app is answered by itself once it is back:
+  the assistant says once that it comes later and tries again after 1, 4, 10 and 30 minutes.
+- An assistant that has a messaging app is always told whom it answers there now, and that only the
+  setting changes it. Before, "answer only in this group" could end as a note that nothing kept to.
+- People of a connected app have the names of the owner's address book, also in older messages, when
+  the plugin tells them (`type` `person`); a mention shows the name, not the number of the account.
+- Old messages of an app that belongs to one assistant show on the page, its chats have the sign of
+  the app again, and a file that such an assistant saved opens.
+- After `plugin.move` the page still shows what the former assistant answered, with its name.
+- Settings, Advanced, Activity lists what was changed, by whom and when. Assistants read the same
+  list in `harness.state`, so a deleted assistant is no riddle to them.
+- The card that links a phone says when the phone is linked, finishes also when it was closed too
+  early, and no longer calls a connection that never started an expired code.
+- Photos, videos, voice messages, stickers and documents from before an app was connected open when
+  they are pressed: the app fetches them from the phone.
+- The chats of connected apps stand under their app and the assistant it is linked to.
+- Stickers show by themselves. A photo or video to be seen only once says that it opens only in the
+  app on the phone.
+- A quoted message says who wrote it, and a mention is set apart from the words around it. Members of
+  groups who are not in the address book are named too.
+- A location opens in Google Maps.
+- Web addresses in messages of people can be pressed.
+- The emoji picker has every emoji of the current Unicode, found by its name in your language or in
+  English, and puts first what you use most.
+- In a group that an assistant may answer, it answers, reacts with a sign or stays silent, whichever
+  fits. The log says how many messages it weighed.
+- Fixed: the page went blank when the side panel listed a schedule that waits for messages. A part
+  that cannot be shown now says so, and the rest of the page stays.
+- Fixed: while an answer came in, scrolling down jumped back to the question.
+- Fixed: what a plugin of a single assistant writes to its log was lost.
+- Settings, Advanced lists only what holds for all assistants.
+- Settings has "Providers" in place of "Models", with the accounts first: which model an assistant
+  uses is its own choice. The page of an assistant in the settings shows everything its Profile does.
+- An empty chat of a connected app shows no suggestions of what to ask.
 - A message that belongs to a promise no longer wakes the assistant when nobody answers it at once;
   the promise wakes it at its own time. Before, this could repeat without end.
 - An assistant knows which chats of connected apps it watches with a schedule, and that it learns of

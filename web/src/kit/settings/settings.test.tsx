@@ -8,7 +8,7 @@ import { SETTINGS_SECTIONS, useStore } from "../../store";
 import { mockConfigSchema } from "../../api/mock";
 import { mockApi } from "../../test-utils/mockApi";
 import { chatStoreState, renderWithStore } from "../../test-utils/render";
-import { matchScore, schemaRows } from "./SchemaForm";
+import { OF_ONE_ASSISTANT, matchScore, schemaRows } from "./SchemaForm";
 import { Settings } from "./Settings";
 
 const openai: ProviderInfo = { id: "openai", name: "OpenAI", keyless: false, configured: true, current: true, enabled: true, last_call: { ok: true } };
@@ -331,7 +331,8 @@ describe("Advanced", () => {
     const search = await screen.findByLabelText("Search all settings");
     for (const s of settings) {
       fireEvent.change(search, { target: { value: s.key } });
-      expect((await screen.findAllByTestId("schema-row"))[0]).toHaveTextContent(s.key);
+      if (OF_ONE_ASSISTANT.has(s.key)) expect(screen.queryByText(s.key)).toBeNull();
+      else expect((await screen.findAllByTestId("schema-row"))[0]).toHaveTextContent(s.key);
     }
   });
 

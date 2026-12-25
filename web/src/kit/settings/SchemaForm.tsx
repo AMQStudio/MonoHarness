@@ -75,6 +75,9 @@ function nested(entries: [string[], unknown][]): Tree {
   return out;
 }
 
+/** Each assistant has its own of these; they are set on its page. */
+export const OF_ONE_ASSISTANT = new Set(["soul.name", "soul.timezone", "soul.instructions", "model.alias"]);
+
 const OWNER: Partial<Record<string, SettingsSection>> = { providers: "models", env: "plugins" };
 
 function Control({ row, value, onChange }: { row: SchemaRow; value: string; onChange: (value: string) => void }) {
@@ -113,7 +116,7 @@ export function SchemaForm({ query }: { query: string }) {
     return () => { current = false; };
   }, [api]);
 
-  const rows = useMemo(() => schemaRows(settings ?? [], config), [settings, config]);
+  const rows = useMemo(() => schemaRows((settings ?? []).filter((d) => !OF_ONE_ASSISTANT.has(d.key)), config), [settings, config]);
   const shown = useMemo(() => {
     const scored = rows.map((row) => ({ row, score: matchScore(query, `${row.path.join(".")} ${row.d.label} ${row.d.subsection}`) })).filter((x) => x.score !== null);
     return (query ? scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : scored).map((x) => x.row);
@@ -145,6 +148,10 @@ export function SchemaForm({ query }: { query: string }) {
   const groups = [...Map.groupBy(shown, (row) => row.d.subsection || row.d.section)];
   return (
     <div data-testid="schema-form">
+      <div className="flex flex-wrap items-center gap-2 pb-3 text-sm text-fg2">
+        <p className="min-w-0 flex-1">{t.setPerAssistant}</p>
+        <Button size="sm" variant="outline" onClick={() => setSettings(true, "assistants")}>{t.assistants}</Button>
+      </div>
       {shown.length === 0 ? <Empty>{t.noResults}</Empty> : query ? <div className="divide-y divide-border">{shown.map(item)}</div> : groups.map(([name, list]) => (
         <details key={name} className="border-b border-border">
           <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md hover:bg-hover">

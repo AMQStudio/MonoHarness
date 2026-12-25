@@ -1,12 +1,13 @@
 import {
   Download, ExternalLink, File as FileIcon, Loader2, Music, RotateCcw, ZoomIn, ZoomOut,
 } from "lucide-react";
-import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
+import { Guard } from "./ui/guard";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { Button } from "./ui/button";
 import { DataTableView } from "./viewers/DataTableView";
@@ -163,19 +164,6 @@ export function parseDelimitedTable(text: string, delimiter = ","): string[][] {
     rows.push(row);
   }
   return rows;
-}
-
-class PreviewErrorBoundary extends Component<
-  { fallback: ReactNode; children: ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
-  }
 }
 
 export interface UniversalFilePreviewProps {
@@ -594,14 +582,14 @@ export function UniversalFilePreview({
     );
     const ab = effectiveBytes.buffer;
     return (
-      <PreviewErrorBoundary fallback={fallbackCard}>
+      <Guard fallback={fallbackCard}>
         <Suspense fallback={lazyLoader}>
           {kind === "spreadsheet" ? <SpreadsheetViewer name={name} buffer={ab} /> : null}
           {kind === "docx" ? <DocxViewer name={name} buffer={ab} /> : null}
           {kind === "pptx" ? <PptxViewer buffer={ab} /> : null}
           {kind === "model3d" ? <ThreeDViewer name={name} buffer={ab} /> : null}
         </Suspense>
-      </PreviewErrorBoundary>
+      </Guard>
     );
   }
 

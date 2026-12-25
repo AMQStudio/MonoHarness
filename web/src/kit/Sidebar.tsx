@@ -16,7 +16,7 @@ import { BrandLockup } from "./Brand";
 import { ChannelForm } from "./ChannelForm";
 import { useChatMenu } from "./ChatMenu";
 import { ChatRow } from "./ChatRow";
-import { PluginIcon } from "./PluginIcon";
+import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ResizeHandle } from "./ResizeHandle";
 import { panelKey } from "./SidePanel";
 import { IconButton } from "./ui/button";
@@ -109,6 +109,36 @@ function AddNew() {
   );
 }
 
+/** The chats under one title. Those of connected apps stand under the app and the assistant that it is linked to. */
+interface ChatGroup {
+  key: string;
+  kind: Conversation["kind"];
+  title: string;
+  icon?: ReactNode;
+  chats: Conversation[];
+}
+
+function useChatGroups(chats: Conversation[]): ChatGroup[] {
+  const t = useT();
+  const souls = useStore((s) => s.souls);
+  const plugins = useStore((s) => s.plugins);
+  return useMemo(() => SECTIONS.flatMap(([kind, title]): ChatGroup[] => {
+    const here = chats.filter((c) => c.kind === kind);
+    if (kind !== "app") return here.length ? [{ key: kind, kind, title: t[title], chats: here }] : [];
+    const links = [...new Set(here.map((c) => `${c.plugin ?? ""}@${c.main}`))];
+    return links.map((link) => {
+      const mine = here.filter((c) => `${c.plugin ?? ""}@${c.main}` === link);
+      const plugin = plugins.find((p) => p.id === mine[0].plugin);
+      const assistant = souls.find((x) => x.id === mine[0].main)?.name;
+      return {
+        key: `app-${link}`, kind, chats: mine,
+        title: [plugin ? getPluginDisplayName(plugin) : t.fromApps, assistant].filter(Boolean).join(" · "),
+        icon: plugin ? <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={16} /> : undefined,
+      };
+    });
+  }), [chats, plugins, souls, t]);
+}
+
 const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["app", "fromApps"], ["pair", "betweenAssistants"], ["other", "otherChats"]] as const;
 /** Earlier chats that are listed before "Show more". */
 const LISTED = { app: 12, other: 5 } as const;
@@ -130,6 +160,7 @@ function Chats({ canShare }: { canShare: boolean }) {
   const [onRenamed] = useState(() => () => menuRef.current.stopRenaming());
   const [all, setAll] = useState<readonly string[]>([]);
   const chats = useMemo(() => sortChats(conversations, pinned), [conversations, pinned]);
+  const groups = useChatGroups(chats);
   const waiting = useMemo(() => {
     const asked = new Set(approvals.flatMap(chatsOf));
     return new Set(chats.filter((c) => waitingPlaces[c.place] || asked.has(c.place)).map((c) => c.place));
@@ -149,12 +180,11 @@ function Chats({ canShare }: { canShare: boolean }) {
         <>
           <AwayNote />
           <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} />
-          {SECTIONS.map(([kind, title]) => {
-            const here = chats.filter((c) => c.kind === kind);
-            const shown = (kind === "other" || kind === "app") && !all.includes(kind) ? here.slice(0, LISTED[kind]) : here;
-            return here.length === 0 ? null : (
-              <section key={kind} aria-label={t[title]} data-testid={`chats-${kind}`}>
-                <h2 data-glide={`title-${kind}`} className="px-2.5 pt-3 pb-1 text-sm font-medium text-mutedfg">{t[title]}</h2>
+          {groups.map(({ key, kind, title, icon, chats: here }) => {
+            const shown = (kind === "other" || kind === "app") && !all.includes(key) ? here.slice(0, LISTED[kind]) : here;
+            return (
+              <section key={key} aria-label={title} data-testid={`chats-${kind}`}>
+                <h2 data-glide={`title-${key}`} className="flex items-center gap-1.5 px-2.5 pt-3 pb-1 text-sm font-medium text-mutedfg">{icon}<span className="min-w-0 truncate">{title}</span></h2>
                 <ul>
                   {shown.map((chat) => (
                     <ChatRow
@@ -163,7 +193,7 @@ function Chats({ canShare }: { canShare: boolean }) {
                     />
                   ))}
                 </ul>
-                {(kind === "other" || kind === "app") && here.length > LISTED[kind] ? <Row className="text-mutedfg" onClick={() => setAll(all.includes(kind) ? all.filter((k) => k !== kind) : [...all, kind])}>{all.includes(kind) ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED[kind]))}</Row> : null}
+                {(kind === "other" || kind === "app") && here.length > LISTED[kind] ? <Row className="text-mutedfg" onClick={() => setAll(all.includes(key) ? all.filter((k) => k !== key) : [...all, key])}>{all.includes(key) ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED[kind]))}</Row> : null}
               </section>
             );
           })}

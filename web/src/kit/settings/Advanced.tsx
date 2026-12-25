@@ -79,6 +79,28 @@ function Health() {
   );
 }
 
+/** What was changed, by whom and when. */
+function Changes() {
+  const t = useT();
+  const api = useMonoApi();
+  const locale = useStore((s) => s.resolvedLocale);
+  return (
+    <Loaded load={() => api.getChanges()}>
+      {(all) => (
+        <Section title={t.changesTitle} hint={t.changesHint} testId="changes">
+          {all.length === 0 ? <Empty>{t.changesNone}</Empty> : all.map((c, i) => (
+            <SettingRow
+              key={`${c.at_ms}-${i}`}
+              label={[c.by ?? t.changesYou, t[`changeDid_${c.did}`], t[`changeThing_${c.thing}`], c.name].filter(Boolean).join(" ")}
+              hint={[c.about, new Date(c.at_ms).toLocaleString(locale)].filter(Boolean).join(" · ")}
+            />
+          ))}
+        </Section>
+      )}
+    </Loaded>
+  );
+}
+
 function Activity() {
   const t = useT();
   const api = useMonoApi();
@@ -178,7 +200,7 @@ export function Advanced() {
           </label>
           <SchemaForm query={query.trim()} />
         </div>
-      ) : tab === "usage" ? <Usage /> : tab === "health" ? <Health /> : tab === "activity" ? <Activity /> : <Rules />}
+      ) : tab === "usage" ? <Usage /> : tab === "health" ? <Health /> : tab === "activity" ? <><Changes /><Activity /></> : <Rules />}
     </Page>
   );
 }

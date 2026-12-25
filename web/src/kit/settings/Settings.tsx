@@ -1,5 +1,6 @@
 import { ArrowLeft, Bot, Cpu, Puzzle, Shield, SlidersHorizontal, Terminal, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
+import { Guard } from "../ui/guard";
 import { SETTINGS_SECTIONS, useStore, type DeploymentMode, type SettingsSection } from "../../store";
 import type { Dictionary } from "../../i18n";
 import { Button } from "../ui/button";
@@ -19,9 +20,9 @@ const PAGES: Record<SettingsSection, () => ReactNode> = {
   general: General, models: Models, assistants: Assistants, permissions: Permissions, plugins: Plugins, advanced: Advanced,
 };
 
-export function sectionLabel(id: SettingsSection, t: Dictionary): string {
+export function sectionLabel(id: SettingsSection, t: Dictionary, managed = false): string {
   const labels: Record<SettingsSection, string> = {
-    general: t.setGeneral, models: t.setModels, assistants: t.setAssistants, permissions: t.setPermissions, plugins: t.plugins, advanced: t.setAdvanced,
+    general: t.setGeneral, models: managed ? t.setModels : t.setProviders, assistants: t.setAssistants, permissions: t.setPermissions, plugins: t.plugins, advanced: t.setAdvanced,
   };
   return labels[id];
 }
@@ -77,7 +78,7 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
             return (
               <li key={id} ref={id === current ? showInStrip : undefined} className="shrink-0">
                 <Row icon={<Icon aria-hidden="true" />} active={id === current} aria-current={id === current ? "page" : undefined} data-testid={`settings-${id}`} onClick={() => setSettings(true, id)}>
-                  {sectionLabel(id, t)}
+                  {sectionLabel(id, t, managed)}
                 </Row>
               </li>
             );
@@ -85,7 +86,7 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
         </ul>
       </nav>
       <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl">
-        <div className="mx-auto max-w-[688px] px-4 pt-6 pb-16 md:pt-12"><Current /></div>
+        <div className="mx-auto max-w-[688px] px-4 pt-6 pb-16 md:pt-12"><Guard of={current}><Current /></Guard></div>
       </main>
     </div>
   );

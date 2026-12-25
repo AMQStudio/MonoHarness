@@ -39,7 +39,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
     is_digest_turn: bool,
     new_events: &[EventRecord],
     effects: &[Effect],
-    _now: Time,
+    now: Time,
 ) {
     use monoharness_core::{DoorKind, EventDetail, EventKind};
     use monoharness_protocol::ReceiptOutcome;
@@ -93,10 +93,15 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                     && detail != crate::provider::CANCELLED_BY_OWNER
                     && notified_places.insert(ev.place.clone()) =>
             {
+                use super::owed::Failed;
                 let kind = if detail.to_ascii_lowercase().contains("budget") {
                     crate::notices::GatewayNoticeKind::BudgetExhausted
                 } else {
-                    crate::notices::GatewayNoticeKind::ModelFailure
+                    match ctx.owed.failed(&ev.place, now) {
+                        Failed::ComesLater => crate::notices::GatewayNoticeKind::AnswersLater,
+                        Failed::StillWaiting => continue,
+                        Failed::GivenUp => crate::notices::GatewayNoticeKind::ModelFailure,
+                    }
                 };
                 ctx.router.spawn_direct_reply(
                     ev.place.clone(),

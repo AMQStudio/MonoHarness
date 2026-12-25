@@ -75,7 +75,7 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 | `sender_phone` | Phone number of the sender as `+<country><number>`, when the platform knows it. Leave it out instead of guessing from an id |
 | `from_me` | `true` when the owner wrote it in the app |
 | `history` | `true` for a message from before the app was connected |
-| `type` | `chat` when there is no message, only a chat that exists. Send it with `history` for every group once connected, so that the assistant knows them before anybody writes |
+| `type` | `chat` when there is no message, only a chat that exists. Send it with `history` for every group once connected, so that the assistant knows them before anybody writes. `person` when the address book of the app has a name for somebody: `sender_name`, `sender_phone` and `accounts` (the account numbers that a mention can have; with `me` for the account of the plugin itself), at the place of their private chat, with `history`; what they wrote before gets that name |
 
 ---
 
@@ -84,6 +84,10 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 - **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
 - **`working_cue` -> native typing indicator**: Gateway (`cues` in `monoharness-gateway`) and `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
 - **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
+- **Members**: the message of `type: "chat"` that makes a group known may list `members` as `{ "accounts", "name", "phone" }`, so that people who are not in the address book also have a name.
+- **Quotes**: with `quoted_text` say who wrote it in `quoted_from` as `{ "name", "me" }`.
+- **Mentions**: write names, not account numbers, into `text`, and list them in `mentions` as `{ "name", "me" }`, where `me` is the account of the plugin itself. The page shows them apart from the other words.
+- **Files of old messages**: a message sent with `history` needs no bytes, only what the file is. When somebody opens it, the gateway asks with `blob/get` for `message:` followed by JSON: `place`, `id`, `from_me`, `phone` of who wrote it, and `next`, the message after it (`id`, `from_me`, `at_ms`), each when known. Fetch it from the app then, within 75 seconds, or answer with an error that says "not found". A file that only the app itself may show, such as a photo to be seen once, gets the error `only_in_app`; a new message of that kind carries `seen_once: true`.
 - **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in `facts` in `monoharness-protocol`). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`10 min` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
 
 ---

@@ -2,7 +2,7 @@
 //! for one message: a chat is read in pages from its end, and the list of chats is kept up to date
 //! with the events that are new.
 
-use monoharness_gateway::app_archive::{Archived, Before};
+use monoharness_gateway::app_archive::{AppArchive, Archived, Before};
 use std::collections::{BTreeMap, HashSet};
 
 use monoharness_core::{EventDetail, EventKind, EventRecord};
@@ -135,7 +135,9 @@ async fn archive_page(owner: &GatewayOwner, soul_id: &str, place: &str, end: Bef
         .map(|e| (e.timestamp_ms.as_millis(), e.payload.as_bytes().to_vec()))
         .collect();
     let until_ms = found.last().map_or(0, |m| m.at_ms + 1);
-    found.retain(|m| !heard.contains(&(m.at_ms, m.payload.as_bytes().to_vec())));
+    found.retain(|m| {
+        !heard.contains(&(m.at_ms, m.payload.as_bytes().to_vec())) && !m.is_said_by(soul_id)
+    });
     ChatPage {
         from_ms: older.map_or(0, |(at_ms, _)| at_ms),
         until_ms: Some(until_ms),
@@ -156,6 +158,74 @@ async fn archive_page(owner: &GatewayOwner, soul_id: &str, place: &str, end: Bef
 /// A page of the chat of `members`, the first of whom sets where it begins. `cursor` is what the
 /// page after it gave as `older`: the time it begins, and where to go on in each log.
 pub(crate) async fn chat_page(
+    owner: &GatewayOwner,
+    members: &[&str],
+    place: &str,
+    cursor: Option<&str>,
+) -> Result<ChatPage, AdminError> {
+    let mut page = read_page(owner, members, place, cursor).await?;
+    if monoharness_gateway::concierge::chats::is_connected_app(place)
+        && let Some(archive) = owner.handle().router().archive()
+    {
+        for event in page.logs.iter_mut().flat_map(|(_, events)| events) {
+            name_people(&archive, place, event);
+        }
+    }
+    Ok(page)
+}
+
+/// Shows who wrote, who is mentioned and who is answered by the names of the address book.
+fn name_people(archive: &AppArchive, place: &str, event: &mut Value) {
+    let Some(payload) = event.get("payload").map(crate::sse::value_text) else {
+        return;
+    };
+    let Ok(mut said) = serde_json::from_str::<Value>(&payload) else {
+        return;
+    };
+    if !said.is_object() {
+        return;
+    }
+    if let Some(name) = writer(archive, &said) {
+        said["sender_name"] = json!(name);
+    }
+    if let Some((text, mentions)) = said["text"].as_str().and_then(|t| archive.with_names(t)) {
+        said["text"] = json!(text);
+        said["mentions"] = json!(mentions);
+    }
+    if let Some((text, _)) = (said["quoted_text"].as_str()).and_then(|t| archive.with_names(t)) {
+        said["quoted_text"] = json!(text);
+    }
+    if said["quoted_text"].is_string() && said["quoted_from"].is_null() {
+        let answered = (said["reply_to_message_id"].as_str())
+            .and_then(|id| archive.message(place, id))
+            .and_then(|old| serde_json::from_str::<Value>(&old.payload).ok());
+        if let Some(answered) = answered
+            && let Some(name) = writer(archive, &answered)
+        {
+            said["quoted_from"] = json!({ "name": name, "me": answered["from_me"] == true });
+        }
+    }
+    event["payload"] = json!(said.to_string());
+}
+
+/// What the writer of a message is called. A name without a letter gets the number beside it.
+fn writer(archive: &AppArchive, said: &Value) -> Option<String> {
+    let phone = said["sender_phone"].as_str();
+    if let Some(person) = phone.and_then(|phone| archive.person(phone))
+        && person.in_book
+        && !person.me
+    {
+        return Some(person.name);
+    }
+    match (said["sender_name"].as_str(), phone) {
+        (Some(name), Some(phone)) if !name.contains(char::is_alphanumeric) => {
+            Some(format!("{name} {phone}"))
+        }
+        (name, phone) => name.or(phone).map(ToOwned::to_owned),
+    }
+}
+
+async fn read_page(
     owner: &GatewayOwner,
     members: &[&str],
     place: &str,
@@ -320,7 +390,7 @@ impl ChatState {
         let from = if said.from_me {
             "person".to_owned()
         } else {
-            said.from.clone().unwrap_or_default()
+            (said.assistant.clone().or_else(|| said.from.clone())).unwrap_or_default()
         };
         Some(Self {
             last_activity_ms: last.at_ms,

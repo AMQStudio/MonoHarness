@@ -264,6 +264,11 @@ pub struct PluginSupervisor {
 }
 
 impl PluginSupervisor {
+    /// Where the words of its plugins are written down.
+    pub(crate) fn runlog(&self) -> RunLog {
+        self.inner.runlog.clone()
+    }
+
     /// Creates a supervisor for `configs` (nothing is started yet).
     #[must_use]
     pub fn new(

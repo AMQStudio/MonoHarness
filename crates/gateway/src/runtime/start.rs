@@ -204,6 +204,7 @@ impl GatewayRuntime {
             stats: ownership_stats.clone(),
             pre_queue_service: pre_queue_for_owner,
             guest_notice_cooldown: std::collections::HashMap::new(),
+            owed: super::owed::Owed::default(),
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
             promises_snapshot: Arc::clone(&promises_snapshot),

@@ -458,6 +458,13 @@ impl GatewayOwner {
             "expected_epoch": epoch,
             "config_patch": { "plugins": plugins_patch },
         }))?;
+        let did = if enabled {
+            crate::changes::Did::SwitchedOn
+        } else {
+            crate::changes::Did::SwitchedOff
+        };
+        let (app, assistant) = (self.plugin_name(id), self.soul_display_name(sid));
+        self.note_change(did, crate::changes::Thing::App, &app, &assistant);
         if let Some(sup) = self.handle.soul_supervisor(sid)
             && sup.info(id).is_some()
         {
@@ -608,9 +615,13 @@ impl GatewayOwner {
             crate::souls::DEFAULT_SOUL_ID => String::new(),
             other => other.to_owned(),
         };
+        let answers = crate::app_archive::answers_of(&log, from, &self.soul_display_name(from));
         let (app, from, to) = (app.to_owned(), owner(from), owner(to));
         tokio::task::spawn_blocking(move || {
             archive.give(&from, &to, &app)?;
+            for (place, payload, at) in answers.iter().filter(|(p, _, _)| p.starts_with(&app)) {
+                archive.keep_message(&to, place, payload.as_bytes(), *at)?;
+            }
             for event in &log {
                 let place = event.place.as_str();
                 if event.kind == monoharness_core::EventKind::Percept && place.starts_with(&app) {

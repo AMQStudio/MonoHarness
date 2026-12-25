@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use monoharness_reason::SecretString;
 
-use crate::config::PluginConfig;
+use crate::config::{PluginConfig, PluginKind};
 
 /// Environment variable pointing a spawned plugin to its own self-managed TOML config file.
 pub const ENV_PLUGIN_CONFIG: &str = "MONOHARNESS_PLUGIN_CONFIG";
@@ -47,7 +47,7 @@ pub struct PluginEnvContext {
 pub struct BuiltinExtension {
     pub id: String,
     pub display_name: String,
-    pub kind: crate::config::PluginKind,
+    pub kind: PluginKind,
     pub manifest_toml: &'static str,
     pub metadata_json: &'static str,
     pub ui_files: &'static [(&'static str, &'static str)],
@@ -1131,13 +1131,19 @@ pub struct PluginManifest {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// What the plugin is to MonoHarness, whichever way it was installed.
+    #[serde(skip)]
+    pub kind: Option<PluginKind>,
     #[serde(flatten)]
     pub visual: PluginVisualMetadata,
 }
 
 impl PluginManifest {
     fn has_any_metadata(&self) -> bool {
-        self.display_name.is_some() || self.icon.is_some() || !self.visual.is_empty()
+        self.display_name.is_some()
+            || self.icon.is_some()
+            || self.kind.is_some()
+            || !self.visual.is_empty()
     }
 }
 
@@ -1239,6 +1245,14 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
         None => None,
     };
 
+    let kind = manifest_field(&doc, "kind")
+        .map(|item| {
+            item.as_str()
+                .and_then(PluginKind::parse)
+                .ok_or_else(|| "plugin manifest kind must be 'adapter' or 'capability'".to_owned())
+        })
+        .transpose()?;
+
     let assistant_scope = match manifest_field(&doc, "assistant_scope") {
         Some(item) => {
             let s = item
@@ -1260,6 +1274,7 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
     Ok(PluginManifest {
         display_name,
         icon,
+        kind,
         visual: PluginVisualMetadata {
             assistant_scope,
             ..PluginVisualMetadata::default()

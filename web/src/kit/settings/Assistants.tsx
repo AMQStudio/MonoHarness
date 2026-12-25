@@ -1,15 +1,15 @@
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { PluginInfo, ResetMode, Soul } from "../../api/types";
+import { useState } from "react";
+import type { ResetMode, Soul } from "../../api/types";
 import { useStore } from "../../store";
 import { BotAvatar } from "../BotAvatar";
 import { useMonoApi } from "../MonoClientProvider";
-import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Stay } from "../ui/stay";
 import { useT } from "../useT";
-import { Empty, Page, Section, SettingRow, SwitchRow, byKind, errorText } from "./parts";
+import { AssistantDetails } from "./AssistantDetails";
+import { Page, Section, SettingRow, errorText } from "./parts";
 
 /** Clearing reaches the memory of every assistant, so it is offered for all of them together. */
 function ClearMemory({ onClose }: { onClose: () => void }) {
@@ -61,54 +61,12 @@ function ClearMemory({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function AssistantPlugins({ soul }: { soul: Soul }) {
-  const t = useT();
-  const api = useMonoApi();
-  const setSettings = useStore((s) => s.setSettings);
-  const [general, setGeneral] = useState<PluginInfo[]>([]);
-  const [rows, setRows] = useState<PluginInfo[] | null>(null);
-  const load = async () => {
-    const [all, own] = await Promise.all([api.listPlugins(), api.listPlugins(soul.id)]);
-    setGeneral(all);
-    setRows(own);
-  };
-  useEffect(() => { void load().catch(() => setRows([])); }, [api, soul.id]);
-  // What is off for everyone is switched on under Plugins; one's own choice can only narrow it.
-  const shown = (rows ?? []).filter((p) => p.assistant_scope === "per_assistant" || general.some((g) => g.id === p.id && g.enabled));
-  if (rows === null || shown.length === 0) return <Section title={t.plugins} testId="assistant-plugins"><Empty>{rows === null ? t.loading : t.setNoPlugins}</Empty></Section>;
-  return byKind(shown, t).map(({ title, plugins }) => (
-    <Section key={title} title={title} testId="assistant-plugins">
-      {plugins.map((p) => {
-        const name = getPluginDisplayName(p);
-        const own = p.assistant_scope === "per_assistant";
-        return (
-          <SwitchRow
-            key={p.id}
-            icon={<PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={22} />}
-            label={name}
-            checked={p.enabled}
-            disabled={p.managed}
-            onSave={async (next) => { await api.pluginAction(p.id, next ? "enable" : "disable", soul.id); await load(); }}
-            testId={`assistant-plugin-${p.id}`}
-            extra={own ? <Button size="sm" variant="ghost" aria-label={`${t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", `${p.id}@${soul.id}`)}>{t.setManage}</Button> : null}
-          />
-        );
-      })}
-    </Section>
-  ));
-}
-
 function Assistant({ soul }: { soul: Soul }) {
   const t = useT();
   const setSettings = useStore((s) => s.setSettings);
-  const edit = useStore((s) => s.setAssistantForm);
   return (
     <Page title={soul.name} lead={soul.bio} icon={<BotAvatar soul={soul} size={32} />} back={{ label: t.setAssistants, onClick: () => setSettings(true, "assistants") }}>
-      <Section title={t.setAbout} action={<Button size="sm" variant="outline" onClick={() => edit(soul.id)}>{t.edit}</Button>}>
-        <SettingRow label={t.instructions} hint={<span className="line-clamp-4 whitespace-pre-wrap">{soul.instructions || t.setNoInstructions}</span>} />
-        <SettingRow label={t.memoryStats} hint={t.setRemembers.replace("{n}", (soul.memory_facts ?? 0).toLocaleString())} />
-      </Section>
-      <AssistantPlugins soul={soul} />
+      <AssistantDetails soul={soul} />
     </Page>
   );
 }

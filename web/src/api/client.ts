@@ -6,7 +6,7 @@ import {
   mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
-import type {
+import type { Change,
   Proposal, TaskChanges,
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
@@ -567,6 +567,11 @@ export const api = {
     const [promised, handed] = await Promise.all([request<Raw>("/api/promises"), request<Raw>("/api/delegations")]);
     const promises = arr<Raw>(promised.promises).filter((p) => p.kind !== "schedule").map((p): Job => ({ ...normJob(p), state: "later" }));
     return [...arr<Raw>(handed.delegations).map(normJob), ...promises].filter((j) => !j.soul_id || soulIds.includes(j.soul_id));
+  },
+  /** What the owner or an assistant changed lately, the newest first. */
+  async getChanges(): Promise<Change[]> {
+    if (isMockApi()) return [];
+    return arr<Change>((await request<Raw>("/api/changes")).changes);
   },
   async getActivity(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockActivity;

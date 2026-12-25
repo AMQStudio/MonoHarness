@@ -9,6 +9,7 @@
 //! gateway command registry (`GatewayOwner::command_run_soul`) — the same
 //! governed path slash commands take.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use axum::Json;
@@ -18,6 +19,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use monoharness_gateway::BodyTransportConfig;
+use monoharness_gateway::app_archive::Archived;
 use monoharness_gateway::marketplace::plugin_install_root;
 use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
@@ -805,6 +807,7 @@ pub fn validate_blob_handle(handle: &str) -> bool {
 pub async fn plugin_blob_handler(
     State(state): State<AppState>,
     AxumPath((plugin_id, handle)): AxumPath<(String, String)>,
+    axum::extract::Query(asked): axum::extract::Query<BTreeMap<String, String>>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !valid_plugin_id(&plugin_id) {
@@ -813,16 +816,20 @@ pub async fn plugin_blob_handler(
     if !validate_blob_handle(&handle) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
     }
-    let Some(mut info) = state.owner.supervisor().info(&plugin_id) else {
+    // An assistant with a plugin of its own has its files there.
+    let own = (asked.get("soul_id"))
+        .and_then(|soul| state.owner.handle().soul_supervisor(soul))
+        .filter(|own| own.info(&plugin_id).is_some());
+    let shared = state.owner.supervisor();
+    let supervisor = own.as_deref().unwrap_or(shared);
+    let Some(mut info) = supervisor.info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
     if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
-        state
-            .owner
-            .supervisor()
+        supervisor
             .activate_for(&[format!("on_ui:{plugin_id}")])
             .await;
-        if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+        if let Some(updated) = supervisor.info(&plugin_id) {
             info = updated;
         }
     }
@@ -834,11 +841,55 @@ pub async fn plugin_blob_handler(
         .as_deref()
         .map(BodyId::new)
         .unwrap_or_else(|| BodyId::new(&plugin_id));
+    blob_response(&state, &body_id, &handle, &headers).await
+}
+
+/// `GET /api/chats/file?place=…&message_id=…`: the photo, voice message or document of a message
+/// from before its app was connected. The app fetches it when somebody opens it.
+pub async fn chat_file_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(asked): axum::extract::Query<BTreeMap<String, String>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let named = |key: &str| asked.get(key).map(String::as_str).unwrap_or_default();
+    let (place, id) = (named("place"), named("message_id"));
+    let router = state.owner.handle().router();
+    let Some(message) = router.archive().and_then(|old| old.message(place, id)) else {
+        return err_json(StatusCode::NOT_FOUND, "message_not_found");
+    };
+    let Some(body) = router.body_of_place_or_prefix(&PlaceId::new(place)) else {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+    };
+    let read = |old: &Archived| -> Value { serde_json::from_str(&old.payload).unwrap_or_default() };
+    let next = (router.archive()).and_then(|old| old.next(&message));
+    let next = next.map(|next| {
+        let said = read(&next);
+        json!({ "id": said["message_id"], "from_me": said["from_me"] == true, "at_ms": next.at_ms })
+    });
+    let said = read(&message);
+    let file = json!({ "place": place, "id": id, "from_me": said["from_me"] == true, "phone": said["sender_phone"], "next": next });
+    let file = format!("message:{file}");
+    let mut answer = blob_response(&state, &body, &file, &headers).await;
+    if answer.status().is_success() {
+        // It never changes, and the phone should not be asked for it again.
+        let keep = axum::http::HeaderValue::from_static("private, max-age=31536000, immutable");
+        (answer.headers_mut()).insert(axum::http::header::CACHE_CONTROL, keep);
+    }
+    answer
+}
+
+/// Asks a running plugin for a blob and serves it, or the part of it that is wanted.
+async fn blob_response(
+    state: &AppState,
+    body_id: &BodyId,
+    handle: &str,
+    headers: &axum::http::HeaderMap,
+) -> Response {
     let val = match state
         .owner
         .handle()
         .router()
-        .get_body_blob(&body_id, &handle)
+        .get_body_blob(body_id, handle)
         .await
     {
         Ok(v) => v,
@@ -847,6 +898,9 @@ pub async fn plugin_blob_handler(
         }
         Err(monoharness_gateway::BodyRpcError::Protocol(err)) => {
             let lower = err.message.to_ascii_lowercase();
+            if lower.contains("only_in_app") {
+                return err_json(StatusCode::GONE, "only_in_app");
+            }
             if err.code == -32001 || lower.contains("not found") || lower.contains("blob_not_found")
             {
                 return err_json(StatusCode::NOT_FOUND, "blob_not_found");

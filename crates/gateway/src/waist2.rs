@@ -2543,7 +2543,12 @@ impl BodyRouter {
                 blob_ref: blob_ref.to_owned(),
                 expected_sha256: None,
             },
-            15_000,
+            // A file of an old message comes from the person's phone.
+            if blob_ref.starts_with("message:") {
+                75_000
+            } else {
+                15_000
+            },
             self.clock.as_ref(),
         )
         .await

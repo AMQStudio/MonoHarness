@@ -187,6 +187,7 @@ pub struct GatewayOwner {
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     channels_changed_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    changes: Arc<crate::changes::Changes>,
     /// Tracks chat titles whose generation already failed so they are logged once and not retried.
     failed_title_keys: Arc<Mutex<std::collections::BTreeSet<String>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
@@ -258,6 +259,7 @@ impl GatewayOwner {
             p.owner_actor.as_str(),
             p.handle.clock().now().as_millis(),
         );
+        let changes = Arc::new(crate::changes::Changes::of(&p.data_dir));
         let owner = Self {
             handle: p.handle,
             supervisor: p.supervisor,
@@ -281,6 +283,7 @@ impl GatewayOwner {
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
             channels_changed_hook: Arc::new(Mutex::new(None)),
+            changes,
             failed_title_keys: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
@@ -329,6 +332,7 @@ impl GatewayOwner {
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
             channels_changed_hook: Arc::clone(&self.channels_changed_hook),
+            changes: Arc::clone(&self.changes),
             failed_title_keys: Arc::clone(&self.failed_title_keys),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
@@ -683,9 +687,12 @@ impl GatewayOwner {
     /// Maps live supervised `body_id`s to their configured `plugin_id`.
     #[must_use]
     pub fn body_to_plugin_map(&self) -> BTreeMap<String, String> {
-        self.supervisor
-            .list()
-            .into_iter()
+        let mut all = self.supervisor.list();
+        for soul in self.soul_ids() {
+            let own = self.handle.soul_supervisor(&soul);
+            all.extend(own.map(|s| s.list()).unwrap_or_default());
+        }
+        all.into_iter()
             .filter_map(|info| info.body_id.map(|bid| (bid, info.id)))
             .collect()
     }
@@ -2382,6 +2389,23 @@ impl GatewayOwner {
     /// what changed: valve and live soul metadata (in the Core owner task), plugins (restart
     /// changed ones), and live model provider routes, while reporting any non-live changed keys
     /// in [`ReloadReport::restart_required`].
+    /// The last `limit` things that the owner or an assistant changed, oldest first.
+    #[must_use]
+    pub fn recent_changes(&self, limit: usize) -> Vec<crate::changes::Change> {
+        self.changes.last(limit)
+    }
+
+    fn note_change(
+        &self,
+        did: crate::changes::Did,
+        thing: crate::changes::Thing,
+        name: &str,
+        about: &str,
+    ) {
+        let now = self.handle.clock().now().as_millis();
+        self.changes.note(now, did, thing, name, about);
+    }
+
     pub async fn config_apply(&self, patch: &Value) -> Result<ReloadReport, AdminError> {
         let Some(obj) = patch.as_object() else {
             return Err(AdminError::invalid_params(
@@ -2412,6 +2436,14 @@ impl GatewayOwner {
                 )));
             }
         }
+        let installed: std::collections::BTreeSet<String> =
+            self.declared_plugins().into_iter().map(|p| p.id).collect();
+        let mut changed = crate::changes::of_settings(&obj, |id| installed.contains(id));
+        for (_, thing, name, _) in &mut changed {
+            if *thing == crate::changes::Thing::App {
+                *name = self.plugin_name(name);
+            }
+        }
         let before = tokio::fs::read_to_string(&self.config_path)
             .await
             .map_err(|e| AdminError::server(e.to_string()))?;
@@ -2429,6 +2461,10 @@ impl GatewayOwner {
             tokio::fs::write(&self.config_path, before)
                 .await
                 .map_err(|e| AdminError::server(e.to_string()))?;
+        } else {
+            for (did, thing, name, about) in changed {
+                self.note_change(did, thing, &name, &about);
+            }
         }
         applied
     }

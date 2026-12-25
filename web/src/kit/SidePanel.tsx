@@ -10,6 +10,7 @@ import { Tasks } from "./panel/Tasks";
 import { ResizeHandle } from "./ResizeHandle";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { IconButton } from "./ui/button";
+import { Guard } from "./ui/guard";
 import { useStay } from "./ui/stay";
 import { Tabs } from "./ui/tabs";
 import { useT } from "./useT";
@@ -46,6 +47,7 @@ export const SidePanel = memo(function SidePanel() {
   const openPanel = useStore((s) => s.openPanel);
   const closeTab = useStore((s) => s.closeTab);
   const chat = useStore((s) => chatAt(s, s.activePlace));
+  const chatsAreHere = useStore((s) => s.conversations.length > 0);
   const hasChanges = useOpenChanges().length > 0;
   const width = useStore((s) => s.paneWidths.panel);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
@@ -54,11 +56,11 @@ export const SidePanel = memo(function SidePanel() {
   const ref = useRef<HTMLElement | null>(null);
 
   const view = panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
-  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat : Boolean(panel && contributions && !view);
+  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat && chatsAreHere : Boolean(panel && contributions && !view);
   // A link can name a plugin that is gone, or a file from an earlier visit.
   useEffect(() => { if (missing) openPanel(null); }, [missing, openPanel]);
 
-  const open = Boolean(panel) && !missing;
+  const open = Boolean(panel) && !missing && (Boolean(chat) || !OWN_TABS.includes(panel ?? ""));
   // Before the content of the panel can take the focus.
   useLayoutEffect(() => {
     if (!open) return;
@@ -115,6 +117,7 @@ export const SidePanel = memo(function SidePanel() {
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto">
+        <Guard of={`${chat?.place} ${current}`}>
         {chat && own ? (
           <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">
             {own === TASKS_TAB ? <Tasks chat={chat} /> : own === FILES_TAB ? <Files /> : <Profile chat={chat} />}
@@ -126,6 +129,7 @@ export const SidePanel = memo(function SidePanel() {
         ) : view ? (
           <Suspense fallback={null}><PluginWebviewHost key={panelKey(view)} contribution={view} /></Suspense>
         ) : null}
+        </Guard>
       </div>
     </>
   );

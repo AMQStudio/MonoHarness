@@ -432,6 +432,9 @@ fn now_epoch_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// How long a setup command may take to end after its last word.
+const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Runs a plugin's setup command and streams its NDJSON events into the card until it is
 /// completed, failed or cancelled.
 fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, run: SetupRun) {
@@ -482,6 +485,13 @@ fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, r
                 _ = &mut cancel_rx => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
+                    // The phone may be linked already while the card still waits to hear of it.
+                    if let Some((supervisor, plugin)) = starts
+                        && supervisor.readiness(&plugin).await.is_some_and(|r| r.ready)
+                    {
+                        manager.complete(&interaction_id, "Setup completed", None, now_epoch_ms());
+                        let _ = supervisor.start(&plugin).await;
+                    }
                     return;
                 }
                 line_res = lines.next_line() => {
@@ -536,7 +546,14 @@ fn spawn_setup_subprocess(manager: InteractionManager, interaction_id: String, r
             }
         }
 
-        let status = child.wait().await;
+        let ended = tokio::time::timeout(ENDS_WITHIN, child.wait()).await;
+        let status = match ended {
+            Ok(status) => status,
+            Err(_) => {
+                let _ = child.kill().await;
+                child.wait().await
+            }
+        };
         if !explicit_terminal {
             match status {
                 Ok(s) if s.success() => {

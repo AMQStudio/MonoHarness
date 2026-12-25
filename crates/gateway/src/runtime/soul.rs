@@ -632,8 +632,18 @@ pub(super) async fn start_soul_plugins(
     if configs.is_empty() {
         return;
     }
-    let runlog =
-        crate::runlog::RunLog::new(Arc::clone(&args.clock), args.diagnostics.clone(), None);
+    // What these plugins say stands in the same log as that of the shared ones.
+    let shared = {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        args.model_exec
+            .plugin_supervisor_handle()
+            .read_unpoisoned("plugin supervisor lock")
+            .as_ref()
+            .map(crate::supervisor::PluginSupervisor::runlog)
+    };
+    let runlog = shared.unwrap_or_else(|| {
+        crate::runlog::RunLog::new(Arc::clone(&args.clock), args.diagnostics.clone(), None)
+    });
     let sup = Arc::new(
         crate::supervisor::PluginSupervisor::new_for_soul_with_router(
             args.router.clone(),

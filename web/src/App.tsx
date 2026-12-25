@@ -5,6 +5,7 @@ import {
 } from "./kit";
 import { syncUrlState } from "./lib/urlState";
 import { DICTS, setBrand } from "./i18n";
+import { Guard } from "./kit/ui/guard";
 import { Stay } from "./kit/ui/stay";
 import { applyTheme, useStore } from "./store";
 
@@ -79,6 +80,7 @@ export default function App({
   useEffect(() => syncUrlState(), []);
   // Settings and plugins cover the whole window; nothing behind them may take focus.
   const covered = useStore((s) => s.settingsOpen);
+  const activePlace = useStore((s) => s.activePlace);
 
   if (!bootReady) {
     return (
@@ -119,7 +121,7 @@ export default function App({
           {t.skipToMessage}
         </button>
         <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
-        <Chat onShare={onShare} />
+        <Guard of={activePlace ?? ""}><Chat onShare={onShare} /></Guard>
       </div>
       <Suspense fallback={null}>
         <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />

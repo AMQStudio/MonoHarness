@@ -256,8 +256,9 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     continue;
                 };
                 let chat = chats.entry(last.place.clone()).or_insert(old);
-                if chat.title.is_none() {
-                    chat.title = archive.title(sid, &last.place);
+                let is_private = last.message().is_some_and(|said| !said.is_group);
+                if chat.title.is_none() || is_private {
+                    chat.title = archive.title(sid, &last.place).or(chat.title.take());
                 }
             }
         }
@@ -304,7 +305,11 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
 
         if let Some(m) = summaries_by_soul.get(sid) {
             for (place, st) in m {
-                if place == &contact_place
+                // The chat with another assistant is that one's contact, whoever else has a trace of it.
+                let is_contact = place
+                    .strip_prefix("web:")
+                    .is_some_and(|id| soul_ids.iter().any(|s| s == id));
+                if is_contact
                     || monoharness_gateway::is_group_place(place)
                     || meta.is_hidden(place)
                     || !seen_other.insert(place.clone())
