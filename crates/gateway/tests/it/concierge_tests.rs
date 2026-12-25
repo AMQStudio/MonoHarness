@@ -2498,7 +2498,7 @@ async fn soul_schedule_subscription_and_managed_plugin_locks() {
                 "cron": "0 9 * * *",
                 "timezone": "Asia/Tokyo",
                 "prompt": "Morning kitchen briefing",
-                "place": "web:sushi:schedule"
+                "place": "web:soul"
             }),
             "create schedule for sushi",
         )
@@ -2509,6 +2509,16 @@ async fn soul_schedule_subscription_and_managed_plugin_locks() {
         .expect("schedule id")
         .to_owned();
     assert_eq!(created_sched["schedule"]["timezone"], json!("Asia/Tokyo"));
+    let place = &created_sched["schedule"]["place"];
+    assert_eq!(place, "web:sushi", "not in the chat of the main assistant");
+    let (_, _, named) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({ "action": "create", "cron": "0 9 * * *", "prompt": "Hi", "place": "Family" }),
+            "a group by its name",
+        )
+        .await;
+    assert_eq!(named["code"], "UNKNOWN_PLACE", "{named}");
     assert_eq!(created_sched["schedule"]["status"], json!("active"));
 
     let (outcome, _, paused) = h
@@ -2548,7 +2558,7 @@ async fn soul_schedule_subscription_and_managed_plugin_locks() {
         ("prompt", "What is fresh today?"),
         ("cron", "30 7 * * 1"),
         ("status", "paused"),
-        ("place", "web:sushi:schedule"),
+        ("place", "web:sushi"),
     ] {
         assert_eq!(listed[0][key], json!(value), "{listed:?}");
     }

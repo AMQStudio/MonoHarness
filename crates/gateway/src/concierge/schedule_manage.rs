@@ -158,6 +158,12 @@ pub(crate) fn fill_place(action: &mut monoharness_protocol::Action, conversation
     }
 }
 
+/// Whether `place` is the private chat of an assistant other than `soul_id`.
+fn is_chat_of_another(owner: &GatewayOwner, place: &str, soul_id: &str) -> bool {
+    let whose = place.strip_prefix("web:").unwrap_or_default();
+    whose != soul_id && !whose.is_empty() && owner.require_soul_known(Some(whose)).is_ok()
+}
+
 /// The time a request names: its cron expression, and when it is due next.
 fn schedule_time(
     args: &serde_json::Map<String, Value>,
@@ -499,9 +505,17 @@ pub(super) async fn handle_schedule_manage(
                 Some(raw) => raw.to_owned(),
                 None => owner.time_zone_of(&soul_id),
             };
-            let place = place
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("web:{soul_id}:schedule"));
+            let place = match place {
+                Some(name) if !name.contains(':') => {
+                    return refuse(
+                        "UNKNOWN_PLACE",
+                        json!({ "code": "UNKNOWN_PLACE", "place": name, "message": "a place is the id of a chat; leave it out to report here, and name a group to write to in the prompt" }),
+                    );
+                }
+                // The private chat of one assistant is not where another one works.
+                Some(place) if !is_chat_of_another(owner, place, &soul_id) => place.to_owned(),
+                _ => format!("web:{soul_id}"),
+            };
             let now = owner.handle().clock().now();
             let now_ms = now.as_millis();
             let (cron, next_due_ms) = match schedule_time(&args, now, &tz) {
