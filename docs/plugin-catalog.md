@@ -34,10 +34,12 @@ See [`catalog.example.json`](catalog.example.json) for a minimal example.
 | `entries[].display_name` | object | yes | Map of locale tag to display name (at least one non-empty entry). |
 | `entries[].summary` | object | yes | Map of locale tag to short description (at least one non-empty entry). |
 | `entries[].icon_svg` | string | no | Optional self-contained inline `<svg>` icon. |
-| `entries[].kind` | string | yes | `"adapter"` or `"capability"`. |
+| `entries[].kind` | string | yes | `"adapter"` or `"capability"` (`GET /api/plugins` exposes these as `"link"` and `"tool"`). |
 
 Unknown fields are rejected. Security never depends on catalog contents: binary integrity comes
-from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guardrails.
+from the GitHub release `SHA256SUMS.txt`, and runtime permissions come from Guardrails. The built-in
+workspace (`crates/workspace`) is compiled into `monoharness` and omitted from the catalog and
+`GET /api/plugins`.
 
 ## Using the Catalog
 

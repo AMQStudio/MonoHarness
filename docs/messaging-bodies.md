@@ -84,13 +84,13 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 - **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
 - **`working_cue` -> native typing indicator**: Gateway (`cues` in `monoharness-gateway`) and `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
 - **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
-- **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in `facts` in `monoharness-protocol`). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`60 s` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
+- **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in `facts` in `monoharness-protocol`). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`10 min` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
 
 ---
 
-## 6. Built-In Messaging Plugins (`mono-telegram` & `mono-whatsapp`)
+## 6. External Messaging Plugins (`mono-telegram` & `mono-whatsapp`)
 
-Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the AMQStudio org. In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
+Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the AMQStudio org (on screen they are called **Apps**; install them via `mono plugin install` or Settings → Plugins). In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
 
 - **`mono-telegram`** (binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).
 - **`mono-whatsapp`** (binary `body-whatsapp`, powered by `whatsapp-rust 0.7`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).
@@ -144,8 +144,8 @@ MonoHarness keeps `monoharness.toml` lean and internationalized:
 
 - **`[plugins.<id>]`** declares external Waist-2 plugins with `kind = "adapter"` (chat channels like Telegram/WhatsApp) or `kind = "capability"` (tool/skill plugins), optional `enabled`, `dependencies`, and `optional_dependencies`. Legacy `[[bodies]]` entries remain supported as `kind = "adapter"` aliases.
 - **Self-managed plugin config**: Gateway injects `MONOHARNESS_PLUGIN_CONFIG=<config_dir>/plugins/<id>.toml`, `MONOHARNESS_PLUGIN_STATE_DIR=<data_dir>/plugins/<id>`, `MONOHARNESS_BODY_STATE_DIR=<data_dir>/plugins/<id>`, and `MONOHARNESS_RBAC_ENABLED=1|0` into each spawned stdio plugin. On first run, `body-telegram` and `body-whatsapp` auto-generate commented `plugins/telegram.toml` (e.g. `default_parse_mode`, `poll_timeout_secs`, `approve_button_label`, `deny_button_label`) and `plugins/whatsapp.toml` (e.g. `auto_typing_on_speak`, `auto_mark_read`, `approve_emojis`, `deny_emojis`).
-- **Generic RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`)**: `monoharness serve` and the TUI pass `[roles]` and `[places]` into `ValveConfig::rbac`, strictly narrowing permissions (`Guest < Member < Trusted < Admin < Owner`) and approval modes (`yolo | default | strict`) without ever weakening `cvc5` Absolute Line 1/2 proofs.
-- **Gateway Command Registry (`/help`)**: Gateway indexes built-in commands (`/help`, `/whoami`, `/roles`, `/approve`, `/deny`) alongside plugin-declared `discover._meta.commands`, executing `/help` and built-ins with zero LLM calls and RBAC-filtered visibility per caller.
+- **Generic RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`)**: `monoharness serve` and `monoharness web` pass `[roles]` and `[places]` into `ValveConfig::rbac`, strictly narrowing permissions (`Guest < Member < Trusted < Admin < Owner`) and approval modes (`yolo | default | strict`) without ever weakening Absolute Line 1 (enforced directly in Rust) or Line 2 (`VisibleScope`).
+- **Gateway Command Registry (`/help`)**: Gateway indexes built-in commands (`/help`, `/whoami`, `/link`, `/roles`, `/status`, `/promises`, `/doctor`, `/usage`, `/plugins`, `/model`, `/context`) alongside plugin-declared `discover._meta.commands`, executing built-ins with zero LLM calls and RBAC-filtered visibility per caller.
 - **Generic `approval.prompt` -> `approval/resolve`**: When Valve holds an action (`PendingApproval`), Gateway dispatches `approval.prompt` to the chat of the turn that wants the action, if the owner alone reads it, and deterministically verifies the resulting `approval/resolve` against `owner`, `h_act`, `state_epoch`, and TTL.
 
 Keep `TELEGRAM_BOT_TOKEN` and provider keys (`[providers.<id>] api_key`) strictly in `secrets.toml` or environment variables — never in `monoharness.toml`:
@@ -191,19 +191,13 @@ kind = "adapter"
 command = "/path/to/Mono/mono-whatsapp/target/release/body-whatsapp"
 args = ["--live"]
 
-# Standalone capability plugins (installed via `mono plugin install <id>`), each self-managing plugins/<id>.toml
+# Standalone capability plugins (installed via `mono plugin install`), each self-managing plugins/<id>.toml
 [plugins.web-search]
 kind = "capability"
-command = "/path/to/MonoHarness/target/release/plugin-web-search"
+command = "/path/to/plugin-web-search"
 
-[plugins.workspace]
-kind = "capability"
-optional_dependencies = ["rbac"]
-command = "/path/to/MonoHarness/target/release/plugin-workspace"
-
-[plugins.pdf-reader]
-kind = "capability"
-command = "/path/to/MonoHarness/target/release/plugin-pdf-reader"
+# Workspace (files, commands, artifacts, and PDF search) is built into monoharness;
+# do not add [plugins.workspace] or [plugins.pdf-reader].
 
 [[person]]
 actor_id = "owner"

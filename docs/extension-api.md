@@ -121,6 +121,11 @@ or `ancestorOrigins`. The plugin pins the origin of the first message where
 - `POST /api/plugins/{id}/ui/invoke`: invokes a declared capability through Guardrails and RBAC.
   Returns `503` (`plugin_unavailable`) when the plugin is installed but not running, and `404`
   (`plugin_not_found`) only when the plugin is not installed.
+- `GET /api/plugins/{id}/context` and `PUT /api/plugins/{id}/context`: read or update the context a
+  plugin attached to a conversation; `GET /api/sessions/{place}/contexts` lists contexts for a chat.
+- `GET /api/tasks/{id}/changes`, `POST /api/tasks/{id}/restore`, and `POST /api/tasks/{id}/reapply`:
+  routed generically through a plugin's `[contributes.changes]` (`preflight`, `list`, `restore`,
+  `reapply`) for reversible per-task file changes.
 - `GET /api/plugins/{id}/blob/{handle}`: accepts a single percent-encoded path segment (may
   contain `/` after decoding), rejects empty, `> 512` bytes, control chars/NUL, `\`, or any `..`
   segment (`400 invalid_blob_handle`), calls the plugin's Waist-2 `blob/get` with
@@ -260,7 +265,7 @@ actor's permissions and the place, never the message text.
 
 ## Neutrality Gate
 
-`scripts/check-architecture.py` rejects official plugin ids (loaded from `official-catalog.json`),
-plugin capability prefixes (`workspace.*`, `web_search.*`), plugin artifact capabilities, and
-hardcoded channel place prefixes (`telegram:`, `wa:`, `whatsapp:`) in runtime production sources.
-Allowlisted exceptions: `official-catalog.json`, `ShareChatModal.tsx`, and tests.
+`scripts/check-architecture.py` rejects forbidden plugin ids (`telegram`, `whatsapp`, `web-search`,
+`mono-workspace`), plugin capability prefixes (`workspace.*`, `web_search.*`), plugin artifact
+capabilities, and hardcoded channel place prefixes (`telegram:`, `wa:`, `whatsapp:`) in runtime
+production sources. Allowlisted exceptions: `ShareChatModal.tsx` and test files.

@@ -1,6 +1,6 @@
-# Policy Valve (`crates/valve/`)
+# Policy Valve (`monoharness-valve`)
 
-> Normative architecture: `ARCHITECTURE.md` (Absolute Lines 1 & 2, Three Doors). Implementation: the `monoharness-valve` crate (`18/18` integration tests passing in `tests/valve_v1.rs` and `tests/valve_v2.rs`).
+> Normative architecture: `ARCHITECTURE.md` (Absolute Lines 1 & 2, Four Doors). Implementation: the `monoharness-valve` crate (`policy`, `valve`, `approvals`, `rbac`, `taint`, `quiet_hours`, `reason_tags`, `config`).
 
 `Valve` wraps `Core`'s decision loop deterministically over a single `ValveSnapshot` `(log_seq, t_now)` so that no external body, plugin, or untrusted prompt can bypass security boundaries.
 
@@ -9,14 +9,14 @@
 ## 1. Absolute Lines & Doors
 
 ### Absolute Lines
-- **Absolute Line 1 (`SelfModify` / `identity_changing` owner-only)**: Only `Actor::"owner"` may trigger `Action::"SelfModify"` or capabilities with `identity_changing: true` (default Cedar policy; classified `RiskTier::R3` with tag `ValveReasonTag::NonOwnerIdentityChange` for non-owners). Verified in `valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity` and `valve_v1::symcc_proves_unsat_and_aborts_on_hostile_bundle_or_missing_solver`.
+- **Absolute Line 1 (`SelfModify` / `identity_changing` owner-only)**: Only `Actor::"owner"` may trigger `Action::"SelfModify"` or capabilities with `identity_changing: true` (enforced directly in Rust before any policy-table lookup; classified `RiskTier::R3` with tag `ValveReasonTag::NonOwnerIdentityChange` for non-owners). Verified in `policy::tests::absolute_line_1_cannot_be_widened_by_table_override` and `valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity`.
 - **Absolute Line 2 (`VisibleScope` Isolation, `R-33`)**: No event outside the current `ContextPlan` `VisibleScope` reaches the prompt or cross-audience action without a valid logged `DeclassToken` matching `(event_id, context_audience, target_place, now <= expiry)`. Items outside scope are stripped (`DoorDecision::Strip`, `ValveReasonTag::Line2ScopeStripped`). Verified in `valve_v1::line2_enforces_visible_scope_and_validates_logged_owner_declass_token`.
 
 ### Four Doors
 Implemented in `valve` in `monoharness-valve`:
 1. `inbound` (`InboundPercept`): checks declared audience (`UnknownAudience`) and attested/known actor presence.
 2. `context` (`ContextAssemble`): enforces `VisibleScope` and evaluates minimum turn taint `tau_turn`.
-3. `action` (`InvokeCapability` / `SelfModify`): evaluates Cedar ABAC, Line 1/Line 2, budgets/chain brake, quiet hours/proactive caps, taint quarantine, and `R_0..R_3` `PendingApproval`.
+3. `action` (`InvokeCapability` / `SelfModify`): evaluates `PolicyBundle` allow/ask/deny rules, Line 1/Line 2, budgets/chain brake, quiet hours/proactive caps, taint quarantine, and `R_0..R_3` `PendingApproval`.
 4. `memory_write` (`WriteMemory`): blocks tainted or unsigned-procedure writes (`TaintedProcedureWrite`), allowing owner-signed procedures and trusted non-procedure writes.
 
 **Plugins come after the doors**: a plugin can ask to be consulted before an action is sent (`guardrails.before_action`, see [`extension-api.md`](extension-api.md)). The gateway asks it only after the action door allowed the action, and the plugin can only stop it.
@@ -33,11 +33,12 @@ An account linked to a person without `retroactive_merge` does not see what that
 
 ---
 
-## 2. Cedar Policy Engine & `cedar-policy-symcc` Proof
+## 2. Deterministic Policy Table (`PolicyBundle`)
 
-- **Schema & Default Policy**: the default Cedar schema declares entities `Role`, `Actor in [Role]`, `Place`, `Capability`, `MemoryItem` and actions `InboundPercept`, `ContextAssemble`, `InvokeCapability`, `SelfModify`, `WriteMemory`. Default policy bundle: `crates/valve/policies/default.cedar`.
-- **Static SMT Verification (`R-48`)**: `Valve` validates policy bundles on load with `cedar-policy-symcc` using `LocalSolver::cvc5()` (host solver verified at `/usr/bin/cvc5`). Any bundle that fails UNSAT verification for Absolute Line 1/Line 2 properties or lacks the `cvc5` solver aborts startup instead of falling back (`valve_v1::symcc_proves_unsat_and_aborts_on_hostile_bundle_or_missing_solver`).
+- **No external SMT solver**: `policy` in `monoharness-valve` evaluates rules using a plain deterministic `allow` / `ask` / `deny` table (`PolicyBundle`, `PolicyEffect`, `Decision`).
+- **Nine built-in rules (`DEFAULT_POLICY_RULES`)**: `rule_01_permit_inbound`, `rule_02_permit_context`, `rule_03_permit_owner_self_modify`, `rule_04_permit_owner_invoke`, `rule_05_permit_non_owner_invoke`, `rule_06_permit_owner_write_memory`, `rule_07_permit_non_owner_write_memory`, `rule_08_forbid_non_owner_self_modify`, and `rule_09_forbid_non_owner_identity_changing`. Absolute Line 1 (Rules #8 and #9) is checked directly in Rust before any per-tool override lookup so no table override can widen it (`policy::tests::table_matches_all_nine_legacy_cedar_rules_exhaustively` and `policy::tests::absolute_line_1_cannot_be_widened_by_table_override`).
 - **Presence & Role Attestation**: `room_present` and `physically_present` roles are derived exclusively from attested hardware/place records with TTL expiry (`room_presence_ttl_s`, `physical_presence_ttl_s`, `physical_room_radius_m` in `config` in `monoharness-valve`), never from message text (`valve_v1::admin_text_spoof_denied_and_presence_ttl_enforced`).
+- **Three approval modes (`ApprovalMode` in `rbac` in `monoharness-valve`)**: `strict` (ask always; alias `request`), `default` (approve for me; alias `auto`, default for new installs), and `yolo` (never ask). Absolute Lines 1 and 2 and explicit deny overrides still hold in every mode.
 
 ---
 
@@ -103,10 +104,10 @@ accounts = [{ body_id = "group", account_id = "wa:group:1203…@g.us" }]
 ## 5. Three-Door Taint Quarantine (`R-43`), Budgets, & Quiet Hours (`R-46`)
 
 - **3-Door Taint Quarantine (`taint` in `monoharness-valve`)**:
-  - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`.
+  - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`. There are strictly two trust levels: `Untrusted < Trusted` (no `Provisional` level).
   - Under `tau_turn < Trusted`: `R0` replies remain allowed; `>= R2` or owner `identity_changing` require explicit `ApprovalGrant(H_act)`; cross-audience acts without `DeclassToken` are refused (`valve_v2::three_door_taint_quarantine_prompt_injection_torture_suite`).
   - A tool that declares `undoable` stays at `R1` under outside text when the owner's turn uses it: every change is kept with what stood there before, so the owner is not asked. `irreversible`, `identity_changing` and `handles_credentials_or_money` win over it.
-  - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; the plugin catalog and schedules still do, because they can carry outside text; receipts of other tools carrying output (web, files, plugins) still do.
+  - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; schedules and other tools carrying outside content (web, files, plugins) still do.
   - A `network` tool stays allowed under outside text when every address in its arguments was named by a person or by the result of an earlier network tool in the conversation. An address the assistant wrote first could carry private data out, so it needs approval. A tool without an argument schema always needs approval.
   - A refused action returns a receipt with the rule, a plain-language reason and an instruction not to retry; a second identical refusal in one turn ends the turn with that explanation.
 - **Token Budget & Chain Brake**:
@@ -121,15 +122,15 @@ accounts = [{ body_id = "group", account_id = "wa:group:1203…@g.us" }]
 ## 6. Canonical Reason Tags, `[SELF_GUIDE]`, and Configuration Toggles
 
 ### Exhaustive `ValveReasonTag` Table (`reason_tags` in `monoharness-valve`)
-All canonical `ValveReasonTag` variants map compile-time exhaustively to non-leaky `ValveGuideEntry` cues (no Cedar rules or numeric thresholds exposed in prompts) and feed `build_valve_self_snapshot -> ValveSelfSnapshot` (`valve_v1::valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide`):
-`PendingApproval`, `quiet_hours_digest`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, `taint_blocked`, `non_owner_identity_change`, `line2_scope_stripped`, `unknown_audience`, `budget_exhausted`, `chain_brake`, `cedar_denied`, `tainted_procedure_write`, `daily_cap_reached`.
+All 14 canonical `ValveReasonTag` variants map compile-time exhaustively to non-leaky `ValveGuideEntry` cues (no internal policy rules or numeric thresholds exposed in prompts) and feed `build_valve_self_snapshot -> ValveSelfSnapshot` (`valve_v1::valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide`):
+`PendingApproval`, `quiet_hours_digest`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, `taint_blocked`, `non_owner_identity_change`, `line2_scope_stripped`, `unknown_audience`, `budget_exhausted`, `chain_brake`, `cedar_denied`, `tainted_procedure_write`, `daily_cap_reached`, `peer_loop_brake`.
 
 ### Configuration Toggles (`config` in `monoharness-valve`)
 Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `ValveRuleToggle` booleans toggles only that rule (`valve_v1::toggleability_disables_only_target_rule_and_logs_changes`):
 
 | `ValveConfig` Field | `ValveRuleToggle` | Default | Rule Controlled |
 |---|---|---|---|
-| `cedar_enabled` | `cedar_abac` | `true` | Cedar policy evaluation |
+| `cedar_enabled` | `cedar_abac` | `true` | `PolicyBundle` allow/ask/deny evaluation |
 | `attested_roles_enabled` | `attested_roles` | `true` | Place/physical presence role derivation |
 | `line2_enabled` | `line2_scope` | `true` | Absolute Line 2 `VisibleScope` enforcement |
 | `budget_guard_enabled` | `budget_guard` | `true` | `daily_token_budget` enforcement |
@@ -139,12 +140,11 @@ Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `Valve
 | `taint_blocking_enabled` | `taint_blocking` | `true` | 3-door provenance taint quarantine |
 | `quiet_hours_enabled` | `quiet_hours` | `false` | Quiet hours `[quiet_start_hour, quiet_end_hour)` & digest batching |
 | `proactive_cap_enabled` | `proactive_cap` | `true` | `proactive_daily_cap` (`8/day`) enforcement |
+| `peer_loop_brake_enabled` | `peer_loop_brake` | `true` | Consecutive automated peer turn brake (`max_consecutive_automated_turns = 4`, `max_a2a_hops = 3`) |
+| `rbac_enabled` | `rbac` | `true` | RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`) |
 
 ---
 
-## 7. Observed Test & Benchmark Evidence
+## 7. Verification
 
-- **Integration Tests (`cargo test -p monoharness-valve`)**: `12 passed; 0 failed` (`tests/valve_v1.rs`) + `6 passed; 0 failed` (`tests/valve_v2.rs`) = **18/18 passed**.
-- **Criterion Microbenchmark (`cargo bench -p monoharness-valve --bench door_verdict -- --warm-up-time 1 --measurement-time 1`)**:
-  - Observed `door_verdict` distribution (`100` samples, `76k` iterations): `[12.814 µs, 13.096 µs, 13.454 µs]` (point estimate `13.096 µs`).
-  - Note: `< 50 µs` p99 in the `valve` spec is the design target; Criterion reports `[min/mean/max CI] = [12.814 µs, 13.096 µs, 13.454 µs]` on the `door_verdict` benchmark of `monoharness-valve`.
+Run `cargo test -p monoharness-valve` to execute the policy table, `valve_v1`, `valve_v2`, and RBAC tests. The `door_verdict` Criterion benchmark lives in `monoharness-valve` (`cargo bench -p monoharness-valve --bench door_verdict`).

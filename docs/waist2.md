@@ -114,13 +114,13 @@ Gateway is organized around a single `Core`-owner loop (`runtime` in `monoharnes
 2. **Attachment Custody (`4.4`, `R-37`)** — `attachments` in `monoharness-gateway`:
    - Strips `> 256 KiB` inline media, stages `blob/put`/`blob/get` with a `10 min` TTL, stores encrypted blobs at rest (`XChaCha20Poly1305`, scope-bound keys in `secrets` in `monoharness-gateway`), indexes SQLite `attachment_refs`, and performs synchronous `hard_forget` zero-residue scrub (`5` tests in the `attachment_tests` tests of `monoharness-gateway`).
 3. **Pre-Queue Enrichment & Tool RAG (`4.5`, `R-38`)** — `prequeue` in `monoharness-gateway`:
-   - Tags percept vectors with `embed_model_ver` (`EmbeddingGemma 2` HTTP/stdio sidecars, `HashEmbedder`, or `NoneEmbedder`), computes bounded `dialogue_act_gap` before queue insertion, and indexes discovered tools into hybrid BM25 + `256d` vector Tool RAG with deterministic BM25 fallback. The index does not change which tools a message is offered (see Capability Listing in the extension API page) (`4` tests in the `prequeue_tool_rag_tests` tests of `monoharness-gateway`).
+   - Tags percept vectors with `embed_model_ver` (`EmbeddingGemma 2` HTTP/stdio/remote sidecars, `openai_compatible`, or `hash`), computes bounded `dialogue_act_gap` before queue insertion, and indexes discovered tools into hybrid BM25 + `256d` vector Tool RAG with deterministic BM25 fallback. The index does not change which tools a message is offered (see Capability Listing in the extension API page) (`4` tests in the `prequeue_tool_rag_tests` tests of `monoharness-gateway`).
 
 ---
 
 ## 6. Minimal Adapter Examples ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk))
 
-All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see the `cleanroom-body` example, 181 LOC, passing `B-MUST-01..07`).
+All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see the `cleanroom-body` example, `331` lines, passing `B-MUST-01..07`).
 
 ### Rust (`monoharness_body_sdk` in `AMQStudio/mono-sdk`)
 
