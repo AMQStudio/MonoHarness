@@ -806,6 +806,24 @@ impl GatewayOwner {
             "Only the owner and people the owner added are answered there. Messages of everybody else are kept (chats.read shows them) but get no answer, so do not say that you answer them. If the owner wants only a few people or groups answered, name them in {\"valve.always_answer\": [\"<phone number, the name they write under, or the full name of a group>\"]} with system.config_set, and leave the rest as it is; a number is safer than a name, which anybody can take. In a group named there you answer what people ask without being called, as far as your instructions let you; in every other group only when somebody calls you or answers you. If the owner wants customers or others answered, first put up one form (system.interaction_request, kind form, no field required) with what those people may be told and you do not know yet, such as what is offered with its prices, the area, days and hours, how much fits into a day, what only the owner decides (discounts, refunds), and always who writes there but is no customer (family, staff, suppliers). Then call system.config_set once with {\"valve.answer_everyone\": true, \"valve.always_answer\": [\"<full name of each group whose members ask there>\"], \"valve.never_answer\": [\"<phone number, the name they write under, or the full name of a group>\"]}, and answer what people wrote before that (chats.read). Those people get only what the instructions of the assistant say (harness.change soul.character: prices, area, hours, what it must not promise), nothing from this chat; so ask for that, and never put anything private there. A single person, such as family or staff, is added with harness.change people.allow.".to_owned()
         };
         text.push_str(" Where the app is linked to the own account of the owner, what you write to them there comes from themselves and makes no sound: keep their reminders in this chat, and do not ask them to write to themselves.");
+        let main = crate::souls::DEFAULT_SOUL_ID;
+        let apps = self.plugins_held_by(main);
+        let souls = self.souls_list().unwrap_or_default();
+        let idle: Vec<&str> = (souls["souls"].as_array().into_iter().flatten())
+            .filter(|soul| {
+                let id = soul["soul_id"].as_str().unwrap_or(main);
+                id != main && self.plugins_held_by(id).is_empty()
+            })
+            .filter_map(|soul| soul["display_name"].as_str())
+            .collect();
+        if !apps.is_empty() && !idle.is_empty() {
+            text.push_str(&format!(
+                " In {} it is {} who answers, by its own instructions. {} answers in no app: if it was made for the people there, propose plugin.move now, and do not say before that it answers.",
+                apps.join(", "),
+                self.soul_display_name(main),
+                idle.join(", "),
+            ));
+        }
         if !valve.always_answer.is_empty() {
             text.push_str(&format!(
                 " Answered without being called: {}.",

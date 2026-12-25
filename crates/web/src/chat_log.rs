@@ -124,14 +124,22 @@ const ARCHIVE_PAGE: usize = 60;
 const IN_ARCHIVE: &str = "archive~";
 
 /// The page of a connected app's old messages that ends at `cursor`.
-fn archive_page(owner: &GatewayOwner, soul_id: &str, place: &str, end: Before) -> ChatPage {
+async fn archive_page(owner: &GatewayOwner, soul_id: &str, place: &str, end: Before) -> ChatPage {
     let archive = owner.handle().router().archive();
-    let found = archive.map_or_else(Vec::new, |a| a.before(soul_id, place, end, ARCHIVE_PAGE));
-    let older = found.first().filter(|_| found.len() == ARCHIVE_PAGE);
+    let mut found = archive.map_or_else(Vec::new, |a| a.before(soul_id, place, end, ARCHIVE_PAGE));
+    let oldest = found.first().filter(|_| found.len() == ARCHIVE_PAGE);
+    let older = oldest.map(|m| (m.at_ms, m.id));
+    // An assistant that takes an app over has what it heard itself also in the archive.
+    let heard = owner.place_events(soul_id, place, &[EventKind::Percept], None, RECENT_EVENTS);
+    let heard: HashSet<_> = (heard.await.unwrap_or_default().iter())
+        .map(|e| (e.timestamp_ms.as_millis(), e.payload.as_bytes().to_vec()))
+        .collect();
+    let until_ms = found.last().map_or(0, |m| m.at_ms + 1);
+    found.retain(|m| !heard.contains(&(m.at_ms, m.payload.as_bytes().to_vec())));
     ChatPage {
-        from_ms: older.map_or(0, |m| m.at_ms),
-        until_ms: Some(found.last().map_or(0, |m| m.at_ms + 1)),
-        older: older.map(|m| format!("{IN_ARCHIVE}{}~{}", m.at_ms, m.id)),
+        from_ms: older.map_or(0, |(at_ms, _)| at_ms),
+        until_ms: Some(until_ms),
+        older: older.map(|(at_ms, id)| format!("{IN_ARCHIVE}{at_ms}~{id}")),
         logs: vec![(
             soul_id.to_owned(),
             found
@@ -160,7 +168,7 @@ pub(crate) async fn chat_page(
             at_ms: at_ms.parse().unwrap_or(0),
             id: id.parse().unwrap_or(0),
         };
-        return Ok(archive_page(owner, reader, place, end));
+        return Ok(archive_page(owner, reader, place, end).await);
     }
     let (until_ms, asked) = match cursor.and_then(|cursor| cursor.split_once('~')) {
         None => (None, members.iter().map(|m| (*m, None)).collect::<Vec<_>>()),
@@ -191,7 +199,7 @@ pub(crate) async fn chat_page(
         // Nobody wrote there since the app was connected: the last page is an old one.
         return Ok(ChatPage {
             until_ms,
-            ..archive_page(owner, reader, place, Before::END)
+            ..archive_page(owner, reader, place, Before::END).await
         });
     }
     let from_ms = since.filter(|_| !older.is_empty()).unwrap_or(0);

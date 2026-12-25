@@ -173,7 +173,10 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
   const act = (action: "start" | "stop" | "restart") => void process.run(action, async () => { await api.pluginAction(plugin.id, action, soulId); await onChanged(); });
   const turn = (next: boolean) => switchPlugin(api, plugin.id, next, onChanged, soulId);
   const checks = useRef(0);
-  const starting = plugin.enabled && plugin.status === "stopped" && !state.problem;
+  const [paired, setPaired] = useState(false);
+  // The plugin says for a moment after its start that it is not paired.
+  const settling = paired && !!plugin.needs?.includes("pairing");
+  const starting = settling || (plugin.enabled && plugin.status === "stopped" && !state.problem);
   useEffect(() => {
     if (!starting || checks.current >= 10) return;
     const timer = setTimeout(() => { checks.current += 1; void onChanged(); }, 1000);
@@ -204,7 +207,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
         <Section title={perAssistant ? t.setConnection : t.setState} testId="plugin-connection">
           <SwitchRow
             label={soul ? t.setOnForOne.replace("{name}", soul.name) : t.setOnForAll}
-            hint={state.problem ? <span className="text-err">{state.text}</span> : state.text}
+            hint={settling ? t.setNotRunning : state.problem ? <span className="text-err">{state.text}</span> : state.text}
             blocked={locked}
             checked={plugin.enabled}
             testId="plugin-enabled"
@@ -212,7 +215,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
             extra={missing.length > 0 ? <Button size="sm" variant="outline" onClick={openField}>{t.setEnterNow}</Button> : null}
           />
           {plugin.needs_pairing || plugin.needs?.includes("pairing") ? (
-            <Pairing key={`${plugin.id}@${soulId}`} pluginId={plugin.id} soulId={soulId} onPaired={() => turn(true)} />
+            <Pairing key={`${plugin.id}@${soulId}`} pluginId={plugin.id} soulId={soulId} onPaired={() => { setPaired(true); return turn(true); }} />
           ) : null}
         </Section>
       )}

@@ -1955,6 +1955,12 @@ impl BodyRouter {
         let holder = (on_behalf.as_ref().and_then(|on| on.holder.clone()))
             .or_else(|| soul_id.map(str::to_owned));
         let holder = holder.as_deref();
+        let is_for_owner = self
+            .command_ctx
+            .read_unpoisoned("command ctx lock")
+            .owner
+            .as_ref()
+            == Some(action.origin_actor.actor_id());
         let find_target = |effective_places: &mut Vec<PlaceId>| {
             let st = self.inner.lock_unpoisoned("router lock");
             let body_supports = |conn: &BodyConnection| {
@@ -1971,9 +1977,10 @@ impl BodyRouter {
                     .get(&conn.body_id)
                     .is_none_or(|bound| bound.as_str() == s),
             };
-            // The main assistant looks after the others: what it says to a chat of an app that
-            // only another assistant has goes out there.
+            // The main assistant looks after the others: what the owner has it say to a chat of an
+            // app that only another assistant has goes out there.
             let speaks_for_another = is_said(&action)
+                && is_for_owner
                 && holder.is_none_or(|soul| soul == crate::souls::DEFAULT_SOUL_ID)
                 && !(st.bodies.values()).any(|conn| {
                     body_supports(conn) && is_own(conn) && has_app_of(conn, &action.places)

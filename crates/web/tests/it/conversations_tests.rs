@@ -988,10 +988,12 @@ async fn a_group_of_another_assistant_shows_what_was_said() {
     let place = "wa:group:1@g.us";
     for (soul, text, timestamp_ms) in [
         ("soul", "before it moved", 1_000),
+        (&*mia, "at what time?", 1_500),
         (&*mia, "now I answer here", 2_000),
     ] {
+        let is_question = text.ends_with('?');
         let one = monoharness_gateway::runtime::SeedSessionMessage {
-            role: "assistant".to_owned(),
+            role: if is_question { "user" } else { "assistant" }.to_owned(),
             text: text.to_owned(),
             timestamp_ms,
             untrusted: false,
@@ -1010,6 +1012,28 @@ async fn a_group_of_another_assistant_shows_what_was_said() {
         .and_then(|all| all.last())
         .expect("a message");
     assert_eq!(last["text"], "now I answer here", "{page}");
+
+    // What it heard itself came along in the archive too. The page before shows only the rest.
+    let archive = owner.handle().router().archive().expect("archive");
+    let events = owner.handle().read_events_for_soul(Some(&mia)).await;
+    let events = events.expect("log");
+    let asked = (events.iter())
+        .find(|e| e.place.as_str() == place && e.kind == EventKind::Percept)
+        .expect("what the person wrote");
+    let old = r#"{"chat_kind":"group","message_id":"1","sender_name":"Joko","text":"older"}"#;
+    for (payload, at) in [
+        (old.as_bytes(), Time::from_millis(500)),
+        (asked.payload.as_bytes(), asked.timestamp_ms),
+    ] {
+        (archive.keep_message(&mia, place, payload, at)).expect("kept");
+    }
+    let (_, page) = send_json(&env, "GET", &path, None).await;
+    let older = page["older"].as_str().expect("a page before");
+    let (_, page) = send_json(&env, "GET", &format!("{path}?before={older}"), None).await;
+    let texts: Vec<_> = (page["messages"].as_array().into_iter().flatten())
+        .map(|m| m["text"].clone())
+        .collect();
+    assert_eq!(texts, ["older"], "{page}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

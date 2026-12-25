@@ -3321,7 +3321,7 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     );
     let tx = control.wait_connected().await;
     let say = |id: i64, place: &str, title: &str, number: &str| {
-        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Sari", "text": "kas berapa?" });
+        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Sari", "text": format!("kas berapa? ({id})") });
         let sari = ActorId::new(format!("app:user:{number}"));
         let percept = Percept::minimal(
             sari.clone(),
@@ -3333,7 +3333,7 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
         crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
     };
     let writers = async |place: &str, count: usize| {
-        for _ in 0..100 {
+        for _ in 0..200 {
             let events = handle.read_events().await.expect("log");
             let there: Vec<String> = (events.iter())
                 .filter(|e| e.place.as_str() == place && e.kind == EventKind::Percept)
@@ -3365,13 +3365,6 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     apply_action(&h.owner, "people.allow", &fajar, None)
         .await
         .expect("allowed");
-    let answer = json!({ "valve": { "always_answer": ["pengurus", "Pak Budi"] } });
-    h.owner.config_apply(&answer).await.expect("applied");
-    assert_eq!(
-        h.owner.config_snapshot().valve.always_answer,
-        [format!("pengurus ({board})"), "Pak Budi".to_owned()],
-        "a group is kept by its id"
-    );
     say(2, board, "Pengurus", "628111");
     say(3, board, "Pengurus", "6281277770002");
     say(4, members, "Anggota", "628111");
@@ -3397,8 +3390,16 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     let again = json!({ "name": "Kas", "group": "Pengurus", "may": "lihat kas" });
     let several = apply_action(&h.owner, "people.allow", &again, None).await;
     assert!(several.unwrap_err().contains("several groups"));
-    let several = h.owner.config_apply(&answer).await;
+    let answer = |group: &str| json!({ "valve": { "always_answer": [group, "Pak Budi"] } });
+    let several = h.owner.config_apply(&answer("pengurus")).await;
     assert!(several.unwrap_err().message.contains("several groups"));
+    let one = h.owner.config_apply(&answer("anggota")).await;
+    one.expect("applied");
+    assert_eq!(
+        h.owner.config_snapshot().valve.always_answer,
+        [format!("anggota ({members})"), "Pak Budi".to_owned()],
+        "a group is kept by its id"
+    );
 
     undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
         .await
