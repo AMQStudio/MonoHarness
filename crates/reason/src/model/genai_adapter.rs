@@ -29,6 +29,7 @@ use crate::model::reasoning_params::shape_reasoning;
 use crate::model::registry::{
     Dialect, RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
 };
+use crate::model::written_calls::{Words, take_calls};
 use crate::model::{
     ActLikeContent, CallOutcome, ExtraHeaderValue, MessagePart, MessageRole, ModelCallFailure,
     ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest, NativeToolCallInput,
@@ -1042,6 +1043,7 @@ async fn run_streaming_attempt(
         };
         let mut chat_stream_res = opened?;
         let mut draft_text = String::new();
+        let mut words = Words::default();
         let mut draft_reasoning = String::new();
         let mut writing = String::new();
         let mut emitted_text = false;
@@ -1070,10 +1072,11 @@ async fn run_streaming_attempt(
                     let _ = tx.send(StreamBridgeMsg::Activity(None));
                 }
                 Ok(ChatStreamEvent::Chunk(chunk)) => {
-                    if !chunk.content.is_empty() {
-                        draft_text.push_str(&chunk.content);
+                    draft_text.push_str(&chunk.content);
+                    let shown = words.show(&chunk.content);
+                    if !shown.is_empty() {
                         emitted_text = true;
-                        if tx.send(StreamBridgeMsg::Text(chunk.content)).is_err() {
+                        if tx.send(StreamBridgeMsg::Text(shown)).is_err() {
                             // Caller dropped receiver -> abort stream cleanly.
                             return Ok(AttemptResult::StreamAborted {
                                 emitted_text,
@@ -1184,7 +1187,7 @@ fn extract_from_chat_response(resp: ChatResponse) -> ExtractedCompletion {
 fn finalize_completion(
     ctx: &ExecutionContext,
     request: &ModelRequest,
-    extracted: ExtractedCompletion,
+    mut extracted: ExtractedCompletion,
     native_tools_active: bool,
     effective_limit: Option<u32>,
     latency_ms: u64,
@@ -1207,6 +1210,18 @@ fn finalize_completion(
     } else {
         extracted.resolved_model
     };
+    if native_tools_active && extracted.tool_calls.is_empty() {
+        let tools = (request.native_tools.iter()).chain(&request.on_demand_tools);
+        let offered = |name: &str| {
+            tools
+                .clone()
+                .any(|t| t.name == name || t.capability_id == name)
+        };
+        if let Some((words, calls)) = take_calls(&extracted.content_text, offered) {
+            extracted.content_text = words;
+            extracted.tool_calls = calls;
+        }
+    }
     let has_native_tool_calls = native_tools_active && !extracted.tool_calls.is_empty();
     let visible_empty = extracted.content_text.trim().is_empty();
     let at_limit = extracted

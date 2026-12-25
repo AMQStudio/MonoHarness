@@ -208,6 +208,59 @@ fn reason_request(model: &str) -> ModelRequest {
     req
 }
 
+/// A provider that misses a call of the model passes its markup on as words.
+#[test]
+fn a_call_written_as_text_runs_and_is_never_shown() {
+    let markup = [
+        "Sebentar.\n<｜DS",
+        "ML｜ invoke name=\"workspace_run\">\n<｜DSML｜ parameter name=\"payload\" string=\"true\">",
+        "{\"command\":\"ls\"}</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    ];
+    let mut lines: Vec<String> = (markup.iter())
+        .map(|text| json!({ "model": "m", "choices": [{ "delta": { "content": text } }] }))
+        .map(|chunk| format!("data: {chunk}"))
+        .collect();
+    let end = json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] });
+    lines.extend([format!("data: {end}"), "data: [DONE]".to_owned()]);
+    let (url, _) = spawn_mock_server(vec![MockReply::sse(&lines)]);
+    let config = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("{url}/v1"),
+        Some(SecretString::new("sk-oa")),
+    );
+    let provider = GenAiModelProvider::new(config).expect("provider");
+    let mut shown = String::new();
+    let answer = provider
+        .invoke_streaming_with_activity(
+            &reason_request("m"),
+            &mut |words| shown.push_str(words),
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .expect("an answer");
+    assert_eq!(shown, "Sebentar.\n");
+    let ModelOutput::ThoughtActs(acts) = answer.output else {
+        panic!("expected acts");
+    };
+    let done: Vec<_> = (acts.acts.iter())
+        .map(|act| match act {
+            ThoughtAct::Act {
+                capability_id,
+                payload,
+                ..
+            } => (
+                capability_id.as_str(),
+                String::from_utf8_lossy(&payload.0).into_owned(),
+            ),
+            other => panic!("expected an act, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(done[0], ("chat.speak", "Sebentar.".to_owned()));
+    assert_eq!(done[1].0, "workspace.run");
+    let command: Value = serde_json::from_str(&done[1].1).expect("arguments");
+    assert_eq!(command["command"], "ls");
+}
+
 #[test]
 fn genai_streaming_tool_call_reconstruction_across_all_three_dialects() {
     // 1. OpenAI SSE: reasoning + preamble chunk + split tool_call delta + usage

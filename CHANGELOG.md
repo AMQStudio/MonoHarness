@@ -28,6 +28,7 @@
 - An app that is linked to one of your assistants speaks to that assistant. Its messages went to the
   main one before. The app also stays linked when you change the assistant; it dropped out without a
   word. The main assistant can read those chats too, so you can ask it about them.
+- A tool call that a provider passes on as text runs like any other and is not shown in the chat.
 - A schedule for another assistant runs in that assistant's own chat, not in the one where it was asked for.
 - Linking an app for one assistant switches it on for that assistant, and off for the main one when it has no link of its own.
 - WhatsApp tells of all groups as soon as it is linked, so you can name one before anybody writes there.

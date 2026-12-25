@@ -24,6 +24,7 @@ pub mod reasoning_params;
 pub mod registry;
 pub mod scripted;
 pub(crate) mod sse;
+mod written_calls;
 
 pub use common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, ExtraHeaderValue,
