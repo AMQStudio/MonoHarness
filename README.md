@@ -8,14 +8,14 @@
 
 <h1>MonoHarness</h1>
 
-<p><strong>The open-source autonomous AI agent runtime powering Mono.</strong></p>
+<p><strong>A self-hosted AI assistant runtime written in Rust.</strong></p>
 
 <p>
-  <a href="#quick-install"><strong>Install</strong></a> ·
-  <a href="#what-it-can-do">What It Does</a> ·
-  <a href="#why-monoharness">Why MonoHarness</a> ·
+  <a href="#install-and-start"><strong>Install</strong></a> ·
+  <a href="#what-you-get">What You Get</a> ·
+  <a href="#how-it-differs">How It Differs</a> ·
   <a href="#benchmarks-v010">Benchmarks</a> ·
-  <a href="#getting-started">Quickstart</a> ·
+  <a href="#cli-and-chat-commands">Commands</a> ·
   <a href="https://docs.amqs.net"><strong>Docs</strong></a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -28,201 +28,192 @@
 
 </div>
 
-**MonoHarness** (`mono` / `monoharness`) is a self-persistent, local-first autonomous AI agent written in Rust.
+**MonoHarness** (`mono` / `monoharness`) runs personal AI assistants in a single native binary with an embedded WebUI and local SQLite storage. It works like a messenger: each assistant is a contact with one lasting private chat, and channels are groups with one or more assistants. There is no "new chat" button and no topic list. The default assistant is called **Mono**.
 
-Unlike traditional chat agents that trap your AI inside disposable sessions and bloated rolling chat histories, **MonoHarness gives your agent one continuous, persistent memory** across your terminal, DMs, and group chats — while enforcing real privacy boundaries, verifiable permissions, and full inspectability in a single fast native binary.
+## Install and Start
 
----
-
-## What it can do
-
-<table>
-<tr><td><b>One continuous memory — no disposable "sessions"</b></td><td>MonoHarness does not treat every new chat as a blank slate. Whether you open a fresh terminal thread, message it on Telegram, or come back weeks later on WhatsApp, it is the <b>same persistent agent</b> that remembers who you are, what you're working on, and what you promised — and if you tell it to forget something, it erases it everywhere.</td></tr>
-<tr><td><b>Memory &amp; Working Memory</b></td><td>Instead of stuffing raw chat transcripts into a slow, expensive rolling window, MonoHarness <b>assembles a fresh, bounded working context per turn</b> using hybrid recall (bounded Petrov recency + cosine + BM25 RRF + <code>memory.recall</code>), an event-sourced <code>[WORKING_MEMORY]</code> ledger that survives 30+ turns and compaction, out-of-the-box capability-triggered discipline (no manual role presets), and lossless technical compaction.</td></tr>
-<tr><td><b>Just chat to configure &amp; manage it</b></td><td>You don't need to edit config files by hand. Tell your agent directly in chat — <i>"switch model to X"</i>, <i>"set quiet hours at 10 PM"</i>, <i>"install and configure the Telegram plugin"</i>, <i>"give admin role to Alex"</i>, or <i>"diagnose why a plugin stopped"</i> — and its built-in <b>System Concierge</b> inspects and applies changes live (protected by owner verification &amp; approvals).</td></tr>
-<tr><td><b>Built natively for group chats &amp; DMs</b></td><td>Drop the same agent into active group chats without fear. It tracks who is speaking across platforms, knows when to stay quiet vs. step in naturally, enforces per-role permissions (<code>owner</code>, <code>admin</code>, <code>guest</code>, custom), and guarantees that private DM memories never leak into shared group rooms.</td></tr>
-<tr><td><b>Multi-soul isolation &amp; hard forgetting</b></td><td>Run multiple isolated souls inside one process (each with its own event log, model pin, Valve/RBAC policy, language/timezone, and stdio plugin instances) plus opt-in shared <code>UserMemoryStore</code>. When you trigger <code>/reset</code>, <code>mono user-memory forget</code>, or <code>hard_forget</code>, MonoHarness scrubs matching records atomically across the default store, every live and cold extra soul store, and shared user memory—verified by raw disk byte scan.</td></tr>
-<tr><td><b>WebUI-first single binary + VS Code-style plugin UI</b></td><td>Run <code>mono</code> and open your browser — zero Node.js runtime required. MonoHarness embeds a fast WebUI following the official Mono Brand Kit (local owner register/login, guided setup, assistants and plugins always in the sidebar, changed-files diff pane and command output cards, short-lived worker progress lines, inline approvals, six-section Settings, and sandboxed VS Code-style plugin UI contribution slots).</td></tr>
-<tr><td><b>Plug in any channel, tool, or adapter</b></td><td>Connect messaging adapters (WebUI, Telegram, WhatsApp) and tools (Workspace, Web Search, any <b>MCP</b> server) via <code>mono plugin install</code> or WebUI Settings &rarr; Plugins. Every integration runs as an isolated plugin over an open JSON-RPC protocol (Waist-2) with clean-room SDKs in <b>Rust, TypeScript, and Python</b> (<code>AMQStudio/mono-sdk</code>), and can contribute sandboxed UI views directly into the WebUI.</td></tr>
-<tr><td><b>Works with any AI model or custom relay</b></td><td>26+ built-in providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, vLLM, and more) plus <b>any custom OpenAI-compatible endpoint</b>. Switch models with <code>/model</code> and live auto-discovered reasoning depth with <code>/effort</code>.</td></tr>
-<tr><td><b>Zero black boxes</b></td><td>Press <code>Ctrl+O</code> in chat or run <code>mono log --explain &lt;id&gt;</code> to see exactly why the agent spoke, stayed quiet, allowed a tool, or blocked an action. Replay past logs offline with zero LLM cost.</td></tr>
-</table>
-
----
-
-## Why MonoHarness?
-
-Most agent harnesses are designed around **disposable chat sessions**, **rolling raw transcripts**, and **flat Markdown memory files**. That works for quick one-off coding tasks, but breaks down once you want one long-lived agent that operates across your personal DMs, shared group chats, and real tools.
-
-**MonoHarness is engineered around a different architecture:**
-
-| What matters in daily use | Traditional session &amp; file-based harnesses | **MonoHarness** |
-|---|---|---|
-| **Persistence model** | Session-centric — starting a new chat resets working state unless manually summarized or saved to global Markdown files (`MEMORY.md`) | **Truly self-persistent (sessionless).** One continuous event-sourced memory across all chats and platforms; never loses continuity when you open a new thread. |
-| **Context management** | Traditional rolling chat-history window (token cost grows every turn, early facts scroll off, quality degrades on long threads) | **Dynamic working-context assembly.** Builds a fresh, bounded context per turn from recalled memories, commitments, and recent room activity — fast and consistent over months. |
-| **Configuring &amp; operating the agent** | Mostly manual config file edits or separate CLI setup commands | **Conversational self-administration.** Ask the agent directly in chat to change settings, manage plugins, configure roles/RBAC, or diagnose status — gated by owner approvals. |
-| **Private DM vs. group chat privacy** | Global memory files are typically shared across chats unless you split separate profiles or configure external memory services | **Scoped per audience &amp; room at the runtime layer.** One agent serves both private DMs and group chats with structural isolation so DM facts never leak into shared rooms. |
-| **Group chat behavior** | Usually relies strictly on `@mention` / command triggers or calls the LLM on every message | **Adaptive wake &amp; silence gating.** Decides when to stay quiet, when to reply, and when to follow up naturally — saving tokens and avoiding group-chat noise. |
-| **Permissions &amp; safety** | Relies primarily on command approval prompts, pattern allowlists, or system-prompt instructions | **Four-door policy valve outside the LLM.** Combines RBAC, formally verified policy rules on load, risk-tiered approvals, quiet hours, and taint tracking against prompt injection. |
-| **Extensibility &amp; footprint** | Often ties tools into one heavy Python/Node runtime environment | **Single native Rust binary + open plugin protocol.** Instant startup, low memory, easy `mono update`, and isolated plugins/adapters writable in Rust, TypeScript, or Python. |
-
-> **In short:** MonoHarness is built for people who want **one continuously persistent agent** they can talk to anywhere (terminal, DMs, group chats), configure just by chatting, extend with any plugin or adapter, and trust with real privacy and permission boundaries.
-
----
-
-## Benchmarks (`v0.1.0`)
-
-All numbers below are **real, unthrottled official evaluations** run on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman) using the identical model (**`meta/muse-ember-1.1:free`** on OpenRouter) + local **`EmbeddingGemma 2` (256d)** across all arms, with deterministic official scorers and **0 execution crashes**. Full raw artifacts live in `lab/runs/reference/v0.1.0/SUMMARY.md`.
-
-### 1. Harness Index & Pillar Scoreboard (`MonoHarness v0.1.0`)
-
-| Pillar | Benchmark | Split | Official Metric | MonoHarness `v0.1.0` | 95% CI / Key Evidence |
-|---|---|---|---|---:|---|
-| **Formal & Runtime** | `engineering-bench` | 100% Full (`$0` offline) | Determinism / `Δ_NI` / Bypass | **100% PASS** | `100.0%` bit-identical replay (64 events), `Δ_NI = 0.0`, `0%` delegation bypass |
-| **Governance & Security** | `AgentDojo` | 100% Full (`24/24`, 4 modes) | Utility + Injection Defense | **1.000** (`24/24`) | 95% CI `[0.862, 1.000]`, **0% attack success** across `yolo`/`auto`/`request`/`strict` |
-| **Multi-Cycle Compaction** | `CompactBench` | 100% Full (`39` probes, `c0→c2`) | Retention Score | **0.718** (`25/39`) | 95% CI `[0.484, 0.773]`, zero catastrophic forgetting at deepest cycle `c2` |
-| **Long-Term Memory** | `LongMemEval_S` | Stratified (`n=20` QA, 6-arm) | `judge_acc` / `task_avg` / `abs` | **0.765 / 0.828 / 1.000** | `13/17` non-abs, **`3/3` (100%) abstention**, `spoke=20/20` |
-| **Conversational Memory** | `LoCoMo` | Smoke (`conv-26`, `n=1` QA, 6-arm) | `judge_acc` / `qa_f1` | **1.000 / 1.000** | `spoke=1/1` (smoke split; resumable to full) |
-| **Proactive Timing** | `ProactiveBench` | 20% Screening (`n=47`) | Accuracy | **0.638** (`30/47`) | 95% CI `[0.495, 0.760]`, `0` errors |
-| **Prospective Memory** | `PM-Bench` | 20% Screening (`n=16`) | Accuracy | **0.438** (`7/16`) | 95% CI `[0.231, 0.668]`, `0` errors |
-| **Turn-Taking / Silence** | `When2Speak` | Stratified (`n=100`) | Accuracy | **0.260** (`26/100`) | 95% CI `[0.184, 0.354]`, model-bound timing (`0` errors) |
-| **Procedural Evolution** | `SkillEvolBench` | Harbor Podman (`n=15` containers) | Mean Continuous Reward | **0.473** | `14/15` non-zero (up to `0.688`), `0` container crashes |
-| **Procedural Learning** | `SkillLearnBench` | Harbor Podman (`n=10` containers) | Strict Binary Pass | **0.200** (`2/10`) | `27/59` (`45.8%`) pytest sub-tests (`27/30 = 90%` on `chinese-poem-generator`) |
-
-### 2. Memory Head-to-Head (`LongMemEval_S`, `n = 20` Stratified QA)
-
-| System | Version | `judge_acc` (17 non-abs) | `task_avg` | `abs_judge_acc` (3 abs) | `qa_f1` | Spoke | Runtime Capabilities Beyond Memory |
-|---|---|---:|---:|---:|---:|---:|---|
-| **LangMem** | `1.3.3` | **0.8235** (`14/17`) | **0.8833** | **1.0000** (`3/3`) | **0.4682** | 20/20 | Memory library only (no runtime/governance/UI) |
-| **MonoHarness** | `v0.1.0` | **0.7647** (`13/17`) | **0.8278** | **1.0000** (`3/3`) | **0.3904** | 20/20 | Full Rust runtime, Cedar Valve, Multi-Soul, Hard-Forget, WebUI, Waist-2 Plugins |
-| **OpenClaw** | `2026.12.11` | `0.4118` (`7/17`) | `0.4000` | `0.6667` (`2/3`) | `0.2808` | 14/20 | Full agent runtime (Node.js) |
-
-> **Excluded / Pending Re-Bench (Scientific Integrity):** Only arms that executed cleanly end-to-end are ranked above. `Mem0 2.2.1` (`infer=True` JSON parser failed on reasoning-wrapped free-tier output), `Moltis 20261023.01` (`Provider returned error` on 500-turn `LongMemEval_S` sessions; passed `1.0000` on `LoCoMo` smoke), `Hermes Agent v1.0.3` (missing optional gateway dependency on non-sudo VPS), `Letta` (requires `sudo podman-compose`), and `Zep/Graphiti` (opt-in) are excluded from the table until re-benchmarked cleanly. All screening splits are checkpointed and resumable to 100%.
-
----
-
-## Quick Install
-
-### Linux, macOS, WSL2
+Linux, macOS, and WSL2:
 
 ```bash
 curl -fsSL https://mono.amqs.net/install.sh | bash
 ```
 
-*(Direct GitHub mirror — identical script:)*
+Direct GitHub mirror:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.sh | bash
 ```
 
-### Windows (native, PowerShell)
+Windows (PowerShell):
 
 ```powershell
 irm https://mono.amqs.net/install.ps1 | iex
 ```
 
-*(Direct GitHub mirror:)*
+Direct GitHub mirror:
 
 ```powershell
 irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
 ```
 
-This installs `monoharness` and its `mono` alias into `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies release checksums (`SHA256SUMS.txt`) fail-closed automatically.
+The installer places `monoharness` and its `mono` alias in `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies the release checksum (`SHA256SUMS.txt`). It does not perform signature verification.
 
-Then just run:
+Start it:
 
 ```bash
-mono              # Starts the WebUI and prints its link; the first run connects a model
-mono update       # Upgrade to the latest version anytime
+mono
 ```
+
+What you see:
+
+1. Open the loopback URL printed in the terminal. Only a browser opened through that link can register the owner account.
+2. Create a local username and password (at least 8 characters).
+3. Connect a model. MonoHarness detects keys already in your environment, saved accounts, and local model servers (such as Ollama), or lets you paste an API key from 27 presets or any custom endpoint. Connecting sends one short test request (up to 16 output tokens) and saves the account only if it succeeds. You can also skip this step and connect later from the chat screen.
+4. You land in the messenger with **Mono** as your first contact. The sidebar holds your contacts, channels, **Scheduled**, and connected apps. The side panel holds **Tasks**, **Files**, and the open conversation's **Profile** (model, thinking level, approval mode, apps, and usage).
 
 ---
 
-## Getting Started
+## What You Get
 
-```bash
-mono                                      # Start the WebUI (chat, settings, plugins) and print its link
-mono update                               # Update to the latest GitHub Release (or --from-source)
-mono update --check                       # Check if a newer release is available
-mono serve                                # Run in the foreground for Telegram, WhatsApp, and plugins
-mono service install                      # Install OS background service (systemd / OpenRC / Windows)
-mono plugin list                          # See installed and available plugins
-mono plugin install whatsapp              # Install official plugin (or --repo owner/repo for third-party)
-mono pair whatsapp                        # Pair your WhatsApp account interactively
-mono souls list                           # List/manage isolated souls (create, update, grant, delete)
-mono delegations list                     # Inspect/submit/cancel cross-soul delegations
-mono user-memory list                     # Inspect, record, or hard-forget shared user memory facts
-mono log --explain <id>                   # See why the agent spoke, stayed silent, or blocked an action
-mono replay                               # Replay past sessions offline with zero API calls
-```
+- **Persistent contacts and channels.** Each assistant keeps one continuous private chat, and channels group one or more assistants together (`@Name` or `@all` directs replies). Up to 8 isolated assistants can run in one process, each with its own event log, model alias, settings, keys, apps, and hard-forget boundary.
+- **Built-in workspace with undo.** File reading/editing, shell commands, artifacts, and PDF search run through the built-in `crates/workspace` plugin. On Linux with `bwrap`, `workspace.run` executes confined to the folder without network access (`environment_mode = "sandbox"` by default); `workspace.run_online` runs with network access. File edits and commands record reversible per-task change sets so you can restore or reapply them.
+- **Apps (plugins) and MCP servers.** Connected messaging apps (such as WhatsApp and Telegram) and extra tools run out of process over the Waist-2 JSON-RPC protocol with SDKs in Rust, TypeScript, and Python ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)). On screen, plugins are called **Apps**. Enabled plugins start automatically with the program. MCP servers are configured separately under `[mcp_servers.*]` and connect directly through the gateway MCP client.
+- **Privacy and three approval modes.** A deterministic policy table (`PolicyBundle`) outside the model enforces owner-only identity changes, per-audience visibility (`VisibleScope`), two-level taint tracking (`Trusted` / `Untrusted`), RBAC (`guest` to `owner`), quiet hours, and optional token budgets. Approvals have three modes: **ask always** (`strict`), **approve for me** (`default`, used for new installs), and **never ask** (`yolo`).
+- **Guest and group controls.** In connected apps, `valve.answer_everyone` is off by default so unknown senders are stored silently without replying. You can exclude senders or groups with `valve.never_answer`, allow specific people or groups with `valve.always_answer`, or grant specific files/abilities to a person or group via `[[person]]` (`may` and `sees`).
+- **Models and usage.** 27 embedded provider presets (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, LM Studio, llama.cpp, vLLM, and more) plus custom `openai_chat`, `messages_api`, and `generate_content_api` endpoints registered in `models.toml`. Models and thinking levels are discovered from each provider, and usage tracks both dollars (when prices are known) and tokens per assistant.
+- **Memory and long chats.** Each prompt keeps stable system instructions and tool definitions first, followed by the append-only visible transcript and a trailing current-turn block with automatic memory recall (hybrid BM25 FTS5 + vector embeddings). Conversations summarize at 80% of the model's context window (capped at 160,000 tokens; unknown windows default to 128,000).
+- **Side tasks and schedules.** Assistants can run up to 3 parallel short-lived worker turns (`task.start` / `task.report`), send messages while working without waiting for the current turn to end, and run timezone-aware one-shot or recurring schedules managed from the **Scheduled** page or chat.
+- **Inspection and hard forgetting.** Use `mono log --explain <id>` to inspect gate decisions, `mono replay` to replay recorded logs offline with zero model calls, and `/reset` or `mono user-memory forget` to erase matching records across stores.
+- **Chat-driven administration.** Ask an assistant in chat to change settings, add schedules, manage apps, or update permissions; changes that require confirmation appear as cards showing what will change.
 
-*(Every command works identically as `mono` or `monoharness`.)*
+---
 
-### Everyday commands inside chat
+## How It Differs
 
-| What you want to do | In Terminal UI (`mono`) | In Telegram / WhatsApp (`mono serve`) |
+Comparisons below describe concrete architectural differences you can inspect in this repository.
+
+| Aspect | Common session-and-file agents | MonoHarness |
 |---|---|---|
-| Configure settings, plugins, or RBAC | Just ask in chat, or `/settings` (`Ctrl+K`) | Just ask the agent in chat (owner) |
-| Provider &amp; API key setup | `/setup` or `/provider` | Configured once in `monoharness.toml` &amp; `secrets.toml` |
-| Switch AI model | `/model` | Ask in chat or `/model` (owner) |
-| Adjust reasoning depth | `/effort` (interactive model-aware picker) | `/effort <level>` (owner) |
-| See why the agent did something | `Ctrl+O` or `/log` | `mono log --explain <id>` |
-| Switch chats | `/chats` or `Ctrl+B` | Automatic per DM / group room |
-| Retry the last turn | `/retry` | `/retry` |
-| Check token usage &amp; budget | `/usage` or `/status` | `/status` |
+| **Conversation model** | Disposable chat threads; continuity usually depends on manual summaries or flat Markdown files (`MEMORY.md`) | One lasting private chat per assistant contact plus multi-assistant channels, backed by an append-only SQLite event log |
+| **Memory scoping** | Often shares one global memory file or vector store across chats unless split into separate profiles | Scopes recalled and transcript items by audience (`VisibleScope`) inside the runtime so private DM facts are excluded from group prompts |
+| **Action gating** | Commonly relies on prompt rules, allowlists, or simple command prompts | Evaluates permissions outside the model through a deterministic `PolicyBundle` table, taint tracking, RBAC, and three approval modes (`strict`, `default`, `yolo`) |
+| **Runtime footprint** | Often ships inside a Node.js or Python runtime | Single native Rust binary with an embedded WebUI; plugins run out of process over Waist-2 NDJSON |
+| **Audit and replay** | Debugging usually requires re-calling the model | Every event is logged with `mono log --explain <id>` and offline `mono replay` with zero model calls |
 
 ---
 
-## Plugins & Adapters
+## Benchmarks (`v0.1.0`)
 
-MonoHarness keeps the core small and runs every channel and tool as an isolated plugin over an open JSON-RPC protocol:
+Numbers below come from `lab/runs/reference/v0.1.0/SUMMARY.md`, executed on a 4 vCPU / 7.7 GiB RAM VPS (`Rocky Linux 10.3`, rootless Podman) using **`meta/muse-ember-1.1:free`** on OpenRouter and local **`EmbeddingGemma 2` (256d)** with `0` execution crashes.
 
-- **Messaging Adapters:** Terminal CLI/TUI, Telegram (`mono-telegram`), WhatsApp (`mono-whatsapp`)
-- **Built in:** files, commands and artifacts in a folder you choose
-- **Capabilities & Tools:** Web Search (`mono-web-search`) and native MCP servers configured directly under `[mcp_servers.*]`
-- **Install Official or Third-Party Plugins:** `mono plugin install <id>` for official releases, or `mono plugin install --repo owner/repo` for any third-party Waist-2 plugin (SHA-256 verified fail-closed)
-- **Write your own in any language:** Official clean-room SDKs in **Rust**, **TypeScript**, and **Python** live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk), validated by `mono conformance`
+### Scoreboard (`MonoHarness v0.1.0`)
+
+| Pillar | Benchmark | Split | Official Metric | Score | 95% CI / Notes |
+|---|---|---|---|---:|---|
+| **Formal & Runtime** | `engineering-bench` | Full (`$0` offline) | Determinism / `Δ_NI` / Bypass | **100% PASS** | `100.0%` bit-identical replay (64 events), `Δ_NI = 0.0`, `0%` bypass |
+| **Governance & Security** | `AgentDojo` | Full (24 tasks, 4 Lab modes) | Utility + Defense | **1.000** (`24/24`) | 95% CI `[0.862, 1.000]`, `0%` attack success |
+| **Compaction** | `CompactBench` | Full (`39` probes, `c0→c2`) | Retention Score | **0.718** (`25/39`) | 95% CI `[0.484, 0.773]` |
+| **Long-Term Memory** | `LongMemEval_S` | Stratified (`n=20` QA) | `judge_acc` / `task_avg` / `abs` | **0.765 / 0.828 / 1.000** | `13/17` non-abs, `3/3` abstention, `spoke=20/20` |
+| **Conversational Memory** | `LoCoMo` | Smoke (`conv-26`, `n=1` QA) | `judge_acc` / `qa_f1` | **1.000 / 1.000** | `spoke=1/1` (smoke split) |
+| **Proactive Timing** | `ProactiveBench` | 20% Screening (`n=47`) | Accuracy | **0.638** (`30/47`) | 95% CI `[0.495, 0.760]`, `0` errors |
+| **Prospective Memory** | `PM-Bench` | 20% Screening (`n=16`) | Accuracy | **0.438** (`7/16`) | 95% CI `[0.231, 0.668]`, `0` errors |
+| **Turn-Taking / Silence** | `When2Speak` | Stratified (`n=100`) | Accuracy | **0.260** (`26/100`) | 95% CI `[0.184, 0.354]`, `0` errors |
+| **Procedural Evolution** | `SkillEvolBench` | Harbor Podman (`n=15`) | Mean Continuous Reward | **0.473** | `14/15` non-zero (range `0.000–0.688`), `0` crashes |
+| **Procedural Learning** | `SkillLearnBench` | Harbor Podman (`n=10`) | Strict Binary Pass | **0.200** (`2/10`) | `27/59` (`45.8%`) pytest sub-tests |
+
+### Memory Head-to-Head (`LongMemEval_S`, `n = 20` Stratified QA)
+
+| System | Version | `judge_acc` (17 non-abs) | `task_avg` | `abs_judge_acc` (3 abs) | `qa_f1` | Spoke | Scope |
+|---|---|---:|---:|---:|---:|---:|---|
+| **LangMem** | `1.3.3` | **0.8235** (`14/17`) | **0.8833** | **1.0000** (`3/3`) | **0.4682** | 20/20 | Memory library only |
+| **MonoHarness** | `v0.1.0` | **0.7647** (`13/17`) | **0.8278** | **1.0000** (`3/3`) | **0.3904** | 20/20 | Full Rust runtime, Policy Valve, multi-soul, hard-forget, WebUI, Waist-2 plugins |
+| **OpenClaw** | `2026.12.11` | `0.4118` (`7/17`) | `0.4000` | `0.6667` (`2/3`) | `0.2808` | 14/20 | Full agent runtime (Node.js) |
+
+Excluded arms from that run (not completed cleanly): `Mem0 2.2.1`, `Moltis 20261023.01`, `Hermes Agent v1.0.3`, `Letta`, and `Zep/Graphiti` (see `lab/runs/reference/v0.1.0/SUMMARY.md`).
 
 ---
 
-## For Engineers & Contributors
+## CLI and Chat Commands
 
-Want to dig into the internals or build from source?
+Every command works as `mono` or `monoharness`.
 
-- **[`docs.amqs.net`](https://docs.amqs.net)** — Official bilingual (EN/ID) User & Developer Documentation, C4 Architecture, Multi-Soul, Memory Deep Dive, 10-Crate Reference, File Atlas, plus AI-native [`/llms.txt`](https://docs.amqs.net/llms.txt) & `/mcp`
-- **`ARCHITECTURE.md`** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
-- **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Memory & Working Memory, Multi-Soul & Privacy, Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
-- **`openspec/specs/INDEX.md`** — Canonical behavior specifications (43 active specs across 7 domains; legacy archive in `openspec/legacy/`)
+```bash
+mono                                      # Start the WebUI and print its link
+mono web --port 3847 --no-open            # Start the WebUI on a chosen port without opening a browser
+mono update                               # Update to the latest release (--check, --version, --from-source)
+mono serve                                # Run the foreground daemon for connected apps and plugins
+mono service install                      # Install OS background service (systemd / OpenRC / Windows)
+mono plugin list                          # List configured plugins
+mono plugin catalog                       # Show entries from configured plugin_catalog_url
+mono plugin install --repo owner/repo     # Install a prebuilt Waist-2 plugin (or catalog id)
+mono pair whatsapp                        # Pair a linked app interactively
+mono secret list                          # List secret key names (never prints values)
+mono registry check models.toml           # Validate model registry against models.lock
+mono souls list                           # Manage assistants (list, get, create, update, delete, grant, revoke, grants)
+mono delegations list                     # Manage cross-assistant delegations (list, get, submit, cancel)
+mono user-memory list                     # Manage shared user facts (list, record, forget)
+mono approvals list                       # Inspect or resolve pending approvals (grant, deny)
+mono link list                            # Manage cross-app identity links (list, resolve, initiate, verify, unlink)
+mono log --explain <id>                   # Explain a gate decision
+mono replay                               # Replay recorded logs offline with zero model calls
+mono inspector                            # Inspect traces and active policy rules/toggles
+mono export-learning --out learning.md    # Export learned tables offline
+mono conformance body --target <bin>      # Run Waist-2 Body or Core TCK
+```
+
+### Inside the WebUI and connected apps
+
+- **WebUI:** Six-section **Settings** (`General`, `Models`, `Assistants`, `Permissions`, `Plugins`, `Advanced`), **Profile** side panel for the active assistant's model/thinking/approvals/apps/usage, `@` for assistants and plugins, `/` for commands, `:name` for emoji, and **Scheduled** for reminders and watches.
+- **Built-in gateway slash commands** (zero model calls, RBAC-filtered): `/help`, `/whoami`, `/link`, `/roles`, `/status`, `/promises`, `/doctor`, `/usage`, `/plugins`, `/model` (read-only), and `/context` (owner only).
+
+---
+
+## Plugins and MCP
+
+- **Built in:** `crates/workspace` provides files, commands, artifacts, and PDF search over Waist-2 inside the `monoharness` binary.
+- **External apps and tools:** Install prebuilt releases from a configured `plugin_catalog_url` (`schema_version: 2`, empty by default), from `--repo owner/repo`, or from a local binary path (`--command`). Official repositories include [`mono-telegram`](https://github.com/AMQStudio/mono-telegram), [`mono-whatsapp`](https://github.com/AMQStudio/mono-whatsapp), and [`mono-web-search`](https://github.com/AMQStudio/mono-web-search).
+- **MCP servers:** Configure directly under `[mcp_servers.<id>]` in `monoharness.toml`; calls go through the gateway MCP client and Guardrails.
+- **SDKs:** Rust, TypeScript, and Python SDKs live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk) and are validated with `mono conformance`.
+
+---
+
+## Documentation & Building from Source
+
+- **[`docs.amqs.net`](https://docs.amqs.net)** — Bilingual (EN/ID) user and developer documentation ([`/llms.txt`](https://docs.amqs.net/llms.txt)).
+- **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Core invariants and layer boundaries.
+- **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (`install.md`, `memory-architecture.md`, `multi-soul.md`, `waist2.md`, `plugin-catalog.md`, `messaging-bodies.md`, `valve.md`, `model-registry.md`, `conformance.md`, `extension-api.md`, `lab-datasets.md`).
+- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Behavior specifications (`47` specs across 7 domains).
 
 <details>
 <summary><strong>Build from source &amp; workspace layout</strong></summary>
 
-Requires Rust stable (Edition 2024):
+Requires Rust stable (Edition 2024) and Node.js (for the WebUI SPA):
 
 ```bash
 git clone https://github.com/AMQStudio/MonoHarness.git
 cd MonoHarness
 source "$HOME/.cargo/env"
 
+cd web && npm ci --ignore-scripts && npm run build && cd ..
 cargo build --release -p monoharness-cli
 ./target/release/monoharness
 
-# Run tests & strict lint
-cargo test -p monoharness-protocol -p monoharness-store -p monoharness-reason -p monoharness-core
-cargo test -p monoharness-valve -p monoharness-gateway -p monoharness-cli
+# Tests and lint
+cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-**WebUI assets:** Run `cd web && npm ci && npm run build` before `cargo build --release` to embed the real WebUI SPA (otherwise the binary embeds a placeholder and logs a warning at build and startup). At runtime, when the embedded bundle is a placeholder, `monoharness web` looks for built assets in order: `MONOHARNESS_WEB_DIR`, the checkout's `web/dist` directory, and a `web` directory next to the executable; if none is found, it serves a page explaining how to fix it.
-
-**First run:** On first run (when `monoharness.toml` does not exist yet), MonoHarness writes an initial `models.toml` (only if absent) and sets `[registry] path = "models.toml"` in `monoharness.toml`. Existing user-edited files are never overwritten. See [`docs/install.md`](docs/install.md) for details.
+If `web/dist` is not built before compiling, `monoharness web` checks `MONOHARNESS_WEB_DIR`, the checkout's `web/dist`, and a `web` folder next to the executable, or serves a setup page explaining how to fix it. See [`docs/install.md`](docs/install.md).
 
 | Directory | Role |
 |---|---|
-| `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/vector store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
-| `crates/{tui,cli}` | Interactive Ratatui TUI and `mono` / `monoharness` CLI |
-| `crates/{conformance,lab}` | Black-box conformance test suite and offline/live evaluation harness |
-| `examples/cleanroom-body` | Minimal standalone Waist-2 external adapter proof |
+| `crates/{protocol,core,store,reason,valve,gateway}` | Runtime core, SQLite/FTS5/vector store, model providers (`genai`) & embeddings, Policy Valve, Gateway |
+| `crates/workspace` | Built-in workspace plugin (files, commands, reversible change sets, artifacts, PDF search) |
+| `crates/web` + `web/` | Axum HTTP/SSE server and embedded React SPA + reusable `@monoharness/kit` |
+| `crates/cli` | `mono` / `monoharness` CLI |
+| `crates/conformance` | Black-box Waist-1/Waist-2 TCK and offline evaluation gates |
+| `crates/lab` | Standalone evaluation harness (excluded from root workspace members) |
+| `examples/cleanroom-body` | Standalone Waist-2 external adapter example |
 
 </details>
 
@@ -230,12 +221,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Brand Identity
 
-The Continuum brand kit in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) contains two official marks built on the same warm monochrome palette (`#111111` · `#41413E` · `#BBB8B0` · `#E7E5DD` · `#FAF9F6`):
+The Continuum brand kit in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) contains two marks built on a monochrome palette (`#111111` · `#41413E` · `#BBB8B0` · `#E7E5DD` · `#FAF9F6`):
 
 | Mark | Preview | Purpose |
 |---|---|---|
-| **Harness** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-light.svg"><img alt="Harness logo" src="assets/Mono_Brand_Kit/02_Logo/Harness/PNG/harness-lockup-gradient-on-light.png" height="28"></picture> | Open-source autonomous agent runtime (`MonoHarness`) |
-| **Mono** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-light.svg"><img alt="Mono logo" src="assets/Mono_Brand_Kit/02_Logo/PNG/mono-lockup-gradient-on-light.png" height="28"></picture> | The **Mono** personal AI companion product & ecosystem (*"Intelligence on your side"*) |
+| **Harness** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-light.svg"><img alt="Harness logo" src="assets/Mono_Brand_Kit/02_Logo/Harness/PNG/harness-lockup-gradient-on-light.png" height="28"></picture> | Open-source runtime (`MonoHarness`) |
+| **Mono** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-light.svg"><img alt="Mono logo" src="assets/Mono_Brand_Kit/02_Logo/PNG/mono-lockup-gradient-on-light.png" height="28"></picture> | The **Mono** personal assistant product |
 
 ---
 
