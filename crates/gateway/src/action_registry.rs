@@ -452,7 +452,22 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"plugin_id":"string","soul_id":"string","enabled":"boolean"}"#,
+        schema: r#"{"plugin_id":"string","soul_id":"string","enabled":"boolean (an app such as WhatsApp then has to be linked for that assistant; plugin.move hands over one that is linked)"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.move",
+        title: "Hand a connection to another assistant",
+        title_id: "Pindahkan sambungan ke asisten lain",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: Some(
+            "The linked account goes with it: that assistant reads and answers there from now on.",
+        ),
+        consequence_id: Some(
+            "Akun yang tertaut ikut pindah: mulai sekarang asisten itu yang membaca dan menjawab di sana.",
+        ),
+        schema: r#"{"plugin_id":"string","soul_id":"string (who gets it)"}"#,
         secret: None,
     },
     DomainSpec {
@@ -914,6 +929,10 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
             let pid = req_str(input, "plugin_id")?;
             let sid = req_str(input, "soul_id")?;
             Ok(json!(owner.plugin_on(sid, pid)))
+        }
+        "plugin.move" => {
+            let pid = req_str(input, "plugin_id")?;
+            Ok(json!(owner.plugin_holder(pid)))
         }
         "plugin.config" => {
             let pid = req_str(input, "plugin_id")?;
@@ -1485,6 +1504,22 @@ pub async fn apply_action(
                     read_input: json!({ "plugin_id": pid, "soul_id": sid }),
                     applied_to: to,
                     undo_input: json!({ "plugin_id": pid, "soul_id": sid, "enabled": from }),
+                }),
+            })
+        }
+        "plugin.move" => {
+            let pid = req_str(input, "plugin_id")?;
+            let sid = req_str(input, "soul_id")?;
+            let had = owner.plugin_move(pid, sid).await.map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from: json!(had),
+                to: json!(sid),
+                result: json!({ "ok": true, "plugin_id": pid, "soul_id": sid }),
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "plugin_id": pid, "soul_id": had }),
+                    applied_to: json!(sid),
+                    undo_input: json!({ "plugin_id": pid, "soul_id": had }),
                 }),
             })
         }

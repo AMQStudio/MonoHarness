@@ -802,6 +802,12 @@ impl BodyRouter {
         state.looks.remember(plugin_id, look);
     }
 
+    /// Keeps the settings that plugin `plugin_id` has, so that they have names before it first runs.
+    pub(crate) fn remember_plugin_settings(&self, plugin_id: &str, schema: &serde_json::Value) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember_settings(plugin_id, schema);
+    }
+
     /// Connected apps that stop working from now on.
     #[must_use]
     pub fn lost_plugins(&self) -> tokio::sync::broadcast::Receiver<crate::supervisor::LostPlugin> {

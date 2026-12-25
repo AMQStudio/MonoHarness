@@ -40,6 +40,15 @@ impl PluginLooks {
         self.by_plugin.get(plugin_id)
     }
 
+    /// Keeps which settings a plugin has; `schema` is what it said about them.
+    pub fn remember_settings(&mut self, plugin_id: &str, schema: &serde_json::Value) {
+        if let Ok(fields) = serde_json::from_value(schema.clone()) {
+            let mut look = self.of(plugin_id).cloned().unwrap_or_default();
+            look.visual.config_schema = fields;
+            self.remember(plugin_id, look);
+        }
+    }
+
     pub fn remember(&mut self, plugin_id: &str, look: PluginLook) {
         if look == PluginLook::default() || self.of(plugin_id) == Some(&look) {
             return;
@@ -58,6 +67,15 @@ impl PluginLooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_have_names_before_the_plugin_first_runs() {
+        let schema = serde_json::json!([{ "key": "read_only", "type": "boolean", "label": { "id": "Hanya baca" } }]);
+        let mut looks = PluginLooks::default();
+        looks.remember_settings("chat-app", &schema);
+        let known = &looks.of("chat-app").expect("kept").visual.config_schema;
+        assert_eq!(known[0].key, "read_only");
+    }
 
     #[test]
     fn a_look_is_still_known_after_a_restart_and_silence_does_not_erase_it() {

@@ -1,5 +1,6 @@
 //! Plugin listing, per-assistant enablement, plugin config and start/stop.
 use super::*;
+use std::path::Path;
 
 impl GatewayOwner {
     /// What people call `plugin_id`, also while it does not run.
@@ -61,6 +62,14 @@ impl GatewayOwner {
             .any(|p| p.id == id && p.enabled);
         let scope = self.plugin_assistant_scope(id, &[]);
         crate::plugins::plugin_on_for(soul_id, own.as_ref(), id, scope, general)
+    }
+
+    /// The assistant that plugin `id` is on for, the main one first.
+    #[must_use]
+    pub fn plugin_holder(&self, id: &str) -> Option<String> {
+        let mut souls = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        souls.sort_by_key(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
+        souls.into_iter().find(|soul| self.plugin_on(soul, id))
     }
 
     /// True when `[plugins.<id>].managed = true` is configured for `id`.
@@ -436,6 +445,140 @@ impl GatewayOwner {
         }
         self.wake_assistant(sid);
         Ok(())
+    }
+
+    /// Hands the connection of plugin `id`, such as a linked phone number, to the assistant `to`:
+    /// the account itself, its own settings and keys, and its chats. Gives back who had it.
+    pub async fn plugin_move(&self, id: &str, to: &str) -> Result<String, AdminError> {
+        self.require_soul_known(Some(to))?;
+        let scope = self.plugin_assistant_scope(id, &[]);
+        if scope != crate::plugins::AssistantScope::PerAssistant {
+            return Err(AdminError::invalid_params(format!(
+                "'{id}' is not connected to one assistant: all of them can use it"
+            )));
+        }
+        let plugins = self.effective_plugins();
+        let plugin = plugins.iter().find(|p| p.id == id);
+        let mut others = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        others.retain(|other| other != to);
+        let from = others.into_iter().find(|other| self.plugin_on(other, id));
+        let (Some(plugin), Some(from)) = (plugin, from) else {
+            return Err(AdminError::invalid_params(format!(
+                "no other assistant has '{id}' connected"
+            )));
+        };
+        let (had, gets) = (
+            self.plugin_env_context_for(Some(&from))?,
+            self.plugin_env_context_for(Some(to))?,
+        );
+        if self.plugin_on(to, id)
+            && crate::readiness::probe_plugin_setup(plugin, &gets)
+                .await
+                .ready
+        {
+            return Err(AdminError::invalid_params(format!(
+                "assistant '{to}' has a connection of its own to '{id}': switch that off first"
+            )));
+        }
+        let app = self.app_of_plugin(&from, id);
+
+        self.plugin_set_enabled_soul(id, false, Some(&from)).await?;
+        if Self::is_default_soul(Some(&from)) {
+            let _ = self.supervisor.stop(id).await;
+        }
+        let command = match &plugin.transport {
+            crate::config::BodyTransportConfig::Stdio { command, .. } => {
+                Path::new(command).file_name().map(ToOwned::to_owned)
+            }
+            _ => None,
+        };
+        if let (Some(had), Some(gets)) = (&had.data_dir, &gets.data_dir) {
+            let dir = |data: &Path| data.join("plugins").join(id);
+            if let Err(e) = move_plugin_state(&dir(had), &dir(gets), command.as_deref()) {
+                let _ = move_plugin_state(&dir(gets), &dir(had), command.as_deref());
+                let _ = self.plugin_set_enabled_soul(id, true, Some(&from)).await;
+                return Err(AdminError::server(format!("'{id}' was not moved: {e}")));
+            }
+        }
+        self.move_plugin_settings(id, &from, to, &had).await?;
+        if let Some(app) = app {
+            self.give_chats(&app, &from, to).await?;
+        }
+        self.plugin_set_enabled_soul(id, true, Some(to)).await?;
+        Ok(from)
+    }
+
+    /// The beginning of the ids of the chats that plugin `id` of `soul_id` brings: `wa:`.
+    fn app_of_plugin(&self, soul_id: &str, id: &str) -> Option<String> {
+        let own = self.handle.soul_supervisor(soul_id);
+        let info = own.map_or_else(|| self.supervisor.info(id), |own| own.info(id))?;
+        let body = monoharness_protocol::BodyId::new(info.body_id?);
+        let places = self.handle.router().owned_places(&body);
+        let place = (places.iter()).find(|place| place.as_str().contains(':'))?;
+        Some(format!("{}:", place.as_str().split(':').next()?))
+    }
+
+    async fn move_plugin_settings(
+        &self,
+        id: &str,
+        from: &str,
+        to: &str,
+        had: &crate::plugins::PluginEnvContext,
+    ) -> Result<(), AdminError> {
+        let own = self
+            .souls
+            .lock_unpoisoned("souls registry lock")
+            .soul_record(from)
+            .and_then(|r| r.plugin_config(id));
+        let mut settings = match own {
+            Some(Value::Object(own)) if !Self::is_default_soul(Some(from)) => own,
+            _ => serde_json::Map::new(),
+        };
+        for field in self.plugin_visual_metadata(id, &[]).config_schema {
+            if let Some(secret) = had.plugin_env.get(&field.key).filter(|_| field.secret) {
+                settings.insert(field.key, json!(secret.expose()));
+            }
+        }
+        if settings.is_empty() {
+            return Ok(());
+        }
+        // Two assistants with one key would both answer.
+        let gone = settings.keys().map(|k| (k.clone(), Value::Null)).collect();
+        self.write_plugin_config(id, &gone, Some(from)).await?;
+        self.write_plugin_config(id, &settings, Some(to)).await?;
+        Ok(())
+    }
+
+    /// Lets `to` look up what was written in the chats of `app` so far.
+    async fn give_chats(&self, app: &str, from: &str, to: &str) -> Result<(), AdminError> {
+        let Some(archive) = self.handle.router().archive() else {
+            return Ok(());
+        };
+        let log = self.handle.read_events_for_soul(Some(from)).await;
+        let log = log.map_err(|e| AdminError::server(e.to_string()))?;
+        let owner = |soul: &str| match soul {
+            crate::souls::DEFAULT_SOUL_ID => String::new(),
+            other => other.to_owned(),
+        };
+        let (app, from, to) = (app.to_owned(), owner(from), owner(to));
+        tokio::task::spawn_blocking(move || {
+            archive.give(&from, &to, &app)?;
+            for event in &log {
+                let place = event.place.as_str();
+                if event.kind == monoharness_core::EventKind::Percept && place.starts_with(&app) {
+                    archive.keep_message(
+                        &to,
+                        place,
+                        event.payload.as_bytes(),
+                        event.timestamp_ms,
+                    )?;
+                }
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await
+        .map_err(|e| AdminError::server(e.to_string()))?
+        .map_err(|e| AdminError::server(format!("old chats were not handed over: {e}")))
     }
 
     /// What the plugins of an assistant get: its own state directory and only its secrets.
@@ -951,6 +1094,33 @@ fn extract_link_account(
         }
     }
     None
+}
+
+/// Moves what a plugin keeps about its account. What was installed stays: the program, its
+/// manifest and its skills serve every assistant.
+fn move_plugin_state(
+    from: &Path,
+    to: &Path,
+    command: Option<&std::ffi::OsStr>,
+) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let installed = ["mono.plugin.toml", "plugin-metadata.json", "skills"];
+        if Some(name.as_os_str()) == command || installed.iter().any(|file| name == *file) {
+            continue;
+        }
+        let target = to.join(&name);
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target)?;
+        }
+        std::fs::rename(entry.path(), target)?;
+    }
+    Ok(())
 }
 
 /// Turns a `needs_setup` start into an error carrying the reason (`needs pairing`).

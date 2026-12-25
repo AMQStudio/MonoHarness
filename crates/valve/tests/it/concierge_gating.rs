@@ -680,6 +680,28 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
     }
 
     // 4. Tainted turn MUST quarantine interaction_request & plugin_config (prompt-injection defense).
+    // Words of others were read, yet what only shows the owner something needs no permission.
+    for (capability, shown) in [
+        (
+            "system.plugin_manage",
+            json!({"action": "setup", "id": "whatsapp"}),
+        ),
+        (
+            "system.interaction_request",
+            json!({"kind": "form", "title": "Harga", "fields": [{"key": "price"}]}),
+        ),
+    ] {
+        let mut show = make_action(
+            "act-show",
+            capability,
+            owner_actor(),
+            Taint::Untrusted,
+            shown,
+        );
+        let decided = make_valve(true, Taint::Untrusted).action(&mut show);
+        assert_eq!(decided, DoorDecision::Allow, "{capability}");
+    }
+
     let mut tainted_valve = make_valve(true, Taint::Untrusted);
     let mut tainted_ir = make_action(
         "act_tainted_ir",

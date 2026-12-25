@@ -250,10 +250,25 @@ pub(super) async fn handle_chats_read(
                 "hint": "nothing found; people spell words in many ways, so try other words, or read the chat without words",
             }));
         }
-        return done(json!({
+        // What is read here can change before the asker speaks of it.
+        let writing = owner.turns_open_of(asker).await.unwrap_or_default();
+        let writing = (shown
+            .iter()
+            .map(|m| (&m.place, m.chat.as_ref().unwrap_or(&m.from))))
+        .filter(|(place, _)| writing.iter().any(|turn| turn.place == **place))
+        .map(|(_, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+        let mut read = json!({
             "messages": shown.iter().map(|m| json!({ "id": m.place, "chat": m.chat, "from": m.from, "phone": m.phone, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
             "older_left_out": found.len() - shown.len(),
-        }));
+        });
+        if !writing.is_empty() {
+            read["being_answered_now"] = json!(writing);
+            read["hint"] = json!(
+                "you are writing an answer in these chats at this moment, so it may arrive any second: read them again before you say that somebody was not answered"
+            );
+        }
+        return done(read);
     }
     #[derive(Default)]
     struct Chat {

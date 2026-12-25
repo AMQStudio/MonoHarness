@@ -396,6 +396,9 @@ fn note(places: &mut BTreeMap<String, ChatState>, ev: &Value, soul_id: &str, per
         "percept" => {
             let txt = ev.get("payload").map_or_else(String::new, value_text);
             chat.in_scheduled_turn = monoharness_gateway::fired_schedule(&txt).is_some();
+            if chat.in_scheduled_turn {
+                return;
+            }
             let actor =
                 asker(ev, &place, person).map_or_else(|| event_actor(ev), ToOwned::to_owned);
             let by_person = actor.is_empty() || actor == person;
@@ -440,10 +443,16 @@ mod tests {
             asked(1, "hi"),
             said(2, "normal reply"),
             asked(3, "[Scheduled: Morning brief] run"),
-            said(4, "scheduled reply"),
         ] {
             note(&mut places, &event, "soul", "person");
         }
+        let last = places["web:soul"].last_message.clone().unwrap();
+        assert_eq!(
+            last["text"], "normal reply",
+            "the schedule itself is no message"
+        );
+        let reply = said(4, "scheduled reply");
+        note(&mut places, &reply, "soul", "person");
         let chat = &places["web:soul"];
         assert_eq!(
             chat.last_message.as_ref().unwrap()["text"],

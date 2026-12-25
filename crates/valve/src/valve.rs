@@ -77,6 +77,17 @@ impl AppMarks {
     }
 }
 
+/// Whether `entry` is one of `ids` or the phone number in one of them, however it is written.
+fn is_id_or_number(entry: &str, ids: &[&str]) -> bool {
+    let entry = entry.trim();
+    let digits = entry.chars().filter(char::is_ascii_digit).count();
+    !entry.is_empty()
+        && (ids.contains(&entry)
+            || digits >= 7
+                && !entry.chars().any(char::is_alphabetic)
+                && ids.iter().any(|id| crate::phone::is_number_of(entry, id)))
+}
+
 /// Whether `entry` of `never_answer` or `always_answer` means this sender: the number in the id of the chat, however
 /// it is written, the whole id, or a name: "Hasan" also means who writes as "Hasan Freon", and the
 /// full name of a group means everybody in it.
@@ -85,13 +96,8 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     if entry.is_empty() {
         return false;
     }
-    let ids = [percept.place.as_str(), percept.actor.as_str()];
-    if ids.contains(&entry) {
+    if is_id_or_number(entry, &[percept.place.as_str(), percept.actor.as_str()]) {
         return true;
-    }
-    let digits = entry.chars().filter(char::is_ascii_digit).count();
-    if digits >= 7 && !entry.chars().any(char::is_alphabetic) {
-        return ids.iter().any(|id| crate::phone::is_number_of(entry, id));
     }
     serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
         .ok()
@@ -1044,6 +1050,23 @@ impl Valve {
         let actor = action.origin_actor.actor_id().clone();
         let roles =
             compile_attested_roles(&actor, action.places.first(), &self.snapshot, &self.config);
+        // An answer that was being written when the owner said not to answer this person.
+        if self.config.mode != ValveMode::Off
+            && !roles.is_owner
+            && action.capability_id.as_str().starts_with("chat.")
+            && (self.config.never_answer.iter()).any(|entry| {
+                (action.places.iter()).any(|place| is_id_or_number(entry, &[place.as_str()]))
+            })
+        {
+            return (
+                DoorDecision::Refuse {
+                    rule: "valve.action.never_answer".to_owned(),
+                    reason: NEVER_ANSWERED.to_owned(),
+                },
+                Some(ValveReasonTag::CedarDenied),
+                "valve.action.never_answer".to_owned(),
+            );
+        }
         // The gateway may deliver to any place the action names, so every place is checked,
         // not only the first: places that would grant the actor different roles are refused.
         if action.places.iter().skip(1).any(|place| {

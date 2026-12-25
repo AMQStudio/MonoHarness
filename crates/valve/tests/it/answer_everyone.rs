@@ -125,6 +125,44 @@ fn some_people_are_never_answered() {
 }
 
 #[test]
+fn an_answer_that_is_being_written_stops_when_its_reader_is_blocked() {
+    let sent = |never: &[&str], writer: &str| {
+        let config = ValveConfig {
+            answer_everyone: true,
+            never_answer: never.iter().map(|n| (*n).to_owned()).collect(),
+            ..ValveConfig::default()
+        };
+        let mut v = Valve::with_default_policies(config, snapshot()).expect("verified");
+        let place = PlaceId::new("wa:dm:6285111242960@s.whatsapp.net");
+        let mut action = Action {
+            protocol_version: Default::default(),
+            action_id: ActionId::new("act-1"),
+            capability_id: CapabilityId::new("chat.speak"),
+            places: vec![place],
+            audience: Audience::new([ActorId::new(writer), ActorId::new("soul")]),
+            origin_actor: OriginActor::new(ActorId::new(writer)),
+            taint: Taint::Trusted,
+            payload: OpaquePayload::from_bytes(b"Baik, saya teruskan."),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: None,
+            timestamp_ms: Time::from_millis(1_000_000),
+        };
+        match v.action(&mut action) {
+            DoorDecision::Refuse { rule, .. } => rule != "valve.action.never_answer",
+            _ => true,
+        }
+    };
+    let guest = "guest_225a3a903b634d00";
+    assert!(sent(&["0851-1124-2961"], guest));
+    assert!(!sent(&["0851-1124-2960"], guest));
+    assert!(
+        sent(&["0851-1124-2960"], "per_owner"),
+        "the owner may write"
+    );
+}
+
+#[test]
 fn nobody_is_answered_except_the_named_ones() {
     let answered = |chat: &str, name: &str, never: &[&str]| {
         let config = ValveConfig {

@@ -172,6 +172,8 @@ pub(crate) fn is_internal_place(place: &str) -> bool {
         || place.starts_with("cap:")
         || place.starts_with("task:")
         || place.starts_with("builtin-")
+        // Where an app itself is spoken to, such as `wa:system`.
+        || place.ends_with(":system")
 }
 
 fn soul_from_place(place: &str) -> String {
@@ -430,6 +432,7 @@ mod tests {
         assert!(is_internal_place("system:gateway"));
         assert!(is_internal_place("core:body_state"));
         assert!(is_internal_place("task:act-1"));
+        assert!(is_internal_place("wa:system"));
         assert!(!is_internal_place("web:soul"));
         assert!(!is_internal_place("web:soul:abc123"));
     }

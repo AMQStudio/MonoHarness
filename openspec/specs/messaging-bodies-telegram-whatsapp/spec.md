@@ -120,3 +120,17 @@ Memories of a person linked to several adapter accounts through one `[[person]]`
 #### Scenario: A guest cannot see the owner's memory
 - **WHEN** an unregistered guest DMs the bot on any adapter
 - **THEN** the context audience `{guest, soul}` is not a subset of `{owner, soul}`, and the owner's memories stay hidden
+
+### Requirement: A connection can be handed to another assistant
+A connection of a plugin that belongs to one assistant SHALL be handed to another one as a whole: the linked account, its settings and keys, and the chats so far. It SHALL be refused when the other assistant has a connection of its own.
+
+#### Scenario: A new assistant takes over WhatsApp
+- **WHEN** the owner applies the card "Hand a connection to another assistant" for a linked number
+- **THEN** the new assistant answers there without linking again, finds the earlier messages, and the first one answers there no more.
+
+### Requirement: A blocked person gets no answer that was on its way
+The gateway SHALL check `never_answer` when a message is sent, not only when one arrives.
+
+#### Scenario: Blocked while an answer is written
+- **WHEN** the owner puts somebody on the list of people never answered while an assistant writes to them
+- **THEN** the answer SHALL NOT be sent.

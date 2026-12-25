@@ -162,7 +162,7 @@ export function ConnectModel({
 
   const tile = (active: boolean) =>
     cn(
-      "flex h-11 min-w-0 items-center gap-1.5 rounded-xl border bg-surface2 px-3 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
+      "flex h-11 min-w-0 items-center gap-1.5 rounded-xl border bg-surface2 px-2.5 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
       active ? "border-fg ring-1 ring-fg" : "border-transparent",
     );
 

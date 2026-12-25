@@ -17,6 +17,13 @@
 - A request that was allowed after its app had been disconnected ends with a refusal that the
   assistant reads and tells, instead of a turn that never ends.
 - Requests of schedules for a chat of a connected app are answered in the chat with the assistant.
+- `plugin.move` hands a connection, such as a linked WhatsApp number, to another assistant together
+  with its settings, keys and old chats. Switching an app on for another assistant alone still means
+  linking a number of its own.
+- An assistant moves its own reminders, shows the owner a form or a code to link an app, without
+  asking for permission first. A field for a secret still asks when others wrote in the turn.
+- Someone put on `valve.never_answer` gets no answer any more, also not one that is being written.
+- `chats.read` says when an answer to a chat is being written at that moment.
 - A form asks every question it was given, each with a field of its own. Before, only the first
   question with choices was shown.
 

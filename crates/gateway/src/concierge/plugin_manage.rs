@@ -35,6 +35,9 @@ async fn install_from_catalog(
     match owner.marketplace_install(pid, None, false).await {
         Ok(installed) => {
             let left = setup_left(owner, pid).await;
+            if let Some(schema) = &left.config_schema {
+                (owner.handle().router()).remember_plugin_settings(pid, schema);
+            }
             let settings = left.config_schema.as_ref().and_then(Value::as_array);
             let settings: Vec<Value> = (settings.into_iter().flatten())
                 .map(|field| {

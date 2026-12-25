@@ -67,8 +67,38 @@ impl AppArchive {
     /// # Errors
     /// When the archive cannot be written.
     pub fn keep(&self, soul: &str, percept: &Percept, written: Time) -> rusqlite::Result<()> {
-        let payload = String::from_utf8_lossy(percept.payload.as_bytes());
-        let place = percept.place.as_str();
+        self.keep_message(
+            soul,
+            percept.place.as_str(),
+            percept.payload.as_bytes(),
+            written,
+        )
+    }
+
+    /// Gives the chats of one app, whose ids begin with `prefix`, to another assistant.
+    ///
+    /// # Errors
+    /// When the archive cannot be written.
+    pub fn give(&self, from: &str, to: &str, prefix: &str) -> rusqlite::Result<usize> {
+        self.db.lock_unpoisoned("app archive").execute(
+            "UPDATE OR IGNORE messages SET soul = ?2
+             WHERE soul = ?1 AND substr(place, 1, length(?3)) = ?3",
+            [from, to, prefix],
+        )
+    }
+
+    /// Keeps what was written at `place`, as its app told it.
+    ///
+    /// # Errors
+    /// When the archive cannot be written.
+    pub fn keep_message(
+        &self,
+        soul: &str,
+        place: &str,
+        payload: &[u8],
+        written: Time,
+    ) -> rusqlite::Result<()> {
+        let payload = String::from_utf8_lossy(payload);
         let native: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
         let at = i64::try_from(written.as_millis()).unwrap_or(i64::MAX);
         let message_id = native["message_id"]
@@ -263,5 +293,9 @@ mod tests {
         let chats = archive.chats("soul");
         assert_eq!((chats.len(), chats[1].1, chats[1].0.at_ms), (2, 5, 50));
         assert!(archive.has("soul", ratna) && !archive.has("soul", "wa:dm:0"));
+
+        let given = archive.give("", "mia", "wa:dm:").expect("given");
+        assert_eq!((given, archive.has("soul", ratna)), (5, false));
+        assert!(archive.has("mia", ratna) && archive.has("soul", "wa:group:1@g.us"));
     }
 }

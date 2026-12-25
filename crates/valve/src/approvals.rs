@@ -641,21 +641,33 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     }
 }
 
-/// True when a call of one of the gateway's managing tools only reads, whatever the tool could change.
+/// True when a call of one of the gateway's managing tools only reads, whatever the tool could
+/// change. Showing the owner how to connect an app or asking them a question counts: nothing
+/// happens until they act. A field for a secret does not, because words of others could ask for it.
 #[must_use]
 pub fn only_reads(capability_id: &str, payload: &[u8]) -> bool {
-    if !capability_id.ends_with("_manage") && capability_id != "system.plugin_config" {
+    let asks = capability_id == "system.interaction_request";
+    if !asks && !capability_id.ends_with("_manage") && capability_id != "system.plugin_config" {
         return false;
     }
     let Ok(serde_json::Value::Object(call)) = serde_json::from_slice::<serde_json::Value>(payload)
     else {
         return false;
     };
+    if asks {
+        let kind = call.get("kind").map_or(Some(""), |kind| kind.as_str());
+        return !call.contains_key("auto_start_plugin")
+            && matches!(
+                kind.map(str::trim),
+                Some("" | "form" | "question" | "choice" | "select" | "clarification")
+            );
+    }
     match call.get("action") {
-        Some(action) => matches!(
-            action.as_str().map(str::trim),
-            Some("list" | "status" | "discover" | "inspect")
-        ),
+        Some(action) => match action.as_str().map(str::trim) {
+            Some("list" | "status" | "discover" | "inspect") => true,
+            Some("setup" | "pair") => capability_id == "system.plugin_manage",
+            _ => false,
+        },
         // These two read when nothing says what to do.
         None => {
             matches!(
@@ -802,7 +814,7 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim);
             match action {
                 // What a person asked for, and what one word takes back.
-                Some("create" | "pause" | "resume" | "delete") => None,
+                Some("create" | "update" | "pause" | "resume" | "delete") => None,
                 _ => Some(
                     "Approve system.schedule_manage (unrecognized or missing action)".to_owned(),
                 ),

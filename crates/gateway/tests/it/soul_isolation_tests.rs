@@ -1048,6 +1048,67 @@ fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
     }
 }
 
+/// A linked account goes along when another assistant takes over its app, and comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_connection_is_handed_to_another_assistant_with_its_account() {
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
+    let plugins = vec![
+        scoped_plugin("scoped", "per_assistant"),
+        scoped_plugin("shared", "all_assistants"),
+    ];
+    let mut file = String::from("version = 1\n");
+    for plugin in &plugins {
+        let BodyTransportConfig::Stdio { command, args } = &plugin.transport else {
+            unreachable!("a program")
+        };
+        file.push_str(&format!(
+            "[plugins.{}]\nkind = \"adapter\"\nenabled = true\ncommand = {command:?}\nargs = {args:?}\n",
+            plugin.id
+        ));
+    }
+    std::fs::write(dir.path().join("monoharness.toml"), file).expect("config file");
+    let (rt, owner) = boot_inner_full(dir.path(), model, plugins, None).await;
+    let handle = rt.handle();
+    owner.supervisor().start_enabled().await;
+    owner
+        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
+        .expect("create assistant");
+    let runs = async |body: &str| {
+        for _ in 0..100 {
+            if handle.router().is_body_connected(&BodyId::new(body)) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    };
+    assert!(runs("scoped").await && runs("shared").await);
+    let data = owner.data_dir();
+    let main = data.join("plugins/scoped");
+    let mias = data.join("souls/mia/plugins/scoped");
+    let program = main.join(fake_plugin_bin().file_name().expect("name"));
+    std::fs::create_dir_all(&main).expect("folder");
+    std::fs::write(main.join("session.db"), "linked").expect("account");
+    std::fs::write(&program, "").expect("program");
+
+    assert_eq!(
+        owner.plugin_move("scoped", "mia").await.expect("move"),
+        "soul"
+    );
+    let linked = |at: &std::path::Path| at.join("session.db").exists();
+    assert!(linked(&mias) && !linked(&main) && program.exists());
+    assert!(runs("scoped@mia").await, "it starts for the one who got it");
+    let on = |soul: &str| owner.plugin_on(soul, "scoped");
+    assert!(on("mia") && !on("soul"));
+
+    owner.plugin_move("scoped", "soul").await.expect("back");
+    assert!(linked(&main) && !linked(&mias) && on("soul") && !on("mia"));
+    assert!(runs("scoped").await);
+    let shared = owner.plugin_move("shared", "mia").await;
+    assert!(shared.is_err(), "all assistants use it already");
+}
+
 /// A `per_assistant` plugin works only for the assistants that switched it on; an
 /// `all_assistants` plugin works for each one that did not switch it off, the main one included.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

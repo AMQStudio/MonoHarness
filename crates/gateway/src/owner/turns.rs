@@ -108,7 +108,16 @@ impl GatewayOwner {
         soul_id: &str,
         place: &str,
     ) -> Result<Option<UnseenTurn>, crate::GatewayError> {
-        let mut found = None;
+        let open = self.turns_open_of(soul_id).await?;
+        Ok(open.into_iter().rfind(|turn| turn.place == place))
+    }
+
+    /// The turns that `soul_id` works on or waits with, in the order in which they began.
+    pub(crate) async fn turns_open_of(
+        &self,
+        soul_id: &str,
+    ) -> Result<Vec<UnseenTurn>, crate::GatewayError> {
+        let mut found = Vec::new();
         for started in self.handle.open_turns(soul_id).await? {
             let marker = self
                 .handle
@@ -116,9 +125,8 @@ impl GatewayOwner {
                 .await?;
             if let Some(marker) = marker
                 && let Some((turn, _)) = self.turn_of_marker(soul_id, &marker).await?
-                && turn.place == place
             {
-                found = Some(turn);
+                found.push(turn);
             }
         }
         Ok(found)

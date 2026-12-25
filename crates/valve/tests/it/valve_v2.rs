@@ -1604,6 +1604,8 @@ fn the_owner_is_asked_as_often_as_needed_and_a_schedule_waits_with_its_question(
     let schedule = "system.schedule_manage";
     let made = r#"{"action":"create","place":"web:soul","prompt":"x"}"#;
     assert_eq!(ask("s1", schedule, made), DoorDecision::Allow);
+    let moved = r#"{"action":"update","schedule_id":"a","run_at":"2026-12-29T20:00:00+07:00"}"#;
+    assert_eq!(ask("s4", schedule, moved), DoorDecision::Allow);
     // One that would speak in a chat of others, or that takes something away, still asks.
     let elsewhere = r#"{"action":"create","place":"wa:group:1","prompt":"x"}"#;
     assert!(matches!(
