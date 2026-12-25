@@ -292,6 +292,8 @@ struct IdentityInner {
     owner_accounts: BTreeSet<(BodyId, String)>,
     /// Explicitly configured owner `ActorId`s.
     owner_actors: BTreeSet<ActorId>,
+    /// People who may only do what the owner says.
+    limited: BTreeSet<ActorId>,
     /// Active non-revoked runtime links (`E_link`).
     active_links: BTreeMap<(BodyId, String), ActiveActorLink>,
     /// Open/settled bilateral challenges indexed by `challenge_id`.
@@ -303,6 +305,29 @@ struct IdentityInner {
     guest_aliases: BTreeMap<ActorId, (BodyId, String)>,
     guest_aliases_path: Option<PathBuf>,
     next_challenge_seq: u64,
+}
+
+impl IdentityInner {
+    fn put_persons(&mut self, persons: &[PersonMappingConfig]) {
+        self.config_map.clear();
+        self.owner_accounts.clear();
+        self.owner_actors.clear();
+        self.limited.clear();
+        for person in persons {
+            if person.is_owner {
+                self.owner_actors.insert(person.actor_id.clone());
+            } else if person.limits.is_some() {
+                self.limited.insert(person.actor_id.clone());
+            }
+            for acct in &person.accounts {
+                let key = (acct.body_id.clone(), acct.account_id.clone());
+                self.config_map.insert(key.clone(), person.actor_id.clone());
+                if person.is_owner {
+                    self.owner_accounts.insert(key);
+                }
+            }
+        }
+    }
 }
 
 /// Thread-safe canonical `κ(b, a)` identity resolver and bilateral link manager (`4.3`).
@@ -329,23 +354,6 @@ impl IdentityResolver {
             ));
         }
 
-        let mut config_map = BTreeMap::new();
-        let mut owner_accounts = BTreeSet::new();
-        let mut owner_actors = BTreeSet::new();
-
-        for person in persons {
-            if person.is_owner {
-                owner_actors.insert(person.actor_id.clone());
-            }
-            for acct in &person.accounts {
-                let key = (acct.body_id.clone(), acct.account_id.clone());
-                config_map.insert(key.clone(), person.actor_id.clone());
-                if person.is_owner {
-                    owner_accounts.insert(key);
-                }
-            }
-        }
-
         let guest_aliases_path = log_path
             .as_ref()
             .map(|p| p.with_file_name("guest_aliases.jsonl"));
@@ -359,9 +367,10 @@ impl IdentityResolver {
 
         let mut inner = IdentityInner {
             config: identity_cfg,
-            config_map,
-            owner_accounts,
-            owner_actors,
+            config_map: BTreeMap::new(),
+            owner_accounts: BTreeSet::new(),
+            owner_actors: BTreeSet::new(),
+            limited: BTreeSet::new(),
             active_links: BTreeMap::new(),
             challenges: BTreeMap::new(),
             events: Vec::new(),
@@ -370,6 +379,7 @@ impl IdentityResolver {
             guest_aliases_path,
             next_challenge_seq: 1,
         };
+        inner.put_persons(persons);
 
         if let Some(path) = &log_path
             && path.exists()
@@ -420,25 +430,29 @@ impl IdentityResolver {
             .cloned()
     }
 
+    /// Who `actor` counts as in the group `place`, where everybody reads the answer: the group
+    /// itself when the owner allowed it something, else a person without what is for them alone.
+    #[must_use]
+    pub fn in_group(&self, actor: &ActorId, place: &str) -> ActorId {
+        let st = self.inner.read_unpoisoned("identity lock");
+        if st.owner_actors.contains(actor) {
+            return actor.clone();
+        }
+        let group = (BodyId::new(crate::config::GROUP), place.to_owned());
+        if let Some(group) = st.config_map.get(&group) {
+            return group.clone();
+        }
+        if st.limited.contains(actor) {
+            return ActorId::new(format!("{actor}{}", crate::config::AMONG_OTHERS));
+        }
+        actor.clone()
+    }
+
     /// Replaces the static `[[person]]` mapping (and re-reads the link log) so edits made in
     /// the TUI take effect on the next message.
     pub fn reload_persons(&self, persons: &[PersonMappingConfig]) {
         let mut st = self.inner.write_unpoisoned("identity lock");
-        st.config_map.clear();
-        st.owner_accounts.clear();
-        st.owner_actors.clear();
-        for person in persons {
-            if person.is_owner {
-                st.owner_actors.insert(person.actor_id.clone());
-            }
-            for acct in &person.accounts {
-                let key = (acct.body_id.clone(), acct.account_id.clone());
-                st.config_map.insert(key.clone(), person.actor_id.clone());
-                if person.is_owner {
-                    st.owner_accounts.insert(key);
-                }
-            }
-        }
+        st.put_persons(persons);
         if let Some(path) = st.log_path.clone()
             && path.exists()
             && let Ok(loaded) = read_identity_events_jsonl(&path)

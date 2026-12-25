@@ -553,6 +553,10 @@ impl GatewayOwner {
         Ok(rec)
     }
 
+    pub(crate) fn soul_ids(&self) -> Vec<String> {
+        self.souls.lock_unpoisoned("souls registry lock").soul_ids()
+    }
+
     /// The id and the name of the assistant that answers at `place`.
     pub(crate) fn assistant_at(&self, place: &monoharness_protocol::PlaceId) -> (String, String) {
         let souls = self.souls.lock_unpoisoned("souls registry lock");

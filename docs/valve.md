@@ -82,6 +82,22 @@ By default an assistant answers the owner and the people the owner added; messag
 
 An entry is a phone number, the name somebody writes under, or the full name of a group. A number matches however it is written: `0812…`, `62812…` and `+62 812…` are the same one. A longer number with the same end is somebody else. A number is safer than a name, which anybody can take.
 
+What somebody may ask, and which of your files the assistant opens for them, is set with `may` and `sees` on a `[[person]]`; the assistant does that when you tell it, on a card you confirm:
+
+```toml
+[[person]]
+actor_id = "per_board"
+name = "Board of the club"
+may = "ask about the cash book"
+sees = [{ tool = "workspace.read", with = { path = "cash.md" } }]
+accounts = [{ body_id = "group", account_id = "wa:group:1203…@g.us" }]
+```
+
+- `body_id = "*"` is a phone number in any app: one person.
+- `body_id = "group"` is a group, by its id: everybody who writes there, and only there. A name is not enough, because anybody can give a group any name; the assistant looks up the id of the name you say.
+- `actor_id = "everybody"` counts for all who write.
+- What one person may see is shown to them in a private chat. In a group others read along, so there only what the group or everybody may see counts.
+
 ---
 
 ## 5. Three-Door Taint Quarantine (`R-43`), Budgets, & Quiet Hours (`R-46`)

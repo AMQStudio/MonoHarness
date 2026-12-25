@@ -13,6 +13,7 @@ const MOST: usize = 200;
 pub struct AppMessage {
     /// The group's name, or the name of the person in a private chat.
     pub chat: Option<String>,
+    pub is_group: bool,
     pub from: Option<String>,
     /// The phone number of who wrote it, as the app gives it: "+62812…".
     pub phone: Option<String>,
@@ -39,6 +40,7 @@ impl AppMessage {
         let private = !from_me && !matches!(more["chat_kind"].as_str(), Some("group" | "channel"));
         Some(Self {
             chat: name("chat_title").or_else(|| from.clone().filter(|_| private)),
+            is_group: more["chat_kind"].as_str() == Some("group"),
             from,
             phone: name("sender_phone").filter(|_| !from_me),
             from_me,
@@ -143,6 +145,45 @@ pub fn is_connected_app(place: &str) -> bool {
         app,
         "" | "web" | "core" | "task" | "internal" | "gateway" | "sys" | "concierge" | "cli"
     ) && !place.ends_with(":system")
+}
+
+/// The one group of a connected app that `named` means: its id, or its full name. Anybody can give
+/// a group any name, so a name that two groups have means none of them.
+pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<String, String> {
+    let named = named.trim();
+    let mut found = std::collections::BTreeSet::new();
+    let mut look = |place: &str, said: Option<AppMessage>| {
+        let title = said.filter(|said| said.is_group).and_then(|said| said.chat);
+        let is_meant =
+            |title: String| place == named || title.trim().to_lowercase() == named.to_lowercase();
+        if title.is_some_and(is_meant) {
+            found.insert(place.to_owned());
+        }
+    };
+    let mut souls = owner.soul_ids();
+    souls.push(crate::souls::DEFAULT_SOUL_ID.to_owned());
+    for soul in souls {
+        let last = owner.handle().last_seq_for_soul(Some(&soul)).await;
+        let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
+        let (_, events) = (events_after(owner, &soul, from).await).map_err(|e| e.to_string())?;
+        for event in events.iter().filter(|e| e.kind == EventKind::Percept) {
+            let place = event.place.as_str();
+            look(place, AppMessage::read(place, event.payload.as_bytes()));
+        }
+        let old = owner.handle().router().archive();
+        for (last, _) in old.map(|archive| archive.chats(&soul)).unwrap_or_default() {
+            look(&last.place, last.message());
+        }
+    }
+    match (found.pop_first(), found.is_empty()) {
+        (Some(place), true) => Ok(place),
+        (Some(_), false) => Err(format!(
+            "several groups are called {named}: give the id of the right one from chats.read"
+        )),
+        (None, _) => Err(format!(
+            "no group {named} is known yet: chats.read shows the groups, by their exact names"
+        )),
+    }
 }
 
 /// Messages of people after `seq`, oldest first, and the last place in the log that was read.

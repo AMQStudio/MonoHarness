@@ -117,8 +117,19 @@ fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
         && !is("from_me")
         && !is("listen_only")
         && percept.named.is_empty()
-        && monoharness_valve::names_chat(&valve.always_answer, percept)
+        && (monoharness_valve::names_chat(&valve.always_answer, percept)
+            || is_allowed_something(owner, percept))
         && !monoharness_valve::is_named(&valve.never_answer, percept)
+}
+
+/// Whether the owner said what this group may ask.
+fn is_allowed_something(owner: &GatewayOwner, percept: &Percept) -> bool {
+    (owner.config_snapshot().persons.iter())
+        .flat_map(|person| &person.accounts)
+        .any(|account| {
+            account.body_id.as_str() == crate::config::GROUP
+                && account.account_id == percept.place.as_str()
+        })
 }
 
 /// Which of `said` the assistant should answer.

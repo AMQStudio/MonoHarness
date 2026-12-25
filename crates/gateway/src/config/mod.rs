@@ -554,6 +554,14 @@ pub struct PersonLimits {
 /// Body id of an account that is a phone number, whatever app it writes from.
 pub const ANY_APP: &str = "*";
 
+/// Body id of an account that is a group: its account id is the place, and it counts for everybody
+/// who writes there.
+pub const GROUP: &str = "group";
+
+/// Added to the actor id of a person with limits who writes in a group. Others read along there, so
+/// the person is not shown what is for them alone.
+pub const AMONG_OTHERS: &str = "@group";
+
 /// Cross-body identity linking configuration (`4.3`, `R-44`).
 ///
 /// `heuristic_merge_enabled` is invariant-locked to `false` (`T_μ = +∞`) and

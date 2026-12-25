@@ -3175,3 +3175,86 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     );
     assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
+    use monoharness_gateway::action_registry::{apply_action, undo_changes_checked};
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let handle = h.owner.handle();
+    let (board, members, fake) = ("app:group:1", "app:group:2", "app:group:3");
+    let (_body, control, _) = crate::guest_tests::spawn_mock_body_with_caps(
+        handle,
+        "app",
+        &[board, members, fake],
+        Vec::new(),
+    );
+    let tx = control.wait_connected().await;
+    let say = |id: i64, place: &str, title: &str, number: &str| {
+        let payload = json!({ "chat_kind": "group", "chat_title": title, "sender_name": "Sari", "text": "kas berapa?" });
+        let sari = ActorId::new(format!("app:user:{number}"));
+        let percept = Percept::minimal(
+            sari.clone(),
+            PlaceId::new(place),
+            Audience::new([sari, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    };
+    let writers = async |place: &str, count: usize| {
+        for _ in 0..100 {
+            let events = handle.read_events().await.expect("log");
+            let there: Vec<String> = (events.iter())
+                .filter(|e| e.place.as_str() == place && e.kind == EventKind::Percept)
+                .map(|e| e.actor.as_str().to_owned())
+                .collect();
+            if there.len() == count {
+                return there;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{place} did not get {count} messages");
+    };
+    let allow = json!({
+        "name": "Pengurus", "group": "pengurus", "may": "lihat kas",
+        "sees": [{ "tool": "workspace_read", "with": { "path": "kas.md" } }],
+    });
+    let fajar = json!({
+        "name": "Fajar", "number": "0812-7777-0002", "may": "lihat stok",
+        "sees": [{ "tool": "workspace_read", "with": { "path": "stok.md" } }],
+    });
+    let unknown = apply_action(&h.owner, "people.allow", &allow, None).await;
+    assert!(unknown.unwrap_err().contains("no group pengurus"));
+
+    say(1, board, "Pengurus", "628111");
+    assert!(writers(board, 1).await[0].starts_with("guest_"));
+    let applied = apply_action(&h.owner, "people.allow", &allow, None)
+        .await
+        .expect("allowed");
+    apply_action(&h.owner, "people.allow", &fajar, None)
+        .await
+        .expect("allowed");
+    say(2, board, "Pengurus", "628111");
+    say(3, board, "Pengurus", "6281277770002");
+    say(4, members, "Anggota", "628111");
+    say(5, members, "Anggota", "6281277770002");
+    say(6, fake, "Pengurus", "628999");
+    assert_eq!(
+        writers(board, 3).await[1..],
+        ["per_pengurus", "per_pengurus"]
+    );
+    let there = writers(members, 2).await;
+    assert!(there[0].starts_with("guest_"));
+    assert_eq!(there[1], "per_fajar@group", "not what is for him alone");
+    assert!(writers(fake, 1).await[0].starts_with("guest_"));
+
+    let again = json!({ "name": "Kas", "group": "Pengurus", "may": "lihat kas" });
+    let several = apply_action(&h.owner, "people.allow", &again, None).await;
+    assert!(several.unwrap_err().contains("several groups"));
+
+    undo_changes_checked(&h.owner, &[applied.undo.expect("undo")])
+        .await
+        .expect("undone");
+    say(7, board, "Pengurus", "628111");
+    assert!(writers(board, 4).await[3].starts_with("guest_"));
+}

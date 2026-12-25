@@ -299,10 +299,15 @@ impl BodyRouter {
             let resolved = if let Some(id_seam) = &self.seams.identity {
                 percept.linked_since =
                     id_seam.linked_without_history_since(bid, raw_actor.as_str());
-                match id_seam.resolve_registered(bid, raw_actor.as_str()) {
+                let somebody = match id_seam.resolve_registered(bid, raw_actor.as_str()) {
                     Some(canonical) => canonical,
                     None if pseudonymize => id_seam.register_guest_alias(bid, raw_actor.as_str()),
                     None => raw_actor.clone(),
+                };
+                if is_group_message(&percept) {
+                    id_seam.in_group(&somebody, percept.place.as_str())
+                } else {
+                    somebody
                 }
             } else if pseudonymize {
                 crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
@@ -657,4 +662,9 @@ impl BodyRouter {
             Err(werr) => serde_json::to_string(&Waist2Response::<Value>::err(rpc_id, werr)).ok(),
         }
     }
+}
+
+fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
+    serde_json::from_slice::<Value>(percept.payload.as_bytes())
+        .is_ok_and(|message| message["chat_kind"].as_str() == Some("group"))
 }

@@ -106,6 +106,7 @@ export const en = {
   takeBack: "Take back",
   applyChange: "Apply",
   field_answer_everyone: "Everybody who writes is answered",
+  field_group: "Group",
   field_never_answer: "Never answered",
   field_always_answer: "May get answers",
   field_number: "Number",

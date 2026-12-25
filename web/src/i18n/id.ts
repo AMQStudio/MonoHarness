@@ -108,6 +108,7 @@ export const id: Dictionary = {
   takeBack: "Batalkan",
   applyChange: "Terapkan",
   field_answer_everyone: "Semua yang menulis dijawab",
+  field_group: "Grup",
   field_never_answer: "Tidak pernah dijawab",
   field_always_answer: "Boleh dijawab",
   field_number: "Nomor",

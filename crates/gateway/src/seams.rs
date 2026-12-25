@@ -491,8 +491,18 @@ pub(crate) fn put_people(
         .iter()
         .filter_map(|p| Some((p.actor_id.clone(), p.limits.as_ref()?.sees.clone())))
         .collect();
+    let among_others: Vec<ActorId> = (snap.limited.keys())
+        .map(|actor| ActorId::new(format!("{actor}{}", crate::config::AMONG_OTHERS)))
+        .collect();
+    for actor in &among_others {
+        snap.limited.insert(actor.clone(), Vec::new());
+    }
     let people = persons.iter().map(|person| &person.actor_id);
-    for actor in people.cloned().chain(snap.owner_actor_id.clone()) {
+    for actor in people
+        .chain(&among_others)
+        .cloned()
+        .chain(snap.owner_actor_id.clone())
+    {
         snap.known_actors.insert(actor.clone());
         if !tz.is_empty() {
             snap.recipient_timezones.insert(actor, tz.to_owned());

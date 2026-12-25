@@ -62,6 +62,15 @@ The owner SHALL be able to tell an assistant what one person may ask, by name an
 - **WHEN** a call for Doni names a file, a folder or a tool that the owner did not name
 - **THEN** it is refused, and nothing of the owner is shown.
 
+#### Scenario: A group sees what the owner allowed it
+- **WHEN** the owner allows the group `Pengurus` to read the cash book and a member asks there, then in another group of the same people
+- **THEN** the first answer comes from the cash book, and the second one does not
+- **AND** another group named `Pengurus` gets nothing, because the permission holds the id of the group
+
+#### Scenario: A person asks in a group
+- **WHEN** somebody who may see the stock asks for it in a group that the owner allowed nothing
+- **THEN** the assistant may talk there but is not shown the stock
+
 ### Requirement: The Owner Sees What Is Written for Others
 When an assistant writes in another chat because the owner asked for it, the owner SHALL see the exact words and the name of the reader on a card before they are sent.
 

@@ -628,13 +628,13 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
     },
     DomainSpec {
         id: "people.allow",
-        title: "Say what one person may ask the assistant in connected apps",
-        title_id: "Atur apa yang boleh ditanyakan seseorang",
+        title: "Say what a person or a group may ask the assistant in connected apps",
+        title_id: "Atur apa yang boleh ditanyakan seseorang atau sebuah grup",
         area: "people",
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
+        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number of a person","group":"string: instead of a number, the full name or id of a group; it counts for everybody who writes there, and only there","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
         secret: None,
     },
     DomainSpec {
@@ -890,11 +890,14 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
                 .unwrap_or(Value::Null))
         }
         "people.allow" => Ok(person_named(owner, input)?.map_or(Value::Null, |person| {
-            let number = (person.accounts.iter())
-                .find(|account| account.body_id.as_str() == crate::config::ANY_APP);
+            let of = |body: &str| {
+                let account = (person.accounts.iter()).find(|a| a.body_id.as_str() == body);
+                account.map(|account| account.account_id.clone())
+            };
             json!({
                 "name": person.name,
-                "number": number.map(|account| &account.account_id),
+                "number": of(crate::config::ANY_APP),
+                "group": of(crate::config::GROUP),
                 "may": person.limits.as_ref().map(|limits| &limits.may),
                 "sees": person.limits.as_ref().map(|limits| &limits.sees),
             })
@@ -1859,14 +1862,23 @@ async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String>
         let number = input["number"].as_str().map(str::trim);
         let digits = number.map_or(0, |n| n.chars().filter(char::is_ascii_digit).count());
         let mut accounts = known.map_or_else(Vec::new, |person| person.accounts);
-        if digits >= 7 {
+        let group = input["group"].as_str().map(str::trim).unwrap_or_default();
+        if !group.is_empty() {
+            let place = crate::concierge::chats::group_named(owner, group).await?;
+            accounts = vec![crate::config::PersonAccountConfig {
+                body_id: monoharness_protocol::BodyId::new(crate::config::GROUP),
+                account_id: place,
+            }];
+        } else if digits >= 7 {
             accounts.retain(|account| account.body_id.as_str() != crate::config::ANY_APP);
             accounts.push(crate::config::PersonAccountConfig {
                 body_id: monoharness_protocol::BodyId::new(crate::config::ANY_APP),
                 account_id: number.unwrap_or_default().to_owned(),
             });
         } else if accounts.is_empty() && !everybody {
-            return Err(format!("needs the phone number of {name}: ask the owner"));
+            return Err(format!(
+                "needs the phone number of {name}, or group with the name of a group: ask the owner"
+            ));
         }
         let new_id = || {
             let word: String = name

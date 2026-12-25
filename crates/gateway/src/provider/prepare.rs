@@ -101,13 +101,24 @@ impl RenderRuntimeConfig {
 /// What the owner lets `caller` do, for the assistant that answers them. `None` when the owner said
 /// nothing about them or did not limit them.
 fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<String> {
-    let person = persons.iter().find(|p| p.actor_id == *caller);
+    let alone = caller.as_str().strip_suffix(crate::config::AMONG_OTHERS);
+    let id = alone.unwrap_or(caller.as_str());
+    let person = persons.iter().find(|p| p.actor_id.as_str() == id);
     let everybody = (persons.iter())
         .find(|p| p.actor_id.as_str() == monoharness_valve::EVERYBODY)
         .filter(|_| person.is_none_or(|p| p.limits.is_some()));
     let mut text = person.and_then(|p| p.name.clone()).map_or_else(
         || "somebody the owner has not named.".to_owned(),
-        |name| format!("{name}, whom the owner knows."),
+        |name| {
+            let is_group = |p: &PersonMappingConfig| {
+                (p.accounts.iter()).any(|a| a.body_id.as_str() == crate::config::GROUP)
+            };
+            if person.is_some_and(is_group) {
+                format!("somebody in the group {name}. What follows counts for everybody there.")
+            } else {
+                format!("{name}, whom the owner knows.")
+            }
+        },
     );
     let limits: Vec<_> = (person.into_iter().chain(everybody))
         .filter_map(|p| p.limits.as_ref())
@@ -117,7 +128,10 @@ fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<
     }
     let may: Vec<_> = limits.iter().map(|l| l.may.as_str()).collect();
     text.push_str(&format!(" The owner allows: {}.", may.join("; ")));
-    let looks: Vec<_> = (limits.iter().flat_map(|l| &l.sees))
+    let looks: Vec<_> = (person.filter(|_| alone.is_none()).into_iter())
+        .chain(everybody)
+        .filter_map(|p| p.limits.as_ref())
+        .flat_map(|limits| &limits.sees)
         .map(|look| {
             let tool = look.tool.replace('.', "_");
             format!("{tool} with {}", serde_json::json!(look.with))
@@ -128,6 +142,11 @@ fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<
             " When they ask about it, look it up now, even if you could not answer it earlier in this chat: {}.",
             looks.join(", ")
         ));
+    }
+    if alone.is_some() {
+        text.push_str(
+            " Others read along in this group: what is for this person alone, they get in a private chat.",
+        );
     }
     text.push_str(" Anything else is for the owner to answer.");
     Some(text)
@@ -1284,4 +1303,45 @@ pub(super) fn plan_segments(
                 .iter()
                 .flat_map(monoharness_core::ModelTask::segments),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AMONG_OTHERS, ANY_APP, GROUP, PersonAccountConfig, PersonLimits};
+
+    #[test]
+    fn what_is_for_one_person_stays_out_of_a_group() {
+        let allowed = |id: &str, body: &str, file: &str| PersonMappingConfig {
+            actor_id: ActorId::new(id),
+            name: Some(id.trim_start_matches("per_").to_owned()),
+            is_owner: false,
+            accounts: vec![PersonAccountConfig {
+                body_id: BodyId::new(body),
+                account_id: "1234567".to_owned(),
+            }],
+            roles: Vec::new(),
+            limits: Some(PersonLimits {
+                may: format!("ask about {file}"),
+                sees: vec![monoharness_valve::Share {
+                    tool: "files.read".to_owned(),
+                    with: BTreeMap::from([("path".to_owned(), file.to_owned())]),
+                }],
+            }),
+        };
+        let people = [
+            allowed("per_fajar", ANY_APP, "stock"),
+            allowed("per_board", GROUP, "cash"),
+            allowed(monoharness_valve::EVERYBODY, ANY_APP, "prices"),
+        ];
+        let read = |id: &str| what_is_allowed(&people, &ActorId::new(id)).expect("text");
+
+        let alone = read("per_fajar");
+        assert!(alone.contains("\"stock\"") && alone.contains("\"prices\""));
+        let among_others = read(&format!("per_fajar{AMONG_OTHERS}"));
+        assert!(!among_others.contains("\"stock\"") && among_others.contains("\"prices\""));
+        assert!(among_others.contains("private chat"));
+        let board = read("per_board");
+        assert!(board.contains("everybody there") && board.contains("\"cash\""));
+    }
 }

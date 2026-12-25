@@ -182,11 +182,21 @@ fn name_of_target(owner: &GatewayOwner, id: &str) -> String {
     let channel = owner.channel_get(id).or_else(|| owner.channel_by_place(id));
     match channel {
         Some(channel) => channel.title,
-        None => owner.soul_display_name(id),
+        None => group_allowed_something(owner, id).unwrap_or_else(|| owner.soul_display_name(id)),
     }
 }
 
-/// Assistants and channels by the names that the person knows.
+/// The name of the group `place` of a connected app that the owner allowed something.
+fn group_allowed_something(owner: &GatewayOwner, place: &str) -> Option<String> {
+    let (_, persons) = owner.rbac_and_persons();
+    let is_it = |person: &&crate::config::PersonMappingConfig| {
+        (person.accounts.iter())
+            .any(|a| a.body_id.as_str() == crate::config::GROUP && a.account_id == place)
+    };
+    persons.iter().find(is_it)?.name.clone()
+}
+
+/// Assistants, channels and groups by the names that the person knows.
 fn with_names(owner: &GatewayOwner, value: &Value) -> Value {
     match value {
         Value::String(id) => json!(name_of_target(owner, id)),
@@ -287,6 +297,15 @@ pub(super) async fn handle_harness_change(
         clean_input.remove("secret");
         clean_input.remove("api_key");
         let clean_input_val = Value::Object(clean_input);
+
+        if let Some(group) = clean_input_val["group"].as_str().filter(|g| !g.is_empty())
+            && let Err(message) = super::chats::group_named(owner, group).await
+        {
+            return refuse(
+                "GROUP_UNKNOWN",
+                json!({ "code": "GROUP_UNKNOWN", "id": action_id, "message": message }),
+            );
+        }
 
         let from = match read_action_value(owner, action_id, &clean_input_val) {
             Ok(v) => v,
@@ -405,7 +424,7 @@ pub(super) async fn handle_harness_change(
     );
     done(json!({
         "ok": stored.state != "failed",
-        "next": "The person sees this as a card under your answer. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
+        "next": "The person sees this as a card with your answer; do not say where it stands. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
         "older_card": older,
         "who_answers": who_answers,
         "proposal": {

@@ -25,6 +25,11 @@
 - A schedule waits until the assistant has finished in its conversation, for five minutes at most.
   Before, several of them and a message of the owner could share one turn, and the silence of one was
   shown as an error to the owner.
+- You can allow a whole group something: "the board's group may see the cash book". It counts for
+  everybody who writes in that group and nowhere else, and it is bound to the group itself, so another
+  group with the same name gets nothing. What one person may see is shown to them in a private chat
+  only, not in a group where others read along (`people.allow` with `group`, `[[person]]` accounts
+  with `body_id = "group"`).
 - In a group of a connected app that you named under "May get answers" (`valve.always_answer`), an
   assistant answers what people ask without being called. A small request to the model weighs what
   was said; news, thanks and what people ask each other stay without an answer.
