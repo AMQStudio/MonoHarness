@@ -329,62 +329,6 @@ pub fn select_cheapest_model(
     best.map_or_else(|| default_model.to_owned(), |(a, _)| a.to_owned())
 }
 
-#[cfg(test)]
-mod cheapest_model_tests {
-    use super::{Price, select_cheapest_model};
-    use std::collections::BTreeMap;
-
-    fn entered(prices: BTreeMap<String, Price>) -> super::GatewayConfig {
-        let mut config = super::GatewayConfig::default();
-        config.model.prices = prices;
-        config
-    }
-
-    #[test]
-    fn selects_cheapest_model_and_keeps_default_on_tie() {
-        let mut prices = BTreeMap::new();
-        prices.insert(
-            "main".to_owned(),
-            Price {
-                input: 3.0,
-                cached_input: None,
-                output: 15.0,
-            },
-        );
-        prices.insert(
-            "cheap".to_owned(),
-            Price {
-                input: 0.1,
-                cached_input: None,
-                output: 0.4,
-            },
-        );
-        assert_eq!(select_cheapest_model("main", &prices), "cheap");
-        let live = super::LiveModel::new(super::tests::test_routes("main"));
-        live.set_model_prices(&entered(prices));
-        assert_eq!(live.route_for(super::ModelPurpose::Consolidate).1, "cheap");
-        assert_eq!(live.route_for(super::ModelPurpose::Reason).1, "main");
-        let mut tie = BTreeMap::new();
-        tie.insert(
-            "a-tie".to_owned(),
-            Price {
-                input: 1.0,
-                cached_input: None,
-                output: 1.0,
-            },
-        );
-        tie.insert(
-            "main".to_owned(),
-            Price {
-                input: 1.0,
-                cached_input: None,
-                output: 1.0,
-            },
-        );
-        assert_eq!(select_cheapest_model("main", &tie), "main");
-    }
-}
-
 impl LiveRoutes {
     fn from_routes(r: ModelRoutes) -> Self {
         fn wrap(r: RouteSpec) -> Route {
@@ -771,5 +715,61 @@ impl ModelProvider for MeteredModelProvider {
                 .invoke_streaming_with_activity(request, on_delta, on_reasoning, on_activity);
         self.record_outcome(request, &res);
         res
+    }
+}
+
+#[cfg(test)]
+mod cheapest_model_tests {
+    use super::{Price, select_cheapest_model};
+    use std::collections::BTreeMap;
+
+    fn entered(prices: BTreeMap<String, Price>) -> super::GatewayConfig {
+        let mut config = super::GatewayConfig::default();
+        config.model.prices = prices;
+        config
+    }
+
+    #[test]
+    fn selects_cheapest_model_and_keeps_default_on_tie() {
+        let mut prices = BTreeMap::new();
+        prices.insert(
+            "main".to_owned(),
+            Price {
+                input: 3.0,
+                cached_input: None,
+                output: 15.0,
+            },
+        );
+        prices.insert(
+            "cheap".to_owned(),
+            Price {
+                input: 0.1,
+                cached_input: None,
+                output: 0.4,
+            },
+        );
+        assert_eq!(select_cheapest_model("main", &prices), "cheap");
+        let live = super::LiveModel::new(super::tests::test_routes("main"));
+        live.set_model_prices(&entered(prices));
+        assert_eq!(live.route_for(super::ModelPurpose::Consolidate).1, "cheap");
+        assert_eq!(live.route_for(super::ModelPurpose::Reason).1, "main");
+        let mut tie = BTreeMap::new();
+        tie.insert(
+            "a-tie".to_owned(),
+            Price {
+                input: 1.0,
+                cached_input: None,
+                output: 1.0,
+            },
+        );
+        tie.insert(
+            "main".to_owned(),
+            Price {
+                input: 1.0,
+                cached_input: None,
+                output: 1.0,
+            },
+        );
+        assert_eq!(select_cheapest_model("main", &tie), "main");
     }
 }

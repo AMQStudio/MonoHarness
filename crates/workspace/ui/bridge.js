@@ -194,7 +194,17 @@
   });
 
   /** What `el` may set as text. Links and scripts are not among them: names of files come from outside. */
-  const PLAIN_ATTRIBUTES = new Set(["aria-expanded", "aria-label", "disabled", "id", "placeholder", "role", "title", "type", "value"]);
+  const PLAIN_ATTRIBUTES = {
+    "aria-expanded": function (node, v) { node.setAttribute("aria-expanded", v); },
+    "aria-label": function (node, v) { node.setAttribute("aria-label", v); },
+    disabled: function (node) { node.disabled = true; },
+    id: function (node, v) { node.id = v; },
+    placeholder: function (node, v) { node.placeholder = v; },
+    role: function (node, v) { node.setAttribute("role", v); },
+    title: function (node, v) { node.title = v; },
+    type: function (node, v) { node.type = v; },
+    value: function (node, v) { node.value = v; }
+  };
 
   function postToHost(msg) {
     if (pinnedOrigin === null) return false;
@@ -323,8 +333,8 @@
           else if (k === "text") node.appendChild(document.createTextNode(v));
           else if (k.startsWith("on") && typeof v === "function") {
             node.addEventListener(k.slice(2).toLowerCase(), v);
-          } else if (PLAIN_ATTRIBUTES.has(k) && v !== null && v !== undefined && v !== false) {
-            node.setAttribute(k, String(v));
+          } else if (Object.hasOwn(PLAIN_ATTRIBUTES, k) && v !== null && v !== undefined && v !== false) {
+            PLAIN_ATTRIBUTES[k](node, String(v));
           }
         });
       }
