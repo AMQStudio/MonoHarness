@@ -2,16 +2,16 @@
 
 ## Purpose
 
-Defines the embedded 27-provider model catalog, per-provider key resolution, OpenAI/Anthropic/Gemini wire dialects, bounded model discovery caching, full reasoning effort metadata, and per-model UI preferences.
+Defines the `models.toml` provider/model registry, the 27 embedded provider presets (`provider_presets.toml`), per-provider key resolution, OpenAI/Anthropic/Gemini wire dialects, bounded model and effort discovery caching, and per-provider / per-model enable switches.
 
 ## Requirements
 
-### Requirement: Data-Driven Provider Catalog
-MonoHarness SHALL ship its model providers as an embedded data catalog where each entry gives id, label, wire dialect, base URL, API-key environment names, keyless flag and discovery mode, covering the 27 providers in `design.md` D6 plus a `custom` entry.
+### Requirement: Data-Driven Provider Presets
+MonoHarness SHALL ship 27 embedded provider presets as data (`provider_presets.toml`) where each preset gives id, display name, wire dialect, base URL, API-key environment name (or `keyless = true`), behavior flags, retry policy, and setup metadata (`recommended_models`, `local`, `key_url`). Presets are copied into `models.toml` only when added by the user.
 
-#### Scenario: Catalog lists the D6 providers
-- **WHEN** the catalog is loaded in a test
-- **THEN** it contains every provider id in the D6 table, each with a dialect and a base URL (except `custom`).
+#### Scenario: Presets list all 27 providers
+- **WHEN** `GET /api/providers/presets` is queried
+- **THEN** it returns all 27 presets (cloud and keyless local servers) without writing to `models.toml`
 
 ### Requirement: Per-Provider Keys with Fixed Lookup Order
 MonoHarness SHALL resolve a provider's key from `secrets.toml [providers.<id>]`, then the catalog's environment names, then the legacy `model_api_key`, and SHALL never write a key to the log.
@@ -81,19 +81,12 @@ The `generate_content_api` dialect SHALL send `POST {base}/models/{model}:genera
 - **WHEN** the Gemini endpoint returns HTTP 401/403, 429, or 5xx (including array-wrapped JSON error bodies)
 - **THEN** the returned failure carries the matching `ProviderFailureClass` (`Authentication`, `RateLimit`, or `Server`) and contains zero unredacted API key bytes
 
-### Requirement: Provider enable/managed state and empty-cache auto-discovery
-Providers SHALL expose `enabled`, `managed`, and `display_name` plus `POST /api/providers/{id}/toggle`; mutations (`PUT`, `DELETE`, `secret`, `toggle`) on `managed = true` providers SHALL fail with `403 { code: "provider_managed" }`. When `GET /api/providers` or `GET /api/models` sees an enabled/configured/current provider with `fetched_at_ms == 0` and empty models, Gateway SHALL run a `2000 ms` bounded `models_discover(id, true)` refresh (continuing in background on timeout).
+### Requirement: Provider and Model Enable Switches in `models.toml`
+Providers SHALL expose `enabled` (default `true`) and `PATCH /api/providers/{id}` `{enabled}`; disabled providers are never routed and aliases served only by disabled providers disappear from `GET /api/models`. `GET /api/providers/{id}/models` SHALL list discovered models alongside registry aliases, and `PATCH /api/providers/{id}/models` `{model_id, enabled}` SHALL enable a model by writing a new immutable alias (updating `models.lock`) or disable it by setting `retired = true`. Old `POST /api/providers/{id}/toggle` and `PUT /api/models/preferences` routes are removed.
 
-#### Scenario: Managed provider is locked and empty cache auto-discovers
-- **WHEN** a client toggles or deletes a `managed = true` provider, and lists an enabled provider with `fetched_at_ms == 0`
-- **THEN** the managed mutation returns `403 provider_managed` and `GET /api/providers` performs bounded auto-discovery instead of returning stale `0` models
-
-### Requirement: Per-model selector visibility and default reasoning effort preferences
-`[models.preferences."<provider>/<model_id>"]` SHALL persist `enabled_in_selector` and `default_effort` via `GET` and `PUT /api/models/preferences`, and Gateway SHALL merge those preferences onto entries returned by `GET /api/models`. `enrich_models_efforts` (`owner` in `monoharness-gateway`) SHALL preserve full `off`..`max` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) efforts when reasoning is supported without clamping unadvertised reasoning models.
-
-#### Scenario: Model preferences persist and effort dropdown exposes full reasoning depths
-- **WHEN** a client updates `PUT /api/models/preferences` for `"ollama/alpha"` (`enabled_in_selector: false`, `default_effort: "xhigh"`) or queries a reasoning model whose upstream catalog omitted explicit effort levels
-- **THEN** `GET /api/models/preferences` and `GET /api/models` return the persisted visibility/effort fields and expose full `off`..`max` reasoning options without clamping `xhigh`/`max`
+#### Scenario: Disabling a model retires its alias without rewriting `models.lock`
+- **WHEN** a client sends `PATCH /api/providers/{id}/models` with `{model_id, enabled: false}`
+- **THEN** the alias is marked `retired = true` and `models.lock` fingerprints remain intact
 
 ### Requirement: Provider dapat ditambah dari preset dan model ditemukan otomatis
 Gateway SHALL menyediakan preset provider sebagai data, SHALL dapat menemukan model provider lewat endpoint daftar model, dan SHALL menulis provider dan alias yang dipilih ke `models.toml` tanpa mengubah alias yang sudah ada.

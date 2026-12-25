@@ -1,10 +1,10 @@
 # OpenSpec Domain Index
 
-This index organizes all **43** active specifications under `openspec/specs/` into **7 canonical domains**.
+This index organizes all **47** active specifications under `openspec/specs/` into **7 canonical domains**.
 
 Completed archives, superseded proposals, and retired TUI/Lab-only specifications live in [`openspec/legacy/README.md`](../legacy/README.md).
 
-**Total specs indexed:** `5 + 5 + 13 + 6 + 7 + 4 + 3 = 43`
+**Total specs indexed:** `5 + 5 + 15 + 6 + 8 + 4 + 4 = 47`
 
 ---
 
@@ -18,7 +18,7 @@ Core event loop, replay/state transitions, chronological context assembly, hybri
 - [`v3-synaptic-active-inference`](v3-synaptic-active-inference/spec.md)
 
 ## 2. `valve-rbac-and-approvals` (5)
-Three-door Valve enforcement, Cedar/RBAC default-deny authorization, HITL approval governance, and guest access policies.
+Four-door Valve enforcement, `PolicyBundle` / RBAC default-deny authorization, HITL approval governance (three approval modes: `strict`, `default`, `yolo`), and guest access policies.
 
 - [`valve`](valve/spec.md)
 - [`hitl-governance`](hitl-governance/spec.md)
@@ -26,12 +26,13 @@ Three-door Valve enforcement, Cedar/RBAC default-deny authorization, HITL approv
 - [`guest-access`](guest-access/spec.md)
 - [`guest-dm-converse`](guest-dm-converse/spec.md)
 
-## 3. `gateway-runtime-and-config` (13)
-Single-owner Gateway runtime, multi-soul isolation & privacy erasure, multi-body daemon orchestration, TOML configuration & live reload, declarative `config.schema` registry, agent config concierge capabilities (including catalog/soul/IANA-timezone schedule management & read-only subscription info), people/identity stability, release integrity, and runtime hardening.
+## 3. `gateway-runtime-and-config` (15)
+Single-owner Gateway runtime, lean kernel boundaries, workspace pruning, multi-soul isolation & privacy erasure, multi-body daemon orchestration, TOML configuration & live reload, declarative `config.schema` registry, agent config concierge capabilities (including IANA-timezone schedule management & read-only subscription info), people/identity stability, release integrity, and runtime hardening.
 
 - [`gateway`](gateway/spec.md)
 - [`gateway-admin`](gateway-admin/spec.md)
 - [`gateway-multi-body-daemon`](gateway-multi-body-daemon/spec.md)
+- [`harness-architecture`](harness-architecture/spec.md)
 - [`multi-soul-complete-and-privacy`](multi-soul-complete-and-privacy/spec.md)
 - [`config-reload`](config-reload/spec.md)
 - [`config-schema-registry`](config-schema-registry/spec.md)
@@ -42,9 +43,10 @@ Single-owner Gateway runtime, multi-soul isolation & privacy erasure, multi-body
 - [`adapter-readiness`](adapter-readiness/spec.md)
 - [`cargo-low-resource-dev-mode`](cargo-low-resource-dev-mode/spec.md)
 - [`release-integrity`](release-integrity/spec.md)
+- [`workspace-pruning`](workspace-pruning/spec.md)
 
 ## 4. `providers-and-embedders` (6)
-Model provider catalog, multi-dialect wire adapters, per-provider secrets, managed/enabled providers, `off..max` (`XHigh`/`Max`) effort discovery & per-model selector preferences, model picker/login, purpose-based routing & usage tracking, and multi-provider fallback circuit breakers.
+Model provider registry (`models.toml`, 27 presets), multi-dialect wire adapters, per-provider secrets, enabled providers, model and reasoning-effort discovery, model picker/login, purpose-based routing & usage tracking, and multi-route fallback circuit breakers.
 
 - [`model-picker-login`](model-picker-login/spec.md)
 - [`model-provider-catalog`](model-provider-catalog/spec.md)
@@ -53,9 +55,10 @@ Model provider catalog, multi-dialect wire adapters, per-provider secrets, manag
 - [`provider-fallback-and-lab-sim`](provider-fallback-and-lab-sim/spec.md)
 - [`provider-key-scope`](provider-key-scope/spec.md)
 
-## 5. `plugins-and-messaging` (7)
-Capability plugin ports, standalone plugin repositories, official & online plugin marketplace, Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
+## 5. `plugins-and-messaging` (8)
+Extension API contract, capability plugin ports, built-in workspace plugin, standalone plugin repositories, external URL plugin catalog, Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
 
+- [`extension-api`](extension-api/spec.md)
 - [`capability-plugins-port`](capability-plugins-port/spec.md)
 - [`messaging-bodies-telegram-whatsapp`](messaging-bodies-telegram-whatsapp/spec.md)
 - [`unified-plugins-rbac-approvals`](unified-plugins-rbac-approvals/spec.md)
@@ -65,16 +68,17 @@ Capability plugin ports, standalone plugin repositories, official & online plugi
 - [`standalone-plugin-repositories`](standalone-plugin-repositories/spec.md)
 
 ## 6. `cli-and-webui` (4)
-App Mono / WebUI-first localhost server & embedded SPA (`webui-first`, including persistent web sessions, reload restore, `ActiveTurnRegistry`, thinking UI, unified workspace with ephemeral preview fallback, and `TimezonePicker`), interactive CLI, plugin lifecycle UX, and split Backend/WebUI OS background service management (`mono service`).
+MonoHarness WebUI-first localhost server & embedded SPA (`webui-first`, including contacts/channels messenger layout, persistent web sessions, reload restore, `ActiveTurnRegistry`, thinking UI, and `TimezonePicker`), interactive CLI, plugin lifecycle UX, and split Backend/WebUI OS background service management (`mono service`).
 
 - [`webui-first`](webui-first/spec.md)
 - [`cli`](cli/spec.md)
 - [`cli-plugin-lifecycle-and-ux`](cli-plugin-lifecycle-and-ux/spec.md)
 - [`cli-service-manager`](cli-service-manager/spec.md)
 
-## 7. `protocol-and-waist2` (3)
-Canonical Waist-2 JSON-RPC protocol, edge bodies contract, and standalone black-box conformance TCK.
+## 7. `protocol-and-waist2` (4)
+Canonical Waist-2 JSON-RPC protocol, edge bodies contract, standalone black-box conformance TCK, and offline evaluation gates.
 
 - [`waist2-protocol`](waist2-protocol/spec.md)
 - [`bodies`](bodies/spec.md)
 - [`conformance-tck`](conformance-tck/spec.md)
+- [`eval-gates`](eval-gates/spec.md)

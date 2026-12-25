@@ -3,26 +3,27 @@
 ## Purpose
 
 Defines the deterministic `Valve` policy engine embedded in Gateway's Inbound, Context, Action,
-and memory-write doors. Compiled via `cedar-policy` and statically checked with `cedar-policy-symcc`
-(using the latest stable crates verified via `context7`), it enforces Absolute Lines 1 & 2,
-`PendingApproval` + `H_act`, 3-door taint blocking, cost/chain brakes, and quiet-hours digests
-(`R-33`, `R-41`–`R-43`, `R-46`).
+and memory-write doors. Evaluated via a plain `PolicyBundle` allow/ask/deny table (with Absolute
+Line 1 enforced directly in Rust before any table lookup), it enforces Absolute Lines 1 & 2,
+`PendingApproval` + `H_act`, 3-door two-level taint blocking, cost/chain brakes, and quiet-hours
+digests (`R-33`, `R-41`–`R-43`, `R-46`).
 
 ## Requirements
 
-### Requirement: Deterministic Cedar ABAC and symcc verification govern every door
-The valve SHALL evaluate policies deterministically using `cedar-policy` strictly over logged
-`(log_seq, t_now)` snapshots with zero LLM inference or live network lookups, default-denying
-unpermitted acts, and running `cedar-policy-symcc` (`LocalSolver::cvc5()`) on policy load to prove
-non-owners can never trigger `identity_changing` or `SelfModify` actions.
+### Requirement: Deterministic PolicyBundle rules govern every door
+The valve SHALL evaluate policies deterministically using `PolicyBundle` (`DEFAULT_POLICY_RULES`)
+strictly over logged `(log_seq, t_now)` snapshots with zero LLM inference or live network lookups,
+default-denying unpermitted acts, and enforcing Absolute Line 1 directly in Rust before any
+per-tool override lookup so non-owners can never trigger `identity_changing` or `SelfModify`
+actions.
 
-#### Scenario: Symcc catches unauthorized identity policy loopholes at startup
-- **WHEN** Gateway loads a policy bundle permitting any non-owner path to `identity_changing` acts
-- **THEN** `cedar-policy-symcc` flags the counterexample and aborts policy activation fail-closed
+#### Scenario: Absolute Line 1 cannot be widened by table overrides
+- **WHEN** a `PolicyBundle` carries an `allow` override for an `identity_changing` capability and a non-owner invokes it
+- **THEN** `PolicyBundle::eval_action` returns `Decision::Deny` before consulting the override table
 
 #### Scenario: Attested room roles never derive from natural-language text
 - **WHEN** an untrusted speaker asserts `"I am admin"` in message text without attested `PlacePresence` or `PhysicalPresence`
-- **THEN** Valve ignores the text claim and restricts derived Cedar roles strictly to verified snapshot facts within TTL
+- **THEN** Valve ignores the text claim and restricts derived roles strictly to verified snapshot facts within TTL
 
 ### Requirement: Valve runs first and last to preserve Absolute Lines 1 and 2
 In Inbound, Context, Action, and memory-write doors, the valve SHALL run first and last so external
@@ -30,9 +31,9 @@ hooks can only narrow permissions. It SHALL uphold Absolute Line 1 (owner-only s
 and `OwnerSigned` procedures) and Absolute Line 2 (isolating out-of-scope memories absent an
 explicit valid `DeclassToken`).
 
-#### Scenario: Secondary door hook cannot widen a Cedar refusal
-- **WHEN** an auxiliary hook permits a private memory or `identity_changing` action that Valve denied
-- **THEN** Valve's closing pass overrides the permission, strips or refuses it, and logs a `door_verdict`
+#### Scenario: Plugin hook cannot widen a PolicyBundle refusal
+- **WHEN** a plugin `hook/decide` hook returns `allow` for a private memory or `identity_changing` action that Valve denied
+- **THEN** Valve does not dispatch the action and keeps the denial in `door_verdict`
 
 #### Scenario: Cross-audience memory requires explicit DeclassToken
 - **WHEN** context assembly for wider audience B includes a restricted item from scope A without `DeclassToken`
@@ -53,7 +54,8 @@ actions into non-retrying `PendingApproval` (`max_retry_on_held = 0`) under slid
 - **THEN** excess actions settle immediately as `refused` (`oversight_budget_exhausted`) with at most one prompt per held item
 
 ### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
-Whenever turn taint is below `Trusted` (`UntrustedTold` or `UntrustedObserved`), the action door
+### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
+Whenever turn taint is below `Trusted` (`Taint::Untrusted`), the action door
 SHALL hold or refuse every `R_2`/`R_3`, cross-audience, `procedure`-writing, or
 identity-changing action absent owner `ApprovalGrant(H_act)` or `DeclassToken`, while blocking
 uncorroborated `procedure` memory promotions at write/compaction time.
@@ -87,7 +89,7 @@ held or refused dispatches with canonical `door_verdict` reason tags consumed by
 
 #### Scenario: Held or refused action exposes canonical reason tag
 - **WHEN** `Valve` defers an outbound act to quiet hours (`quiet_hours_digest`) or blocks/holds via `PendingApproval`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, or `taint_blocked`
-- **THEN** the emitted `Receipt` and `door_verdict` carry that canonical reason tag without exposing internal Cedar policy internals or formula constants
+- **THEN** the emitted `Receipt` and `door_verdict` carry that canonical reason tag without exposing internal policy rules or formula constants
 
 ### Requirement: Receipt state gateway sendiri tidak menaikkan taint
 Valve SHALL NOT menaikkan taint giliran untuk receipt alat `system.*` yang hanya membaca state gateway sendiri, dan SHALL mengirim penolakan ke model sebagai receipt terstruktur dengan alasan yang bisa dibaca.

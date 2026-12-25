@@ -62,16 +62,16 @@ change was part of cutover. Reversal is by git revert to the pre-cutover tree.
 
 ### Requirement: Remaining First-Party Plugins Stage Independently
 
-Each remaining plugin repository SHALL build its binary with independent Cargo
-metadata/lockfile and its own tests, consuming the SDK from `mono-sdk` via
-portable sibling-relative paths while the SDK remains unpublished. `body-cli` is
-retired and `plugin-pdf-reader` no longer exists as a separate binary (merged
-into `mono-workspace`).
+Each external plugin repository (`mono-telegram`, `mono-whatsapp`, `mono-web-search`, and optional
+bridges) SHALL build its binary with independent Cargo metadata/lockfile and its own tests,
+consuming the SDK from `mono-sdk` via portable sibling-relative paths while the SDK remains
+unpublished. `body-cli` and `mcp-bridge` are removed, and the workspace plugin (including PDF
+search and artifacts) is built directly into `monoharness` as `crates/workspace` (`__builtin-workspace`).
 
 #### Scenario: Staged capability plugin answers discovery offline
 
-- **WHEN** staged `plugin-workspace` (or web-search/mcp-bridge/voice/sim-actuator) starts with no live provider, session, or hardware
-- **THEN** stdout carries only NDJSON and `body/discover` returns the same capability ids as the MonoHarness build
+- **WHEN** staged `plugin-web-search` (or optional bridge) starts with no live provider, session, or hardware
+- **THEN** stdout carries only NDJSON and `body/discover` returns its declared capability ids
 
 #### Scenario: Bridges use explicit mock modes only
 
@@ -107,9 +107,13 @@ that preset to not-found discovery, never a build failure.
 - **THEN** MonoHarness builds exactly as before and all remaining presets resolve
   their binaries from MonoHarness or external repositories exactly as before
 
-### Requirement: Merged Workspace Serves PDF Capabilities Under One Identity
+### Requirement: Built-In Workspace Serves PDF Capabilities Under One Identity
 
-Staged `Mono-Workspace` SHALL serve `pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, and `pdf.delete` from the same `plugin-workspace` binary and `cap:workspace` place as `workspace.*`, discoverable together in one sorted `body/discover`, with `[pdf]`/`pdf_enabled` in `workspace.toml` as the only PDF configuration and `pdf_rag_index.json` in the workspace state directory.
+The built-in `crates/workspace` plugin (launched via `monoharness __builtin-workspace`) SHALL serve
+`pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, and `pdf.delete` from the same `cap:workspace`
+place as `workspace.*` and `artifact.*`, discoverable together in one sorted `body/discover`, with
+`[pdf]`/`pdf_enabled` in `workspace.toml` as the only PDF configuration and `pdf_rag_index.json` in
+the workspace state directory.
 
 #### Scenario: PDF capability executes through the combined body
 - **WHEN** `pdf.index` (bytes or blob_ref) then `pdf.search` are executed against the combined body at `cap:workspace` with a valid audience
@@ -127,17 +131,17 @@ Merged PDF execution SHALL keep the standalone body's audience requirement, plac
 - **WHEN** a `pdf.search` action targets a place other than `cap:workspace` or carries an empty audience
 - **THEN** it is refused (place) or typed-errored (audience) exactly as the standalone PDF body behaved
 
-### Requirement: Harness Workspace Contains No Plugin Sources
+### Requirement: Harness Workspace Contains No External Plugin Sources
 
-The MonoHarness Cargo workspace SHALL NOT list any plugin crate as a member, and
-the tree SHALL NOT contain `plugins/` plugin sources. Harness CI SHALL NOT build
-plugin binaries; each standalone plugin repository's own CI SHALL cover its crate.
+The MonoHarness Cargo workspace SHALL NOT contain `plugins/` sources for external plugins (messaging
+adapters, web search, or third-party extensions). The sole built-in plugin crate is
+`crates/workspace` (`__builtin-workspace`). Harness CI SHALL NOT build external plugin repositories;
+each standalone plugin repository's own CI SHALL cover its crate.
 
-#### Scenario: Workspace membership is harness-only
+#### Scenario: Workspace membership excludes external plugin directories
 
 - **WHEN** `cargo metadata` is run on MonoHarness
-- **THEN** no workspace member path is under `plugins/` and no member provides a
-  plugin binary (`body-*`/`plugin-*`) other than harness-native examples
+- **THEN** no workspace member path is under `plugins/`, and `crates/workspace` is the built-in workspace extension
 
 ### Requirement: Plugin Discovery Resolves External Repository Builds
 

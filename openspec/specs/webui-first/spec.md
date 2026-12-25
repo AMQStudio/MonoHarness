@@ -35,12 +35,12 @@ HTTP responses SHALL never echo secret values (secret writes return success flag
 - **WHEN** a generated HTML/SVG artifact is previewed
 - **THEN** it renders in a sandboxed iframe that cannot read the session cookie or call authenticated APIs
 
-### Requirement: TUI freeze policy
-`monoharness-tui` SHALL receive no new features under WebUI-first; it SHALL remain compiling and passing CI as the explicit `monoharness tui` fallback surface.
+### Requirement: No TUI runtime crate in workspace
+`monoharness-tui` is archived outside this repository; human-surface work lives in `monoharness-web` and `web/`. `monoharness tui` SHALL NOT exist as a CLI subcommand.
 
-#### Scenario: Frozen TUI stays green as fallback
-- **WHEN** CI builds the workspace
-- **THEN** `monoharness-tui` compiles and its tests pass unchanged, with new human-surface work landing in `monoharness-web` instead
+#### Scenario: Workspace excludes archived TUI crate
+- **WHEN** the workspace builds
+- **THEN** human-surface UI is served by `monoharness-web` without a `monoharness-tui` crate
 
 ### Requirement: Per-bot full config contract
 Per-soul config SHALL support `soul.instructions`, `plugins.<id>.{enabled,config}`, `rbac.{allow,deny}`, and `limits.{daily_token_budget,max_output_tokens,max_concurrent_turns}`. `souls.get`, `souls.list`, `souls.create`, and `souls.update` SHALL persist, return, and merge-patch these fields backward-compatibly. Field bounds: instructions ≤ 16,384 bytes with only `\n`/`\t` control chars allowed; secret-like keys inside plugin `config` reject the patch; limits are positive integers.
@@ -71,16 +71,16 @@ Per-soul `rbac.allow`/`rbac.deny` SHALL compose with global Valve policy as an i
 - **WHEN** a soul at `max_concurrent_turns` in-flight reasoning calls receives another turn
 - **THEN** the excess call returns a model failure without any provider invocation
 
-### Requirement: Deterministic delegation result_summary
-When a delegated turn completes or fails, the delegation task's `result_summary` SHALL be populated deterministically with the final assistant response (bounded to 8,192 UTF-8-safe bytes) or a concise error summary, persisted in the ledger, and returned by both `delegations.get` and `delegations.list`. Submit SHALL still return promptly with state `running`.
+### Requirement: Structured delegation TaskReport
+When a delegated turn completes or fails, the delegation task's `report` (`Option<TaskReport>`) SHALL be populated from the receiving turn's report (or deterministic `build_fallback_task_report` when absent), persisted in the ledger, and returned by both `delegations.get` and `delegations.list`. Submit SHALL still return promptly with state `running`.
 
-#### Scenario: Completed delegation reports its summary everywhere
-- **WHEN** a delegated turn produces a `chat.speak` reply
-- **THEN** `delegations.get` and `delegations.list` both return state `completed` with `result.summary` containing the reply text
+#### Scenario: Completed delegation reports its structured report everywhere
+- **WHEN** a delegated turn completes
+- **THEN** `delegations.get` and `delegations.list` both return state `completed` with `report` populated
 
-#### Scenario: Failed delegation reports a concise error summary
+#### Scenario: Failed delegation reports failure state and report
 - **WHEN** a delegated turn fails in the model call
-- **THEN** the task is `failed` with `result_summary` and error fields populated, in both get and list projections
+- **THEN** the task is `failed` with `report` and error fields populated, in both get and list projections
 
 ### Requirement: Multimodal attachment pass-through
 Plan-visible image/PDF attachments SHALL be resolved from custody after `VisibleScope` and context-door checks, MIME-sniffed, size-capped, and attached to the provider request (`image_url` data URIs in the OpenAI-compatible dialect; base64 `image`/`document` source blocks in the Messages-API dialect). Expired, missing, cross-scope, or oversized blobs SHALL degrade to text metadata and never fail the turn or leak other scopes' bytes.
@@ -159,7 +159,7 @@ Authenticated register/login sessions SHALL persist to `<data_dir>/web_auth_sess
 Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, disclose `pdf.*` on `SensorBlob` triggers and `workspace.*` on staged `.uploads/` files, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
 
 #### Scenario: 50 MiB PDF upload and inline Mermaid rendering
-- **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in App Mono
+- **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in MonoHarness
 - **THEN** the attachment is ingested into custody with `pdf.*` capabilities disclosed to the turn and Mermaid diagrams render inline with preview/code toggle
 
 ### Requirement: Backend-owned ActiveTurnRegistry and client reload restoration
@@ -177,7 +177,7 @@ Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `At
 - **THEN** that conversation appears under "Waiting for you", opening it shows the request, and resolving it sends a keyed-BLAKE3 signed `approval/resolve`
 
 ### Requirement: Single-emit SSE streaming, single toolbar, and streaming idle timeouts
-`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. Model requests SHALL default to `120_000 ms`, while OpenAI streaming SHALL apply `stream_idle_timeout_ms` (`45_000 ms` default) as the per-read timeout with `DeadlineReader` enforcing `MAX_STREAM_TOTAL_CAP_MS` so steady multi-minute streams succeed.
+`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. `runtime.model_timeout_ms` SHALL default to `0` (no automatic limit; explicit values up to `600_000 ms` are honored), while streaming idle stalls are detected and retried.
 
 #### Scenario: Multi-chunk stream finishes with one bubble and one toolbar
 - **WHEN** a streaming turn delivers multiple chunks longer than `2 * stream_idle_timeout_ms` total (each under the idle threshold) followed by `PreviewEvent::End`
@@ -223,8 +223,8 @@ In managed mode the Models section SHALL show the available models and thinking 
 - **WHEN** a person opens Models in managed mode or the model popover in either mode
 - **THEN** managed mode offers no key or account control, and each model appears once
 
-### Requirement: App Mono naming, TimezonePicker, and grouped model selection
-User-facing text SHALL call the product "Mono". `TimezonePicker` SHALL use the browser time zone on first load and show the current local time. Models SHALL be grouped by account when more than one account is connected.
+### Requirement: MonoHarness naming, TimezonePicker, and grouped model selection
+User-facing text SHALL call the self-hosted product "MonoHarness" (and "Mono" when `brandVariant="mono"` is selected in the kit). `TimezonePicker` SHALL use the browser time zone on first load and show the current local time. Models SHALL be grouped by account when more than one account is connected.
 
 #### Scenario: Timezone auto-detects and models group under provider folders
 - **WHEN** the owner opens General on first use, or the model popover with two accounts connected
@@ -279,11 +279,11 @@ The `@` composer menu in `ChatCanvas` SHALL render an `Artifacts` category row w
 - **WHEN** an assistant turn references a workspace file or the user selects a file in Workspace Files
 - **THEN** an inline card or panel opens `UniversalFilePreview` with format-appropriate rendering and one-click download
 
-### Requirement: HTTP Range binary workspace file streaming endpoint
-`GET /api/workspace/file` SHALL enforce soul RBAC (`workspace.read_binary`), serve inline previews with `Content-Security-Policy: sandbox` for HTML/SVG, support `download=1` sanitized attachment downloads, and handle single-byte `Range` headers with `206 Partial Content` (`Content-Range`) and `416 Range Not Satisfiable`.
+### Requirement: HTTP Range binary plugin blob streaming endpoint
+`GET /api/plugins/{id}/blob/{handle}` SHALL serve plugin-owned blobs via Waist-2 `blob/get`, support single-byte `Range` headers with `206 Partial Content` (`Content-Range`) and `416 Range Not Satisfiable`, reject invalid handles with `400 invalid_blob_handle`, and fail closed with `503 plugin_unavailable` when the plugin is offline.
 
 #### Scenario: Range streaming returns exact byte slices with 206 Partial Content
-- **WHEN** a client sends `GET /api/workspace/file` with `Range: bytes=0-9`
+- **WHEN** a client sends `GET /api/plugins/{id}/blob/{handle}` with `Range: bytes=0-9`
 - **THEN** the server responds `206 Partial Content` with the requested 10-byte slice and matching `Content-Range` header
 
 ### Requirement: Visible Waiting Status During a Turn
