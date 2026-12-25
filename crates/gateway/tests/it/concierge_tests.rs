@@ -1116,6 +1116,19 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     );
     assert_eq!(h.owner.config_snapshot().runtime.action_timeout_ms, 45_000);
 
+    // A change to who is answered comes back with what that means, groups included.
+    let (_, _, res) = h
+        .run_owner_concierge_turn_approved(
+            CAP_CONFIG_SET,
+            &json!({ "valve.never_answer": ["Members"] }),
+            "never answer Members",
+        )
+        .await;
+    let means = res["who_is_answered"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"));
+    assert!(means.contains("only when somebody calls you") && means.contains("Members"));
+
     let before_invalid_toml = std::fs::read_to_string(&h.config_path).expect("read toml");
 
     // 3. Out-of-bounds numeric key fails closed without modifying `monoharness.toml`.

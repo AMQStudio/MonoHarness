@@ -124,16 +124,24 @@ pub(super) async fn handle_config_set(
     let applied_keys: Vec<String> = flattened.keys().cloned().collect();
 
     match owner.config_apply(&nested_patch).await {
-        Ok(report) => done(json!({
-            "ok": true,
-            "applied_keys": applied_keys,
-            "reloaded": {
-                "valve": report.valve,
-                "provider": report.provider,
-                "plugins": report.plugins,
-            },
-            "restart_required": report.restart_required,
-        })),
+        Ok(report) => {
+            let mut answer = json!({
+                "ok": true,
+                "applied_keys": applied_keys,
+                "reloaded": {
+                    "valve": report.valve,
+                    "provider": report.provider,
+                    "plugins": report.plugins,
+                },
+                "restart_required": report.restart_required,
+            });
+            let is_about_answers =
+                |key: &String| key.starts_with("valve.") && key.contains("answer");
+            if applied_keys.iter().any(is_about_answers) {
+                answer["who_is_answered"] = json!(owner.who_is_answered());
+            }
+            done(answer)
+        }
         Err(err) => refuse(
             "CONFIG_APPLY_FAILED",
             json!({
