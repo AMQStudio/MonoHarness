@@ -380,7 +380,9 @@ async function consumeChatStream(
       if (part.kind !== "message" || joined.has(part.id)) continue;
       joined.add(part.id);
       set((s) => patchPlaceMessagesState(s, place, (msgs) => {
-        const sent = msgs.find((m) => m.joining && m.text.trim() === part.text.trim());
+        // It can also have joined a turn that this page did not know of, such as that of a schedule.
+        const last = msgs.findLast((m) => m.role === "user");
+        const sent = msgs.find((m) => (m.joining || m === last) && m.text.trim() === part.text.trim());
         return sent ? msgs.filter((m) => m !== sent) : msgs;
       }));
     }

@@ -2034,41 +2034,39 @@ async fn cluster_b_sessions_place_alias_soul_provider_pin_models_and_concierge_n
     drop(env.rt);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_second_message_joins_the_running_turn() {
-    struct SlowFirstProvider {
-        inner: monoharness_reason::ScriptedModelProvider,
-        calls: std::sync::atomic::AtomicUsize,
+struct SlowFirstProvider {
+    inner: monoharness_reason::ScriptedModelProvider,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl monoharness_reason::ModelProvider for SlowFirstProvider {
+    fn provider_name(&self) -> &str {
+        self.inner.provider_name()
     }
-    impl monoharness_reason::ModelProvider for SlowFirstProvider {
-        fn provider_name(&self) -> &str {
-            self.inner.provider_name()
-        }
-        fn invoke(
-            &self,
-            request: &monoharness_reason::ModelRequest,
-        ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        if self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            == 0
         {
-            if self
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                == 0
-            {
-                std::thread::sleep(std::time::Duration::from_millis(180));
-            }
-            self.inner.invoke(request)
+            std::thread::sleep(std::time::Duration::from_millis(180));
         }
-        fn invoke_streaming(
-            &self,
-            request: &monoharness_reason::ModelRequest,
-            _on_text: &mut dyn FnMut(&str),
-        ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
-        {
-            self.invoke(request)
-        }
+        self.inner.invoke(request)
     }
+    fn invoke_streaming(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        _on_text: &mut dyn FnMut(&str),
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        self.invoke(request)
+    }
+}
 
-    let place = "web:soul:queue-test";
+/// A gateway whose model takes a moment for its first answer, "first reply", and then says
+/// "second reply".
+async fn slow_first_answer(place: &str) -> common::Env {
     let r1 = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":10,"used_ids":[],"payload":"first reply"}]}).to_string();
     let r2 = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":10,"used_ids":[],"payload":"second reply"}]}).to_string();
     let provider = Arc::new(SlowFirstProvider {
@@ -2087,7 +2085,61 @@ async fn a_second_message_joins_the_running_turn() {
     let cfg: GatewayConfig =
         parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
             .expect("parse config");
-    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    common::finish_boot(cfg, dir, Some(provider)).await
+}
+
+/// A schedule works in the chat when its owner writes there: the answer has to reach them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_joins_a_turn_that_the_app_started_itself() {
+    let place = "web:soul:queue-test";
+    let env = slow_first_answer(place).await;
+    let mut fired = monoharness_protocol::Percept::minimal(
+        monoharness_protocol::ActorId::new("per_owner"),
+        monoharness_protocol::PlaceId::new(place),
+        monoharness_protocol::Audience::new(
+            ["per_owner", "soul"].map(monoharness_protocol::ActorId::new),
+        ),
+        monoharness_protocol::Time::from_millis(1),
+        monoharness_protocol::OpaquePayload::from_bytes(b"[Scheduled: News] look for news"),
+    );
+    fired.addressees = vec![monoharness_protocol::ActorId::new("soul")];
+    env.rt
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(fired)))
+        .await
+        .expect("schedule");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+    let path = "/api/sessions/web%3Asoul%3Aqueue-test/chat";
+    let request = json_req(
+        "POST",
+        path,
+        &json!({ "text": "how is it going?" }),
+        &env,
+        true,
+    );
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), call(&env.app, request));
+    let (_, _, body) = answer
+        .await
+        .expect("the page waits for an answer that never comes");
+    let (parts, _) = common::parts_and_status(&sse_envelopes(&body));
+    let said: Vec<_> = parts
+        .iter()
+        .filter(|part| part["kind"] == "speech" || part["kind"] == "message")
+        .map(|part| part["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        said,
+        ["how is it going?", "first reply", "second reply"],
+        "{body}"
+    );
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_message_joins_the_running_turn() {
+    let place = "web:soul:queue-test";
+    let env = slow_first_answer(place).await;
 
     let req1 = json_req(
         "POST",

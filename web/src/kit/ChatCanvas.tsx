@@ -305,9 +305,15 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     scrollToBottom("auto");
   }, [activePlace, showChatSkeleton, messages.length, scrollToBottom]);
 
+  // A card that changes after the answer, by its own button, must not move under the finger.
+  const followed = useRef("");
   useEffect(() => {
     const el = viewportRef.current;
-    if (!el || !stickRef.current || (activePlace && restoredPlaceRef.current !== activePlace)) return;
+    const last = messages.at(-1);
+    const said = `${activePlace}:${messages.length}:${last?.turn_id ?? last?.id}`;
+    const settled = !isStreaming && followed.current === said;
+    followed.current = isStreaming ? "" : said;
+    if (settled || !el || !stickRef.current || (activePlace && restoredPlaceRef.current !== activePlace)) return;
     // A long answer is read from its beginning: the view follows it until the question is on top.
     const asked = messages.findLast((m) => m.role === "user");
     const row = asked && el.querySelector(`[data-message-id="${CSS.escape(asked.id)}"]`);
@@ -317,7 +323,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
       return;
     }
     scrollToBottom("auto");
-  }, [messages, activePlace, scrollToBottom]);
+  }, [messages, activePlace, isStreaming, scrollToBottom]);
 
   function onViewportScroll() {
     const el = viewportRef.current;

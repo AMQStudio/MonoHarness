@@ -980,6 +980,32 @@ fn native_act_payload(
     }
 }
 
+/// The arguments of a message under the names that models take from other tools: `text` for the
+/// words and `chat` for where they go. Words for somebody else must not appear in this chat.
+fn message_arguments(capability_id: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    if capability_id != "chat.speak" {
+        return args;
+    }
+    if let Some(named) = args.as_object_mut() {
+        if !named.contains_key("payload") {
+            let words = ["text", "message", "content"];
+            if let Some(words) = words.iter().find_map(|key| named.remove(*key)) {
+                named.insert("payload".to_owned(), words);
+            }
+        }
+        if !named.contains_key("places") {
+            let chats = ["chat", "place", "to"];
+            match chats.iter().find_map(|key| named.remove(*key)) {
+                Some(Value::Array(chats)) => named.insert("places".to_owned(), chats.into()),
+                Some(chat) => named.insert("places".to_owned(), json!([chat])),
+                None => None,
+            };
+        }
+    }
+    args
+}
+
 /// The arguments of a message that a model wrote out as its text instead of calling the tool.
 /// Without this, words for somebody else would appear in the present chat.
 fn spoken_arguments(capability_id: &str, args: &Value) -> Option<Value> {
@@ -987,6 +1013,7 @@ fn spoken_arguments(capability_id: &str, args: &Value) -> Option<Value> {
         return None;
     }
     let inner: Value = serde_json::from_str(args.get("payload")?.as_str()?.trim()).ok()?;
+    let inner = message_arguments(capability_id, &inner);
     let keys = inner.as_object()?;
     let known = |key: &String| key == "payload" || NATIVE_ACT_META_KEYS.contains(&key.as_str());
     let is_call = inner["payload"].is_string() && keys.len() > 1 && keys.keys().all(known);
@@ -1000,7 +1027,7 @@ fn native_act_json(
     communicative_fallback: bool,
 ) -> Value {
     let written_out = spoken_arguments(capability_id, args);
-    let args = written_out.as_ref().unwrap_or(args);
+    let args = &message_arguments(capability_id, written_out.as_ref().unwrap_or(args));
     let (args, own) = split_native_args(args, def, capability_id);
     let places = native_act_places(&args, def, communicative_fallback);
     let people: Vec<String> = args
@@ -1772,6 +1799,14 @@ mod tests {
         assert_eq!(sent["motivation"], 2);
         assert_eq!(sent["confidence_0_20"], 3);
         assert_eq!(sent["used_ids"], json!([7]));
+
+        // The names of other tools, as arguments or written out as the words.
+        let named = json!({ "chat": "wa:dm:1", "text": "hi" });
+        for args in [named.clone(), json!({ "payload": named.to_string() })] {
+            let sent = act("chat_speak", args);
+            assert_eq!(sent["places"], json!(["wa:dm:1"]), "{sent}");
+            assert_eq!(sent["payload"], "hi");
+        }
     }
 
     #[test]

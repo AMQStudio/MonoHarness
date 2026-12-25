@@ -180,6 +180,23 @@ fn end_wait(
     }
 }
 
+fn no_longer_possible(
+    action: &monoharness_protocol::Action,
+    reason: &str,
+    now: Time,
+) -> monoharness_protocol::Receipt {
+    crate::seams::refusal(
+        &action.action_id,
+        &action.capability_id,
+        "no_longer_possible",
+        format!(
+            "The owner allowed it, but it was not done: {reason}. Say so, and do it again once it is possible."
+        ),
+        action.h_act.clone(),
+        now,
+    )
+}
+
 /// Ends the wait for every question of `soul` that ran out, and returns when the next one does.
 pub(super) fn settle_expired(
     soul: &mut Soul,
@@ -272,9 +289,14 @@ pub(super) fn handle_resolve_approval(
                                 super::dispatch::send_action(soul, ctx, action);
                                 Ok(ok_res)
                             }
+                            // What was allowed is no longer possible, for example because its app
+                            // was disconnected meanwhile. The assistant waits for an outcome.
                             DoorDecision::Refuse { reason, .. }
                             | DoorDecision::Hold { reason, .. } => {
-                                Err(Waist2Error::invalid_receipt_transition(reason))
+                                let coord = wake_by_soul.entry(soul_id.to_owned()).or_default();
+                                let refusal = no_longer_possible(&action, &reason, now);
+                                end_wait(soul, ctx, coord, refusal, now);
+                                Ok(ok_res)
                             }
                         }
                     } else {

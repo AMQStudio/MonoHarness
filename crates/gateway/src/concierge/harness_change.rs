@@ -375,7 +375,7 @@ pub(super) async fn handle_harness_change(
     owner.notify_message_changed(&place, &format!("prop-{proposal_id}"));
     done(json!({
         "ok": stored.state != "failed",
-        "next": "The person sees this as a card under your answer. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Do not repeat the card, ids or internal values.",
+        "next": "The person sees this as a card under your answer. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
         "proposal": {
             "proposal_id": stored.proposal_id,
             "title": stored.title,

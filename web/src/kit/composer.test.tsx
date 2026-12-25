@@ -43,6 +43,24 @@ function openTurns({ joins = false, refuses = false, asks = false } = {}) {
   return { sent, end };
 }
 
+it("a card that changes by its own button does not move the page", async () => {
+  const scrollTo = vi.fn();
+  HTMLElement.prototype.scrollTo = scrollTo;
+  const chat = (state: string) => ([
+    { id: "u", role: "user" as const, text: "Change the rules" },
+    { id: "a", role: "assistant" as const, text: "Press Apply.", status: "completed" as const, soul_id: "soul", feedback: state },
+  ]);
+  const show = (messages: object[]) => act(() => useStore.setState({ messages, messagesByPlace: { [PLACE]: messages } } as never));
+  renderWithStore(<Chat />);
+  show(chat("open"));
+  await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+  scrollTo.mockClear();
+  show(chat("applied"));
+  expect(scrollTo).not.toHaveBeenCalled();
+  show([...chat("applied"), { id: "u2", role: "user", text: "Thanks" }]);
+  expect(scrollTo).toHaveBeenCalled();
+});
+
 describe("sending", () => {
   it("Enter sends, Shift+Enter does not, and an empty field cannot be sent", async () => {
     const send = vi.fn(async () => undefined);
@@ -71,6 +89,22 @@ describe("sending", () => {
     expect(within(await screen.findByTestId("joined-message")).getByText("two")).toBeInTheDocument();
     expect(screen.getAllByText("two")).toHaveLength(1);
     expect(useStore.getState().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("a message that starts the answer of a turn already at work is shown once, with the schedule that began beside it", async () => {
+    const { sent, end } = openTurns();
+    renderWithStore(<Chat />);
+    type("How far are you?");
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await end("completed", [
+      part("message:s", "done", { kind: "message", text: "[Scheduled: sched-17-1] Read the groups", schedule: "sched-17-1" }),
+      part("message:m", "done", { kind: "message", text: "How far are you?" }),
+    ]);
+    await screen.findByTestId("joined-message");
+    expect(screen.getAllByText("How far are you?")).toHaveLength(1);
+    expect(screen.getByTestId("schedule-line")).toHaveTextContent("From a schedule");
+    expect(screen.queryByText(/sched-17/)).toBeNull();
   });
 
   it("a reply says which message it answers, and can be taken back before it is sent", async () => {

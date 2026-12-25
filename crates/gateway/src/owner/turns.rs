@@ -1,8 +1,8 @@
 //! Submitting turns and percepts to an assistant, and cancelling them.
 use super::*;
 
-/// A turn the runtime works on that nobody shows yet: one that went on after a restart, or one
-/// that started while its place still showed another turn.
+/// A turn the runtime works on that nobody shows yet: one that went on after a restart, one that
+/// started while its place still showed another turn, or one that a schedule started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnseenTurn {
     pub soul_id: String,
@@ -91,55 +91,81 @@ impl GatewayOwner {
         }
         let mut restarted: Vec<UnseenTurn> = Vec::new();
         for marker in &markers {
-            let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
-                continue;
-            };
-            let Ok(data) = serde_json::from_slice::<Value>(marker.payload.as_bytes()) else {
-                continue;
-            };
-            if !matches!(
-                (label.as_str(), data["reason"].as_str()),
-                ("turn.started", _)
-                    | ("turn.recovery", Some("restart"))
-                    | ("turn.failed", Some("restart_loop"))
-            ) {
-                continue;
-            }
-            let Some(root) = data["root_event_id"].as_u64() else {
-                continue;
-            };
-            let Some(turn_id) = data["turn_id"].as_str() else {
-                continue;
-            };
-            if restarted.iter().any(|t| t.turn_id == turn_id) {
-                continue;
-            }
-            let Some(message) = self
-                .handle
-                .get_event_for_soul(Some(soul_id), monoharness_protocol::EventId::new(root))
-                .await?
-            else {
-                continue;
-            };
             // Only a client that named its turn waits to see it.
-            let named = matches!(
-                &message.detail,
-                Some(EventDetail::PerceptMeta { correlation_id: Some(id), .. })
-                    if id.as_str() == turn_id
-            );
-            if !named {
-                continue;
+            if let Some((turn, true)) = self.turn_of_marker(soul_id, marker).await?
+                && restarted.iter().all(|t| t.turn_id != turn.turn_id)
+            {
+                restarted.push(turn);
             }
-            restarted.push(UnseenTurn {
-                soul_id: soul_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                place: message.place.as_str().to_owned(),
-                prompt: String::from_utf8_lossy(message.payload.as_bytes()).into_owned(),
-                started_at_ms: message.timestamp_ms.as_millis(),
-                first_event: message.seq.as_u64().saturating_sub(1) as usize,
-            });
         }
         Ok(restarted)
+    }
+
+    /// The turn that `soul_id` works on or waits with at `place`. The next message there joins it,
+    /// also when nobody but the runtime started it.
+    pub async fn open_turn_at(
+        &self,
+        soul_id: &str,
+        place: &str,
+    ) -> Result<Option<UnseenTurn>, crate::GatewayError> {
+        let mut found = None;
+        for started in self.handle.open_turns(soul_id).await? {
+            let marker = self
+                .handle
+                .get_event_for_soul(Some(soul_id), started)
+                .await?;
+            if let Some(marker) = marker
+                && let Some((turn, _)) = self.turn_of_marker(soul_id, &marker).await?
+                && turn.place == place
+            {
+                found = Some(turn);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The turn that `marker` says has started or gone on, and whether a client named it.
+    async fn turn_of_marker(
+        &self,
+        soul_id: &str,
+        marker: &monoharness_core::EventRecord,
+    ) -> Result<Option<(UnseenTurn, bool)>, crate::GatewayError> {
+        let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
+            return Ok(None);
+        };
+        let Ok(data) = serde_json::from_slice::<Value>(marker.payload.as_bytes()) else {
+            return Ok(None);
+        };
+        if !matches!(
+            (label.as_str(), data["reason"].as_str()),
+            ("turn.started", _)
+                | ("turn.recovery", Some("restart"))
+                | ("turn.failed", Some("restart_loop"))
+        ) {
+            return Ok(None);
+        }
+        let (Some(root), Some(turn_id)) =
+            (data["root_event_id"].as_u64(), data["turn_id"].as_str())
+        else {
+            return Ok(None);
+        };
+        let root = monoharness_protocol::EventId::new(root);
+        let Some(message) = self.handle.get_event_for_soul(Some(soul_id), root).await? else {
+            return Ok(None);
+        };
+        let named = matches!(
+            &message.detail,
+            Some(EventDetail::PerceptMeta { correlation_id: Some(id), .. }) if id.as_str() == turn_id
+        );
+        let turn = UnseenTurn {
+            soul_id: soul_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            place: message.place.as_str().to_owned(),
+            prompt: String::from_utf8_lossy(message.payload.as_bytes()).into_owned(),
+            started_at_ms: message.timestamp_ms.as_millis(),
+            first_event: message.seq.as_u64().saturating_sub(1) as usize,
+        };
+        Ok(Some((turn, named)))
     }
 
     /// Runs the attachment custody seam over a locally built turn percept before

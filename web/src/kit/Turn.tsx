@@ -14,6 +14,7 @@ import { AssistantMediaList } from "./AssistantMedia";
 import { ChangesCard, DisplayItems } from "./DisplayItems";
 import { Plan } from "./Plan";
 import { PluginMessagePartCard } from "./PluginWebviewHost";
+import { ScheduleLine } from "./ScheduleLine";
 import { TurnQuestionCard } from "./TurnQuestionCard";
 import { IconButton } from "./ui/button";
 import { UserAttachmentView, UserText } from "./UserMessageParts";
@@ -222,7 +223,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   const card = (part: TurnPart): ReactNode => {
     switch (part.kind) {
       case "speech": return prose(textIndex++, part.text);
-      case "message": return (
+      case "message": return part.schedule ? <ScheduleLine name={part.schedule} /> : (
         <div className="flex flex-col items-end gap-1.5" data-testid="joined-message">
           {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
           <div className="max-w-[85%] rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-white sm:max-w-[75%]"><UserText type="text" text={part.text} status={{ type: "complete" }} /></div>

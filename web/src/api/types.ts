@@ -324,7 +324,7 @@ type PartBody =
   | { kind: "reasoning"; text: string; model_ms?: number }
   | { kind: "summary"; text: string }
   /** What the person wrote while the turn was running. */
-  | { kind: "message"; text: string; attachments?: AttachmentInfo[] }
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[]; /** The schedule that wrote it instead of the person. */ schedule?: string }
   | {
       kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
       is_error?: boolean; approval_id?: string; action?: ActionText; display?: DisplayItem[]; plugin_id?: string;
@@ -339,7 +339,7 @@ type PartBody =
     }
   | { kind: "media"; items: MediaDeliveryItem[] }
   /** What the person wrote while the turn ran. */
-  | { kind: "message"; text: string; attachments?: AttachmentInfo[] }
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[]; /** The schedule that wrote it instead of the person. */ schedule?: string }
   | { kind: "plugin_part"; part_type: string; plugin_id: string; part_kind: string; data: unknown }
   | { kind: "retry"; attempt: number; max?: number; reason: string; retry_at?: number; state: "waiting" | "resumed" | "exhausted" }
   | { kind: "notice"; level: "info" | "warn" | "error"; code?: string; text: string }

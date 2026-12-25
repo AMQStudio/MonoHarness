@@ -192,6 +192,9 @@ async fn chat_sse_response(
     let gate = state.turns.place_gate(&soul_id, &place);
     let is_idle =
         |turns: &ActiveTurnRegistry| turns.active_turn_id_for_place(&soul_id, &place).is_none();
+    if is_idle(&state.turns) {
+        show_open_turn(state, &soul_id, &place).await;
+    }
     if is_idle(&state.turns)
         && let Ok(place_guard) = gate.clone().try_lock_owned()
     {

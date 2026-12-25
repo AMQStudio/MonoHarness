@@ -1,5 +1,5 @@
 import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
-import { CalendarClock, FolderOpen, Hash } from "lucide-react";
+import { FolderOpen, Hash } from "lucide-react";
 import { createContext, memo, useContext, useMemo, useState, type FC, type ReactNode } from "react";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { hasChanges } from "../lib/steps";
@@ -14,6 +14,7 @@ import { BotAvatar } from "./BotAvatar";
 import { AboutNote, AskedNote, KeptNote, ProposalCard, quoteOf, QuoteLine, Reaction, RouteNote } from "./MessageNotes";
 import { MessageToolbar } from "./MessageToolbar";
 import { BUBBLE, Turn } from "./Turn";
+import { ScheduleLine } from "./ScheduleLine";
 import { TurnFailure } from "./TurnFailure";
 import { Button } from "./ui/button";
 import { UserAttachmentView, UserEditBox, UserText } from "./UserMessageParts";
@@ -53,22 +54,6 @@ function getText(message: { content: readonly { type: string }[] }): string {
     .filter((p) => p.type === "text")
     .map((p) => (p as unknown as { text: string }).text)
     .join("");
-}
-
-/** Says why Mono wrote on its own, in place of the instruction it was given. */
-function ScheduleLine({ name }: { name: string }) {
-  const t = useT();
-  const place = useStore((s) => s.activePlace);
-  const openScheduled = useStore((s) => s.openScheduled);
-  // Without a name of its own it comes with its id, which says nothing to a reader.
-  const label = useStore((s) => s.schedules.find((x) => x.id === name)?.label ?? (/^sched-\d/.test(name) ? null : name));
-  return (
-    <div className="mono-msg outline-none flex w-full items-center gap-2 px-4 pt-4 text-xs text-mutedfg" data-testid="schedule-line">
-      <CalendarClock className="size-4 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 truncate" title={label ?? undefined}>{label ? t.fromSchedule.replace("{name}", () => label) : t.fromUnnamedSchedule}</span>
-      <Button variant="ghost" size="xs" onClick={() => openScheduled({ place: place ?? undefined, name })}>{t.scheduleChange}</Button>
-    </div>
-  );
 }
 
 /** What belongs to an answer besides its words: whom it asked, what it suggests to change, what it remembered. */
@@ -154,7 +139,7 @@ const OneMessage: FC = memo(function OneMessage() {
   }
   if (isUser) {
     const rawUser = actions.messageById[String(message.id)];
-    if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} />;
+    if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} className="mono-msg px-4 pt-4" />;
     if (rawUser?.app) return <AppMessage message={rawUser} atts={atts} goesOn={actions.standing[rawUser.id]?.goesOn} />;
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (

@@ -535,3 +535,17 @@ A step that was not allowed, blocked or ran out of time SHALL be worded as somet
 #### Scenario: The owner says no
 - **WHEN** the owner refuses to install an app
 - **THEN** the step reads as installing it, followed by "not allowed".
+
+### Requirement: The page shows every turn that takes its message
+When a message joins a turn that the runtime started itself, such as that of a schedule, the page SHALL show that turn, with the message at its place in it, until it ends.
+
+#### Scenario: Writing while a schedule works
+- **WHEN** the owner writes while the assistant reads new messages for a schedule
+- **THEN** the answer appears on the page as soon as it is written.
+
+### Requirement: Nothing moves under the finger
+A card that changes by its own button SHALL NOT scroll the chat.
+
+#### Scenario: Apply
+- **WHEN** the owner presses Apply on a card below a long answer
+- **THEN** the card changes in its place.

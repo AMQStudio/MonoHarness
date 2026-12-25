@@ -12,6 +12,11 @@
   written around it. Before, its reason for silence could reach a group.
 - After the owner allowed a held message, the assistant reads that it was sent and does not send it
   twice.
+- A message written while the assistant works on one of its schedules shows its answer. Before, the
+  page waited for ever.
+- A request that was allowed after its app had been disconnected ends with a refusal that the
+  assistant reads and tells, instead of a turn that never ends.
+- Requests of schedules for a chat of a connected app are answered in the chat with the assistant.
 - A form asks every question it was given, each with a field of its own. Before, only the first
   question with choices was shown.
 

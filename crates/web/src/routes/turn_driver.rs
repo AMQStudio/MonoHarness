@@ -897,10 +897,15 @@ impl TurnDriver {
             return;
         }
         let (text, attachments) = crate::sse::user_message(&event, &self.place);
+        let schedule = monoharness_gateway::fired_schedule(&text).map(|(name, _)| name.to_owned());
         self.part(
             format!("message:{event_id}"),
             PartStatus::Done,
-            PartBody::Message { text, attachments },
+            PartBody::Message {
+                text,
+                attachments,
+                schedule,
+            },
         );
     }
 
@@ -1643,6 +1648,19 @@ pub(super) async fn follow_restarted_turn(
         .await;
     let (driver, _) = drive_from_log(&state, turn, preview, place_guard);
     run_turn_driver(driver).await;
+}
+
+/// Shows the turn that the runtime works on at `place` and nobody here started, such as that of a
+/// schedule. The next message joins it, and its sender has to see the answer.
+pub(super) async fn show_open_turn(state: &AppState, soul_id: &str, place: &str) {
+    let Ok(place_guard) = state.turns.place_gate(soul_id, place).try_lock_owned() else {
+        return;
+    };
+    let preview = state.owner.handle().preview().subscribe_for_place(place);
+    if let Ok(Some(turn)) = state.owner.open_turn_at(soul_id, place).await {
+        let (driver, _) = drive_from_log(state, turn, preview, place_guard);
+        tokio::spawn(run_turn_driver(driver));
+    }
 }
 
 /// The driver of a turn that the runtime already works on, and the frames it will publish.

@@ -181,6 +181,15 @@ pub(super) fn parse_approval_decision(body: &Value) -> Result<bool, &'static str
     Ok(false)
 }
 
+/// Where a request is answered that no turn on a page waits for, such as one of a schedule: words
+/// for a chat of a connected app, which nobody can answer there, in the chat with the assistant.
+fn own_chat(soul_id: &str, places: &[String]) -> Option<String> {
+    places
+        .iter()
+        .any(|place| monoharness_gateway::concierge::chats::is_connected_app(place))
+        .then(|| format!("web:{soul_id}"))
+}
+
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
     match all_pending_approvals(&s).await {
         Ok(entries) => {
@@ -202,7 +211,7 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
                         "warning": s.owner.handle().router().approval_warning(&e.action_id),
                         "displayable": request.is_some(),
-                        "chat": s.turns.chat_waiting_for(&e.action_id),
+                        "chat": s.turns.chat_waiting_for(&e.action_id).or_else(|| own_chat(&soul_id, &e.places)),
                     });
                     if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
                         for (key, value) in fields {

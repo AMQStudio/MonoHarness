@@ -1951,13 +1951,26 @@ x-static-hdr = "secret-gw-hdr-val"
     }
 }
 
-#[test]
-fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once() {
+/// An action that waits for the owner's approval, and the body that would run it.
+struct HeldAction {
+    runtime: GatewayRuntime,
+    executed: tokio::task::JoinHandle<Vec<ActionExecuteParams>>,
+    say: tokio::sync::mpsc::UnboundedSender<String>,
+    clock: Arc<VirtualClock>,
+    mac_key: [u8; 32],
+    owner: ActorId,
+    action_id: monoharness_protocol::ActionId,
+    h_act: monoharness_protocol::HAct,
+}
+
+/// The owner asks for `capability` at `place`, which needs their approval.
+async fn hold_action(
+    capability: &str,
+    place: &str,
+    taint: monoharness_protocol::Taint,
+) -> HeldAction {
     use monoharness_gateway::ValveDoorController;
-    use monoharness_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
-    use monoharness_valve::{
-        Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key, sign_approval_resolution,
-    };
+    use monoharness_valve::{Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key};
 
     let owner = ActorId::new("per_owner");
     let _place = PlaceId::new("room:ops");
@@ -1969,100 +1982,218 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
+    let mut rbac = monoharness_valve::RbacConfig::default();
+    let asked = monoharness_valve::RoleDefinition {
+        name: "asked".to_owned(),
+        base: monoharness_valve::RoleTier::Owner,
+        allow: vec!["*".to_owned()],
+        deny: Vec::new(),
+        approval: Some(monoharness_valve::ApprovalMode::Strict),
+        label: None,
+        context: None,
+    };
+    rbac.roles.insert("asked".to_owned(), asked);
+    rbac.actor_roles
+        .insert(owner.clone(), vec!["asked".to_owned()]);
+    let config = ValveConfig {
+        rbac_enabled: true,
+        rbac: Some(rbac),
+        ..ValveConfig::default()
+    };
+    let mut valve = Valve::with_default_policies(config, snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
+
+    let scripted = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+        json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": capability,
+                "places": [place],
+                "people": ["per_owner"],
+                "payload": [112, 97, 121],
+                "motivation": 4,
+                "confidence_0_20": 18,
+                "used_ids": [],
+                "expected": null,
+                "domain": null
+            }]
+        })
+        .to_string(),
+    )]));
+
+    let cfg = default_test_config();
+    let core_cfg = CoreConfig {
+        seed: 21,
+        ..CoreConfig::default()
+    };
+
+    let runtime = GatewayRuntime::start(
+        cfg,
+        &ProviderSecrets::default(),
+        || Ok(MemStore::new()),
+        core_cfg,
+        ValveDoorController::new(valve),
+        runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
+    )
+    .await
+    .expect("start gateway");
+
+    let handle = runtime.handle();
+    let (executed_join, body_ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-chat",
+        place,
+        capability,
+        MockBodyBehavior::ImmediateDone,
+    );
+    let body_tx = body_ctrl.wait_connected().await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    // Only a chat that is known can be written to.
+    let mut heard = make_percept(
+        "per_owner",
+        place,
+        &["per_owner", "soul"],
+        4_999_000,
+        b"hello",
+    );
+    heard.addressees.clear();
+    handle
+        .submit_and_wait(Input::Percept(Box::new(heard)))
+        .await
+        .expect("submit percept");
+
+    let mut p = make_percept(
+        "per_owner",
+        "room:ops",
+        &["per_owner", "soul"],
+        5_000_000,
+        b"please",
+    );
+    p.taint = taint;
+    handle
+        .submit_and_wait(Input::Percept(Box::new(p)))
+        .await
+        .expect("submit percept");
+
+    let mut held_info = None;
+    for _ in 0..40 {
+        let events = handle.read_events().await.expect("read events");
+        for ev in &events {
+            if let Some(EventDetail::Receipt {
+                action_id,
+                outcome: ReceiptOutcome::Held,
+                h_act: Some(h_act),
+                ..
+            }) = &ev.detail
+            {
+                held_info = Some((action_id.clone(), h_act.clone()));
+            }
+        }
+        if held_info.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let (action_id, h_act) = match held_info {
+        Some(info) => info,
+        None => {
+            let evs = handle.read_events().await.unwrap_or_default();
+            panic!("action held with H_act missing; events={evs:#?}");
+        }
+    };
+    HeldAction {
+        runtime,
+        executed: executed_join,
+        say: body_tx,
+        clock,
+        mac_key,
+        owner,
+        action_id,
+        h_act,
+    }
+}
+
+/// The app was disconnected between the question and the answer. The turn must not wait for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_action_that_is_no_longer_possible_ends_with_a_refusal() {
+    let HeldAction {
+        runtime,
+        executed,
+        clock,
+        mac_key,
+        owner,
+        action_id,
+        h_act,
+        ..
+    } = hold_action(
+        "chat.speak",
+        "wa:dm:1",
+        monoharness_protocol::Taint::Untrusted,
+    )
+    .await;
+    let handle = runtime.handle();
+    executed.abort();
+    for _ in 0..100 {
+        if !handle.router().is_body_connected(&BodyId::new("body-chat")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let at = clock.now();
+    let signature =
+        monoharness_valve::sign_approval_resolution(&mac_key, &action_id, &h_act, 0, true, at);
+    let _ = handle
+        .resolve_approval(monoharness_protocol::ApprovalResolveParams {
+            headers: monoharness_protocol::Waist2Headers::new("oob"),
+            action_id: action_id.clone(),
+            h_act,
+            state_epoch: 0,
+            approved: true,
+            resolver: owner,
+            resolved_at_ms: at,
+            signature: Some(signature),
+            out_of_band_channel: true,
+            reason: None,
+        })
+        .await;
+    let mut refused = false;
+    for _ in 0..100 {
+        let events = handle.read_events().await.expect("events");
+        refused = events.iter().any(|ev| matches!(
+            &ev.detail,
+            Some(EventDetail::Receipt { action_id: id, outcome: ReceiptOutcome::Refused, .. }) if *id == action_id
+        ));
+        if refused {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(refused, "the assistant never learns what became of it");
+    runtime.shutdown().await;
+}
+
+#[test]
+fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once() {
+    use monoharness_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
+    use monoharness_valve::sign_approval_resolution;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
     rt.block_on(async move {
-        let scripted = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
-            json!({
-                "acts": [{
-                    "act": "act",
-                    "capability_id": "wallet.pay",
-                    "places": ["room:ops"],
-                    "people": ["per_owner"],
-                    "payload": [112, 97, 121],
-                    "motivation": 4,
-                    "confidence_0_20": 18,
-                    "used_ids": [],
-                    "expected": null,
-                    "domain": null
-                }]
-            })
-            .to_string(),
-        )]));
-
-        let cfg = default_test_config();
-        let core_cfg = CoreConfig {
-            seed: 21,
-            ..CoreConfig::default()
-        };
-
-        let runtime = GatewayRuntime::start(
-            cfg,
-            &ProviderSecrets::default(),
-            || Ok(MemStore::new()),
-            core_cfg,
-            ValveDoorController::new(valve),
-            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
-        )
-        .await
-        .expect("start gateway");
-
+        let HeldAction {
+            runtime,
+            executed: executed_join,
+            say: body_tx,
+            clock,
+            mac_key,
+            owner,
+            action_id,
+            h_act,
+        } = hold_action("wallet.pay", "room:ops", monoharness_protocol::Taint::Trusted).await;
         let handle = runtime.handle();
-        let (executed_join, body_ctrl) = spawn_ndjson_mock_body(
-            &handle,
-            "body-chat",
-            "room:ops",
-            "wallet.pay",
-            MockBodyBehavior::ImmediateDone,
-        );
-        let body_tx = body_ctrl.wait_connected().await;
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-
-        // Trigger model wake -> wallet.pay (financial R2) -> Held as PendingApproval
-        let mut p = make_percept(
-            "per_owner",
-            "room:ops",
-            &["per_owner", "soul"],
-            5_000_000,
-            b"pay 50",
-        );
-        p.taint = monoharness_protocol::Taint::Trusted;
-        handle
-            .submit_and_wait(Input::Percept(Box::new(p)))
-            .await
-            .expect("submit percept");
-
-        let mut held_info = None;
-        for _ in 0..40 {
-            let events = handle.read_events().await.expect("read events");
-            for ev in &events {
-                if let Some(EventDetail::Receipt {
-                    action_id,
-                    outcome: ReceiptOutcome::Held,
-                    h_act: Some(h_act),
-                    ..
-                }) = &ev.detail
-                {
-                    held_info = Some((action_id.clone(), h_act.clone()));
-                }
-            }
-            if held_info.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        }
-        let (action_id, h_act) = match held_info {
-            Some(info) => info,
-            None => {
-                let evs = handle.read_events().await.unwrap_or_default();
-                panic!("action held with H_act missing; events={evs:#?}");
-            }
-        };
 
         // 1. In-band chat body (`body-chat`, NOT registered as OOB control) attempting `approval/resolve`
         //    over Waist-2 NDJSON MUST fail closed (NOT -32601, and NOT applied!).

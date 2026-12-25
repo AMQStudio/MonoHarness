@@ -453,7 +453,7 @@ impl Doors for ValveDoorController {
     }
 }
 
-fn refusal(
+pub(crate) fn refusal(
     action_id: &ActionId,
     capability_id: &monoharness_protocol::CapabilityId,
     reason: &str,

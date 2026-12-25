@@ -254,6 +254,9 @@ pub enum PartBody {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Value>,
+        /// Name of the schedule that wrote it instead of a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule: Option<String>,
     },
     Tool {
         call_id: String,
