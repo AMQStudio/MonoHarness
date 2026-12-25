@@ -487,14 +487,16 @@ pub fn build_group_request(model: &str, asked: &GroupQuestion<'_>) -> ModelReque
     req
 }
 
-/// The numbers in the answer to [`build_group_request`]; none when it cannot be read.
+/// The numbers in the answer to [`build_group_request`], or `None` when it cannot be read.
 #[must_use]
-pub fn parse_group_output(raw: &str) -> Vec<usize> {
+pub fn parse_group_output(raw: &str) -> Option<Vec<usize>> {
     #[derive(Deserialize)]
     struct Output {
         answer: Vec<usize>,
     }
-    serde_json::from_str::<Output>(strip_json_fence(raw)).map_or_else(|_| Vec::new(), |o| o.answer)
+    serde_json::from_str::<Output>(strip_json_fence(raw))
+        .ok()
+        .map(|o| o.answer)
 }
 
 /// Parses a director response into `(RouteInfo, Option<task_id>)`, falling back to `main` with `sure: false`.

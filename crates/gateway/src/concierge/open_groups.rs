@@ -16,7 +16,7 @@ use monoharness_reason::channel_routing::{GroupQuestion, build_group_request, pa
 
 /// People write one thing in several messages, and often somebody else answers.
 const PAUSE: Duration = Duration::from_secs(2);
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(45);
 const RECENT: usize = 20;
 /// More than this waiting in one group is a flood: it is kept in the chat and not weighed.
 const MOST_WAITING: usize = 200;
@@ -95,9 +95,18 @@ async fn weigh_group(
         let (linked, place) = &group;
         let (soul, name) = owner.assistant_at(linked.as_deref(), place);
         let meant = tokio::select! {
-            meant = tokio::time::timeout(PATIENCE, meant_for_it(&owner, (&soul, &name), place, &said)) => meant.unwrap_or_default(),
-            _ = shutdown.changed() => Vec::new(),
+            meant = tokio::time::timeout(PATIENCE, meant_for_it(&owner, (&soul, &name), place, &said)) => meant.ok().flatten(),
+            _ = shutdown.changed() => Some(Vec::new()),
         };
+        // Nobody notices a question that was passed over. Without an opinion the assistant reads
+        // them itself, and may still say nothing.
+        let meant = meant.unwrap_or_else(|| {
+            (owner.runlog()).warn(
+                "groups",
+                &format!("{place}: the assistant reads it unweighed"),
+            );
+            vec![said.len() - 1]
+        });
         for (i, mut percept) in said.into_iter().enumerate() {
             if meant.contains(&i) {
                 percept.addressees = vec![ActorId::new(&soul)];
@@ -145,13 +154,13 @@ fn is_allowed_something(owner: &GatewayOwner, percept: &Percept) -> bool {
         })
 }
 
-/// Which of `said` the assistant should answer.
+/// Which of `said` the assistant should answer, or `None` when that could not be found out.
 async fn meant_for_it(
     owner: &GatewayOwner,
     (soul, name): (&str, &str),
     place: &PlaceId,
     said: &[Percept],
-) -> Vec<usize> {
+) -> Option<Vec<usize>> {
     let words = |percept: &Percept| {
         let read = super::chats::AppMessage::read(place.as_str(), percept.payload.as_bytes());
         let read = read.filter(|message| !message.text.is_empty())?;
@@ -163,7 +172,7 @@ async fn meant_for_it(
         .filter_map(|(i, percept)| words(percept).map(|(from, text, _)| (i, from, text)))
         .collect();
     if new.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let instructions = if soul == crate::souls::DEFAULT_SOUL_ID {
         owner.soul_settings().instructions
@@ -181,9 +190,7 @@ async fn meant_for_it(
         .map(|m| (m.from, m.text))
         .collect();
     let title = said.iter().find_map(|percept| words(percept)?.2);
-    let Some((provider, model)) = owner.handle().metered_classify_route_for_soul(Some(soul)) else {
-        return Vec::new();
-    };
+    let (provider, model) = (owner.handle()).metered_classify_route_for_soul(Some(soul))?;
     let mut request = build_group_request(
         &model,
         &GroupQuestion {
@@ -201,8 +208,8 @@ async fn meant_for_it(
         Ok(Ok(success)) => parse_group_output(&success.raw_text),
         Ok(Err(e)) => {
             (owner.runlog()).warn("groups", &format!("{place} was not weighed: {e}"));
-            Vec::new()
+            None
         }
-        Err(_) => Vec::new(),
+        Err(_) => None,
     }
 }

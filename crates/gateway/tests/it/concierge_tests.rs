@@ -3186,6 +3186,44 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
 }
 
+/// When nothing usable comes back about who is meant, the question is not passed over in silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some("no idea".to_owned());
+    let (handle, place) = (h.owner.handle(), "app:group:1");
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
+    let tx = control.wait_connected().await;
+    let payload = json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
+    let joko = ActorId::new("app:user:628111");
+    let percept = Percept::minimal(
+        joko.clone(),
+        PlaceId::new(place),
+        Audience::new([joko, ActorId::new("soul")]),
+        h.clock.now(),
+        OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+    );
+    crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept);
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = handle.read_events().await.expect("log");
+        let called = (events.iter()).find_map(|event| match &event.detail {
+            Some(EventDetail::PerceptMeta { addressees, .. }) if event.place.as_str() == place => {
+                Some(!addressees.is_empty())
+            }
+            _ => None,
+        });
+        if let Some(called) = called {
+            assert!(called, "the assistant reads it");
+            return;
+        }
+    }
+    panic!("the message never arrived");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     use monoharness_gateway::action_registry::{apply_action, undo_changes_checked};

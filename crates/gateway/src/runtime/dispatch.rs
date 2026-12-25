@@ -333,12 +333,19 @@ pub(super) fn send_action(
         );
     }
     let asked = action.origin_actor.actor_id();
-    let is_person = !matches!(asked.as_str(), "core" | "soul")
-        && asked.as_str() != soul_id
-        && !soul.core.state().is_automated_actor(asked);
+    let is_somebody_else = !matches!(asked.as_str(), "core" | "soul") && asked.as_str() != soul_id;
     let on_behalf = (soul.doors.shown_by(&action)).or_else(|| {
-        is_person.then(|| crate::waist2::OnBehalf {
-            person: asked.clone(),
+        let person = if !is_somebody_else {
+            None
+        } else if !soul.core.state().is_automated_actor(asked) {
+            Some(asked.clone())
+        } else {
+            // Another assistant that passes on what the owner wants works with the owner's files.
+            let is_for_owner = turn.as_ref().is_some_and(|turn| turn.is_trusted);
+            is_for_owner.then(|| soul.doors.owner()).flatten()
+        };
+        person.map(|person| crate::waist2::OnBehalf {
+            person,
             holder: None,
         })
     });

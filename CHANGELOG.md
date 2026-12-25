@@ -32,6 +32,8 @@
 - Fixed: giving somebody a role over the API no longer removes what other people are limited to.
 - Fixed in the page: a file waits in the chat it was added in, signing out leaves nothing behind, and a chat opens where it was left.
 - A file you let somebody see is read at the assistant that keeps it, whichever assistant answers there (`of` in `sees`).
+- Fixed: a question in a group was passed over in silence when it took the model long to say whether it was meant for the assistant.
+- An assistant that works for another one on the owner's behalf uses the owner's files.
 - Fixed: a message with a question for permission around it reached a chat as JSON.
 - A tool call that a provider passes on as text runs like any other and is not shown in the chat.
 - A schedule for another assistant runs in that assistant's own chat, not in the one where it was asked for.

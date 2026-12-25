@@ -202,6 +202,8 @@ pub struct ActionTurn {
     pub place: monoharness_protocol::PlaceId,
     /// Who reads the chat the turn answers in.
     pub audience: monoharness_protocol::Audience,
+    /// What started it came from the owner or in the owner's name, not from words of others.
+    pub is_trusted: bool,
 }
 
 /// The turn whose model asked for `action_id`, while the action is held or running.
@@ -212,7 +214,9 @@ pub(crate) fn turn_of_action<S: Store>(
     let asked = super::receipts::find_action_or_held_event_by_id(core, action_id).ok()??;
     let id = for_event(core, &asked).ok()??.id;
     let entry = core.state().turns.get(&id)?;
+    let root = core.store().get(entry.root).ok().flatten();
     Some(ActionTurn {
+        is_trusted: root.is_some_and(|root| root.taint == monoharness_protocol::Taint::Trusted),
         cause: entry.cause,
         place: entry.place.clone(),
         audience: entry.audience.clone(),
