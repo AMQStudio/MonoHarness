@@ -149,6 +149,7 @@ export const en = {
   replyCancel: "Don’t reply to this message",
   askNoWayBack: "This change cannot be put back afterwards.",
   proposalCancelled: "Not changed",
+  proposalReplaced: "Replaced by a newer one",
   proposalSecret: "Goes straight to the secret store. It is not part of the chat and no assistant reads it.",
   routeWhy_chosen: "You chose this",
   routeWhy_called: "You named them",

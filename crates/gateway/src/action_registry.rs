@@ -54,6 +54,57 @@ pub struct PendingChange {
     pub to: Value,
 }
 
+/// Keys of an input that name the thing to change, not its new value.
+const NAMING_KEYS: [&str; 9] = [
+    "soul_id",
+    "id",
+    "plugin_id",
+    "provider_id",
+    "schedule_id",
+    "model_id",
+    "key_name",
+    "name",
+    "number",
+];
+
+/// Areas in which one input always changes the same values of the thing that it names.
+const REPLACEABLE: [&str; 8] = [
+    "channel.",
+    "soul.",
+    "appearance.",
+    "notifications.",
+    "schedule.",
+    "plugin.",
+    "provider.",
+    "people.allow",
+];
+
+impl PendingChange {
+    /// Whether nothing of `older` is left to do once this change is made or proposed.
+    #[must_use]
+    pub fn replaces(&self, older: &Self) -> bool {
+        fn covers(new: &Value, old: &Value) -> bool {
+            match (new, old) {
+                (Value::Object(new), Value::Object(old)) => old
+                    .iter()
+                    .all(|(key, old)| new.get(key).is_some_and(|new| covers(new, old))),
+                _ => true,
+            }
+        }
+        let creates = [".create", ".install", ".add"]
+            .iter()
+            .any(|verb| self.id.ends_with(verb));
+        self.id == older.id
+            && (self.input == older.input
+                || (!creates
+                    && REPLACEABLE.iter().any(|area| self.id.starts_with(area))
+                    && NAMING_KEYS
+                        .iter()
+                        .all(|key| self.input.get(key) == older.input.get(key))
+                    && covers(&self.input, &older.input)))
+    }
+}
+
 /// Record stored after a change succeeds so undo restores exact prior values and detects edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UndoRecord {

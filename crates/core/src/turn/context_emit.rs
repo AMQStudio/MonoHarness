@@ -597,7 +597,7 @@ fn maybe_disclose_working_memory_update(
     }
     let wm_cap = CapabilityDescriptor {
         id: CapabilityId::new("working_memory.update"),
-        description: "Persist the plan of work with several steps; a question or a single note needs none. Send it in the same answer as the next tool call or the reply, never alone: a step for the plan alone makes the person wait. JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]}".to_owned(),
+        description: "Persist the plan of work with several steps; a question or a single note needs none. Send it in the same answer as the next tool call or the reply, never alone: a step for the plan alone makes the person wait. What waits for the person is blocked. JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]}".to_owned(),
         places: Vec::new(),
         flags: core_tool_flags("working_memory.update").unwrap_or_default(),
         typical_latency_ms: 2,

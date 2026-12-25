@@ -1084,6 +1084,8 @@ async fn a_connection_is_handed_to_another_assistant_with_its_account() {
         false
     };
     assert!(runs("scoped").await && runs("shared").await);
+    assert_eq!(owner.plugins_held_by("soul"), ["scoped"]);
+    assert!(owner.plugins_held_by("mia").is_empty());
     let data = owner.data_dir();
     let main = data.join("plugins/scoped");
     let mias = data.join("souls/mia/plugins/scoped");
@@ -1101,6 +1103,7 @@ async fn a_connection_is_handed_to_another_assistant_with_its_account() {
     assert!(runs("scoped@mia").await, "it starts for the one who got it");
     let on = |soul: &str| owner.plugin_on(soul, "scoped");
     assert!(on("mia") && !on("soul"));
+    assert_eq!(owner.plugins_held_by("mia"), ["scoped"]);
 
     owner.plugin_move("scoped", "soul").await.expect("back");
     assert!(linked(&main) && !linked(&mias) && on("soul") && !on("mia"));

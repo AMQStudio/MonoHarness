@@ -72,6 +72,18 @@ impl GatewayOwner {
         souls.into_iter().find(|soul| self.plugin_on(soul, id))
     }
 
+    /// The plugins that one assistant holds for itself alone, such as a linked account.
+    #[must_use]
+    pub fn plugins_held_by(&self, soul_id: &str) -> Vec<String> {
+        (self.effective_plugins().into_iter())
+            .map(|plugin| plugin.id)
+            .filter(|id| {
+                self.plugin_assistant_scope(id, &[]) == crate::plugins::AssistantScope::PerAssistant
+                    && self.plugin_on(soul_id, id)
+            })
+            .collect()
+    }
+
     /// True when `[plugins.<id>].managed = true` is configured for `id`.
     #[must_use]
     pub fn is_plugin_managed(&self, id: &str) -> bool {

@@ -25,6 +25,12 @@
 - A schedule waits until the assistant has finished in its conversation, for five minutes at most.
   Before, several of them and a message of the owner could share one turn, and the silence of one was
   shown as an error to the owner.
+- A newer change of the same thing closes the older card, which says so, instead of leaving a button
+  that would bring back the older text.
+- `harness.state` says in which connected apps each assistant answers, and a change of an assistant
+  that answers nowhere says who does. Plugins of the catalog come with their summary.
+- A question to the owner is sent at once. Before, an answer waited for one more step whenever the
+  plan was still open.
 - Words written in place of pressing a button on a request stay in the chat as a message and are
   answered once. Before, they disappeared from the screen.
 - On screen, plugins are called "Apps"; what makes one differ from another stays in the groups

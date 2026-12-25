@@ -22,8 +22,8 @@
         "id": "WhatsApp"
       },
       "summary": {
-        "en": "Talk with your agent from WhatsApp on the phone you already carry.",
-        "id": "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
+        "en": "Talk with your agent from WhatsApp on the phone you already carry. It answers people and groups for you, or only reads, so that nothing is ever sent from your number.",
+        "id": "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa. Bisa membalas orang dan grup untuk Anda, atau hanya membaca, jadi tidak ada yang terkirim dari nomor Anda."
       },
       "kind": "adapter"
     }

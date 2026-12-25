@@ -249,3 +249,25 @@ fn unresolved_before_end_shows_an_open_plan() -> Result<(), CoreError> {
     assert_eq!(chat.completed(), 1);
     Ok(())
 }
+
+#[test]
+fn a_question_to_the_person_is_sent_although_the_plan_is_open() -> Result<(), CoreError> {
+    let plan = br#"{"plan_steps":[{"id":"1","content":"ask","status":"in_progress"}]}"#;
+    for (reply, sent) in [
+        ("Noted. **What does it cost?** 🙂", 1),
+        ("Why it failed? I do not know.", 0),
+    ] {
+        let mut chat = Chat::new()?;
+        let ask = start(&mut chat)?;
+        let read = [
+            ("working_memory.update", &plan[..]),
+            (READ, br#"{"path":"a"}"#),
+        ];
+        let read = dispatches(&chat.answer(ask, &read)?);
+        let next = chat.done(&read[0], Some("content"))?;
+        let said = [("chat.speak", reply.as_bytes())];
+        let end = chat.answer(wake_request(&next).expect("wake"), &said)?;
+        assert_eq!(dispatches(&end).len(), sent, "{reply}");
+    }
+    Ok(())
+}

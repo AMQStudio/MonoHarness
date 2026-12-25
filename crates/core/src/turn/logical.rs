@@ -544,14 +544,19 @@ impl LogicalTurn {
         Ok(Vec::new())
     }
 
-    /// Holds the final reply back when something is unresolved. Returns whether it did.
+    /// Holds the final reply back when something is unresolved. Returns whether it did. An open plan
+    /// holds back no question: the next step waits for the person.
     pub(super) fn hold_back_reply<S: Store>(
         &self,
         core: &mut Core<S>,
         thought: &EventRecord,
+        reply: &str,
         now: Time,
     ) -> Result<bool, CoreError> {
-        if !self.read(core)?.needs_check() {
+        let progress = self.read(core)?;
+        let asks = (reply.rfind(['?', '？', '؟']))
+            .is_some_and(|at| !reply[at..].contains(char::is_alphanumeric));
+        if !progress.needs_check() || (asks && progress.unresolved.is_empty()) {
             return Ok(false);
         }
         let data = obj(vec![("reply_held_back".into(), b(true))]);

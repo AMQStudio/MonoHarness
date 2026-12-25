@@ -2038,7 +2038,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     "you watch no chat. Whoever is answered in a connected app reaches you without that, and you answer there by itself; of everything else written there you learn nothing. So before you say that you keep an eye on chats or will tell of news there, make a schedule with watch".to_owned()
                 } else {
                     format!(
-                        "you watch these chats, to tell of news there: {}. Whoever is answered in a connected app reaches you without that; of everything else you learn nothing",
+                        "you watch these chats, to tell of news there: {}. Whoever is answered in a connected app reaches you without that; of everything else you learn nothing. News from them reaches you some minutes late, so your notes may lag: asked for an overview or for news, read these chats first",
                         sanitize_single_line(&rt.watches.join(", "))
                     )
                 });
@@ -2086,7 +2086,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 .collect();
             if !catalog_items.is_empty() {
                 lines.push(format!(
-                    "available_catalog_plugins: [{}]",
+                    "available_catalog_plugins: [{}]; their abilities and settings are in harness.state plugins: look there before you say that one can or cannot do something",
                     catalog_items.join(", ")
                 ));
             }

@@ -1250,7 +1250,9 @@ fn handle_act<S: Store>(
         else {
             return Ok(());
         };
-        if speech.role == "final" && turn.hold_back_reply(core, &ctx.stored_thought, ctx.now)? {
+        if speech.role == "final"
+            && turn.hold_back_reply(core, &ctx.stored_thought, &speech.text, ctx.now)?
+        {
             return Ok(());
         }
         speech_role = Some(speech.role);

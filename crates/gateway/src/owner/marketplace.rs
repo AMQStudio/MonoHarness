@@ -57,7 +57,7 @@ impl GatewayOwner {
         if let Ok(loaded) = self.load_plugin_catalog().await {
             for entry in &loaded.catalog.entries {
                 if !plugins.iter().any(|p| p["id"] == entry.id.as_str()) {
-                    plugins.push(json!({ "id": entry.id, "installed": false }));
+                    plugins.push(json!({ "id": entry.id, "installed": false, "summary": entry.summary.get("en") }));
                 }
             }
         }

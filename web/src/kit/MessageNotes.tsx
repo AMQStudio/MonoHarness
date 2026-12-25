@@ -262,7 +262,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
     patch(messageId, { proposal: { ...proposal, ...now } });
     if (action !== "cancel") void reload();
   };
-  const heading: Record<Proposal["state"], ReactNode> = { open: title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, failed: t.proposalFailed };
+  const heading: Record<Proposal["state"], ReactNode> = { open: title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, replaced: t.proposalReplaced, failed: t.proposalFailed };
   return (
     <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
       <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>

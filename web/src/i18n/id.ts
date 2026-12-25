@@ -151,6 +151,7 @@ export const id: Dictionary = {
   replyCancel: "Batal membalas pesan ini",
   askNoWayBack: "Perubahan ini tidak bisa dikembalikan sesudahnya.",
   proposalCancelled: "Tidak jadi diubah",
+  proposalReplaced: "Diganti usulan yang lebih baru",
   proposalSecret: "Langsung ke penyimpanan rahasia. Tidak masuk obrolan dan tidak dibaca asisten.",
   routeWhy_chosen: "Kamu yang memilih",
   routeWhy_called: "Kamu menyebut namanya",

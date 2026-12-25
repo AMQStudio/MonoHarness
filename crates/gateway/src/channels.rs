@@ -534,6 +534,28 @@ impl ChannelStore {
         Ok(out)
     }
 
+    /// Closes the open cards of the same chat for which `newer` leaves nothing to do, and returns
+    /// their ids.
+    pub fn close_replaced(&mut self, newer: &ProposalItem) -> Result<Vec<String>, ChannelError> {
+        let mut closed = Vec::new();
+        for old in self.proposals.values_mut() {
+            let replaced = old.state == "open"
+                && old.place == newer.place
+                && old.proposal_id != newer.proposal_id
+                && !old.pending_changes.is_empty()
+                && (old.pending_changes.iter())
+                    .all(|old| newer.pending_changes.iter().any(|new| new.replaces(old)));
+            if replaced {
+                old.state = "replaced".to_owned();
+                closed.push(old.proposal_id.clone());
+            }
+        }
+        if !closed.is_empty() {
+            self.save()?;
+        }
+        Ok(closed)
+    }
+
     pub fn update_proposal<F>(
         &mut self,
         proposal_id: &str,
@@ -834,6 +856,7 @@ impl ChannelStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn channel_store_crud_pair_and_member_removal() {
@@ -878,5 +901,66 @@ mod tests {
         // Deleting last member removes the channel.
         assert!(reopened.remove_member("default").unwrap());
         assert!(reopened.list().is_empty());
+    }
+
+    #[test]
+    fn a_newer_change_of_the_same_thing_closes_the_older_card() {
+        let card = |n: u32, id: &str, input: serde_json::Value| ProposalItem {
+            proposal_id: format!("prop-{n}"),
+            place: "web:soul".to_owned(),
+            soul_id: "soul".to_owned(),
+            title: id.to_owned(),
+            risk: crate::action_registry::ActionRisk::Normal,
+            consequence: None,
+            rows: Vec::new(),
+            secret: None,
+            state: "open".to_owned(),
+            pending_changes: vec![crate::action_registry::PendingChange {
+                id: id.to_owned(),
+                input,
+                from: serde_json::Value::Null,
+                to: serde_json::Value::Null,
+            }],
+            undo_records: Vec::new(),
+            error: None,
+            turn_id: None,
+            at_ms: 0,
+        };
+        let text = |soul: &str, text: &str| json!({ "soul_id": soul, "instructions": text });
+        let config = |patch: serde_json::Value| json!({ "plugin_id": "x", "patch": patch });
+        let person = |name: &str| json!({ "name": name, "may": "ask" });
+        for (id, older, newer, closed) in [
+            ("soul.character", text("mia", "a"), text("mia", "b"), true),
+            ("soul.character", text("mia", "a"), text("leo", "b"), false),
+            (
+                "plugin.config",
+                config(json!({ "a": 1 })),
+                config(json!({ "a": 2, "b": 1 })),
+                true,
+            ),
+            (
+                "plugin.config",
+                config(json!({ "a": 1 })),
+                config(json!({ "b": 1 })),
+                false,
+            ),
+            ("people.allow", person("Wati"), person("Joko"), false),
+            (
+                "soul.create",
+                json!({ "display_name": "Mia" }),
+                json!({ "display_name": "Leo" }),
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("folder");
+            let mut store = ChannelStore::open(dir.path());
+            store.put_proposal(card(1, id, older)).expect("older");
+            let newer = store.put_proposal(card(2, id, newer)).expect("newer");
+            let ids = store.close_replaced(&newer).expect("close");
+            assert_eq!(ids == ["prop-1"], closed, "{id}");
+            let open = store.proposals_for_place("web:soul");
+            let open = open.iter().filter(|card| card.state == "open").count();
+            assert_eq!(open, if closed { 1 } else { 2 }, "{id}");
+        }
     }
 }

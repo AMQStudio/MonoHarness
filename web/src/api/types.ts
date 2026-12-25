@@ -26,7 +26,7 @@ export interface Proposal {
   /** `name_id` and `consequence_id` are the words in Indonesian. */
   rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; /** Values as the server knows them. */ from?: unknown; /** Missing when the change is about the whole thing, as in a deletion. */ to?: unknown }[];
   secret?: { name: string; hint: string };
-  state: "open" | "applied" | "cancelled" | "undone" | "failed";
+  state: "open" | "applied" | "cancelled" | "replaced" | "undone" | "failed";
   /** Whether an applied change can be taken back as a whole. */
   undoable?: boolean;
   /** Why nothing was changed, when it failed. */

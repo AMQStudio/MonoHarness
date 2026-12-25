@@ -212,12 +212,31 @@ fn assistants_now(owner: &GatewayOwner) -> Value {
             "model": s["config"]["model"]["model"],
             "peers": s["peers"],
             "daily_limit": s["daily_limit"],
+            "answers_in": owner.plugins_held_by(s["soul_id"].as_str().unwrap_or_default()),
         })
     };
     list["souls"]
         .as_array()
         .map(|all| all.iter().map(of).collect())
         .unwrap_or_default()
+}
+
+/// Says who answers in the connected apps when the instructions of an assistant that holds none of
+/// them change: these instructions have no effect there.
+fn who_answers(owner: &GatewayOwner, changes: &[PendingChange]) -> Option<String> {
+    let main = crate::souls::DEFAULT_SOUL_ID;
+    let changed = (changes.iter())
+        .find(|change| matches!(change.id.as_str(), "soul.create" | "soul.character"))?;
+    let soul = changed.input["soul_id"].as_str().unwrap_or_default();
+    let held = owner.plugins_held_by(main);
+    if soul == main || held.is_empty() || !owner.plugins_held_by(soul).is_empty() {
+        return None;
+    }
+    Some(format!(
+        "In {} it is still {} who answers, by its own instructions, not this assistant. If this assistant shall answer there, propose plugin.move next.",
+        held.join(", "),
+        owner.soul_display_name(main),
+    ))
 }
 
 pub(super) async fn handle_harness_change(
@@ -362,20 +381,33 @@ pub(super) async fn handle_harness_change(
         turn_id: prov.and_then(|p| p.turn_id.clone()),
         at_ms: owner.handle().clock().now().as_millis(),
     };
-    let stored = match owner
-        .handle()
-        .channels()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .put_proposal(item)
-    {
-        Ok(p) => p,
+    let saved = {
+        let channels = owner.handle().channels();
+        let mut channels = channels.lock().unwrap_or_else(|e| e.into_inner());
+        channels.put_proposal(item).and_then(|stored| {
+            let replaced = match stored.state.as_str() {
+                "failed" => Vec::new(),
+                _ => channels.close_replaced(&stored)?,
+            };
+            Ok((stored, replaced))
+        })
+    };
+    let (stored, replaced) = match saved {
+        Ok(saved) => saved,
         Err(e) => return failed("PROPOSAL_SAVE_FAILED", e.to_string()),
     };
-    owner.notify_message_changed(&place, &format!("prop-{proposal_id}"));
+    for id in replaced.iter().chain([&proposal_id]) {
+        owner.notify_message_changed(&place, &format!("prop-{id}"));
+    }
+    let who_answers = who_answers(owner, &stored.pending_changes);
+    let older = (!replaced.is_empty()).then_some(
+        "This one takes the place of the older card for the same thing, which can no longer be pressed: never ask for it.",
+    );
     done(json!({
         "ok": stored.state != "failed",
         "next": "The person sees this as a card under your answer. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
+        "older_card": older,
+        "who_answers": who_answers,
         "proposal": {
             "proposal_id": stored.proposal_id,
             "title": stored.title,
