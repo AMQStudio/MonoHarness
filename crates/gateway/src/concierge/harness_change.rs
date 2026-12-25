@@ -253,6 +253,32 @@ fn who_answers(owner: &GatewayOwner, changes: &[PendingChange]) -> Option<String
     ))
 }
 
+/// What people and groups may ask stands beside the instructions. When one of the two changes,
+/// the other may still say something old.
+fn rights_beside(owner: &GatewayOwner, changes: &[PendingChange]) -> Option<Value> {
+    if !changes.iter().any(|change| change.id == "soul.character") {
+        return None;
+    }
+    let is_changed = |name: &str| {
+        (changes.iter()).any(|change| {
+            change.id == "people.allow" && change.input["name"].as_str() == Some(name)
+        })
+    };
+    let config = owner.config_snapshot();
+    let still: Vec<Value> = (config.persons.iter())
+        .filter(|person| !person.name.as_deref().is_some_and(is_changed))
+        .filter_map(|person| Some((&person.name, person.limits.as_ref()?)))
+        .filter(|(_, limits)| !limits.may.is_empty())
+        .map(|(name, limits)| json!({ "name": name, "may": limits.may }))
+        .collect();
+    (!still.is_empty()).then(|| {
+        json!({
+            "what": "These hold beside the instructions. Where one says something that is no longer so, change it now with people.allow, and let it name subjects only.",
+            "rights": still,
+        })
+    })
+}
+
 pub(super) async fn handle_harness_change(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -455,6 +481,7 @@ pub(super) async fn handle_harness_change(
         owner.notify_message_changed(&place, &format!("prop-{id}"));
     }
     let who_answers = who_answers(owner, &stored.pending_changes);
+    let rights = rights_beside(owner, &stored.pending_changes);
     let older = (!replaced.is_empty()).then_some(
         "This one takes the place of the older card for the same thing, which can no longer be pressed: never ask for it.",
     );
@@ -463,6 +490,7 @@ pub(super) async fn handle_harness_change(
         "next": "The person sees this as a card below your answer, never above it. Say in one short sentence that it is done or, when its state is open, that it takes effect once they press Apply on it (Indonesian: Terapkan), in their language and by name. Only they can press it: never offer to do it. Do not repeat the card, ids or internal values.",
         "older_card": older,
         "who_answers": who_answers,
+        "still_holds": rights,
         "proposal": {
             "proposal_id": stored.proposal_id,
             "title": stored.title,

@@ -37,26 +37,75 @@ const RECENT: usize = 20;
 /// More than this waiting in one group is a flood: it is kept in the chat and not weighed.
 const MOST_WAITING: usize = 200;
 const MOST_LESSONS: usize = 5;
-/// What one assistant left alone is weighed again when another one takes over the group this soon.
+/// What was passed over is weighed again when, this soon after it, another assistant takes over
+/// the group or the owner changes what may be answered there.
 const FRESH: Duration = Duration::from_mins(10);
+const LOOK_BACK: Duration = Duration::from_secs(5);
 const LESSONS_FILE: &str = "group_lessons.json";
 
 /// A group, and the assistant that its app is linked to.
 type Group = (Option<String>, PlaceId);
 
-/// What was left alone in each group lately, and by which assistant.
-type LeftAlone = Arc<Mutex<BTreeMap<PlaceId, Vec<(String, Held)>>>>;
+/// A message that nobody answered, and what held in its group then.
+struct Passed {
+    percept: Percept,
+    since: Instant,
+    linked: Option<String>,
+    /// `None` when the group was not open.
+    rules: Option<String>,
+}
 
-/// What others than `soul` left alone in `place`, for `soul` to weigh. It knows other things.
-fn taken_over(left: &LeftAlone, soul: &str, place: &PlaceId) -> Vec<Held> {
-    let mut left = left.lock_unpoisoned("groups left alone lock");
-    let there = left.entry(place.clone()).or_default();
-    there.retain(|(_, held)| held.since.elapsed() < FRESH);
-    let (own, others): (Vec<_>, Vec<_>) = std::mem::take(there)
-        .into_iter()
-        .partition(|(by, _)| by == soul);
-    *there = own;
-    others.into_iter().map(|(_, held)| held).collect()
+type PassedOver = Arc<Mutex<Vec<Passed>>>;
+
+/// Takes out what has to be weighed again, because now `rules_now` says something else about the
+/// place of a message than when it was passed over.
+fn to_weigh_again(
+    passed: &PassedOver,
+    rules_now: impl Fn(&Percept) -> Option<(Option<String>, String)>,
+) -> Vec<(Option<String>, Held)> {
+    let mut passed = passed.lock_unpoisoned("messages passed over lock");
+    let mut again = Vec::new();
+    for mut item in std::mem::take(&mut *passed) {
+        if item.since.elapsed() >= FRESH {
+            continue;
+        }
+        match rules_now(&item.percept) {
+            Some((linked, rules)) if item.rules.as_ref() != Some(&rules) => {
+                let name = |soul: &Option<String>| {
+                    ActorId::new(soul.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID))
+                };
+                if item.percept.audience.members.remove(&name(&item.linked)) {
+                    item.percept.audience.members.insert(name(&linked));
+                }
+                let held = Held {
+                    since: item.since,
+                    has_waited: true,
+                    ..Held::new(item.percept)
+                };
+                again.push((linked, held));
+            }
+            _ => passed.push(item),
+        }
+    }
+    again
+}
+
+/// Who answers in a group now, and by which rules. `None` when nobody does without being called.
+fn rules_now(owner: &GatewayOwner, percept: &Percept) -> Option<(Option<String>, String)> {
+    if !is_open(owner, percept) {
+        return None;
+    }
+    let router = owner.handle().router();
+    let linked = (router.body_of_place_or_prefix(&percept.place))
+        .and_then(|body| router.body_soul(&body))
+        .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
+    let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
+    let rules = rules(&soul, &instructions_there(owner, &soul, &percept.place));
+    Some((linked, rules))
+}
+
+fn rules(soul: &str, instructions: &str) -> String {
+    format!("{soul}\n{instructions}")
 }
 
 /// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
@@ -66,33 +115,51 @@ pub(super) async fn run_open_groups(
     mut heard: mpsc::UnboundedReceiver<crate::waist2::Unaddressed>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let mut groups: BTreeMap<Group, mpsc::Sender<Percept>> = BTreeMap::new();
-    let left = LeftAlone::default();
+    let mut groups: BTreeMap<Group, mpsc::Sender<Held>> = BTreeMap::new();
+    let passed = PassedOver::default();
+    let mut look_back = tokio::time::interval(LOOK_BACK);
     loop {
-        let (linked, percept) = tokio::select! {
+        let arrived = tokio::select! {
             biased;
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
-            heard = heard.recv() => match heard { Some(heard) => heard, None => break },
+            heard = heard.recv() => match heard {
+                Some((linked, percept)) if is_open(&owner, &percept) => {
+                    vec![(linked, Held::new(percept))]
+                }
+                Some((linked, percept)) => {
+                    if is_said_in_a_group(&percept) {
+                        passed.lock_unpoisoned("messages passed over lock").push(Passed {
+                            percept: percept.clone(),
+                            since: Instant::now(),
+                            linked: linked.clone(),
+                            rules: None,
+                        });
+                    }
+                    hand_on(&owner, linked, percept).await;
+                    continue;
+                }
+                None => break,
+            },
+            _ = look_back.tick() => to_weigh_again(&passed, |percept| rules_now(&owner, percept)),
         };
-        if !is_open(&owner, &percept) {
-            hand_on(&owner, linked, percept).await;
-            continue;
-        }
-        let group = (linked, percept.place.clone());
-        let listener = groups.entry(group.clone()).or_insert_with(|| {
-            let (listener, heard) = mpsc::channel(MOST_WAITING);
-            let owner = owner.clone_without_guard();
-            tokio::spawn(listen(
-                owner,
-                group.clone(),
-                heard,
-                Arc::clone(&left),
-                shutdown.clone(),
-            ));
-            listener
-        });
-        if let Err(e) = listener.try_send(percept) {
-            hand_on(&owner, group.0, e.into_inner()).await;
+        for (linked, held) in arrived {
+            let group = (linked, held.percept.place.clone());
+            let listener = groups.entry(group.clone()).or_insert_with(|| {
+                let (listener, heard) = mpsc::channel(MOST_WAITING);
+                let owner = owner.clone_without_guard();
+                let passed = Arc::clone(&passed);
+                tokio::spawn(listen(
+                    owner,
+                    group.clone(),
+                    heard,
+                    passed,
+                    shutdown.clone(),
+                ));
+                listener
+            });
+            if let Err(e) = listener.try_send(held) {
+                hand_on(&owner, group.0, e.into_inner().percept).await;
+            }
         }
     }
 }
@@ -176,8 +243,8 @@ impl Habits {
 async fn listen(
     owner: GatewayOwner,
     group: Group,
-    mut heard: mpsc::Receiver<Percept>,
-    left: LeftAlone,
+    mut heard: mpsc::Receiver<Held>,
+    passed: PassedOver,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (linked, place) = &group;
@@ -185,17 +252,17 @@ async fn listen(
     let mut held: Vec<Held> = Vec::new();
     loop {
         if held.is_empty() {
-            let Some(percept) = heard.recv().await else {
+            let Some(first) = heard.recv().await else {
                 return;
             };
-            held.push(Held::new(percept));
+            held.push(first);
         }
         let is_ending = tokio::select! {
             () = tokio::time::sleep(PAUSE) => false,
             _ = shutdown.changed() => true,
         };
-        while let Ok(percept) = heard.try_recv() {
-            held.push(Held::new(percept));
+        while let Ok(next) = heard.try_recv() {
+            held.push(next);
         }
         if is_ending {
             for held in held {
@@ -204,7 +271,6 @@ async fn listen(
             return;
         }
         let (soul, name) = owner.assistant_at(linked.as_deref(), place);
-        held.splice(0..0, taken_over(&left, &soul, place));
         let instructions = instructions_there(&owner, &soul, place);
         let is_busy = habits.is_busy();
         for held in &mut held {
@@ -255,14 +321,14 @@ async fn listen(
                 held.push(item);
                 continue;
             } else if !is_wordless(&item) {
-                let again = Held {
-                    since: item.since,
-                    ..Held::new(item.percept.clone())
-                };
-                (left.lock_unpoisoned("groups left alone lock"))
-                    .entry(place.clone())
-                    .or_default()
-                    .push((soul.clone(), again));
+                passed
+                    .lock_unpoisoned("messages passed over lock")
+                    .push(Passed {
+                        percept: item.percept.clone(),
+                        since: item.since,
+                        linked: linked.clone(),
+                        rules: Some(rules(&soul, &instructions)),
+                    });
             }
             hand_on(&owner, linked.clone(), item.percept).await;
         }
@@ -315,19 +381,22 @@ async fn hand_on(owner: &GatewayOwner, linked: Option<String>, percept: Percept)
     }
 }
 
-/// Whether the assistant answers in this group without being called.
-fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
+/// Words of a person to a group, and not to an assistant by name.
+fn is_said_in_a_group(percept: &Percept) -> bool {
     let message: serde_json::Value =
         serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
     let is = |mark: &str| message[mark].as_bool() == Some(true);
-    let valve = &owner.config_snapshot().valve;
     message["chat_kind"].as_str() == Some("group")
-        && message["type"]
-            .as_str()
-            .is_none_or(|kind| kind != "reaction")
+        && message["type"].as_str() != Some("reaction")
         && !is("from_me")
         && !is("listen_only")
         && percept.named.is_empty()
+}
+
+/// Whether the assistant answers in this group without being called.
+fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
+    let valve = &owner.config_snapshot().valve;
+    is_said_in_a_group(percept)
         && (monoharness_valve::names_chat(&valve.always_answer, percept)
             || is_allowed_something(owner, percept))
         && !monoharness_valve::is_named(&valve.never_answer, percept)
@@ -465,15 +534,26 @@ mod tests {
     }
 
     #[test]
-    fn another_assistant_weighs_what_the_one_before_it_left_alone() {
-        let place = PlaceId::new("app:group:1");
-        let left = LeftAlone::default();
-        let by_mono = |ago| ("mono".to_owned(), held(Need::Soon, ago, false));
-        let old = by_mono(FRESH.as_secs() + 1);
-        (left.lock().expect("lock")).insert(place.clone(), vec![old, by_mono(50)]);
-        assert!(taken_over(&left, "mono", &place).is_empty());
-        assert_eq!(taken_over(&left, "info", &place).len(), 1);
-        assert!(taken_over(&left, "info", &place).is_empty(), "only once");
+    fn what_was_passed_over_is_weighed_again_once_somebody_may_answer_it() {
+        let said = |ago, rules: Option<&str>| Passed {
+            percept: held(Need::Soon, 0, false).percept,
+            since: held(Need::Soon, ago, false).since,
+            linked: None,
+            rules: rules.map(ToOwned::to_owned),
+        };
+        let now = |_: &Percept| Some((Some("info".to_owned()), "info: meetings".to_owned()));
+        let passed = PassedOver::default();
+        *passed.lock().expect("lock") = vec![
+            said(FRESH.as_secs() + 1, None),
+            said(50, None),
+            said(50, Some("mono: nothing")),
+            said(50, Some("info: meetings")),
+        ];
+        assert!(to_weigh_again(&passed, |_| None).is_empty(), "still closed");
+        let again = to_weigh_again(&passed, now);
+        assert_eq!(again.len(), 2);
+        assert!((again.iter()).all(|(to, held)| to.as_deref() == Some("info") && held.has_waited));
+        assert!(to_weigh_again(&passed, now).is_empty(), "only once");
     }
 
     #[test]

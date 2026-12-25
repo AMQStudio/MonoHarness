@@ -236,7 +236,8 @@
 - PDF files are never passed to the model as they are, because many providers refuse them. A picture that a model refuses is replaced by words, so that the chat goes on. A refused request has its own message (`request_rejected`).
 - PDF files from browsers and word processors, which number the letters of their fonts themselves, are read correctly.
 - A slow provider can be connected: when the key was good for the list of models, a test answer that takes longer than 20 seconds no longer stops it.
-- When a connection moves to another assistant, that assistant weighs the messages of the last ten minutes that the one before it left alone.
+- When a group is opened, its rules change or its app moves to another assistant, the messages of the last ten minutes that nobody answered are weighed again.
+- `harness.change` shows which rights still hold (`still_holds`) when the instructions of an assistant change, and `may` names subjects, not answers.
 
 - Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of
   assistants. Conversations from before are under "Other chats".
