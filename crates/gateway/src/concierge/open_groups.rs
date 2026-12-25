@@ -7,6 +7,7 @@
 //! What people there did not want answered is remembered.
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use monoharness_core::Input;
@@ -17,6 +18,7 @@ use tokio::time::Instant;
 
 use super::chats::both_sides;
 use crate::GatewayOwner;
+use crate::sync_util::UnpoisonedMutexExt as _;
 use monoharness_reason::channel_routing::{
     GroupQuestion, GroupVerdict, build_group_request, parse_group_output,
 };
@@ -35,10 +37,27 @@ const RECENT: usize = 20;
 /// More than this waiting in one group is a flood: it is kept in the chat and not weighed.
 const MOST_WAITING: usize = 200;
 const MOST_LESSONS: usize = 5;
+/// What one assistant left alone is weighed again when another one takes over the group this soon.
+const FRESH: Duration = Duration::from_mins(10);
 const LESSONS_FILE: &str = "group_lessons.json";
 
 /// A group, and the assistant that its app is linked to.
 type Group = (Option<String>, PlaceId);
+
+/// What was left alone in each group lately, and by which assistant.
+type LeftAlone = Arc<Mutex<BTreeMap<PlaceId, Vec<(String, Held)>>>>;
+
+/// What others than `soul` left alone in `place`, for `soul` to weigh. It knows other things.
+fn taken_over(left: &LeftAlone, soul: &str, place: &PlaceId) -> Vec<Held> {
+    let mut left = left.lock_unpoisoned("groups left alone lock");
+    let there = left.entry(place.clone()).or_default();
+    there.retain(|(_, held)| held.since.elapsed() < FRESH);
+    let (own, others): (Vec<_>, Vec<_>) = std::mem::take(there)
+        .into_iter()
+        .partition(|(by, _)| by == soul);
+    *there = own;
+    others.into_iter().map(|(_, held)| held).collect()
+}
 
 /// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
 /// where it should answer.
@@ -48,6 +67,7 @@ pub(super) async fn run_open_groups(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut groups: BTreeMap<Group, mpsc::Sender<Percept>> = BTreeMap::new();
+    let left = LeftAlone::default();
     loop {
         let (linked, percept) = tokio::select! {
             biased;
@@ -62,7 +82,13 @@ pub(super) async fn run_open_groups(
         let listener = groups.entry(group.clone()).or_insert_with(|| {
             let (listener, heard) = mpsc::channel(MOST_WAITING);
             let owner = owner.clone_without_guard();
-            tokio::spawn(listen(owner, group.clone(), heard, shutdown.clone()));
+            tokio::spawn(listen(
+                owner,
+                group.clone(),
+                heard,
+                Arc::clone(&left),
+                shutdown.clone(),
+            ));
             listener
         });
         if let Err(e) = listener.try_send(percept) {
@@ -151,6 +177,7 @@ async fn listen(
     owner: GatewayOwner,
     group: Group,
     mut heard: mpsc::Receiver<Percept>,
+    left: LeftAlone,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (linked, place) = &group;
@@ -177,6 +204,7 @@ async fn listen(
             return;
         }
         let (soul, name) = owner.assistant_at(linked.as_deref(), place);
+        held.splice(0..0, taken_over(&left, &soul, place));
         let instructions = instructions_there(&owner, &soul, place);
         let is_busy = habits.is_busy();
         for held in &mut held {
@@ -226,6 +254,15 @@ async fn listen(
                 item.need = Some(Need::Later);
                 held.push(item);
                 continue;
+            } else if !is_wordless(&item) {
+                let again = Held {
+                    since: item.since,
+                    ..Held::new(item.percept.clone())
+                };
+                (left.lock_unpoisoned("groups left alone lock"))
+                    .entry(place.clone())
+                    .or_default()
+                    .push((soul.clone(), again));
             }
             hand_on(&owner, linked.clone(), item.percept).await;
         }
@@ -425,6 +462,18 @@ mod tests {
         Habits {
             weighed: std::iter::repeat_n(Instant::now(), times).collect(),
         }
+    }
+
+    #[test]
+    fn another_assistant_weighs_what_the_one_before_it_left_alone() {
+        let place = PlaceId::new("app:group:1");
+        let left = LeftAlone::default();
+        let by_mono = |ago| ("mono".to_owned(), held(Need::Soon, ago, false));
+        let old = by_mono(FRESH.as_secs() + 1);
+        (left.lock().expect("lock")).insert(place.clone(), vec![old, by_mono(50)]);
+        assert!(taken_over(&left, "mono", &place).is_empty());
+        assert_eq!(taken_over(&left, "info", &place).len(), 1);
+        assert!(taken_over(&left, "info", &place).is_empty(), "only once");
     }
 
     #[test]

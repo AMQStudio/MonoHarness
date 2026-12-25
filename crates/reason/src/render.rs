@@ -1097,7 +1097,7 @@ fn render_capability_discipline(
     out.push_str("[CAPABILITY_DISCIPLINE]\n");
     if has_workspace_or_shell {
         out.push_str(
-            "workspace_discipline: read relevant files before editing; make minimal scoped changes; verify with tests/lints and never fabricate command outputs; for staged non-PDF files under .uploads/ (e.g. .pptx, .docx, .xlsx, .csv, .zip), inspect them using your shell/exec tool (python3 with python-pptx/openpyxl/python-docx) instead of pdf.*; keep [WORKING_MEMORY] accurate via working_memory.update as plans, touched files, verification results, and decisions change.\n",
+            "workspace_discipline: read relevant files before editing; make minimal scoped changes; verify with tests/lints and never fabricate command outputs; a file that was sent to you is an attachment with a blob_ref: read it by that blob_ref; keep [WORKING_MEMORY] accurate via working_memory.update as plans, touched files, verification results, and decisions change.\n",
         );
     }
     if has_web_or_mcp {

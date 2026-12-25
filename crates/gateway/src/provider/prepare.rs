@@ -161,6 +161,10 @@ fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<
     Some(text)
 }
 
+/// Said to the assistant about an attachment that is no picture. Many models refuse files, and a
+/// refused file would break every later turn of the chat.
+const IS_A_FILE: &str = "a file you have not read yet";
+
 /// Per-blob cap for multimodal provider pass-through.
 pub(super) const MAX_PASSTHROUGH_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
 /// Per-request attachment count cap for multimodal pass-through.
@@ -685,22 +689,14 @@ impl GatewayModelExecutor {
                         reason = Some("size limit");
                         break;
                     }
-                    let Some(mime) = crate::attachments::sniff_attachment_mime(&bytes) else {
-                        if handle.modality_slot == monoharness_protocol::ModalitySlot::SensorBlob {
-                            reason = Some(
-                                "non_pdf_file; inspect via staged workspace file or workspace tools",
-                            );
-                        } else {
-                            reason = Some("unsupported type");
-                        }
-                        break;
-                    };
-                    let Some(slot) = crate::attachments::modality_slot_for_mime(mime) else {
-                        reason = Some("unsupported type");
+                    let mime = crate::attachments::sniff_attachment_mime(&bytes)
+                        .filter(|mime| mime.starts_with("image/"));
+                    let Some(mime) = mime else {
+                        reason = Some(IS_A_FILE);
                         break;
                     };
                     let mut normalized = handle.clone();
-                    normalized.modality_slot = slot;
+                    normalized.modality_slot = monoharness_protocol::ModalitySlot::Image;
                     let access = AttachmentAccessContext {
                         visible_scope: scope,
                         door_decision: &door,
@@ -733,14 +729,19 @@ impl GatewayModelExecutor {
                 }
                 None => {
                     let why = reason.unwrap_or("unavailable");
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.attachments",
-                        &format!("attachment {} unavailable: {why}", handle.handle_id),
-                    );
-                    let note = if why.starts_with("non_pdf_file") {
-                        format!("[attachment:{} {}]", handle.handle_id, why)
+                    if why != IS_A_FILE {
+                        self.diagnostics.log(
+                            self.clock.now(),
+                            LogLevel::Warn,
+                            "gateway.attachments",
+                            &format!("attachment {} unavailable: {why}", handle.handle_id),
+                        );
+                    }
+                    let note = if why == IS_A_FILE {
+                        format!(
+                            "[attachment: {why}. Open it with a tool that takes a blob_ref, blob_ref=\"{}\"]",
+                            handle.handle_id
+                        )
                     } else {
                         format!("[attachment:{} unavailable: {}]", handle.handle_id, why)
                     };

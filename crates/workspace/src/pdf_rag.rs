@@ -1,4 +1,4 @@
-//! Per-page PDF text extraction (`lopdf`) and persistent hybrid BM25 + Cosine RRF RAG engine.
+//! Per-page PDF text extraction (`pdf-extract`) and persistent hybrid BM25 + Cosine RRF RAG engine.
 
 #![forbid(unsafe_code)]
 
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::waist2_io::sha256_hex;
-use lopdf::{Document, Object};
+use pdf_extract::{Document, Object};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -179,7 +179,7 @@ impl PdfRagIndex {
         cfg: &PdfReaderConfig,
     ) -> Result<IndexResult, String> {
         let doc = Document::load_mem(bytes).map_err(|e| format!("failed to parse PDF: {e}"))?;
-        let pages = extract_pages_from_document(&doc)?;
+        let pages = extract_pdf_pages(bytes)?;
 
         let resolved_doc_id = doc_id
             .map(str::trim)
@@ -479,26 +479,19 @@ impl PdfRagIndex {
     }
 }
 
-/// Extracts normalized text per page (`1..=N`) from raw PDF bytes using `lopdf`.
+/// Extracts normalized text per page (`1..=N`) from raw PDF bytes using `pdf-extract`.
 pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
-    let doc = Document::load_mem(bytes).map_err(|e| format!("failed to parse PDF: {e}"))?;
-    extract_pages_from_document(&doc)
-}
-
-fn extract_pages_from_document(doc: &Document) -> Result<Vec<String>, String> {
-    let pages_map = doc.get_pages();
-    if pages_map.is_empty() {
+    // The reader panics on some damaged files.
+    let pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+        .map_err(|_| "this PDF is damaged".to_owned())?
+        .map_err(|e| format!("failed to parse PDF: {e}"))?;
+    if pages.is_empty() {
         return Err("PDF contains no pages".to_owned());
     }
-
-    let mut pages = Vec::with_capacity(pages_map.len());
-    for &page_num in pages_map.keys() {
-        let raw = doc
-            .extract_text(&[page_num])
-            .map_err(|e| format!("failed to extract text from page {page_num}: {e}"))?;
-        pages.push(normalize_whitespace(&raw));
-    }
-    Ok(pages)
+    Ok(pages
+        .iter()
+        .map(|page| normalize_whitespace(page))
+        .collect())
 }
 
 fn extract_pdf_title(doc: &Document) -> Option<String> {
@@ -979,9 +972,9 @@ fn parse_f32_vec(val: &Value) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::dictionary;
+    use pdf_extract::dictionary;
 
-    /// Builds a real multi-page PDF document in memory via `lopdf`.
+    /// Builds a real multi-page PDF document in memory .
     pub(crate) fn build_test_pdf(page_texts: &[&str]) -> Vec<u8> {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
@@ -1002,7 +995,7 @@ mod tests {
                 .replace('(', "\\(")
                 .replace(')', "\\)");
             let stream_bytes = format!("BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET").into_bytes();
-            let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, stream_bytes));
+            let content_id = doc.add_object(pdf_extract::Stream::new(dictionary! {}, stream_bytes));
             let page_id = doc.add_object(dictionary! {
                 "Type" => "Page",
                 "Parent" => pages_id,
@@ -1053,8 +1046,36 @@ mod tests {
         assert!(utf8_chunks.len() >= 2);
     }
 
+    /// Browsers and word processors number the letters of a font as they like and say in a table
+    /// which letter each number is.
     #[test]
-    fn extract_and_bm25_search_on_real_lopdf_pdf() {
+    fn a_pdf_with_its_own_letter_numbers_is_read() {
+        let mut doc = Document::load_mem(&build_test_pdf(&[".DV"])).expect("load");
+        let table = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n3 beginbfchar\n<2E> <004B>\n<44> <0061>\n<56> <0073>\nendbfchar\nendcmap end end".to_vec();
+        let table = doc.add_object(pdf_extract::Stream::new(dictionary! {}, table));
+        let numbers = ["g2E", "g44", "g56"].map(|name| Object::Name(name.into()));
+        let [k, a, s] = numbers;
+        let fonts = doc
+            .objects
+            .values_mut()
+            .filter_map(|o| o.as_dict_mut().ok());
+        for font in fonts.filter(|d| d.has_type(b"Font")) {
+            font.set("ToUnicode", table);
+            font.set(
+                "Encoding",
+                dictionary! {
+                    "Type" => "Encoding",
+                    "Differences" => vec![0x2e.into(), k.clone(), 0x44.into(), a.clone(), 0x56.into(), s.clone()],
+                },
+            );
+        }
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("save");
+        assert_eq!(extract_pdf_pages(&bytes).expect("read"), ["Kas"]);
+    }
+
+    #[test]
+    fn pages_are_found_by_their_words() {
         let pdf_bytes = build_test_pdf(&[
             "Rust memory safety relies on ownership borrowing and zero cost abstractions.",
             "WhatsApp encryption uses the Signal protocol with end to end key agreement.",

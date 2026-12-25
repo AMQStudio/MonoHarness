@@ -29,6 +29,8 @@ struct CircuitEntry {
 pub struct CircuitBreakerRegistry {
     last_calls: Arc<Mutex<BTreeMap<String, Option<ConnectReason>>>>,
     entries: Arc<Mutex<BTreeMap<(String, String), CircuitEntry>>>,
+    /// Pictures that a model refused: account, model and handle.
+    refused_pictures: Arc<Mutex<BTreeSet<(String, String, String)>>>,
 }
 
 impl CircuitBreakerRegistry {
@@ -36,6 +38,26 @@ impl CircuitBreakerRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The pictures that a model of an account refused before.
+    pub(super) fn refused_pictures(&self, provider: &str, model: &str) -> BTreeSet<String> {
+        self.refused_pictures
+            .lock_unpoisoned("refused pictures lock")
+            .iter()
+            .filter(|(p, m, _)| p == provider && m == model)
+            .map(|(_, _, handle)| handle.clone())
+            .collect()
+    }
+
+    pub(super) fn note_refused_pictures(&self, provider: &str, model: &str, handles: Vec<String>) {
+        self.refused_pictures
+            .lock_unpoisoned("refused pictures lock")
+            .extend(
+                handles
+                    .into_iter()
+                    .map(|h| (provider.to_owned(), model.to_owned(), h)),
+            );
     }
 
     /// Keeps how the most recent call to an account ended; `None` is an answer.

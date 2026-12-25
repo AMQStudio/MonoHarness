@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use lopdf::{Document, Object, Stream, dictionary};
 use monoharness_workspace::waist2_io::{
     ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience, BodyDiscoverParams,
     BodyHandler, CapabilityId, OpaquePayload, PlaceId, ReceiptOutcome, Waist2Headers,
@@ -18,6 +17,7 @@ use monoharness_workspace::{
     DEFAULT_PLACE_ID, PdfBlobResolver, PdfReaderConfig, WorkspaceBody, WorkspaceConfig,
     WorkspacePdfBody,
 };
+use pdf_extract::{Document, Object, Stream, dictionary};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

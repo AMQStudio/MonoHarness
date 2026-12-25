@@ -232,6 +232,12 @@
 
 ### A messenger for assistants
 
+- An assistant reads a file that was sent to it, or one in its workspace, in one step: `workspace.read` takes a `blob_ref` as well as a `path`, and gives the text of PDF, Word, Excel, OpenDocument and PowerPoint files. No other program is needed.
+- PDF files are never passed to the model as they are, because many providers refuse them. A picture that a model refuses is replaced by words, so that the chat goes on. A refused request has its own message (`request_rejected`).
+- PDF files from browsers and word processors, which number the letters of their fonts themselves, are read correctly.
+- A slow provider can be connected: when the key was good for the list of models, a test answer that takes longer than 20 seconds no longer stops it.
+- When a connection moves to another assistant, that assistant weighs the messages of the last ten minutes that the one before it left alone.
+
 - Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of
   assistants. Conversations from before are under "Other chats".
 - The side panel has Tasks, Files and Profile of the open conversation. Model, thinking, approvals, plugins and use

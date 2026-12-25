@@ -11,8 +11,9 @@ path = "src/lib.rs"
 
 [dependencies]
 base64 = "0.23"
-lopdf = { version = "0.47", default-features = false }
+calamine = { version = "0.41", features = ["dates"] }
 monoharness-protocol = { workspace = true }
+pdf-extract = { version = "0.12", default-features = false }
 regex = "1.13"
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 serde = { workspace = true }
@@ -20,6 +21,7 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 similar = "3.3"
 toml = "0.9"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

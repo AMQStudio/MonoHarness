@@ -248,6 +248,13 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if matches!(status, Some(400 | 422)) {
+        TurnError::new(
+            "request_rejected",
+            "The AI provider did not accept the request. Another model may.",
+            detail,
+            status,
+        )
     } else if status.is_some_and(|s| s >= 500)
         || has("upstream")
         || has("server error")

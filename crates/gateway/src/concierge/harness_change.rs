@@ -79,6 +79,10 @@ pub(super) async fn handle_memory_search(
         .search_messages(&words, owner.owner_actor().clone(), Some(asker), limit)
         .await;
     match found {
+        Ok(hits) if hits.is_empty() => done(json!({
+            "messages": [],
+            "next": "Nothing in your own chats with these words. Chats of connected apps are searched with chats.read and words; else try one other word.",
+        })),
         Ok(hits) => done(json!({
             "messages": hits.iter().map(|hit| json!({
                 "chat": name_of_target(owner, &hit.place),

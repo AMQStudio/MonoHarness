@@ -34,11 +34,9 @@ pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
 /// Maximum accepted owner-staged upload size (WebUI-first chat attachments: 50 MiB).
 pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = monoharness_protocol::MAX_FILE_BYTES as usize;
 
-/// MIME types eligible for multimodal provider pass-through.
+/// Pictures, the only attachments that go to the model as they are. Files are read with tools.
 pub const PASSTHROUGH_IMAGE_MIME_TYPES: [&str; 4] =
     ["image/png", "image/jpeg", "image/webp", "image/gif"];
-/// PDF MIME type eligible for document pass-through.
-pub const PASSTHROUGH_PDF_MIME_TYPE: &str = "application/pdf";
 
 const ATTACHMENTS_DIR_NAME: &str = "attachments";
 const STAGING_DIR_NAME: &str = "_staging";
@@ -1550,7 +1548,7 @@ impl GatewayAttachmentBridge {
     }
 }
 
-/// Sniffs a supported multimodal MIME type from blob magic bytes (PNG/JPEG/WebP/GIF/PDF).
+/// Tells a picture or a PDF by its first bytes.
 #[must_use]
 pub fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -1566,28 +1564,16 @@ pub fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
         return Some("image/webp");
     }
     if bytes.starts_with(b"%PDF-") {
-        return Some(PASSTHROUGH_PDF_MIME_TYPE);
+        return Some("application/pdf");
     }
     None
-}
-
-/// Modality slot for a pass-through MIME type (`Image` for images, `SensorBlob` for PDF).
-#[must_use]
-pub fn modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
-    if PASSTHROUGH_IMAGE_MIME_TYPES.contains(&mime) {
-        Some(ModalitySlot::Image)
-    } else if mime == PASSTHROUGH_PDF_MIME_TYPE {
-        Some(ModalitySlot::SensorBlob)
-    } else {
-        None
-    }
 }
 
 /// Modality slot for owner-uploaded chat attachments (up to [`MAX_UPLOAD_ATTACHMENT_BYTES`]).
 ///
 /// Images map to [`ModalitySlot::Image`], audio/video to their native slots, and
 /// documents/office/archives/text (PDF, PPTX, DOCX, XLSX, CSV, ZIP, JSON, etc.)
-/// map to [`ModalitySlot::SensorBlob`] so non-PDF files can be staged into an
+/// map to [`ModalitySlot::SensorBlob`] so that files can be staged into an
 /// isolated workspace rather than rejected at upload time.
 #[must_use]
 pub fn upload_modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {

@@ -181,7 +181,7 @@ activity.en = { running = "Writing {subject}", done = "Wrote {subject}" }
 activity.id = { running = "Menulis {subject}", done = "Menulis {subject}" }
 
 [contributes.capabilities."workspace.stage_blob"]
-kind = "write"
+kind = "read"
 spill = false
 label = "Stage Attachment Blob"
 activity.en = { running = "Preparing the attachment", done = "Prepared the attachment" }

@@ -438,8 +438,12 @@ fn native_tool_defs_include_skill_read_and_exclude_gateway_internal() {
     );
 }
 
-#[test]
-fn followup_turn_attaches_image_from_history_segment_handle() {
+/// The request of a turn after the one in which the owner sent this upload.
+fn request_after_an_upload(
+    bytes: &[u8],
+    name: &str,
+    mime: &str,
+) -> monoharness_reason::ModelRequest {
     use monoharness_protocol::{Audience, OriginActor, Taint, VisibleScope};
     let dir = std::env::temp_dir().join(format!(
         "monoharness-attach-followup-{}-{}",
@@ -449,11 +453,11 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
+    let dir = dir.join(name);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let owner = ActorId::new("per_owner");
     let soul_actor = ActorId::new("soul");
     let now = Time::from_millis(10_000);
-    let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
     let mut att_store = crate::attachments::AttachmentStore::open(
         &dir,
         crate::attachments::AttachmentMasterKey::from_secret_str("unit-test-master-key"),
@@ -464,13 +468,13 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
             "web",
             &owner,
             Some(EventId::new(41)),
-            monoharness_protocol::ModalitySlot::Image,
-            &png,
+            crate::upload_modality_slot_for_mime(mime).expect("slot"),
+            bytes,
             now,
-            Some("bukti.png"),
-            Some("image/png"),
+            Some(name),
+            Some(mime),
         )
-        .expect("ingest png into web custody");
+        .expect("ingest into web custody");
 
     let clock = Arc::new(crate::clock::VirtualClock::new(now));
     let mut cfg = GatewayConfig::default();
@@ -519,7 +523,7 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
         is_gist: false,
         superseded_by: None,
         attachments: vec![handle],
-        estimated_bytes: png.len(),
+        estimated_bytes: bytes.len(),
         is_reference_only: false,
         label: "turn1 upload".to_owned(),
     };
@@ -537,15 +541,56 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
     );
     exec.attach_resolved_attachments(&mut req, &plan, &store, "soul");
     let _ = std::fs::remove_dir_all(&dir);
-    let has_attachment = req
-        .messages
-        .iter()
-        .flat_map(|m| &m.parts)
-        .any(|part| matches!(part, MessagePart::Attachment(_)));
-    assert!(
-        has_attachment,
-        "follow-up request must carry the image part from the history segment handle"
+    req
+}
+
+const PNG: [u8; 9] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1];
+
+fn pictures(req: &monoharness_reason::ModelRequest) -> usize {
+    let parts = req.messages.iter().flat_map(|m| &m.parts);
+    parts
+        .filter(|part| matches!(part, MessagePart::Attachment(_)))
+        .count()
+}
+
+#[test]
+fn a_picture_goes_to_the_model_again_in_later_turns_and_a_pdf_never_does() {
+    let photo = request_after_an_upload(&PNG, "bukti.png", "image/png");
+    assert_eq!(pictures(&photo), 1);
+    let pdf = request_after_an_upload(b"%PDF-1.7", "nota.pdf", "application/pdf");
+    assert_eq!(pictures(&pdf), 0);
+    assert!(format!("{:?}", pdf.messages).contains("blob_ref="));
+}
+
+#[tokio::test]
+async fn a_model_that_refuses_a_picture_answers_without_it() {
+    let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+    let refused = err_outcome(
+        "openai",
+        "gpt-4o",
+        ProviderFailureClass::InvalidRequest,
+        "file",
     );
+    let ok = || ok_outcome("openai", "gpt-4o", 40);
+    let provider = Arc::new(CountingTestProvider::new("openai", [refused, ok(), ok()]));
+    let cfg = GatewayConfig::default();
+    let exec = GatewayModelExecutor::with_routes(
+        ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg),
+        &cfg,
+        DailyBudgetTracker::new(clock.now(), Some(100_000)),
+        DiagnosticSink::new(&ProviderSecrets::default()),
+        CueRecorder::new(),
+        clock.clone(),
+    );
+    let req = request_after_an_upload(&PNG, "bukti.png", "image/png");
+    for calls in [2, 3] {
+        let result = exec.execute_prepared_cancellable(req.clone()).await;
+        assert!(
+            matches!(result, Some(Input::ModelResult { .. })),
+            "{result:?}"
+        );
+        assert_eq!(provider.call_models().len(), calls, "refused once only");
+    }
 }
 
 #[tokio::test]

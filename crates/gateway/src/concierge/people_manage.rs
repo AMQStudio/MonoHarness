@@ -518,7 +518,8 @@ pub(super) fn req_non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> O
 
 /// The words a search is for, given as one text or as a list.
 pub(super) fn words_to_find(map: &Map<String, Value>) -> Option<String> {
-    let words = match map.get("words")? {
+    // Models that did not read the description call it a query.
+    let words = match map.get("words").or_else(|| map.get("query"))? {
         Value::Array(words) => {
             let words: Vec<_> = words.iter().filter_map(Value::as_str).collect();
             words.join(" ")

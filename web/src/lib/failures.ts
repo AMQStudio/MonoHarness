@@ -41,6 +41,7 @@ const BY_CODE: Record<string, Failure> = {
   provider_connection_failed: SILENT,
   upstream_error: SILENT,
   model_not_found: MODEL,
+  request_rejected: MODEL,
   invalid_model_output: UNREADABLE,
   empty_reply: UNREADABLE,
   reply_withheld: WITHHELD,

@@ -18,6 +18,7 @@ pub mod changes;
 pub mod config;
 mod confine;
 mod display;
+mod document_text;
 mod folders;
 pub mod pdf_body;
 pub mod pdf_config;
@@ -135,7 +136,6 @@ const UNDOABLE_TOOLS: &[&str] = &[
     "artifact.version",
     "artifact.write",
     "workspace.edit",
-    "workspace.stage_blob",
     "workspace.write",
     "workspace.write_binary",
 ];
@@ -747,7 +747,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.stage_blob",
-                "Materialize a Gateway attachment blob (by blob_ref) into the actor's isolated .uploads/ sandbox folder so Python or workspace tools can inspect non-PDF files safely.",
+                "Put a file that was sent to you (by its blob_ref) into the workspace, to keep it or to work on it with a program. To read it, workspace.read with the blob_ref is enough.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -816,15 +816,15 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.read",
-                "Read lines of a UTF-8 text file inside the actor's sandbox workspace.",
+                "Read a text file, PDF, Word, Excel or PowerPoint file as text: one in the workspace by path, or one that was sent to you by its blob_ref.",
                 json!({
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
+                        "blob_ref": { "type": "string" },
                         "offset": { "type": "integer", "minimum": 0, "default": 0 },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 400 }
-                    },
-                    "required": ["path"]
+                    }
                 }),
                 CapabilityFlags {
                     communicative: false,
@@ -1416,7 +1416,23 @@ impl WorkspaceBody {
         }
     }
 
-    fn cap_read(&self, actor_root: &Path, payload: &Value) -> Result<Value, OpError> {
+    fn fetch_attachment(&self, blob_ref: &str) -> Result<Vec<u8>, OpError> {
+        let resolver = self.blob_resolver.as_ref().ok_or_else(|| {
+            OpError::failed(
+                "ERR_BLOB_UNAVAILABLE",
+                "Gateway blob/get resolver is not wired in this workspace body",
+            )
+        })?;
+        resolver
+            .fetch_blob(blob_ref)
+            .map_err(|detail| OpError::failed("ERR_BLOB_FETCH", detail))
+    }
+
+    fn read_own_file(
+        &self,
+        actor_root: &Path,
+        payload: &Value,
+    ) -> Result<(String, Vec<u8>), OpError> {
         let raw_path = required_nonempty_str(payload, "path")?;
         let target = resolve_in_sandbox(actor_root, raw_path)?;
         let meta = fs::symlink_metadata(&target).map_err(|e| {
@@ -1441,7 +1457,19 @@ impl WorkspaceBody {
 
         let bytes = fs::read(&target)
             .map_err(|e| SandboxError::Io(format!("failed to read '{raw_path}': {e}")))?;
-        let text = validate_utf8_text(&bytes)?;
+        Ok((display_relative(actor_root, &target), bytes))
+    }
+
+    fn cap_read(&self, actor_root: &Path, payload: &Value) -> Result<Value, OpError> {
+        let sent = payload.get("blob_ref").and_then(Value::as_str);
+        let (name, bytes) = match sent.map(str::trim).filter(|sent| !sent.is_empty()) {
+            Some(blob_ref) => (None, self.fetch_attachment(blob_ref)?),
+            None => {
+                let (path, bytes) = self.read_own_file(actor_root, payload)?;
+                (Some(path), bytes)
+            }
+        };
+        let text = document_text::text_of(&bytes).map_err(SandboxError::NotText)?;
 
         let offset = payload
             .get("offset")
@@ -1461,7 +1489,7 @@ impl WorkspaceBody {
         let window = lines[start..end].join("\n");
 
         Ok(json!({
-            "path": display_relative(actor_root, &target),
+            "path": name,
             "offset": offset,
             "total_lines": total_lines,
             "text": window,
@@ -2128,15 +2156,7 @@ impl WorkspaceBody {
         quota_bytes: u64,
     ) -> Result<Value, OpError> {
         let blob_ref = required_nonempty_str(payload, "blob_ref")?;
-        let resolver = self.blob_resolver.as_ref().ok_or_else(|| {
-            OpError::failed(
-                "ERR_BLOB_UNAVAILABLE",
-                "Gateway blob/get resolver is not wired in this workspace body",
-            )
-        })?;
-        let bytes = resolver
-            .fetch_blob(blob_ref)
-            .map_err(|detail| OpError::failed("ERR_BLOB_FETCH", detail))?;
+        let bytes = self.fetch_attachment(blob_ref)?;
 
         let rel_path = match payload
             .get("path")

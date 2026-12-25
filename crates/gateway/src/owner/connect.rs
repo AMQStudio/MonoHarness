@@ -21,8 +21,10 @@ use crate::provider_presets::{CustomProvider, ProviderPreset};
 const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Time limit of the model listing of a connection test.
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
-/// Time limit of one test completion; a local server may first have to load the model.
-const COMPLETION_TIMEOUT_MS: u64 = 60_000;
+/// Time limit of one test completion.
+const COMPLETION_TIMEOUT_MS: u64 = 20_000;
+/// The same for a server on this computer, which may first have to load the model.
+const LOCAL_COMPLETION_TIMEOUT_MS: u64 = 60_000;
 /// Output limit of a test completion.
 const COMPLETION_MAX_TOKENS: u32 = 16;
 /// Models tried before the owner is asked to choose one.
@@ -439,7 +441,10 @@ impl GatewayOwner {
             let meta = listed.iter().find(|m| m.id == model_id);
             let candidate = candidate_for(&doc, &registry, &id, &model_id, meta)?;
             let result = self.test_completion(&candidate, &id, &secrets).await?;
-            if completed(&result) {
+            // The key was good for the list, and a slow answer says nothing against the account.
+            let is_slow = !listed.is_empty()
+                && matches!(&result, Err(f) if completion_reason(f).0 == ConnectReason::Timeout);
+            if completed(&result) || is_slow {
                 self.save_connection(&path, &id, key, &candidate).await?;
                 self.handle.live_model().circuits().record_call(&id, None);
                 return Ok(json!({
@@ -495,6 +500,9 @@ impl GatewayOwner {
             .map_err(|e| AdminError::server(format!("registry is not valid TOML: {e}")))?;
         doc["providers"][provider_id]["retry"]["max_retries"] = value(0);
         let registry = parse_registry(&doc)?;
+        let is_local = registry
+            .provider(provider_id)
+            .is_some_and(|provider| is_loopback_url(&provider.base_url));
         let config = self.config_snapshot();
         let secrets = secrets.clone();
         let route = route_model_name(&candidate.alias, 0);
@@ -514,7 +522,11 @@ impl GatewayOwner {
             );
             request.response_schema = ResponseSchemaMode::None;
             request.max_output_tokens = Some(COMPLETION_MAX_TOKENS);
-            request.timeout_ms = COMPLETION_TIMEOUT_MS;
+            request.timeout_ms = if is_local {
+                LOCAL_COMPLETION_TIMEOUT_MS
+            } else {
+                COMPLETION_TIMEOUT_MS
+            };
             Ok(provider.invoke(&request))
         })
         .await

@@ -1,5 +1,5 @@
 //! PDF capability body merged into `plugin-workspace`: RAG-first Waist-2 capabilities
-//! (`pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, `pdf.delete`) powered by `lopdf`
+//! (`pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, `pdf.delete`) powered by `pdf-extract`
 //! with per-page chunking, persistent `pdf_rag_index.json` in the workspace state dir,
 //! BM25 lexical scoring, and optional hybrid cosine + Reciprocal Rank Fusion (RRF) retrieval.
 //! Canonical identity is the workspace body (`plugin-workspace` / `cap:workspace`); there is

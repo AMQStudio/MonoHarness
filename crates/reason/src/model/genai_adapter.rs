@@ -910,7 +910,9 @@ async fn execute_request_async(
                         continue;
                     }
                 }
-                return Err(fail(ProviderFailureClass::Server, None, &detail));
+                // Broken off in the middle, the server is there and is worth another call.
+                let status = emitted_text.then_some(502);
+                return Err(fail(ProviderFailureClass::Server, status, &detail));
             }
             AttemptResult::Silent {
                 emitted_text,
@@ -2138,27 +2140,27 @@ fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> Normaliz
         }
         GenaiError::ChatResponse { body, .. } => {
             let body_str = body.to_string().to_ascii_lowercase();
-            let (class, retryable) = if body_str.contains("rate_limit")
+            let (class, status_code, retryable) = if body_str.contains("rate_limit")
                 || http_status_in(&body_str) == Some(429)
                 || body_str.contains("resource_exhausted")
             {
-                (ProviderFailureClass::RateLimit, true)
+                (ProviderFailureClass::RateLimit, None, true)
             } else if body_str.contains("authentication")
                 || body_str.contains("unauthorized")
                 || body_str.contains("invalid_api_key")
             {
-                (ProviderFailureClass::Authentication, false)
+                (ProviderFailureClass::Authentication, None, false)
             } else if ["overloaded", "server_error", "unavailable"]
                 .iter()
                 .any(|word| body_str.contains(word))
             {
-                (ProviderFailureClass::Server, true)
+                (ProviderFailureClass::Server, Some(503), true)
             } else {
-                (ProviderFailureClass::Server, false)
+                (ProviderFailureClass::Server, None, false)
             };
             NormalizedError {
                 class,
-                status_code: None,
+                status_code,
                 retryable,
                 retry_after_ms: asked_wait_ms(&body_str),
                 detail: err.to_string(),
@@ -2293,6 +2295,7 @@ mod tests {
             };
             let norm = normalize_genai_error(&err, true);
             assert!(norm.retryable, "{message}");
+            assert_eq!(norm.status_code, Some(503), "a server in trouble");
             norm.retry_after_ms
         };
         let wait = said("This model is temporarily unavailable. Try again in 10s.");

@@ -241,6 +241,57 @@ fn invoke_once_with_preview(
     }
 }
 
+/// Calls the model, and once more without the pictures when it refuses the request with them.
+/// Models of one account differ in this, and few say so beforehand.
+#[allow(clippy::too_many_arguments)]
+fn invoke_as_the_model_sees(
+    circuit_breakers: &CircuitBreakerRegistry,
+    provider: &Arc<dyn ModelProvider>,
+    req: &monoharness_reason::ModelRequest,
+    preview: Option<&crate::preview::PreviewHub>,
+    phase_hub: Option<&crate::preview::PreviewHub>,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
+    preview_place: &str,
+    call_for_worker: &Arc<InFlightCall>,
+    wall_start: std::time::Instant,
+    timeout_ms: u64,
+    meter: &AttemptMeterCtx<'_>,
+    used: &UsedRoute,
+) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
+    let call = |req: &monoharness_reason::ModelRequest| {
+        invoke_target_with_repair(
+            provider,
+            req,
+            preview,
+            phase_hub,
+            stream_activity,
+            preview_place,
+            call_for_worker,
+            wall_start,
+            timeout_ms,
+            meter,
+            used,
+        )
+    };
+    let known = circuit_breakers.refused_pictures(&used.provider, &used.upstream_model);
+    let mut req = req.clone();
+    replace_pictures(&mut req, |handle| known.contains(handle));
+    let first = call(&req);
+    let refused = matches!(&first.1, Err(f) if f.class == ProviderFailureClass::InvalidRequest);
+    if !refused || call_for_worker.is_claimed() {
+        return first;
+    }
+    let pictures = replace_pictures(&mut req, |_| true);
+    if pictures.is_empty() {
+        return first;
+    }
+    let second = call(&req);
+    if second.1.is_ok() {
+        circuit_breakers.note_refused_pictures(&used.provider, &used.upstream_model, pictures);
+    }
+    second
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn invoke_target_with_repair(
     provider: &Arc<dyn ModelProvider>,
@@ -315,6 +366,26 @@ pub(super) fn invoke_target_with_repair(
     }
 }
 
+/// Stands in a request for a picture that the model cannot look at.
+const UNSEEN_PICTURE: &str = "[a picture is here, but the model you run on could not look at it. When the person asks about it now, say so in one sentence and ask them to write what is on it, or to choose a model that sees pictures in your profile. Never guess what it shows.]";
+
+/// Puts words in place of the pictures that `unseen` names and gives the handles it replaced.
+fn replace_pictures(
+    req: &mut monoharness_reason::ModelRequest,
+    unseen: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut replaced = Vec::new();
+    for part in req.messages.iter_mut().flat_map(|m| m.parts.iter_mut()) {
+        if let MessagePart::Attachment(picture) = part
+            && unseen(picture.handle_id())
+        {
+            replaced.push(picture.handle_id().to_owned());
+            *part = MessagePart::Text(UNSEEN_PICTURE.to_owned());
+        }
+    }
+    replaced
+}
+
 /// What a call says about the account. A refused request or a missing model is no account problem.
 pub(super) fn account_problem(
     outcome: &Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>,
@@ -349,7 +420,8 @@ pub(super) fn execute_with_failover(
         let provider = route.provider.0.0.as_ref();
         let mut attempt = 0;
         loop {
-            let (first_failure_reason, result) = invoke_target_with_repair(
+            let (first_failure_reason, result) = invoke_as_the_model_sees(
+                circuit_breakers,
                 provider.expect("provider present before drop"),
                 req,
                 preview,
@@ -476,7 +548,8 @@ pub(super) fn execute_with_failover(
                 publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
             }
 
-            let (repair_reason, outcome) = invoke_target_with_repair(
+            let (repair_reason, outcome) = invoke_as_the_model_sees(
+                circuit_breakers,
                 &provider,
                 &cand_req,
                 use_preview,

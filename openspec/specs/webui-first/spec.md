@@ -156,11 +156,11 @@ Authenticated register/login sessions SHALL persist to `<data_dir>/web_auth_sess
 - **THEN** the persisted cookie remains valid and both endpoints report identical `owner_registered`, `provider_configured`, and `needs_setup` flags
 
 ### Requirement: Attachment upload ceiling, custody ingest, and inline diagrams
-Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, disclose `pdf.*` on `SensorBlob` triggers and `workspace.*` on staged `.uploads/` files, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
+Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, name every file that is no picture to the assistant by its `blob_ref`, never pass such a file to the model, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
 
 #### Scenario: 50 MiB PDF upload and inline Mermaid rendering
 - **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in MonoHarness
-- **THEN** the attachment is ingested into custody with `pdf.*` capabilities disclosed to the turn and Mermaid diagrams render inline with preview/code toggle
+- **THEN** the attachment is ingested into custody and the assistant can read its text with `workspace.read` by its `blob_ref` and Mermaid diagrams render inline with preview/code toggle
 
 ### Requirement: Backend-owned ActiveTurnRegistry and client reload restoration
 `ActiveTurnRegistry` (keyed by `(soul_id, place)`, `TOMBSTONE_TTL = 60s`) SHALL drive turns independently of HTTP/SSE disconnects via `GET /api/turns/active` and `GET /api/turns/{turn_id}/stream`, while `GET /api/events/stream` emits `turn.started`, `turn.completed`, `approval.created`, and `approval.resolved`. The SPA SHALL persist `activeSoulId`/`activePlace` (`localStorage`) and scroll (`sessionStorage`), re-attach turns on reload/switch, and reconnect with backoff.
