@@ -58,6 +58,10 @@
   Python. Its files (220 MB, with ONNX Runtime) are fetched once in the background and kept in
   `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 350 MB of
   memory. `embed.backend = "hash"` turns it off. Vectors of the hash embedder are not used by it.
+- Assistants know which apps of the catalog can be installed, and propose one instead of working around
+  it with commands. `docs/catalog.example.json` lists Web Search.
+- `people.allow` with an empty `may` takes back what a person could ask. It holds at once, without a
+  button, and also in a group that may ask it.
 - A page that an assistant made is sent to other apps as the page (`Title.html`), not as the JSON record
   it is kept in.
 - Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so

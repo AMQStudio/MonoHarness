@@ -1,6 +1,6 @@
 //! Turn failures: classifying provider, admission and runtime errors into the error the web client shows.
 use super::*;
-use monoharness_reason::model::http_status_in;
+use monoharness_gateway::http_status_in;
 
 /// Structured turn failure surfaced to the web client (never a bare message).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -273,6 +273,7 @@ pub(super) async fn handle_harness_change(
     let mut pending: Vec<PendingChange> = Vec::with_capacity(raw_changes.len());
     let mut rows: Vec<Value> = Vec::with_capacity(raw_changes.len());
     let mut max_risk = ActionRisk::Light;
+    let mut only_takes_away = true;
     let mut consequences: Vec<String> = Vec::new();
     let mut secret_spec: Option<Value> = None;
 
@@ -339,7 +340,9 @@ pub(super) async fn handle_harness_change(
             continue;
         }
 
-        if entry.risk > max_risk {
+        let takes_away = takes_rights_away(action_id, &input);
+        only_takes_away &= takes_away;
+        if !takes_away && entry.risk > max_risk {
             max_risk = entry.risk;
         }
         if let Some(c) = entry.consequence {
@@ -401,7 +404,7 @@ pub(super) async fn handle_harness_change(
     let consequence = (!consequences.is_empty()).then(|| consequences.join(" "));
 
     let read_from_outside = prov.is_none_or(|p| p.taint != Taint::Trusted);
-    if read_from_outside {
+    if read_from_outside && !only_takes_away {
         max_risk = max_risk.max(ActionRisk::Normal);
     }
     let (state, undo_records, error) = if max_risk == ActionRisk::Light && secret_spec.is_none() {
@@ -467,4 +470,33 @@ pub(super) async fn handle_harness_change(
             "error": stored.error,
         }
     }))
+}
+
+/// To take somebody's rights away harms nobody, and cannot wait until a button is pressed.
+fn takes_rights_away(action_id: &str, input: &Value) -> bool {
+    action_id == "people.allow"
+        && input["may"]
+            .as_str()
+            .is_none_or(|may| may.trim().is_empty())
+        && input["sees"].as_array().is_none_or(Vec::is_empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_right_that_is_taken_away_needs_no_button() {
+        let of = |input: Value| takes_rights_away("people.allow", &input);
+        assert!(of(json!({ "name": "Sari", "may": "" })));
+        assert!(of(json!({ "name": "Sari", "may": null, "sees": [] })));
+        assert!(!of(json!({ "name": "Sari", "may": "see the cash" })));
+        assert!(!of(
+            json!({ "name": "Sari", "sees": [{ "tool": "files.read" }] })
+        ));
+        assert!(!takes_rights_away(
+            "soul.character",
+            &json!({ "instructions": "" })
+        ));
+    }
 }

@@ -126,8 +126,17 @@ fn what_is_allowed(persons: &[PersonMappingConfig], caller: &ActorId) -> Option<
     if limits.is_empty() {
         return None;
     }
-    let may: Vec<_> = limits.iter().map(|l| l.may.as_str()).collect();
-    text.push_str(&format!(" The owner allows: {}.", may.join("; ")));
+    if person.is_some_and(|p| p.limits.as_ref().is_some_and(|l| l.is_nothing())) {
+        text.push_str(
+            " The owner took back what they could ask before: tell them only what everybody may know, also when others here may ask more, and that the rest is no longer for them.",
+        );
+    }
+    let may: Vec<_> = (limits.iter().map(|l| l.may.trim()))
+        .filter(|may| !may.is_empty())
+        .collect();
+    if !may.is_empty() {
+        text.push_str(&format!(" The owner allows: {}.", may.join("; ")));
+    }
     let looks: Vec<_> = (person.filter(|_| alone.is_none()).into_iter())
         .chain(everybody)
         .filter_map(|p| p.limits.as_ref())
@@ -270,6 +279,7 @@ impl GatewayModelExecutor {
             channels: Arc::new(RwLock::new(None)),
             soul_health: SoulHealthTracker::default(),
             watches: Watches::default(),
+            apps_to_have: AppsToHave::default(),
         }
     }
 
@@ -314,6 +324,10 @@ impl GatewayModelExecutor {
 
     pub(crate) fn watches(&self) -> Watches {
         Arc::clone(&self.watches)
+    }
+
+    pub(crate) fn apps_to_have(&self) -> AppsToHave {
+        Arc::clone(&self.apps_to_have)
     }
 
     /// Shared handle to the optional live [`monoharness_reason::DiscoveryCache`] so
@@ -981,7 +995,13 @@ impl GatewayModelExecutor {
                 false,
                 rcfg.valve_answer_everyone,
             ));
-            rt_snap.available_catalog_plugins = Vec::new();
+            rt_snap.available_catalog_plugins = self
+                .apps_to_have
+                .read_unpoisoned("apps to have lock")
+                .iter()
+                .filter(|(id, _)| !rcfg.plugin_kinds.contains_key(id))
+                .map(|(id, about)| format!("{id} ({about})"))
+                .collect();
         }
         if let Some(place) = plan.place.as_ref().filter(|_| caller_is_owner) {
             rt_snap.cards = self.cards_at(place.as_str());
@@ -1344,5 +1364,16 @@ mod tests {
         assert!(among_others.contains("private chat"));
         let board = read("per_board");
         assert!(board.contains("everybody there") && board.contains("\"cash\""));
+
+        let mut people = people;
+        people[0].limits = Some(PersonLimits {
+            may: String::new(),
+            sees: Vec::new(),
+        });
+        let left = what_is_allowed(&people, &ActorId::new("per_fajar")).expect("text");
+        assert!(
+            left.contains("took back") && !left.contains("\"stock\""),
+            "{left}"
+        );
     }
 }

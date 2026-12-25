@@ -104,7 +104,7 @@ function Work({ soul }: { soul: Soul }) {
   );
 }
 
-/** What it costs: today against its limit, or without one its part of what all of them cost. */
+/** What it costs: today against its limit, or without one its part of what all of them cost. An assistant that is alone and has no limit has nothing to compare with. */
 function Usage({ soul }: { soul: Soul }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
@@ -113,15 +113,16 @@ function Usage({ soul }: { soul: Soul }) {
   const { usage } = soul;
   if (!usage) return null;
   const share = usedShare(usage) ?? shareOfAll(usage, souls.map((x) => x.usage));
+  const compared = Boolean(usage.limit) || souls.length > 1;
   const limits = [...new Set([...limitChoices(locale), ...(usage.limit ? [usage.limit] : [])])].sort((a, b) => a - b);
   return (
     <List title={t.usageTitle} testId="profile-usage">
       <div className="px-4 pt-3 pb-2 text-sm">
-        <p className="flex items-baseline justify-between gap-2"><span>{t.today}</span><span className="tabular-nums"><b className="font-semibold">{share}%</b> <span className="text-mutedfg">{spent(usage.today, usage.tokens_today, usage, locale)}</span></span></p>
-        <div role="meter" aria-label={usage.limit ? t.ofLimit : t.ofAll} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="mt-2 h-1.5 overflow-clip rounded-full bg-fg/10">
+        <p className="flex items-baseline justify-between gap-2"><span>{t.today}</span><span className="tabular-nums">{compared ? <b className="font-semibold">{share}% </b> : null}<span className={cn(compared && "text-mutedfg")}>{spent(usage.today, usage.tokens_today, usage, locale)}</span></span></p>
+        {compared ? <div role="meter" aria-label={usage.limit ? t.ofLimit : t.ofAll} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="mt-2 h-1.5 overflow-clip rounded-full bg-fg/10">
           <div className={cn("h-full origin-left rounded-full transition-transform duration-500", usage.limit && share >= 80 ? "bg-warn" : "bg-who")} style={{ transform: `scaleX(${share / 100})` }} />
-        </div>
-        <p className="pt-1.5 text-xs text-mutedfg">{usage.limit ? t.ofLimit : t.ofAll} · {t.thisMonth} {spent(usage.month, usage.tokens_month, usage, locale)}</p>
+        </div> : null}
+        <p className="pt-1.5 text-xs text-mutedfg">{compared ? `${usage.limit ? t.ofLimit : t.ofAll} · ` : null}{t.thisMonth} {spent(usage.month, usage.tokens_month, usage, locale)}</p>
         {usage.unpriced ? <p className="pt-1 text-xs text-mutedfg">{t.noPrice}</p> : null}
       </div>
       <Choice icon={<Gauge />} title={t.dailyLimit} value={usage.limit === null ? "none" : String(usage.limit)} onPick={(id) => void updateSoul(soul.id, { daily_limit: id === "none" ? null : Number(id) })} options={[{ id: "none", label: t.noLimit }, ...limits.map((x) => ({ id: String(x), label: money(x, locale) }))]} />

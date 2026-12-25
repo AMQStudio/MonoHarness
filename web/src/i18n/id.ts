@@ -151,7 +151,7 @@ export const id: Dictionary = {
   reactedBy: "{name} memberi reaksi {emoji}",
   reply: "Balas",
   replyCancel: "Batal membalas pesan ini",
-  askInstall: "Ini baru memasang aplikasinya. Belum ada pesan yang dibaca atau dikirim; akunnya kamu pilih sesudah ini.",
+  askInstall: "Ini baru memasang aplikasinya. Belum ada pesan yang dibaca atau dikirim.",
   askNoWayBack: "Perubahan ini tidak bisa dikembalikan sesudahnya.",
   proposalCancelled: "Tidak jadi diubah",
   proposalReplaced: "Diganti usulan yang lebih baru",

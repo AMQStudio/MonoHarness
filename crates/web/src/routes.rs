@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn upstream_status_parses_plausible_codes_only() {
-        use monoharness_reason::model::http_status_in;
+        use monoharness_gateway::http_status_in;
         assert_eq!(http_status_in("HTTP 429: quota"), Some(429));
         assert_eq!(http_status_in("status_code=503"), Some(503));
         assert_eq!(http_status_in("model call failed in 123ms"), None);

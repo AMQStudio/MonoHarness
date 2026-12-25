@@ -149,7 +149,7 @@ export const en = {
   reactedBy: "{name} reacted with {emoji}",
   reply: "Reply",
   replyCancel: "Don’t reply to this message",
-  askInstall: "This only installs the app. No message is read or sent yet; you choose the account after this.",
+  askInstall: "This only installs the app. No message is read or sent yet.",
   askNoWayBack: "This change cannot be put back afterwards.",
   proposalCancelled: "Not changed",
   proposalReplaced: "Replaced by a newer one",

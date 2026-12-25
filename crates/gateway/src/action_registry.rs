@@ -634,7 +634,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number of a person","group":"string: instead of a number, the full name or id of a group; it counts for everybody who writes there, and only there","may":"string: what they may ask or do, in the owner's words; null takes everything back","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
+        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number of a person","group":"string: instead of a number, the full name or id of a group; it counts for everybody who writes there, and only there","may":"string: what they may ask or do, in the owner's words. Empty: nothing any more, at once, also in a group that may ask it. null forgets the person","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
         secret: None,
     },
     DomainSpec {

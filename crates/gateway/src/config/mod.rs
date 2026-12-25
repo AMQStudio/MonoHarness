@@ -551,6 +551,14 @@ pub struct PersonLimits {
     pub sees: Vec<monoharness_valve::Share>,
 }
 
+impl PersonLimits {
+    /// The owner took back what this person could ask. It holds in a group that may ask it, too.
+    #[must_use]
+    pub fn is_nothing(&self) -> bool {
+        self.may.trim().is_empty() && self.sees.is_empty()
+    }
+}
+
 /// Body id of an account that is a phone number, whatever app it writes from.
 pub const ANY_APP: &str = "*";
 

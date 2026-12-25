@@ -37,7 +37,26 @@ impl GatewayOwner {
                 router.remember_plugin_look(&entry.id, look);
             }
         }
+        let about = |e: &crate::marketplace::PluginCatalogEntry| {
+            let line = e.summary.get("en").or_else(|| e.summary.values().next());
+            line.map_or_else(String::new, |s| s.chars().take(120).collect())
+        };
+        let entries = loaded.catalog.entries.iter();
+        self.handle
+            .set_apps_to_have(entries.map(|e| (e.id.clone(), about(e))).collect());
         Ok(loaded)
+    }
+
+    /// Reads the catalog once in the background, so that assistants know what can be installed.
+    pub fn look_at_catalog(self: &Arc<Self>) {
+        if !self.plugin_catalog_url().trim().is_empty() {
+            let owner = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(e) = owner.load_plugin_catalog().await {
+                    owner.runlog().warn("marketplace", &e.message);
+                }
+            });
+        }
     }
 
     pub(crate) async fn is_in_catalog(&self, plugin_id: &str) -> bool {

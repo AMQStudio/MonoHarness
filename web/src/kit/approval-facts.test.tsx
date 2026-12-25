@@ -20,12 +20,12 @@ it("names a setting in words, whichever way the assistant wrote it", () => {
   expect(screen.getByText(/0821-3000-3333/).textContent).toBe(said);
 });
 
-it("says that installing an app connects no account yet", () => {
+it("says that installing an app reads and sends nothing yet", () => {
   useStore.setState({ resolvedLocale: "en", souls: [] });
   const install = (action: string) => ({ ...asks({ action, plugin_id: "chat" }), action: "system.plugin_manage", request: { label: "Apps", subject: "Chat", arguments: { action, plugin_id: "chat" } } }) as unknown as Approval;
   const { unmount } = render(<ApprovalCard approval={install("install")} waiting={1} />);
-  expect(screen.getByText(/No account is connected/)).toBeInTheDocument();
+  expect(screen.getByText(/No message is read or sent yet/)).toBeInTheDocument();
   unmount();
   render(<ApprovalCard approval={install("remove")} waiting={1} />);
-  expect(screen.queryByText(/No account is connected/)).toBeNull();
+  expect(screen.queryByText(/No message is read or sent yet/)).toBeNull();
 });

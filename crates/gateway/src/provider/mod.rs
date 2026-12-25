@@ -101,10 +101,14 @@ pub struct GatewayModelExecutor {
     channels: Arc<RwLock<Option<Arc<Mutex<crate::channels::ChannelStore>>>>>,
     soul_health: SoulHealthTracker,
     watches: Watches,
+    apps_to_have: AppsToHave,
 }
 
 /// The chats of connected apps each assistant watches with a schedule, by its id.
 pub(crate) type Watches = Arc<RwLock<BTreeMap<String, Vec<String>>>>;
+
+/// What the catalog offers: the id of each app with one line about it.
+pub(crate) type AppsToHave = Arc<RwLock<Vec<(String, String)>>>;
 
 #[cfg(test)]
 mod tests;

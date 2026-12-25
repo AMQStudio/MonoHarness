@@ -345,6 +345,7 @@ pub(crate) fn start_owner(
         owner_actor,
     }));
     owner.prepare_embedder();
+    owner.look_at_catalog();
     (supervisor, owner)
 }
 

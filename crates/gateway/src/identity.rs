@@ -294,6 +294,8 @@ struct IdentityInner {
     owner_actors: BTreeSet<ActorId>,
     /// People who may only do what the owner says.
     limited: BTreeSet<ActorId>,
+    /// People the owner allows nothing any more.
+    shut_out: BTreeSet<ActorId>,
     /// Active non-revoked runtime links (`E_link`).
     active_links: BTreeMap<(BodyId, String), ActiveActorLink>,
     /// Open/settled bilateral challenges indexed by `challenge_id`.
@@ -313,11 +315,15 @@ impl IdentityInner {
         self.owner_accounts.clear();
         self.owner_actors.clear();
         self.limited.clear();
+        self.shut_out.clear();
         for person in persons {
             if person.is_owner {
                 self.owner_actors.insert(person.actor_id.clone());
-            } else if person.limits.is_some() {
+            } else if let Some(limits) = &person.limits {
                 self.limited.insert(person.actor_id.clone());
+                if limits.is_nothing() {
+                    self.shut_out.insert(person.actor_id.clone());
+                }
             }
             for acct in &person.accounts {
                 let key = (acct.body_id.clone(), acct.account_id.clone());
@@ -371,6 +377,7 @@ impl IdentityResolver {
             owner_accounts: BTreeSet::new(),
             owner_actors: BTreeSet::new(),
             limited: BTreeSet::new(),
+            shut_out: BTreeSet::new(),
             active_links: BTreeMap::new(),
             challenges: BTreeMap::new(),
             events: Vec::new(),
@@ -432,10 +439,11 @@ impl IdentityResolver {
 
     /// Who `actor` counts as in the group `place`, where everybody reads the answer: the group
     /// itself when the owner allowed it something, else a person without what is for them alone.
+    /// Somebody the owner shut out stays shut out here.
     #[must_use]
     pub fn in_group(&self, actor: &ActorId, place: &str) -> ActorId {
         let st = self.inner.read_unpoisoned("identity lock");
-        if st.owner_actors.contains(actor) {
+        if st.owner_actors.contains(actor) || st.shut_out.contains(actor) {
             return actor.clone();
         }
         let group = (BodyId::new(crate::config::GROUP), place.to_owned());

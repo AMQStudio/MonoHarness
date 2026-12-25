@@ -140,6 +140,7 @@ pub use marketplace::{
     parse_github_repo_spec, parse_sha256sums_entry, release_target_for_platform,
     resolve_localized_text, validate_catalog_url, verify_bytes_with_sha256sums,
 };
+pub use monoharness_reason::model::http_status_in;
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
     render_notice, render_welcome,

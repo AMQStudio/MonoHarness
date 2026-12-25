@@ -3353,6 +3353,14 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     assert_eq!(there[1], "per_fajar@group", "not what is for him alone");
     assert!(writers(fake, 1).await[0].starts_with("guest_"));
 
+    // Fajar left the board, but is still in its group: he no longer counts as one of it.
+    let left = json!({ "name": "Fajar", "number": "0812-7777-0002", "may": "" });
+    apply_action(&h.owner, "people.allow", &left, None)
+        .await
+        .expect("taken back");
+    say(8, board, "Pengurus", "6281277770002");
+    assert_eq!(writers(board, 4).await[3], "per_fajar");
+
     let again = json!({ "name": "Kas", "group": "Pengurus", "may": "lihat kas" });
     let several = apply_action(&h.owner, "people.allow", &again, None).await;
     assert!(several.unwrap_err().contains("several groups"));
@@ -3361,5 +3369,5 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
         .await
         .expect("undone");
     say(7, board, "Pengurus", "628111");
-    assert!(writers(board, 4).await[3].starts_with("guest_"));
+    assert!(writers(board, 5).await[4].starts_with("guest_"));
 }

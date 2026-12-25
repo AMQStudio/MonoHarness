@@ -450,6 +450,7 @@ pub struct GatewayHandle {
     pub(super) preview: crate::preview::PreviewHub,
     pub(super) last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
     pub(super) watches: crate::provider::Watches,
+    pub(super) apps_to_have: crate::provider::AppsToHave,
     pub(super) plugin_supervisor:
         Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     pub(super) discovery_cache:
@@ -577,6 +578,12 @@ impl GatewayHandle {
     pub(crate) fn set_watches(&self, watches: std::collections::BTreeMap<String, Vec<String>>) {
         use crate::sync_util::UnpoisonedRwLockExt;
         *self.watches.write_unpoisoned("watches lock") = watches;
+    }
+
+    /// What the catalog offers, so that an assistant can propose an app that is not here yet.
+    pub(crate) fn set_apps_to_have(&self, apps: Vec<(String, String)>) {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        *self.apps_to_have.write_unpoisoned("apps to have lock") = apps;
     }
 
     /// Attaches the shared [`monoharness_reason::DiscoveryCache`] so model requests use

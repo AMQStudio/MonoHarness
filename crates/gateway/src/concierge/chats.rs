@@ -450,7 +450,11 @@ pub(super) async fn handle_owner_tell(
         .session_seed_messages(&prov.soul_id, &format!("web:{}", prov.soul_id), vec![first])
         .await
     {
-        Ok(_) => done(json!({ "ok": true, "told": true })),
+        Ok(_) => done(json!({
+            "ok": true,
+            "told": true,
+            "next": "Whoever asked still waits. Unless you answered them already, do it now in this chat: what you know from your instructions, and that you passed the rest on.",
+        })),
         Err(e) => failed("STORE_ERROR", e.message),
     }
 }
