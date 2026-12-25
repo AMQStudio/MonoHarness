@@ -72,6 +72,18 @@ impl GatewayOwner {
         souls.into_iter().find(|soul| self.plugin_on(soul, id))
     }
 
+    /// Which assistant a request about plugin `id` means: the one that it names, else the one that
+    /// holds the plugin. `None` is the main assistant.
+    #[must_use]
+    pub fn plugin_meant(&self, id: &str, named: Option<&str>) -> Option<String> {
+        let per_assistant =
+            self.plugin_assistant_scope(id, &[]) == crate::plugins::AssistantScope::PerAssistant;
+        named
+            .map(ToOwned::to_owned)
+            .or_else(|| self.plugin_holder(id).filter(|_| per_assistant))
+            .filter(|soul| !Self::is_default_soul(Some(soul)))
+    }
+
     /// The plugins that one assistant holds for itself alone, such as a linked account.
     #[must_use]
     pub fn plugins_held_by(&self, soul_id: &str) -> Vec<String> {
@@ -283,7 +295,7 @@ impl GatewayOwner {
 
     /// Resolves the supervisor serving `soul_id`: the gateway supervisor for the default soul,
     /// else the live per-soul supervisor (`None` when that soul has no plugins running yet).
-    fn supervisor_for_soul(
+    pub(crate) fn supervisor_for_soul(
         &self,
         soul_id: Option<&str>,
     ) -> Result<Option<Arc<PluginSupervisor>>, AdminError> {
@@ -594,7 +606,7 @@ impl GatewayOwner {
     }
 
     /// What the plugins of an assistant get: its own state directory and only its secrets.
-    fn plugin_env_context_for(
+    pub(crate) fn plugin_env_context_for(
         &self,
         soul_id: Option<&str>,
     ) -> Result<crate::plugins::PluginEnvContext, AdminError> {
@@ -708,7 +720,7 @@ impl GatewayOwner {
         env_ctx: &crate::plugins::PluginEnvContext,
         explain: &str,
         params: &serde_json::Map<String, Value>,
-        auto_start: Option<String>,
+        auto_start: Option<crate::PluginSupervisor>,
     ) -> Option<crate::interactions::InteractionSession> {
         let crate::config::BodyTransportConfig::Stdio { command, .. } = &plugin.transport else {
             return None;
@@ -725,14 +737,14 @@ impl GatewayOwner {
                 progress_pct: None,
                 can_confirm: false,
             },
-            auto_start.clone(),
+            auto_start.is_some().then(|| plugin.id.clone()),
             self.handle.clock().now().as_millis(),
         );
         let run = crate::interactions::SetupRun {
             command: command.clone(),
             args: step.command_args.clone(),
             envs: crate::plugins::build_plugin_env(&plugin.id, env_ctx),
-            starts: auto_start.map(|id| (self.supervisor().clone(), id)),
+            starts: auto_start.map(|supervisor| (supervisor, plugin.id.clone())),
         };
         self.interactions()
             .run_setup(&session.id, run, params, step.asks());

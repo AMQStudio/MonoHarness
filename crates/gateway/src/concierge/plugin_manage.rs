@@ -83,6 +83,7 @@ pub(super) async fn handle_plugin_manage(
     let action = extract_action_str(&args).unwrap_or("list");
     let plugin_id = extract_plugin_id_arg(&args);
 
+    let named = req_non_empty_str(&args, "soul_id");
     let configured = owner.effective_plugins();
 
     match action {
@@ -93,7 +94,7 @@ pub(super) async fn handle_plugin_manage(
                 let r = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
                 let steps = r.effective_setup_steps(&p.id);
                 let mut status_row =
-                    build_plugin_status_row(owner, &p.id, p.kind.as_str(), p.enabled).await;
+                    build_plugin_status_row(owner, &p.id, p.kind.as_str(), named).await;
                 if let Some(obj) = status_row.as_object_mut() {
                     obj.insert("installed".to_owned(), json!(true));
                     obj.insert("setup_steps".to_owned(), json!(steps));
@@ -253,7 +254,11 @@ pub(super) async fn handle_plugin_manage(
             let Some(p) = configured.iter().find(|p| p.id == pid) else {
                 return not_installed_refusal(owner, pid, action).await;
             };
-            let env_ctx = owner.plugin_env_context();
+            let soul = owner.plugin_meant(pid, named);
+            let env_ctx = match owner.plugin_env_context_for(soul.as_deref()) {
+                Ok(env) => env,
+                Err(err) => return failed("PLUGIN_SETUP_FAILED", err.message),
+            };
             let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
             let steps = readiness.effective_setup_steps(pid);
             let requested_step = args
@@ -283,7 +288,10 @@ pub(super) async fn handle_plugin_manage(
             let auto_start = args
                 .get("auto_start")
                 .and_then(Value::as_bool)
-                .unwrap_or(p.enabled)
+                .unwrap_or_else(|| {
+                    let soul = soul.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+                    owner.plugin_on(soul, pid)
+                })
                 .then(|| pid.to_owned());
 
             match step.kind.as_str() {
@@ -328,7 +336,7 @@ pub(super) async fn handle_plugin_manage(
                         &env_ctx,
                         explain,
                         params.unwrap_or(&none),
-                        auto_start,
+                        auto_start.and_then(|_| supervisor_of(owner, soul.as_deref())),
                     ) else {
                         return refuse(
                             "UNSUPPORTED_SETUP_TRANSPORT",
@@ -377,7 +385,7 @@ pub(super) async fn handle_plugin_manage(
         "list" => {
             let mut rows = Vec::new();
             for p in &configured {
-                rows.push(build_plugin_status_row(owner, &p.id, p.kind.as_str(), p.enabled).await);
+                rows.push(build_plugin_status_row(owner, &p.id, p.kind.as_str(), named).await);
             }
             done(json!({ "ok": true, "action": "list", "plugins": rows }))
         }
@@ -393,14 +401,12 @@ pub(super) async fn handle_plugin_manage(
                         }),
                     );
                 };
-                let row = build_plugin_status_row(owner, &p.id, p.kind.as_str(), p.enabled).await;
+                let row = build_plugin_status_row(owner, &p.id, p.kind.as_str(), named).await;
                 done(json!({ "ok": true, "action": "status", "plugin": row }))
             } else {
                 let mut rows = Vec::new();
                 for p in &configured {
-                    rows.push(
-                        build_plugin_status_row(owner, &p.id, p.kind.as_str(), p.enabled).await,
-                    );
+                    rows.push(build_plugin_status_row(owner, &p.id, p.kind.as_str(), named).await);
                 }
                 done(json!({ "ok": true, "action": "status", "plugins": rows }))
             }
@@ -442,11 +448,9 @@ pub(super) async fn handle_plugin_manage(
                 );
             }
 
-            let soul_id = args
-                .get("soul_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            // An app that nobody holds yet needs a name to be switched on.
+            let meant = owner.plugin_meant(pid, named);
+            let soul_id = named.or(meant.as_deref());
 
             if action == "enable"
                 && soul_id.is_none()
@@ -465,7 +469,8 @@ pub(super) async fn handle_plugin_manage(
 
             // Enforce adapter-readiness before enabling, starting, or restarting.
             if matches!(action, "enable" | "start" | "restart")
-                && let Some(r) = owner.supervisor().readiness(pid).await
+                && let Some(supervisor) = supervisor_of(owner, meant.as_deref())
+                && let Some(r) = supervisor.readiness(pid).await
                 && !r.ready
             {
                 let guidance = plugin_setup_guidance(pid, &r.needs);
@@ -513,7 +518,7 @@ pub(super) async fn handle_plugin_manage(
                         match owner.config_apply(&patch).await {
                             Ok(report) => {
                                 let row =
-                                    build_plugin_status_row(owner, pid, p.kind.as_str(), true)
+                                    build_plugin_status_row(owner, pid, p.kind.as_str(), named)
                                         .await;
                                 done(json!({
                                     "ok": true,
@@ -558,7 +563,7 @@ pub(super) async fn handle_plugin_manage(
                             Ok(report) => {
                                 let _ = owner.plugins_stop(pid).await;
                                 let row =
-                                    build_plugin_status_row(owner, pid, p.kind.as_str(), false)
+                                    build_plugin_status_row(owner, pid, p.kind.as_str(), named)
                                         .await;
                                 done(json!({
                                     "ok": true,
@@ -579,10 +584,12 @@ pub(super) async fn handle_plugin_manage(
                         }
                     }
                 }
-                "start" => match owner.plugins_start(pid).await {
+                "start" => match owner
+                    .plugins_action_soul("start", pid, meant.as_deref())
+                    .await
+                {
                     Ok(()) => {
-                        let row =
-                            build_plugin_status_row(owner, pid, p.kind.as_str(), p.enabled).await;
+                        let row = build_plugin_status_row(owner, pid, p.kind.as_str(), named).await;
                         done(json!({
                             "ok": true,
                             "action": "start",
@@ -590,12 +597,14 @@ pub(super) async fn handle_plugin_manage(
                             "plugin": row,
                         }))
                     }
-                    Err(err) => plugin_lifecycle_error(owner, pid, "start", err),
+                    Err(err) => plugin_lifecycle_error(owner, pid, "start", meant.as_deref(), err),
                 },
-                "stop" => match owner.plugins_stop(pid).await {
+                "stop" => match owner
+                    .plugins_action_soul("stop", pid, meant.as_deref())
+                    .await
+                {
                     Ok(()) => {
-                        let row =
-                            build_plugin_status_row(owner, pid, p.kind.as_str(), p.enabled).await;
+                        let row = build_plugin_status_row(owner, pid, p.kind.as_str(), named).await;
                         done(json!({
                             "ok": true,
                             "action": "stop",
@@ -605,10 +614,12 @@ pub(super) async fn handle_plugin_manage(
                     }
                     Err(err) => failed("PLUGIN_STOP_FAILED", err.message),
                 },
-                "restart" => match owner.plugins_restart(pid).await {
+                "restart" => match owner
+                    .plugins_action_soul("restart", pid, meant.as_deref())
+                    .await
+                {
                     Ok(()) => {
-                        let row =
-                            build_plugin_status_row(owner, pid, p.kind.as_str(), p.enabled).await;
+                        let row = build_plugin_status_row(owner, pid, p.kind.as_str(), named).await;
                         done(json!({
                             "ok": true,
                             "action": "restart",
@@ -616,7 +627,9 @@ pub(super) async fn handle_plugin_manage(
                             "plugin": row,
                         }))
                     }
-                    Err(err) => plugin_lifecycle_error(owner, pid, "restart", err),
+                    Err(err) => {
+                        plugin_lifecycle_error(owner, pid, "restart", meant.as_deref(), err)
+                    }
                 },
                 _ => unreachable!(),
             }

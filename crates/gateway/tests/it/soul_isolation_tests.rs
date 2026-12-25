@@ -1104,6 +1104,15 @@ async fn a_connection_is_handed_to_another_assistant_with_its_account() {
     let on = |soul: &str| owner.plugin_on(soul, "scoped");
     assert!(on("mia") && !on("soul"));
     assert_eq!(owner.plugins_held_by("mia"), ["scoped"]);
+    let ask = json!({ "action": "status", "plugin_id": "scoped" }).to_string();
+    let (_, _, answer) = monoharness_gateway::execute_concierge_action(
+        &owner,
+        "system.plugin_manage",
+        ask.as_bytes(),
+    )
+    .await;
+    assert_eq!(answer["plugin"]["state"], "running", "{answer}");
+    assert_eq!(answer["plugin"]["enabled"], true, "the one who holds it");
 
     owner.plugin_move("scoped", "soul").await.expect("back");
     assert!(linked(&main) && !linked(&mias) && on("soul") && !on("mia"));
