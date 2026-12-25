@@ -5,13 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoharness_reason::{
-    Embedder, GEMMA_MODEL, GEMMA_TOKENIZER, GEMMA_WEIGHTS, LocalGemma, ONNX_LIBRARY,
-};
+use monoharness_reason::{GEMMA_MODEL, GEMMA_TOKENIZER, GEMMA_WEIGHTS, LocalGemma, ONNX_LIBRARY};
 use sha2::{Digest, Sha256};
 
-use crate::clock::Clock;
-use crate::logging::{DiagnosticSink, LogLevel};
+use crate::runlog::RunLog;
 
 const MODEL_URL: &str = "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0";
 const RUNTIME_URL: &str =
@@ -162,17 +159,15 @@ async fn fetch_all(folder: &Path) -> Result<(), String> {
 /// is not there. `then` runs once there are vectors.
 pub(crate) async fn prepare(
     gemma: Arc<LocalGemma>,
-    log: DiagnosticSink,
-    clock: Arc<dyn Clock>,
+    log: RunLog,
     then: impl FnOnce() + Send + 'static,
 ) {
-    let say = |level: LogLevel, what: &str| log.log(clock.now(), level, "embedder", what);
     while !is_complete(gemma.folder()) {
         tokio::time::sleep(HEAD_START).await;
-        say(LogLevel::Info, "fetching EmbeddingGemma 2 (220 MB, once)");
+        log.info("embedder", "fetching EmbeddingGemma 2 (220 MB, once)");
         if let Err(e) = fetch_all(gemma.folder()).await {
-            say(
-                LogLevel::Warn,
+            log.warn(
+                "embedder",
                 &format!("EmbeddingGemma 2 is not here yet, search goes by words: {e}"),
             );
             if RUNTIME.is_none() {
@@ -181,18 +176,11 @@ pub(crate) async fn prepare(
             tokio::time::sleep(TRY_AGAIN).await;
         }
     }
-    let loading = Arc::clone(&gemma);
     let loaded = tokio::task::spawn_blocking(move || {
-        loading.load().map(|()| then()).map_err(|e| e.to_string())
+        gemma.load().map(|()| then()).map_err(|e| e.to_string())
     });
     match loaded.await.unwrap_or_else(|e| Err(e.to_string())) {
-        Ok(()) => say(
-            LogLevel::Info,
-            &format!("EmbeddingGemma 2 is ready ({:?})", gemma.dim_d()),
-        ),
-        Err(e) => say(
-            LogLevel::Warn,
-            &format!("EmbeddingGemma 2 does not load: {e}"),
-        ),
+        Ok(()) => log.info("embedder", "EmbeddingGemma 2 is ready"),
+        Err(e) => log.warn("embedder", &format!("EmbeddingGemma 2 does not load: {e}")),
     }
 }

@@ -62,24 +62,14 @@ impl GatewayRuntime {
                     .await
                     .map_err(|e| GatewayError::ProviderInit(e.to_string()))?,
             };
-            let service = Arc::new(PreQueueService::new(
+            let service = PreQueueService::new(
                 embedder,
                 None,
                 options.diagnostics.clone(),
                 Arc::clone(&options.clock),
                 config.embed.timeout_ms,
-            ));
-            // Whoever brings a model of their own is testing, and needs no download.
-            if let (Some(gemma), None) = (gemma, &options.provider) {
-                let index = Arc::clone(&service);
-                tokio::spawn(crate::gemma_files::prepare(
-                    gemma,
-                    options.diagnostics.clone(),
-                    Arc::clone(&options.clock),
-                    move || index.fill_vectors(),
-                ));
-            }
-            options.seams.pre_queue_service = Some(service);
+            );
+            options.seams.pre_queue_service = Some(Arc::new(service.with_local(gemma)));
         }
 
         let main_provider_override = options.provider.clone();

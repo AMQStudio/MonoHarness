@@ -681,6 +681,21 @@ impl GatewayOwner {
         }
     }
 
+    /// Gets the local model for search in memory ready, which is fetched the first time.
+    pub fn prepare_embedder(&self) {
+        let Some(service) = self.handle().pre_queue_service().cloned() else {
+            return;
+        };
+        if let Some(gemma) = service.local().cloned() {
+            let fill = move || service.fill_vectors();
+            tokio::spawn(crate::gemma_files::prepare(
+                gemma,
+                self.runlog().clone(),
+                fill,
+            ));
+        }
+    }
+
     /// Starts the plugins that assistants switched on for themselves, such as a chat app that is
     /// connected to one of them. Plugins they only inherit start with their first message.
     pub fn start_assistant_plugins(&self) {

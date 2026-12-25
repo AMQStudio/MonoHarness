@@ -606,6 +606,7 @@ pub struct PreQueueService {
     diagnostics: DiagnosticSink,
     clock: Arc<dyn Clock>,
     timeout_ms: u64,
+    local: Option<Arc<LocalGemma>>,
 }
 
 impl fmt::Debug for PreQueueService {
@@ -640,7 +641,20 @@ impl PreQueueService {
             diagnostics,
             clock,
             timeout_ms: timeout_ms.max(1),
+            local: None,
         }
+    }
+
+    /// `local` is the embedder of this service when it is the model in this process.
+    #[must_use]
+    pub(crate) fn with_local(mut self, local: Option<Arc<LocalGemma>>) -> Self {
+        self.local = local;
+        self
+    }
+
+    /// The model that has to be fetched and loaded before there are vectors.
+    pub(crate) fn local(&self) -> Option<&Arc<LocalGemma>> {
+        self.local.as_ref()
     }
 
     /// The embedder itself, for whoever compares texts.

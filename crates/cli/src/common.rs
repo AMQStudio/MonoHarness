@@ -344,6 +344,7 @@ pub(crate) fn start_owner(
         data_dir: store_dir.to_path_buf(),
         owner_actor,
     }));
+    owner.prepare_embedder();
     (supervisor, owner)
 }
 
