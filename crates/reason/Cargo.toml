@@ -12,9 +12,11 @@ genai = "0.7"
 jiff = "0.2.46"
 monoharness-core = { workspace = true }
 monoharness-protocol = { workspace = true, features = ["schema"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"] }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tokenizers = { version = "1.0", default-features = false, features = ["bpe", "convert"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "time", "net"] }
 toml = "0.9"
 

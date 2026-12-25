@@ -22,6 +22,7 @@ pub mod config;
 pub mod config_keys;
 pub mod config_schema;
 pub mod cues;
+mod gemma_files;
 pub mod governance;
 pub mod identity;
 pub mod interactions;

@@ -49,7 +49,15 @@
   with `body_id = "group"`).
 - In a group of a connected app that you named under "May get answers" (`valve.always_answer`), an
   assistant answers what people ask without being called. A small request to the model weighs what
-  was said; news, thanks and what people ask each other stay without an answer.
+  was said; news, thanks and what people ask each other stay without an answer. In a busy group the
+  model is asked less often: EmbeddingGemma 2 on your computer sorts out small talk and finds what
+  reads like a question. In doubt the assistant waits half a minute for people to answer themselves.
+  When somebody there says "not you", it remembers that for the group.
+- **Breaking:** EmbeddingGemma 2 is what search in memory uses unless you set something else
+  (`embed.backend = "embeddinggemma2"`). It runs in the program itself, on the processor, without
+  Python. Its files (220 MB, with ONNX Runtime) are fetched once in the background and kept in
+  `~/.cache/monoharness/embeddinggemma-2`; until then search goes by words. It needs about 450 MB of
+  memory. `embed.backend = "hash"` turns it off. Vectors of the hash embedder are not used by it.
 - Installing a plugin from a release keeps its manifest, skills and pages, not only its program, so
   its steps are described in your language.
 - After the app was away, for instance after a power cut, an open page loads its chat again. A message

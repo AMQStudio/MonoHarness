@@ -646,6 +646,10 @@ impl Default for WebConfig {
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
+    /// # EmbeddingGemma 2
+    /// EmbeddingGemma 2 on this computer, fetched once (220 MB)
+    #[serde(rename = "embeddinggemma2")]
+    EmbeddingGemma2,
     /// # Hash
     /// Deterministic hash embedder (no model needed)
     #[serde(rename = "hash")]
@@ -673,6 +677,7 @@ impl EmbedBackendKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::EmbeddingGemma2 => "embeddinggemma2",
             Self::Hash => "hash",
             Self::EmbeddingGemma2Http => "embeddinggemma2_http",
             Self::EmbeddingGemma2Stdio => "embeddinggemma2_stdio",
@@ -683,6 +688,7 @@ impl EmbedBackendKind {
 
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
+            "embeddinggemma2" => Some(Self::EmbeddingGemma2),
             "hash" => Some(Self::Hash),
             "embeddinggemma2_http" | "sidecar_http" => Some(Self::EmbeddingGemma2Http),
             "embeddinggemma2_stdio" | "sidecar_stdio" => Some(Self::EmbeddingGemma2Stdio),
@@ -713,7 +719,7 @@ pub struct EmbedConfig {
     #[schemars(range(min = 1, max = 600_000), extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub timeout_ms: u64,
     /// # Embedding Model Path
-    /// Local directory containing embedding model weights.
+    /// Folder with the files of the local model; empty for the usual one, which is filled by itself.
     #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings", "x-path" = "exists"))]
     pub model_path: Option<PathBuf>,
     /// # Embedding Endpoint URL
@@ -737,8 +743,8 @@ pub struct EmbedConfig {
 impl Default for EmbedConfig {
     fn default() -> Self {
         Self {
-            backend: EmbedBackendKind::Hash,
-            model_ver: "hash-blake3-v1".to_owned(),
+            backend: EmbedBackendKind::EmbeddingGemma2,
+            model_ver: monoharness_reason::EMBEDDING_GEMMA_2_VER.to_owned(),
             dim_d: 256,
             timeout_ms: 2_000,
             model_path: None,

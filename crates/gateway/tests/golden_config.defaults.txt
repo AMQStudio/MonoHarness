@@ -52,8 +52,8 @@ GatewayConfig {
         prices: {},
     },
     embed: EmbedConfig {
-        backend: Hash,
-        model_ver: "hash-blake3-v1",
+        backend: EmbeddingGemma2,
+        model_ver: "egemma2-256",
         dim_d: 256,
         timeout_ms: 2000,
         model_path: None,
@@ -151,8 +151,8 @@ GatewayConfig {
     "proactive_cap": true
   },
   "embed": {
-    "backend": "hash",
-    "model_ver": "hash-blake3-v1",
+    "backend": "embeddinggemma2",
+    "model_ver": "egemma2-256",
     "dim_d": 256,
     "timeout_ms": 2000,
     "model_path": null,

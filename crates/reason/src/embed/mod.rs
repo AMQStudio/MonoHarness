@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod embeddinggemma2;
 pub mod hash;
+pub mod local;
 pub mod openai;
 pub mod sidecar;
 
@@ -20,6 +21,9 @@ pub use embeddinggemma2::{
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder,
 };
 pub use hash::HashEmbedder;
+pub use local::{
+    GEMMA_MODEL, GEMMA_TOKENIZER, GEMMA_WEIGHTS, LOCAL_GEMMA, LocalGemma, ONNX_LIBRARY,
+};
 pub use openai::{OpenAiEmbedConfig, OpenAiEmbedder};
 pub use sidecar::{ENV_ADAPTER_PYTHON, LocalEmbedSidecar, resolve_adapter_python};
 

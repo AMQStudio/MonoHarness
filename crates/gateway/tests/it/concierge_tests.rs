@@ -3199,6 +3199,50 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
 }
 
+/// "Not you" is remembered for the group, and the next question to the model says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_group_did_not_want_answered_is_remembered_there() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let lesson = "Questions to Joko are for Joko.";
+    *h.provider.classifies.lock().expect("classifies") =
+        Some(json!({ "answer": [], "lesson": lesson }).to_string());
+    let (handle, place) = (h.owner.handle(), "app:group:1");
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
+    let tx = control.wait_connected().await;
+    let asked = || -> Vec<String> {
+        let captured = h.captured.lock().expect("captured");
+        (captured.iter().map(flatten_prompt))
+            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .collect()
+    };
+    for (id, text) in [(1, "I asked Joko, not you"), (2, "Joko, are you coming")] {
+        let payload = json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Sari", "text": text });
+        let sari = ActorId::new("app:user:628222");
+        let percept = Percept::minimal(
+            sari.clone(),
+            PlaceId::new(place),
+            Audience::new([sari, ActorId::new("soul")]),
+            h.clock.now(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+        );
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if asked().len() == usize::try_from(id).expect("small") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let asked = asked();
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[0].contains(lesson));
+    assert!(asked[1].contains(lesson), "{}", asked[1]);
+}
+
 /// When nothing usable comes back about who is meant, the question is not passed over in silence.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {

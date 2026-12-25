@@ -34,10 +34,11 @@ pub use disclosure::{
 pub use embed::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ENV_ADAPTER_PYTHON,
     EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, EmbeddingGemma2Backend,
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, LocalEmbedSidecar,
-    OpenAiEmbedConfig, OpenAiEmbedder, PartitionedSearchResult, TaskPrefix, check_partition_match,
-    is_l2_normalized, l2_normalize, partitioned_cosine, resolve_adapter_python,
-    search_asymmetric_q_to_d, search_partitioned,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, GEMMA_MODEL, GEMMA_TOKENIZER, GEMMA_WEIGHTS,
+    HashEmbedder, LOCAL_GEMMA, LocalEmbedSidecar, LocalGemma, ONNX_LIBRARY, OpenAiEmbedConfig,
+    OpenAiEmbedder, PartitionedSearchResult, TaskPrefix, check_partition_match, is_l2_normalized,
+    l2_normalize, partitioned_cosine, resolve_adapter_python, search_asymmetric_q_to_d,
+    search_partitioned,
 };
 pub use model::{
     CallOutcome, DEFAULT_DISCOVERY_TIMEOUT, DEFAULT_OUTPUT_LIMIT_PARAM, DiscoveredModel,

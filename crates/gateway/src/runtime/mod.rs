@@ -22,7 +22,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::Clock;
 use crate::commands::CommandRegistry;
-use crate::config::{BodyTransportConfig, GatewayConfig, PluginConfig};
+use crate::config::{BodyTransportConfig, EmbedBackendKind, GatewayConfig, PluginConfig};
 use crate::cues::CueRecorder;
 use crate::identity::IdentityResolver;
 use crate::logging::{DiagnosticSink, LogLevel};

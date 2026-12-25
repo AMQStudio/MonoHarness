@@ -950,7 +950,7 @@ fn select_extracted_binary(
     )
 }
 
-fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(extract_dir).map_err(|e| {
         format!(
             "failed to create extract dir '{}': {e}",

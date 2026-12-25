@@ -54,9 +54,14 @@ impl GatewayRuntime {
         }
 
         if options.seams.pre_queue_service.is_none() {
-            let embedder = build_embedder_from_config_async(&config.embed, secrets)
-                .await
-                .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
+            let gemma = (config.embed.backend == EmbedBackendKind::EmbeddingGemma2)
+                .then(|| crate::prequeue::local_gemma(&config.embed));
+            let embedder: Arc<dyn monoharness_reason::Embedder> = match &gemma {
+                Some(gemma) => Arc::clone(gemma) as _,
+                None => build_embedder_from_config_async(&config.embed, secrets)
+                    .await
+                    .map_err(|e| GatewayError::ProviderInit(e.to_string()))?,
+            };
             let service = Arc::new(PreQueueService::new(
                 embedder,
                 None,
@@ -64,6 +69,16 @@ impl GatewayRuntime {
                 Arc::clone(&options.clock),
                 config.embed.timeout_ms,
             ));
+            // Whoever brings a model of their own is testing, and needs no download.
+            if let (Some(gemma), None) = (gemma, &options.provider) {
+                let index = Arc::clone(&service);
+                tokio::spawn(crate::gemma_files::prepare(
+                    gemma,
+                    options.diagnostics.clone(),
+                    Arc::clone(&options.clock),
+                    move || index.fill_vectors(),
+                ));
+            }
             options.seams.pre_queue_service = Some(service);
         }
 
