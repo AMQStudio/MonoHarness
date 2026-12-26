@@ -6,7 +6,7 @@ const points = (easing: string) => easing.slice(7, -1).split(", ").map(Number);
 
 describe("springs", () => {
   it("are the same in the stylesheet", () => {
-    const css = readFileSync("src/index.css", "utf8");
+    const css = readFileSync("src/kit/styles.css", "utf8");
     for (const [name, spring] of Object.entries(SPRINGS)) {
       const { ms, easing } = springCurve(spring);
       expect(css).toContain(`--${name}-ms: ${ms}ms;`);

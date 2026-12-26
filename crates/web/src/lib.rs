@@ -17,6 +17,7 @@ pub mod artifacts;
 pub mod assets;
 pub mod auth;
 mod chat_log;
+pub mod embed_server;
 pub mod hosted;
 pub mod plugin_ui;
 pub mod routes;

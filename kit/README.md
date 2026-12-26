@@ -24,7 +24,10 @@ building with zero migration (it imports its own sources directly).
   `@monoharness/kit/api/client`, `@monoharness/kit/i18n`,
   `@monoharness/kit/lib/utils`, `@monoharness/kit/kit/*` entry points,
   and transpile the package with their bundler (e.g. Next.js
-  `transpilePackages`). Runtime libraries are **peer dependencies**:
+  `transpilePackages`). `MonoApp` from `@monoharness/kit/kit/MonoApp` is
+  the whole app: a hosted Mono passes its own `client`, slots and share
+  handler. Its stylesheet is `@monoharness/kit/styles.css`; import
+  Tailwind before it. Runtime libraries are **peer dependencies**:
   each consumer provides its own React/Zustand/etc. versions.
 
 Kit sources are consumer-portable on purpose:

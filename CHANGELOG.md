@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.0-rc.4 (unreleased)
+
+### Breaking changes
+
+- `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
+  `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
+
+### Faster, and one app for every host
+
+- The list of chats no longer gets slower with every assistant that has nothing to do: their history
+  is read without loading it all and without writing to the disk.
+- `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
+  version looks and moves exactly like MonoHarness without copying anything.
+- `monoharness embed-server` holds the memory model (EmbeddingGemma 2, about 330 MB of memory) once
+  for several installations on one computer; see "Several installations on one computer" in
+  `docs/install.md`.
+
 ## v0.1.0-rc.3 (2026-12-26)
 
 ### Breaking changes

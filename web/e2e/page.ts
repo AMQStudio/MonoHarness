@@ -5,8 +5,9 @@ import { expect, type Locator, type Page } from "@playwright/test";
 export async function ensureSidebarOpen(page: Page): Promise<Locator> {
   const sidebar = page.getByTestId("sidebar");
   // On a phone an open panel covers the chat and its way back to the list.
-  const panel = page.getByTestId("side-panel");
-  if ((await panel.isVisible().catch(() => false)) && (await panel.getAttribute("inert")) === null) {
+  // One that is closing is inert and may be gone a moment later, so both are asked at once.
+  const panel = page.locator('[data-testid="side-panel"]:not([inert])');
+  if (await panel.isVisible()) {
     const back = panel.getByRole("button", { name: "Back to chat" });
     if (await back.isVisible().catch(() => false)) await back.click();
   }

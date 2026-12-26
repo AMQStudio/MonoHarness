@@ -1,4 +1,4 @@
-/** Neutral roles per theme; the values of src/index.css, for places CSS variables cannot reach (plugin frames). */
+/** Neutral roles per theme; the values of styles.css, for places CSS variables cannot reach (plugin frames). */
 export const THEME = {
   light: {
     canvas: "#ffffff", sidebar: "#efeeea", surface: "#ffffff", surface2: "#f1f0ec", hover: "#e6e5df",

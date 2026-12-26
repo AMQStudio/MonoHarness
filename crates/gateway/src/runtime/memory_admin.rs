@@ -216,7 +216,8 @@ pub(super) fn list_all_store_actors(
         }
     }
     for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
-        let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+        let store =
+            SegmentedStore::open_to_read(StoreConfig::new(dir)).map_err(GatewayError::from)?;
         for actor in store.store_actors().map_err(GatewayError::from)? {
             set.insert(actor);
         }
@@ -264,7 +265,7 @@ pub(super) fn collect_all_souls_memory_stats(
         out.insert(sid.clone(), core_memory_stats(&soul.core));
     }
     for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
-        if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir))
+        if let Ok(store) = SegmentedStore::open_to_read(StoreConfig::new(dir))
             && let Ok(events) = store.inventory_events(None)
         {
             out.insert(
@@ -295,7 +296,8 @@ pub(super) fn inventory_all_stores(
         total = total.saturating_add(count);
     }
     for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
-        let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+        let store =
+            SegmentedStore::open_to_read(StoreConfig::new(dir)).map_err(GatewayError::from)?;
         total = total.saturating_add(store.inventory_events(actors).map_err(GatewayError::from)?);
     }
     if let Some(um) = &ctx.user_memory {
@@ -389,7 +391,7 @@ pub(super) fn with_soul_store<T: Default>(
     if !dir.join("hot.db").is_file() {
         return Ok(T::default());
     }
-    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+    let store = SegmentedStore::open_to_read(StoreConfig::new(dir)).map_err(GatewayError::from)?;
     read(&store).map_err(GatewayError::from)
 }
 
@@ -630,7 +632,7 @@ pub(super) fn search_messages_inner(
         .into_iter()
         .filter(|(sid, _)| wanted(sid))
     {
-        if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir)) {
+        if let Ok(store) = SegmentedStore::open_to_read(StoreConfig::new(dir)) {
             collect_from_store(&sid, &store, None);
         }
     }
