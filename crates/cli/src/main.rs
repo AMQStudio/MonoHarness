@@ -9,6 +9,7 @@ use clap::Parser;
 use monoharness_cli::{Cli, Commands, execute_cli};
 
 fn main() -> ExitCode {
+    monoharness_gateway::supervisor::forbid_library_telemetry();
     let cli = Cli::parse();
     if let Some(Commands::BuiltinWorkspace { args }) = cli.command {
         monoharness_cli::run_builtin_workspace(&args);

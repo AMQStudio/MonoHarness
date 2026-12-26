@@ -796,6 +796,7 @@ export const api = {
         icon_url: e.icon_url ? prefixApiUrl(str(e.icon_url)) : undefined,
         icon_svg: typeof e.icon_svg === "string" && e.icon_svg.trim() ? e.icon_svg : undefined,
         assistant_scope: scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined,
+        summary: e.summary && typeof e.summary === "object" ? (e.summary as Record<string, string>) : undefined,
         description,
         repo: e.repo ? str(e.repo) : e.release_repo ? str(e.release_repo) : undefined,
         installed: Boolean(e.installed),

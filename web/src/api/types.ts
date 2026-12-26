@@ -805,6 +805,8 @@ export interface MarketplaceEntry {
   icon_url?: string;
   icon_svg?: string;
   assistant_scope?: "all_assistants" | "per_assistant";
+  /** What it does, by language. */
+  summary?: Record<string, string>;
   description?: string;
   repo?: string;
   installed?: boolean;

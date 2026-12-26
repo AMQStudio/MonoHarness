@@ -178,6 +178,15 @@ describe("Plugins", () => {
     expect(row).not.toHaveTextContent("cannot enable");
     expect(toggle).toHaveAttribute("aria-checked", "false");
   });
+
+  it("describes an app of the catalog in the language of the screen", async () => {
+    mockApi({ listPlugins: [], listMarketplace: [{ id: "chat", name: "Chat", description: "Talk there.", summary: { en: "Talk there.", id: "Ngobrol di sana." } }] });
+    open("plugins");
+    expect(await screen.findByTestId("available-chat")).toHaveTextContent("Talk there.");
+    act(() => useStore.setState({ resolvedLocale: "id" }));
+    expect(screen.getByTestId("available-chat")).toHaveTextContent("Ngobrol di sana.");
+    act(() => useStore.setState({ resolvedLocale: "en" }));
+  });
 });
 
 describe("Permissions", () => {

@@ -123,6 +123,7 @@ export function Plugins() {
   const t = useT();
   const api = useMonoApi();
   const managed = useManaged();
+  const locale = useStore((s) => s.resolvedLocale);
   const item = useStore((s) => s.settingsItem);
   const souls = useStore((s) => s.souls);
   const loadContributions = useStore((s) => s.loadContributions);
@@ -162,7 +163,7 @@ export function Plugins() {
 
   const install = async (body: { id?: string; repo?: string }) => { await api.installPlugin(body); await reload(); };
   const needle = query.trim().toLowerCase();
-  const offered = catalog.filter((m) => !m.installed && !plugins?.some((p) => p.id === m.id)).filter((m) => `${getPluginDisplayName(m)} ${m.description ?? ""}`.toLowerCase().includes(needle));
+  const offered = catalog.filter((m) => !m.installed && !plugins?.some((p) => p.id === m.id)).map((m) => ({ ...m, description: fieldText(m.summary, locale) || m.description })).filter((m) => `${getPluginDisplayName(m)} ${m.description ?? ""}`.toLowerCase().includes(needle));
   return (
     <Page title={t.plugins} lead={t.setPluginsLead}>
       <div className="space-y-4">
