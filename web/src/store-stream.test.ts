@@ -452,13 +452,32 @@ describe("an app that goes away while a message is sent", () => {
     const subscribeEvents = (_cb: unknown, lost: typeof connection) => { connection = lost; return () => undefined; };
     Object.assign(getMonoApiClient(), { listMessages: async () => ({ messages }), getActiveTurns: async () => [], subscribeEvents });
     await useStore.getState().init().catch(() => undefined);
-    useStore.setState({ activePlace: "web:test-place", messages: [] });
+    useStore.setState({ activePlace: "web:test-place", messages: [{ id: "0", role: "assistant", text: "Hello." } as UiMessage] });
     connection(false);
     await useStore.getState().sendMessage("Keep it");
     expect(useStore.getState().messages.at(-1)?.error_code).toBe("app_unreachable");
     connection(false);
     const shown = () => useStore.getState().messages.map((m) => m.error_code ?? m.text);
     await vi.waitFor(() => expect(shown()).toEqual(arrived ? ["Keep it", "Kept."] : ["Keep it", "app_unreachable"]));
+  });
+});
+
+describe("an answer that ends while the page loads", () => {
+  it("is shown, though it ended after the chat was read and before the page heard anything", async () => {
+    let connection: (lost: boolean) => void = () => undefined;
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const said = { id: "1", role: "user", text: "Wait for it", turn_id: "t1" } as UiMessage;
+    const half = { id: "2", role: "assistant", text: "", turn_id: "t1", pending: true } as UiMessage;
+    const listMessages = vi.fn(async () => ({ messages: [said, { ...half, text: "There.", pending: false }] }));
+    const ended = { turn_id: "t1", soul_id: "soul", place: "web:test-place", started_at_ms: 1, status: "completed" };
+    Object.assign(getMonoApiClient(), { listMessages, getActiveTurns: async () => [ended], subscribeEvents: (_cb: unknown, lost: typeof connection) => { connection = lost; return () => undefined; } });
+    await useStore.getState().init().catch(() => undefined);
+    useStore.setState({ activePlace: "web:test-place", messages: [said, half], messagesByPlace: {} });
+    listMessages.mockClear();
+    connection(false);
+    await vi.waitFor(() => expect(useStore.getState().messages.at(-1)).toMatchObject({ text: "There.", pending: false }));
+    expect(listMessages).toHaveBeenCalledTimes(1);
   });
 });
 

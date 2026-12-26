@@ -76,6 +76,7 @@ export const SidePanel = memo(function SidePanel() {
   const sidebarWidth = useStore((s) => s.paneWidths.sidebar);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
   const { panel, preview, contributions, chat, hasChanges, view, missing, open } = useSidePanelState();
+  const before = useStore((s) => s.panelBefore);
   const covers = !useMedia(WIDE);
   const phone = useMedia(PHONE);
   const ref = useRef<HTMLElement | null>(null);
@@ -129,6 +130,10 @@ export const SidePanel = memo(function SidePanel() {
     ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(PREVIEW_TAB) } }] : []),
   ];
   const current = own ?? (view ? panelKey(view) : panel);
+  // What a file was opened from stays behind it, so closing the file leads back to the same folder.
+  const opened = panel === PREVIEW_TAB || panel === CHANGES_TAB;
+  const baseView = opened ? before ? findPanel(contributions, before) : undefined : view;
+  const base = chat && baseView?.under === "files" ? FILES_TAB : opened ? before && OWN_TABS.includes(before) ? before : undefined : own;
   last.current = (
     <>
       {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={MIN_PANEL} keep={CHAT_MIN + leftOccupied} onDrag={(w) => dragPane("--right-w", w)} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
@@ -139,16 +144,19 @@ export const SidePanel = memo(function SidePanel() {
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto max-md:pb-[env(safe-area-inset-bottom,0px)] md:rounded-b-3xl">
         <Guard of={`${chat?.place} ${current}`}>
-        {chat && own ? (
-          <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">
-            {own === TASKS_TAB ? <Tasks chat={chat} /> : own === FILES_TAB ? <Files /> : <Profile chat={chat} />}
+        {chat && base ? (
+          <div key={`${chat.place} ${base}`} hidden={opened} className="mono-place px-3 pb-6">
+            {base === TASKS_TAB ? <Tasks chat={chat} /> : base === FILES_TAB ? <Files /> : <Profile chat={chat} />}
           </div>
-        ) : panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
+        ) : baseView ? (
+          <div key={panelKey(baseView)} hidden={opened} className="h-full">
+            <Suspense fallback={null}><PluginWebviewHost contribution={baseView} /></Suspense>
+          </div>
+        ) : null}
+        {panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
           <div className="p-3">
             <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} bytes={preview.bytes} textContent={preview.text} />
           </div>
-        ) : view ? (
-          <Suspense fallback={null}><PluginWebviewHost key={panelKey(view)} contribution={view} /></Suspense>
         ) : null}
         </Guard>
       </div>
