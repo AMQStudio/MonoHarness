@@ -138,3 +138,17 @@ it("an opened file has a cross; the panel goes back to what it showed", () => {
   fireEvent.keyDown(screen.getByRole("tab", { name: "notes.txt" }), { key: "Delete" });
   expect(screen.queryByRole("tab", { name: "notes.txt" })).toBeNull();
 });
+
+it("what a file was opened from stays behind it, so closing the file leads back to the same folder", async () => {
+  const none = { sidebar_views: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] };
+  const contributions = { ...none, ...flattenContributions({ contributions: [{ plugin_id: "work", chat_panels: [{ id: "folder", title: "Workspace", entry: "folder.html" }] }] }) };
+  const { container } = renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: "work:folder", pluginPreview: null, messages: [], contributions });
+  await waitFor(() => expect(container.querySelector("iframe")).not.toBeNull());
+  const folder = container.querySelector("iframe");
+  act(() => useStore.getState().setPluginPreview({ name: "a.txt", text: "rice" }));
+  expect(container.querySelector("iframe")).toBe(folder);
+  expect(folder).not.toBeVisible();
+  fireEvent.click(screen.getByTitle("Close"));
+  expect(container.querySelector("iframe")).toBe(folder);
+  expect(folder).toBeVisible();
+});

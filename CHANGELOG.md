@@ -30,6 +30,13 @@
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
 
+### Fixed
+
+- An answer that ended while the page was loading no longer stays at "Thinking" until the next
+  reload.
+- Closing a file leads back to the folder it was opened from, not to the first folder.
+- The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+
 ## v0.1.0-rc.3 (2026-12-26)
 
 ### Breaking changes

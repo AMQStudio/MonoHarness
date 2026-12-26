@@ -1229,7 +1229,11 @@ export const useStore = create<State>((set, get) => ({
     }, (lost) => {
       set({ connectionLost: lost });
       if (lost) return;
+      const { activePlace, messages } = get();
+      const last = messages.at(-1);
       if (heardBefore) catchUp();
+      // An answer that ended after the chat was read, but before this page could hear it.
+      else if (activePlace && (!last || last.role === "user" || last.pending)) rereadMessages(activePlace, set, get);
       heardBefore = true;
     });
     stopListening = () => { stopSleep(); stopEvents(); };

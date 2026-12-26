@@ -152,7 +152,7 @@ test.describe("side panel and viewers", () => {
   test("Word viewer renders document text", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "Word" }).click();
-    const docxFrame = panel.getByTestId("docx-sandbox-iframe").or(panel.locator("iframe")).first().contentFrame();
+    const docxFrame = panel.getByTestId("docx-sandbox-iframe").contentFrame();
     await expect(docxFrame.getByText("Quarterly Report Heading")).toBeVisible({ timeout: 10_000 });
   });
 
