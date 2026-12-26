@@ -1350,10 +1350,10 @@ mod tests {
             "[soul]\nname = \"Nova\"\nlanguage = \"id\"\ntimezone = \"Asia/Jakarta\"\n",
             "[model]\nalias = \"alias-5\"\ndaily_token_budget = 250000\n",
             "[valve]\nmode = \"partial\"\nquiet_hours = true\n",
-            "quiet_hours_start = \"22:00\"\nquiet_hours_end = \"06:00\"\n",
+            "quiet_hours_start = \"22:15\"\nquiet_hours_end = \"06\"\n",
         ));
-        assert_eq!(live_only.valve.quiet_start_hour(), Some(22));
-        assert_eq!(live_only.valve.quiet_end_hour(), Some(6));
+        let window = live_only.valve.quiet_window();
+        assert_eq!((window.start, window.end), (22 * 60 + 15, 6 * 60));
         assert!(restart_required_keys(&old, &live_only).is_empty());
         for key in ["valve.quiet_hours_start", "valve.quiet_hours_end"] {
             let desc = find_setting(key).unwrap_or_else(|| panic!("missing '{key}'"));

@@ -1,5 +1,5 @@
 import { CalendarClock, Hash, Pin } from "lucide-react";
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 import type { Conversation, Soul } from "../api/types";
 import { chatName, lastLine, shortWhen } from "../lib/chats";
 import { tint } from "../lib/look";
@@ -43,27 +43,39 @@ export function ChatFace({ chat, souls, size = 44 }: { chat: Conversation; souls
   return first ? <BotAvatar soul={first} size={size} /> : <span className="shrink-0 rounded-[32%] bg-surface2" style={{ width: size, height: size }} />;
 }
 
+/** How long a finger holds a chat row before its menu opens. */
+const LONG_PRESS_MS = 480;
+
 /** A conversation in the list. It re-renders only when its own data or state changes. */
-export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, renaming, onMenu, onRenamed }: {
+export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, renaming, phone = false, onMenu, onRenamed }: {
   chat: Conversation;
   souls: readonly Soul[];
   waiting: boolean;
   pinned: boolean;
   renaming: boolean;
+  phone?: boolean;
   onMenu: (chat: ChatRef, anchor: HTMLElement) => void;
   onRenamed: () => void;
 }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
-  const active = useStore((s) => s.activePlace === chat.place && !s.scheduledPage);
+  const active = useStore((s) => !phone && s.activePlace === chat.place && !s.scheduledPage);
   const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
   const unread = useStore((s) => (active ? 0 : s.unreadPlaces[chat.place] ?? 0));
   const promise = useStore((s) => !active && Boolean(s.promiseAlertsByPlace[chat.place]));
   const draft = useStore((s) => (active ? "" : s.drafts[chat.place]?.trim() ?? ""));
   const selectSession = useStore((s) => s.selectSession);
-  const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
   const name = chatName(chat, souls, t);
   const ref = { place: chat.place, title: name };
+  const press = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const heldRef = useRef(false);
+  const cancelPress = () => {
+    if (press.current) {
+      window.clearTimeout(press.current.timer);
+      press.current = null;
+    }
+  };
+  useEffect(() => cancelPress, []);
   const last = chat.last_message;
   const troubled = chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble);
   const speaker = last?.from === "person" ? t.you : chat.kind === "app" ? souls.find((x) => x.id === last?.from)?.name : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
@@ -75,12 +87,35 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        onClick={() => { void selectSession(chat.place); setLayerOpen(false); }}
+        onClick={() => {
+          if (heldRef.current) { heldRef.current = false; return; }
+          void selectSession(chat.place);
+        }}
         onContextMenu={(e) => { e.preventDefault(); onMenu(ref, e.currentTarget); }}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "touch") return;
+          const anchor = e.currentTarget;
+          heldRef.current = false;
+          cancelPress();
+          const timer = window.setTimeout(() => {
+            press.current = null;
+            heldRef.current = true;
+            navigator.vibrate?.(10);
+            onMenu(ref, anchor);
+          }, LONG_PRESS_MS);
+          press.current = { timer, x: e.clientX, y: e.clientY };
+        }}
+        onPointerMove={(e) => {
+          const p = press.current;
+          if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) cancelPress();
+        }}
+        onPointerUp={cancelPress}
+        onPointerCancel={cancelPress}
+        onPointerLeave={cancelPress}
         onKeyDown={(e) => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); onMenu(ref, e.currentTarget); } }}
         style={tint(souls.find((x) => x.id === chat.main))}
         className={cn(
-          "group/row flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors",
+          "group/row flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors max-md:select-none max-md:[-webkit-touch-callout:none]",
           coloured ? "bg-who text-white" : active ? "bg-canvas" : "hover:bg-canvas/55 active:bg-hover",
         )}
       >

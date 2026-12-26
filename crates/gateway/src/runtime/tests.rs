@@ -331,3 +331,40 @@ fn what_is_written_in_another_chat_stands_there_too() {
     assert_eq!(there.len(), 1);
     assert_eq!(there[0].payload.as_bytes(), b"jam 10 bisa");
 }
+
+#[test]
+fn a_daily_schedule_runs_once_on_a_day_whose_clock_is_changed() {
+    let mapper = Some(monoharness_core::LocalCronMapper(jiff_cron_mapper));
+    let at = |text: &str| {
+        let ms = text
+            .parse::<jiff::Timestamp>()
+            .expect("a time")
+            .as_millisecond();
+        Time::from_millis(u64::try_from(ms).expect("after 1970"))
+    };
+    let next = |cron: &str, after: &str| {
+        monoharness_core::next_cron_due_ms_with_tz(cron, at(after), "Europe/Berlin", mapper)
+            .expect("a next time")
+    };
+    // 25 October 2026: 02:30 comes twice, first in summer time.
+    let first = at("2026-10-25T00:30:00Z");
+    assert_eq!(next("30 2 * * *", "2026-10-24T12:00:00Z"), first);
+    assert_eq!(
+        next("30 2 * * *", "2026-10-25T00:30:00Z"),
+        at("2026-10-26T01:30:00Z")
+    );
+    // What runs every half hour does not pause for that hour.
+    assert_eq!(
+        next("*/30 * * * *", "2026-10-25T00:30:00Z"),
+        at("2026-10-25T01:00:00Z")
+    );
+    // 29 March 2026: 02:30 is left out, so it runs when the clock goes on at 03:00.
+    assert_eq!(
+        next("30 2 * * *", "2026-03-28T12:00:00Z"),
+        at("2026-03-29T01:00:00Z")
+    );
+    assert_eq!(
+        next("30 2 * * *", "2026-03-29T01:00:00Z"),
+        at("2026-03-30T00:30:00Z")
+    );
+}

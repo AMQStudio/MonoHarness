@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
+import { useT } from "../useT";
 import { cn } from "../../lib/utils";
 
 interface ParsedSlide {
@@ -34,6 +35,7 @@ function resolveSlideNum(path: string): number | null {
 }
 
 export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
+  const t = useT();
   const [slides, setSlides] = useState<ParsedSlide[]>([]);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -103,7 +105,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
       })
       .catch((e) => {
         if (!alive) return;
-        setError(e instanceof Error ? e.message : "Could not parse presentation");
+        setError(e instanceof Error ? e.message : t.pptxParseError);
         setLoading(false);
       });
 
@@ -113,13 +115,13 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
         URL.revokeObjectURL(url);
       }
     };
-  }, [buffer]);
+  }, [buffer, t.pptxParseError]);
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="pptx-loading">
+      <div className="mono-late flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="pptx-loading">
         <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-        Loading slides…
+        {t.loadingSlides}
       </div>
     );
   }
@@ -127,7 +129,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
   if (error || slides.length === 0) {
     return (
       <div className="p-6 text-center text-xs text-mutedfg" data-testid="pptx-fallback">
-        {error ?? "No slides found in this presentation. Click Download to view locally."}
+        {error ?? t.pptxEmpty}
       </div>
     );
   }
@@ -144,13 +146,13 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
           variant="outline"
           disabled={index <= 0}
           onClick={() => setIndex((i) => Math.max(0, i - 1))}
-          aria-label="Previous slide"
+          aria-label={t.previousSlide}
         >
           <ChevronLeft className="size-3.5" aria-hidden="true" />
-          Prev
+          {t.prevShort}
         </Button>
         <span className="font-mono text-xs text-mutedfg" data-testid="pptx-slide-counter">
-          Slide {index + 1} / {slides.length}
+          {t.slideCounter.replace("{n}", String(index + 1)).replace("{total}", String(slides.length))}
         </span>
         <Button
           type="button"
@@ -158,9 +160,9 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
           variant="outline"
           disabled={index >= slides.length - 1}
           onClick={() => setIndex((i) => Math.min(slides.length - 1, i + 1))}
-          aria-label="Next slide"
+          aria-label={t.nextSlide}
         >
-          Next
+          {t.nextShort}
           <ChevronRight className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
@@ -169,7 +171,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
         {heading ? (
           <h3 className="text-lg font-semibold leading-snug text-fg">{heading}</h3>
         ) : (
-          <p className="text-xs italic text-mutedfg">Slide {current.number}</p>
+          <p className="text-xs italic text-mutedfg">{t.slideLabel.replace("{n}", String(current.number))}</p>
         )}
         {body.length > 0 ? (
           <ul className="mt-3 space-y-1.5 text-sm leading-relaxed text-fg2">
@@ -197,7 +199,7 @@ export default function PptxViewer({ buffer }: { buffer: ArrayBuffer }) {
 
       {current.notes ? (
         <div className="rounded-xl border border-border bg-surface2/50 p-3 text-xs text-fg2">
-          <span className="font-semibold text-fg">Notes: </span>
+          <span className="font-semibold text-fg">{t.slideNotes} </span>
           {current.notes}
         </div>
       ) : null}

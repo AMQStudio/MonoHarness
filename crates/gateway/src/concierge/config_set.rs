@@ -275,7 +275,7 @@ fn validate_setting_value(desc: &SettingDescriptor, key: &str, val: &Value) -> R
             }
             if matches!(key, "valve.quiet_hours_start" | "valve.quiet_hours_end")
                 && !s.trim().is_empty()
-                && let Err(reason) = crate::config::parse_quiet_hour_str(s)
+                && let Err(reason) = crate::config::parse_quiet_time(s)
             {
                 return Err(json!({
                     "code": "INVALID_CONFIG_VALUE",

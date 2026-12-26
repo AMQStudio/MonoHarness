@@ -6,9 +6,7 @@ use crate::approvals::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, DEDUP_COOLDOWN_S, MAX_PENDING_QUEUE,
     MAX_PROMPTS_PER_HOUR,
 };
-use crate::quiet_hours::{
-    DIGEST_HOURS_LOCAL, PROACTIVE_DAILY_CAP, QUIET_END_HOUR, QUIET_START_HOUR,
-};
+use crate::quiet_hours::{DIGEST_HOURS_LOCAL, PROACTIVE_DAILY_CAP, QuietWindow};
 use crate::rbac::RbacConfig;
 use crate::roles::{PHYSICAL_PRESENCE_TTL_S, PHYSICAL_ROOM_RADIUS_M, ROOM_PRESENCE_TTL_S};
 
@@ -114,8 +112,7 @@ pub struct ValveConfig {
     pub dedup_cooldown_s: u64,
 
     // Quiet hours & digests
-    pub quiet_start_hour: u8,
-    pub quiet_end_hour: u8,
+    pub quiet_window: QuietWindow,
     pub digest_hours_local: [u8; 3],
 
     // Generic RBAC narrowing
@@ -166,8 +163,7 @@ impl Default for ValveConfig {
             max_prompts_per_hour: MAX_PROMPTS_PER_HOUR,
             max_pending_queue: MAX_PENDING_QUEUE,
             dedup_cooldown_s: DEDUP_COOLDOWN_S,
-            quiet_start_hour: QUIET_START_HOUR,
-            quiet_end_hour: QUIET_END_HOUR,
+            quiet_window: QuietWindow::default(),
             digest_hours_local: DIGEST_HOURS_LOCAL,
             rbac_enabled: true,
             rbac: None,

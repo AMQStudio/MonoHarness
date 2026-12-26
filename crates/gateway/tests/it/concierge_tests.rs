@@ -3106,6 +3106,72 @@ async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first(
     assert_eq!(fired, [wanted]);
 }
 
+/// A watch, and what runs all the time, wait for the end of the quiet time and then come once. A
+/// time that somebody chose is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn only_what_somebody_gave_a_time_starts_in_the_quiet_time() {
+    const HOUR_MS: u64 = 3_600_000;
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.quiet_hours = true;
+    cfg.valve.quiet_hours_start = Some("22:00".to_owned());
+    cfg.valve.quiet_hours_end = Some("07:00".to_owned());
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let now = || h.rt.handle().clock().now().as_millis();
+    let evening = 22 * HOUR_MS + 30 * 60_000;
+    let day = 24 * HOUR_MS;
+    h.clock.advance_by((day + evening - now() % day) % day);
+    for more in [
+        json!({ "label": "Watch", "watch": "tg:dm:7" }),
+        json!({ "label": "Always", "cron": "*/15 * * * *" }),
+        json!({ "label": "Chosen", "cron": "0 23 * * *" }),
+    ] {
+        let mut made =
+            json!({ "action": "create", "timezone": "UTC", "prompt": "Go", "place": "web:soul" });
+        made.as_object_mut()
+            .expect("object")
+            .extend(more.as_object().expect("object").clone());
+        let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+        made.expect("created");
+    }
+    let joko = ActorId::new("tg:user:7");
+    let percept = Percept::minimal(
+        joko.clone(),
+        PlaceId::new("tg:dm:7"),
+        Audience::new([joko, ActorId::new("soul")]),
+        h.rt.handle().clock().now(),
+        OpaquePayload::from_bytes(br#"{"text":"Parking?","sender_name":"Joko"}"#),
+    );
+    let heard = monoharness_core::Input::Percept(Box::new(percept));
+    h.rt.handle().submit_and_wait(heard).await.expect("heard");
+
+    let started = async |label: &str| {
+        let log = h.rt.handle().read_events().await.expect("log");
+        let title = format!("[Scheduled: {label}]");
+        (log.iter())
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            .filter(|e| String::from_utf8_lossy(e.payload.as_bytes()).starts_with(&title))
+            .count()
+    };
+    let wait_for = async |label: &str| {
+        for _ in 0..200 {
+            if started(label).await > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{label} did not start");
+    };
+    h.clock.advance_by(HOUR_MS);
+    wait_for("Chosen").await;
+    assert_eq!((started("Watch").await, started("Always").await), (0, 0));
+
+    h.clock.advance_by(8 * HOUR_MS);
+    wait_for("Watch").await;
+    wait_for("Always").await;
+    assert_eq!((started("Watch").await, started("Always").await), (1, 1));
+    h.shutdown().await;
+}
+
 /// One that ran once and is over starts again when it gets a new time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_schedule_that_is_over_runs_again_at_a_new_time() {

@@ -1,10 +1,13 @@
-import { ArrowLeft, Bot, Cpu, Puzzle, Shield, SlidersHorizontal, Terminal, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Bot, ChevronRight, Cpu, Puzzle, Shield, SlidersHorizontal, Terminal, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
-import { Guard } from "../ui/guard";
+import { PHONE, useMedia } from "../../lib/useMedia";
 import { SETTINGS_SECTIONS, useStore, type DeploymentMode, type SettingsSection } from "../../store";
 import type { Dictionary } from "../../i18n";
-import { Button } from "../ui/button";
+import { Button, IconButton } from "../ui/button";
+import { Guard } from "../ui/guard";
+import { Cell, List } from "../ui/list";
 import { Row } from "../ui/row";
+import { useFocusReturn } from "../ui/useFocusReturn";
 import { useT } from "../useT";
 import { Advanced } from "./Advanced";
 import { Assistants } from "./Assistants";
@@ -27,56 +30,120 @@ export function sectionLabel(id: SettingsSection, t: Dictionary, managed = false
   return labels[id];
 }
 
-/** On a phone the sections are a strip that scrolls sideways; the open one stays in view. */
-const showInStrip = (item: HTMLLIElement | null) => item?.scrollIntoView?.({ block: "nearest", inline: "center" });
-
-/** Settings as a page: sections beside it, or above it on phones. */
+/** Settings as a full page on desktop; on phones, grouped rows and section sub-pages above the tab bar. */
 export function Settings({ visibleSections, headerSlot, deploymentMode }: {
   visibleSections?: SettingsSection[];
   headerSlot?: ReactNode;
   deploymentMode?: DeploymentMode;
 }) {
   const t = useT();
+  const phone = useMedia(PHONE);
   const storeMode = useStore((s) => s.deploymentMode);
   const managed = (deploymentMode ?? storeMode) === "managed";
   const open = useStore((s) => s.settingsOpen);
+  const menu = useStore((s) => s.settingsMenu);
   const wanted = useStore((s) => s.settingsSection);
   const item = useStore((s) => s.settingsItem);
   const setSettings = useStore((s) => s.setSettings);
+  const openSettingsMenu = useStore((s) => s.openSettingsMenu);
   const dialogOpen = useStore((s) => s.connectModelOpen || s.assistantForm !== null);
   const page = useRef<HTMLDivElement>(null);
 
   const sections = SETTINGS_SECTIONS.filter((id) => (!managed || id !== "advanced") && (!visibleSections || visibleSections.includes(id)));
   const current = sections.includes(wanted) ? wanted : sections[0];
 
+  useFocusReturn(open && !phone, page);
+
   useEffect(() => {
     if (!open) return;
     page.current?.scrollTo?.({ top: 0 });
-  }, [open, current, item]);
+  }, [open, menu, current, item]);
   useEffect(() => {
-    if (!open || dialogOpen) return;
+    if (!open || dialogOpen || phone) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setSettings(false); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, dialogOpen, setSettings]);
+  }, [open, dialogOpen, phone, setSettings]);
 
   if (!open || !current) return null;
   const Current = PAGES[current];
+
+  if (phone) {
+    if (menu) {
+      const mainSections = sections.filter((id) => id !== "plugins" && id !== "advanced");
+      const extraSections = sections.filter((id) => id === "advanced");
+      const row = (id: SettingsSection) => {
+        const Icon = ICONS[id];
+        return (
+          <Cell
+            key={id}
+            testId={`settings-${id}`}
+            icon={<Icon aria-hidden="true" />}
+            title={sectionLabel(id, t, managed)}
+            value={<ChevronRight className="size-4 text-mutedfg" aria-hidden="true" />}
+            onClick={() => setSettings(true, id)}
+          />
+        );
+      };
+      return (
+        <div data-testid="settings-page" className="fixed inset-0 z-20 flex flex-col bg-canvas text-fg">
+          <main
+            ref={page}
+            className="thin-scroll min-h-0 flex-1 overflow-y-auto pt-[calc(18px+env(safe-area-inset-top,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-[calc(96px+env(safe-area-inset-bottom,0px))] pl-[calc(16px+env(safe-area-inset-left,0px))]"
+          >
+            <div className="mx-auto max-w-[688px] space-y-5">
+              <header className="flex items-center justify-between gap-2 px-1">
+                <h1 className="text-[22px] leading-7 font-semibold text-fg">{t.settings}</h1>
+                {headerSlot}
+              </header>
+              {mainSections.length > 0 ? <List testId="settings-groups-main">{mainSections.map(row)}</List> : null}
+              {extraSections.length > 0 ? <List testId="settings-groups-extra">{extraSections.map(row)}</List> : null}
+            </div>
+          </main>
+        </div>
+      );
+    }
+
+    const showBack = current !== "plugins" && !item;
+    return (
+      <div data-testid="settings-page" className="fixed inset-0 z-20 flex flex-col bg-canvas text-fg">
+        {showBack ? (
+          <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center pt-[calc(10px+env(safe-area-inset-top,0px))] pb-2 pl-[calc(12px+env(safe-area-inset-left,0px))]">
+            <div aria-hidden="true" className="mono-fade-top pointer-events-none absolute inset-x-0 top-0 -z-10 h-[calc(100%+18px)]" />
+            <IconButton
+              label={t.backToSettings}
+              onClick={openSettingsMenu}
+              className="mono-glass pointer-events-auto size-11 text-fg2 hover:text-fg"
+            >
+              <ArrowLeft aria-hidden="true" />
+            </IconButton>
+          </div>
+        ) : null}
+        <main
+          ref={page}
+          className={`thin-scroll min-h-0 flex-1 overflow-y-auto pr-[calc(16px+env(safe-area-inset-right,0px))] pb-[calc(96px+env(safe-area-inset-bottom,0px))] pl-[calc(16px+env(safe-area-inset-left,0px))] ${showBack ? "pt-[calc(68px+env(safe-area-inset-top,0px))]" : "pt-[calc(18px+env(safe-area-inset-top,0px))]"}`}
+        >
+          <div className="mx-auto max-w-[688px]"><Guard of={current}><Current /></Guard></div>
+        </main>
+      </div>
+    );
+  }
+
   return (
-    <div data-testid="settings-page" className="fixed inset-0 z-40 flex flex-col bg-sidebar text-fg md:flex-row md:p-2.5 md:pl-0">
-      <nav aria-label={t.settings} className="shrink-0 bg-sidebar md:w-66 md:p-2">
-        <div className="flex items-center gap-1 px-2 pt-2 md:block md:p-0">
-          <Button variant="ghost" className="max-md:size-10 max-md:p-0 md:w-full md:justify-start md:px-2 md:font-normal" aria-label={t.setBack} onClick={() => setSettings(false)}>
-            <ArrowLeft aria-hidden="true" /><span className="max-md:hidden">{t.setBack}</span>
+    <div data-testid="settings-page" className="fixed inset-0 z-40 flex bg-sidebar p-2.5 pl-0 text-fg">
+      <nav aria-label={t.settings} className="w-66 shrink-0 bg-sidebar p-2">
+        <div className="block">
+          <Button variant="ghost" className="w-full justify-start px-2 font-normal" aria-label={t.setBack} onClick={() => setSettings(false)}>
+            <ArrowLeft aria-hidden="true" /><span>{t.setBack}</span>
           </Button>
-          <p className="text-base font-semibold md:px-2 md:pt-3 md:pb-2.5">{t.settings}</p>
+          <p className="px-2 pt-3 pb-2.5 text-base font-semibold">{t.settings}</p>
           {headerSlot}
         </div>
-        <ul className="no-scrollbar flex overflow-x-auto px-2 py-1 md:block md:space-y-0 md:p-0">
+        <ul className="space-y-0">
           {sections.map((id) => {
             const Icon = ICONS[id];
             return (
-              <li key={id} ref={id === current ? showInStrip : undefined} className="shrink-0">
+              <li key={id} className="shrink-0">
                 <Row icon={<Icon aria-hidden="true" />} active={id === current} aria-current={id === current ? "page" : undefined} data-testid={`settings-${id}`} onClick={() => setSettings(true, id)}>
                   {sectionLabel(id, t, managed)}
                 </Row>
@@ -85,8 +152,8 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
           })}
         </ul>
       </nav>
-      <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl">
-        <div className="mx-auto max-w-[688px] px-4 pt-6 pb-16 md:pt-12"><Guard of={current}><Current /></Guard></div>
+      <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto rounded-2xl bg-canvas">
+        <div className="mx-auto max-w-[688px] px-4 pt-12 pb-16"><Guard of={current}><Current /></Guard></div>
       </main>
     </div>
   );

@@ -53,6 +53,7 @@ export function PluginMessagePartCard({
     s.contributions?.message_parts?.find((c) => c.plugin_id === pluginId && c.id === partKind && Boolean(c.entry)),
   );
   const soulId = useStore((s) => s.activeSoulId);
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
   if (match) {
     return (
       <div data-testid="plugin-part-webview" data-part-type={partType}>
@@ -91,7 +92,7 @@ export function PluginMessagePartCard({
           className="shrink-0 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-hover"
           data-testid="plugin-part-fallback-link"
         >
-          Open
+          {t.open}
         </a>
       ) : null}
     </div>
@@ -116,7 +117,7 @@ export interface PluginPreviewRequest {
 }
 
 interface PluginBridgeMessage {
-  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download" | "mono:set_context" | "mono:resize";
+  type: "mono:ready" | "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download" | "mono:set_context" | "mono:resize";
   context?: PluginContext | null;
   reqId?: string;
   handle?: string;
@@ -146,6 +147,10 @@ function postToOpaqueSandbox(target: Window | null | undefined, message: unknown
 const MIN_EMBEDDED = 44;
 const MAX_EMBEDDED = 560;
 
+/** A view that never says `mono:ready` is shown this long after its load, and at the latest. */
+const READY_AFTER_LOAD_MS = 450;
+const READY_HARD_TIMEOUT_MS = 2500;
+
 /**
  * VS Code-style plugin webview host. Renders the plugin UI in an opaque
  * sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`),
@@ -153,7 +158,8 @@ const MAX_EMBEDDED = 560;
  * forwards `{type:"mono:event"}` notifications, and bridges
  * `{type:"mono:invoke"}` → POST /api/plugins/:id/ui/invoke →
  * `{type:"mono:invoke_result"}`, plus `{type:"mono:open_panel"}`,
- * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`.
+ * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`. `{type:"mono:ready"}` says that it is
+ * painted in the theme it was given; it stays hidden until then.
  */
 export function PluginWebviewHost({
   contribution, soulId, embedded = false, tall = false, onInsertRef, onPreview, onContextSet, lastEvent, part,
@@ -181,10 +187,26 @@ export function PluginWebviewHost({
   const t = DICTS[resolvedLocale];
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [ready, setReady] = useState(false);
   /** What the view says it needs; only a view inside something else is as high as that. */
   const [height, setHeight] = useState<number | null>(null);
   const pluginId = contribution.plugin_id;
   const entry = contribution.entry ?? "";
+  const frameSrc = prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`);
+
+  useEffect(() => {
+    setLoaded(false);
+    setReady(false);
+    const hardTimer = window.setTimeout(() => setReady(true), READY_HARD_TIMEOUT_MS);
+    return () => window.clearTimeout(hardTimer);
+  }, [frameSrc]);
+
+  useEffect(() => {
+    if (!loaded || ready) return;
+    // Plugins that do not send mono:ready still appear shortly after load.
+    const fallbackTimer = window.setTimeout(() => setReady(true), READY_AFTER_LOAD_MS);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [loaded, ready]);
 
   const dark =
     theme === "dark" ||
@@ -239,6 +261,10 @@ export function PluginWebviewHost({
       if (ev.source !== frameRef.current?.contentWindow || ev.origin !== "null") return;
       const data = ev.data as PluginBridgeMessage | null;
       if (!data) return;
+      if (data.type === "mono:ready") {
+        setReady(true);
+        return;
+      }
       if (data.type === "mono:open_panel") {
         if (typeof data.panelId === "string" && data.panelId) openPluginPanelById(data.panelId);
         return;
@@ -306,19 +332,20 @@ export function PluginWebviewHost({
 
   return (
     <div
-      className={cn("relative overflow-hidden", embedded ? cn("rounded-2xl", height === null && (tall ? "h-80" : "h-48")) : "h-full")}
+      className={cn("relative overflow-hidden bg-canvas", embedded ? cn("rounded-2xl", height === null && (tall ? "h-80" : "h-48")) : "h-full")}
       style={embedded && height !== null ? { height } : undefined}
       data-testid={embedded ? "plugin-webview-embedded" : undefined}
     >
-      {loaded ? null : <p role="status" className="absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}
+      {ready ? null : <p role="status" className="mono-late pointer-events-none absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}
       <iframe
         ref={frameRef}
         data-testid="plugin-webview-frame"
         title={contribution.title}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        src={prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`)}
-        className="relative h-full w-full border-0"
+        src={frameSrc}
+        style={{ colorScheme: dark ? "dark" : "light" }}
+        className={cn("relative h-full w-full border-0 transition-opacity", ready ? "opacity-100" : "opacity-0")}
         onLoad={() => { setLoaded(true); postTheme(); postContext(); }}
       />
     </div>

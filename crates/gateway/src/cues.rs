@@ -44,6 +44,8 @@ impl LifecycleCueKind {
 pub struct LifecycleCueEvent {
     pub kind: LifecycleCueKind,
     pub wait_id: String,
+    /// The assistant somebody waits for; `None` is the main one.
+    pub soul: Option<String>,
     pub place: Option<PlaceId>,
     pub elapsed_ms: u64,
     pub emitted_at_ms: Time,
@@ -133,6 +135,7 @@ pub fn spawn_wait_cue_monitor(
     clock: Arc<dyn Clock>,
     recorder: CueRecorder,
     wait_id: impl Into<String>,
+    soul: Option<String>,
     place: Option<PlaceId>,
     working_cue_ms: u64,
     progress_note_ms: u64,
@@ -156,6 +159,7 @@ pub fn spawn_wait_cue_monitor(
         recorder.emit(LifecycleCueEvent {
             kind: LifecycleCueKind::WorkingCue,
             wait_id: wait_id.clone(),
+            soul: soul.clone(),
             place: place.clone(),
             elapsed_ms: now.saturating_sub_ms(started_at),
             emitted_at_ms: now,
@@ -170,6 +174,7 @@ pub fn spawn_wait_cue_monitor(
         recorder.emit(LifecycleCueEvent {
             kind: LifecycleCueKind::ProgressNote,
             wait_id,
+            soul,
             place,
             elapsed_ms: now.saturating_sub_ms(started_at),
             emitted_at_ms: now,

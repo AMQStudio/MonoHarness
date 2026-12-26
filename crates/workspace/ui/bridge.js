@@ -110,6 +110,18 @@
     context: null
   };
 
+  let readySent = false;
+  function announceReady() {
+    if (readySent || pinnedOrigin === null) return;
+    readySent = true;
+    const send = function () { postToHost({ type: "mono:ready" }); };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(function () { requestAnimationFrame(send); });
+    } else {
+      send();
+    }
+  }
+
   function applyTheme(theme) {
     const mode = theme === "dark" ? "dark" : "light";
     if (document.documentElement) {
@@ -130,6 +142,7 @@
     if (!next) return;
     ctx.theme = next;
     applyTheme(next);
+    announceReady();
   }
 
   function normalizeContext(raw) {

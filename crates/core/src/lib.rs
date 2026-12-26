@@ -78,8 +78,9 @@ pub use expectations::{
     DEFAULT_WAKE_GATE_LO, DeferredDependentAct, EffectPredictionSpec, ExpectationBook,
     ExpectationRecord, LocalCronFields, LocalCronMapper, MonitorState, PendingClassifyKind,
     PromiseConflict, ResponsePredictionSpec, advance_recurrence_schedule,
-    advance_recurrence_schedule_with_tz, is_fulfilled_state, is_positive_verdict_label,
-    is_terminal_state, map_resolve_outcome, next_cron_due_ms_with_tz, validate_cron_expr,
+    advance_recurrence_schedule_with_tz, cron_names_its_hours, is_fulfilled_state,
+    is_positive_verdict_label, is_terminal_state, map_resolve_outcome, next_cron_due_ms_with_tz,
+    validate_cron_expr,
 };
 pub use gate::{
     BacklogEventInput, BacklogScheduleResult, CandidateMemory, CommitmentInputs, DecisionReason,

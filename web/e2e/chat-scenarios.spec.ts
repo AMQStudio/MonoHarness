@@ -85,8 +85,9 @@ test.describe("chat turn tapes", () => {
     await group.locator("summary").first().click();
     await expect(group.getByTestId("turn-step"), "six actions and the background job").toHaveCount(7);
 
-    // Opening the offscreen summary can scroll the thread before the screenshot.
-    await page.getByTestId("chat-thread").evaluate((thread) => {
+    // Opening the summary can scroll the thread, and it grows while it opens.
+    await page.getByTestId("chat-thread").evaluate(async (thread) => {
+      await Promise.all(thread.getAnimations({ subtree: true }).map((a) => a.finished));
       const viewport = thread.parentElement;
       if (viewport) viewport.scrollTop = viewport.scrollHeight;
     });

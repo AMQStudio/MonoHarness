@@ -1,6 +1,11 @@
 // Browser persistence for store settings: theme, locale, sidebar, setup flag and the active soul/place selection.
 import type { LocaleSetting, ThemeSetting } from "./api/types";
+import { PHONE } from "./lib/useMedia";
 import type { PaneWidths } from "./store-types";
+
+export function isPhoneViewport(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(PHONE).matches;
+}
 
 export function storedTheme(): ThemeSetting {
   try {
@@ -60,10 +65,11 @@ function urlSelectionParam(name: "soul" | "place"): string | null {
   }
 }
 
-/** The conversation this tab was in: the link names it, else the tab remembers it. */
+/** The conversation this tab was in: the link names it; on phones without a link the list opens first. */
 export function storedActivePlace(): string | null {
   const fromUrl = urlSelectionParam("place");
   if (fromUrl) return fromUrl;
+  if (isPhoneViewport()) return null;
   try { return sessionStorage.getItem("mono_active_place"); } catch { return null; }
 }
 
@@ -77,6 +83,8 @@ export function applyTheme(theme: ThemeSetting): void {
     typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const dark = theme === "dark" || (theme === "system" && prefersDark);
   document.documentElement.classList.toggle("dark", dark);
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#000000" : "#efeeea");
 }
 
 export function storedPinnedPlaces(): string[] {
