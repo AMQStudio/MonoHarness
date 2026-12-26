@@ -41,6 +41,8 @@
   reload.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
+  next answers hidden: those that wait for the same turn are answered in it, and shown there.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
