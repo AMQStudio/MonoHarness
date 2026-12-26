@@ -1221,6 +1221,19 @@ async fn fail_and_backoff(
     }
 }
 
+/// ONNX Runtime, which runs the memory model, reports the computer (device id,
+/// processor, memory, operating system) and the number of runs to Microsoft
+/// unless this variable is set before the library starts. Call it first in
+/// `main`: child processes inherit it.
+#[allow(unsafe_code)]
+pub fn forbid_library_telemetry() {
+    // SAFETY: `main` calls it before the process has a second thread, so nobody
+    // reads the environment at the same time.
+    unsafe {
+        std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
+    }
+}
+
 /// Registers the sandbox restriction to run in the child after fork, before
 /// exec. Isolated so the single `unsafe` pre-exec registration (required by
 /// std) stays in one audited place.
