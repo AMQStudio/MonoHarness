@@ -1,6 +1,7 @@
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { pushBackLayer } from "../../lib/urlState";
 import { cn } from "../../lib/utils";
 import { useT } from "../useT";
 import { IconButton } from "./button";
@@ -43,6 +44,9 @@ export function Dialog({
   const [mount] = useState(() => (el: HTMLDivElement | null) => { sheet.current = el; setPanel(el); });
   useSheetDrag(panel, stay.open, onClose);
   useFocusReturn(stay.open, sheet);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useLayoutEffect(() => (stay.open ? pushBackLayer(() => closeRef.current()) : undefined), [stay.open]);
   // Opened again while it was still leaving: its content is here already, so nothing else moves the focus in.
   useLayoutEffect(() => {
     if (stay.open && sheet.current && !sheet.current.contains(document.activeElement)) focusField(sheet.current);
@@ -73,7 +77,7 @@ export function Dialog({
                 <RadixDialog.Title className="min-w-0 truncate text-base font-semibold">{last.current.title}</RadixDialog.Title>
                 <IconButton label={t.close} onClick={onClose}><X /></IconButton>
               </div>
-              <div className="thin-scroll min-h-0 overflow-y-auto overscroll-contain"><Inside>{last.current.children}</Inside></div>
+              <div className="thin-scroll min-h-0 overflow-y-auto overscroll-contain max-md:pb-[env(safe-area-inset-bottom,0px)]"><Inside>{last.current.children}</Inside></div>
             </RadixDialog.Content>
           </div>
         </RadixDialog.Portal>

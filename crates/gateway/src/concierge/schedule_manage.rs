@@ -425,6 +425,12 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 watched.remove(&sched.id);
                 continue;
             }
+            // Nobody chose the moment, so it can wait until the quiet time is over.
+            let any_time = match sched.cron.as_deref() {
+                Some(cron) => !monoharness_core::cron_names_its_hours(cron),
+                None => sched.watch.is_some(),
+            };
+            let quiet = any_time && owner.soul_is_quiet_hours(&sched.soul_id, now_ms);
             let mut fired = sched.clone();
             let mut since_ms = sched.next_due_ms;
             if let Some(chat) = sched.watch.clone() {
@@ -434,17 +440,22 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 };
                 let seen = watched.entry(sched.id.clone()).or_insert(start);
                 look(&owner, &sched, &chat, seen).await;
+                if quiet && seen.messages > 0 {
+                    seen.last_ms = now_ms;
+                }
                 since_ms = seen.last_ms;
-                if !seen.is_due(now_ms) || has_to_wait(&owner, &sched, since_ms, now_ms).await {
+                if quiet
+                    || !seen.is_due(now_ms)
+                    || has_to_wait(&owner, &sched, since_ms, now_ms).await
+                {
                     continue;
                 }
                 fired.prompt = watch_prompt(&sched, &chat, *seen, now_ms);
                 sched.watched_seq = Some(seen.seq);
-                *seen = Seen {
-                    seq: seen.seq,
-                    ..Seen::default()
-                };
-            } else if now_ms < since_ms || has_to_wait(&owner, &sched, since_ms, now_ms).await {
+            } else if quiet
+                || now_ms < since_ms
+                || has_to_wait(&owner, &sched, since_ms, now_ms).await
+            {
                 continue;
             }
             sched.last_run_ms = Some(now_ms);
@@ -474,12 +485,16 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                     owner.runlog().warn("schedules", &line);
                 }
                 if again {
-                    // It stays due, and a watch reads again from where it last started.
-                    watched.remove(&fired.id);
-                    continue;
+                    continue; // It stays due.
                 }
             }
             failing.remove(&fired.id);
+            if let Some(seen) = watched.get_mut(&fired.id) {
+                *seen = Seen {
+                    seq: seen.seq,
+                    ..Seen::default()
+                };
+            }
             let _ = commit_schedule_update(&owner, exp_id, next_state, &sched).await;
             owner.notify_schedule_fired(json!({ "type": "schedule_fired", "kind": "schedule_fired", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "prompt": fired.prompt, "next_due_ms": sched.next_due_ms, "fired_at_ms": now_ms }));
             owner.notify_schedule_fired(json!({ "type": "promise_alert", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "fired_at_ms": now_ms }));

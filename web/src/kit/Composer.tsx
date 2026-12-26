@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject
 import { flushSync } from "react-dom";
 import type { Conversation, PluginContribution, PluginInfo, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
-import { PHONE } from "../lib/useMedia";
+import { PHONE, useMedia } from "../lib/useMedia";
 import { cn } from "../lib/utils";
 import { chatName, isOnlyRead } from "../lib/chats";
 import { useShallow } from "zustand/react/shallow";
@@ -38,6 +38,7 @@ export type ComposerPopover = null | "add" | "aim" | "emoji";
 /** The message field with everything that belongs to it: plan, request and settings of the next message. */
 export function Composer({ popover, setPopover }: { popover: ComposerPopover; setPopover: Dispatch<SetStateAction<ComposerPopover>> }) {
   const t = useT();
+  const phone = useMedia(PHONE);
   const locale = useStore((s) => s.resolvedLocale);
   const place = useStore((s) => s.activePlace);
   const text = useStore((s) => s.drafts[s.activePlace ?? ""] ?? "");
@@ -112,6 +113,57 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       </>
     );
   }
+  const addBtn = <AddMenu {...popoverProps("add")} chooseFiles={chooseFiles} insert={insert} input={input} />;
+  const aimBtn = chat?.kind === "channel" && chat.members.length > 1 ? <Aim chat={chat} {...popoverProps("aim")} /> : null;
+  const emojiBtn = (
+    <Popover
+      open={popover === "emoji"} onOpenChange={popoverProps("emoji").onOpenChange} side="top" align={phone ? "start" : "end"} role="dialog" aria-label={t.emoji} data-testid="emoji-picker"
+      trigger={<IconButton label={t.emoji} aria-haspopup="dialog" className={ROUND}><Smile aria-hidden="true" /></IconButton>}
+    >
+      <EmojiPicker onPick={(emoji, done) => { insert(emoji); if (done) { setPopover(null); input.current?.focus(); } }} />
+    </Popover>
+  );
+  const inputEl = (
+    <textarea
+      ref={input}
+      id="message"
+      data-testid="chat-composer-input"
+      rows={1}
+      value={text}
+      placeholder={placeholder}
+      aria-label={t.messageField}
+      {...suggestions.inputProps}
+      onChange={(e) => { setDraft(e.target.value); suggestions.moved(); }}
+      onSelect={suggestions.moved}
+      onKeyDown={(e) => {
+        if (suggestions.onKeyDown(e) || e.nativeEvent.isComposing) return;
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") { e.preventDefault(); chooseFiles(); return; }
+        // On a touch keyboard Enter is the only way to a new line.
+        if (e.key !== "Enter" || e.shiftKey || window.matchMedia("(pointer: coarse)").matches) return;
+        e.preventDefault();
+        send();
+      }}
+      className="no-scrollbar field-sizing-content block max-h-[180px] min-h-10 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-base leading-6 text-fg outline-none placeholder:truncate placeholder:text-fg2/70 max-md:min-h-11 max-md:py-2.5 max-md:text-[16px]"
+    />
+  );
+  const actionBtn = canSend || (working && text.trim()) || !dictationShown || working ? (
+    working && !text.trim()
+      ? <IconButton variant="default" className={SEND} label={t.stop} onClick={() => void cancelStream()}><Square className="mono-swap size-3.5 fill-current" aria-hidden="true" /></IconButton>
+      : <IconButton variant="default" className={SEND} label={answering ? t.sendInstead : t.send} disabled={!canSend} onClick={send}><ArrowUp className="mono-swap" aria-hidden="true" /></IconButton>
+  ) : (
+    <IconButton
+      label={dictation.listening ? t.stopDictation : t.dictate}
+      aria-pressed={dictation.listening}
+      data-testid="composer-dictate"
+      className={cn(ROUND, dictation.listening && "bg-hover text-err")}
+      onClick={() => {
+        if (dictation.listening) { dictation.stop(); return; }
+        spokenAfter.current = text;
+        dictation.start();
+      }}
+    ><Mic className="mono-swap" aria-hidden="true" /></IconButton>
+  );
+
   return (
     <>
       {connectionLost ? (
@@ -124,7 +176,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       <div className="mx-3 divide-y divide-border rounded-t-xl border-border bg-surface2 [&:not(:empty)]:border [&:not(:empty)]:border-b-0" data-testid="composer-attached">
         <NotifyOffer />
       </div>
-      <div className={cn("relative rounded-3xl bg-surface2 transition-colors")} data-testid="composer">
+      <div className={cn("mono-glass relative rounded-3xl transition-colors")} data-testid="composer">
         <Reveal>{requests.length > 0 ? <div className="rounded-t-3xl border-b border-border"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
         <ComposerSuggestions {...suggestions} />
         <Replying />
@@ -132,59 +184,14 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
         <PendingAttachments />
         <input ref={files} type="file" multiple hidden aria-label={t.attach} onChange={(e) => { addPendingFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <div className="flex items-end gap-0.5 p-1.5">
-          <AddMenu {...popoverProps("add")} chooseFiles={chooseFiles} insert={insert} input={input} />
-          {chat?.kind === "channel" && chat.members.length > 1 ? <Aim chat={chat} {...popoverProps("aim")} /> : null}
-        <textarea
-          ref={input}
-          id="message"
-          data-testid="chat-composer-input"
-          rows={1}
-          value={text}
-          placeholder={placeholder}
-          aria-label={t.messageField}
-          {...suggestions.inputProps}
-          onChange={(e) => { setDraft(e.target.value); suggestions.moved(); }}
-          onSelect={suggestions.moved}
-          onKeyDown={(e) => {
-            if (suggestions.onKeyDown(e) || e.nativeEvent.isComposing) return;
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") { e.preventDefault(); chooseFiles(); return; }
-            // On a touch keyboard Enter is the only way to a new line.
-            if (e.key !== "Enter" || e.shiftKey || window.matchMedia("(pointer: coarse)").matches) return;
-            e.preventDefault();
-            send();
-          }}
-          className="no-scrollbar field-sizing-content block max-h-[180px] min-h-10 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-base leading-6 text-fg outline-none placeholder:truncate placeholder:text-mutedfg max-md:text-[16px]"
-        />
-          <Popover
-            open={popover === "emoji"} onOpenChange={popoverProps("emoji").onOpenChange} side="top" align="end" role="dialog" aria-label={t.emoji} data-testid="emoji-picker"
-            trigger={<IconButton label={t.emoji} aria-haspopup="dialog" className={ROUND}><Smile aria-hidden="true" /></IconButton>}
-          >
-            <EmojiPicker onPick={(emoji, done) => { insert(emoji); if (done) { setPopover(null); input.current?.focus(); } }} />
-          </Popover>
-          {canSend || (working && text.trim()) || !dictationShown || working ? (
-            working && !text.trim()
-              ? <IconButton variant="default" className={SEND} label={t.stop} onClick={() => void cancelStream()}><Square className="mono-swap size-3.5 fill-current" aria-hidden="true" /></IconButton>
-              : <IconButton variant="default" className={SEND} label={answering ? t.sendInstead : t.send} disabled={!canSend} onClick={send}><ArrowUp className="mono-swap" aria-hidden="true" /></IconButton>
-          ) : (
-            <IconButton
-              label={dictation.listening ? t.stopDictation : t.dictate}
-              aria-pressed={dictation.listening}
-              data-testid="composer-dictate"
-              className={cn(ROUND, dictation.listening && "bg-hover text-err")}
-              onClick={() => {
-                if (dictation.listening) { dictation.stop(); return; }
-                spokenAfter.current = text;
-                dictation.start();
-              }}
-            ><Mic className="mono-swap" aria-hidden="true" /></IconButton>
-          )}
+          {phone ? <>{emojiBtn}{aimBtn}{inputEl}{addBtn}{actionBtn}</> : <>{addBtn}{aimBtn}{inputEl}{emojiBtn}{actionBtn}</>}
         </div>
       </div>
     </>
   );
 }
 
-const ROUND = "size-10 max-md:size-10 [&_svg]:size-5!";
+const ROUND = "size-10 max-md:size-11 [&_svg]:size-5!";
 const SEND = cn(ROUND, "mono-who bg-who text-white hover:bg-who/85");
 
 /** Whom the next message is for: found out from what is written, unless the person says so. */
@@ -219,7 +226,7 @@ function ReadOnlyFoot({ chat }: { chat: Conversation }) {
   const cancelStream = useStore((s) => s.cancelStream);
   const two = chat.members.flatMap((id) => souls.find((x) => x.id === id) ?? []);
   return (
-    <div data-testid="pair-foot" className="flex flex-wrap items-center gap-2 rounded-3xl bg-surface2 px-4 py-3 text-sm text-mutedfg">
+    <div data-testid="pair-foot" className="mono-glass flex flex-wrap items-center gap-2 rounded-3xl px-4 py-3 text-sm text-fg2">
       <span className="min-w-0 flex-1 basis-48">{chat.kind === "app" ? t.appChatNote.replace("{name}", chat.title).replace("{assistant}", two[0]?.name ?? "Mono") : t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
       {working ? <Button size="sm" variant="outline" onClick={() => void cancelStream()}>{t.stop}</Button> : null}
       {two.map((soul) => <Button key={soul.id} size="sm" variant="outline" onClick={() => void selectSession(`web:${soul.id}`)}><BotAvatar soul={soul} size={18} />{t.writeTo.replace("{name}", soul.name)}</Button>)}
@@ -235,7 +242,7 @@ function Replying() {
   const setReplyTo = useStore((s) => s.setReplyTo);
   return (
     <Reveal>{quoted ? (
-      <div data-testid="composer-reply" className="flex items-center gap-2 pt-2 pr-1.5 pl-4 text-xs text-fg2">
+      <div data-testid="composer-reply" className="flex items-center gap-2 pt-2.5 pr-2 pl-4 text-xs text-fg2">
         <CornerUpLeft className="size-4 shrink-0" aria-hidden="true" />
         <p className="min-w-0 flex-1 truncate"><QuotedWords quoted={quoted} /></p>
         <IconButton size="icon-sm" label={t.replyCancel} onClick={() => setReplyTo(null)}><X aria-hidden="true" /></IconButton>
@@ -292,6 +299,7 @@ function NotifyOffer() {
 
 function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boolean; onOpenChange: (open: boolean) => void; chooseFiles: () => void; insert: (what: string) => void; input: RefObject<HTMLTextAreaElement | null> }) {
   const t = useT();
+  const phone = useMedia(PHONE);
   const api = useMonoApi();
   const shared = useStore((s) => s.plugins);
   const soulId = useStore((s) => s.activeSoulId) ?? undefined;
@@ -321,7 +329,7 @@ function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boo
       open={open}
       onOpenChange={change}
       side="top"
-      align="start"
+      align={phone ? "end" : "start"}
       aria-label={action?.title ?? t.addMenu}
       role={action ? "dialog" : "menu"}
       data-testid="composer-plus-menu"

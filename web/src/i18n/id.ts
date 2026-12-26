@@ -235,6 +235,8 @@ export const id: Dictionary = {
   sidePanel: "Panel samping",
   sidePanelEmpty: "Berkas, hasil, dan halaman aplikasi terbuka di sini, di samping obrolan. Belum ada yang dibuka.",
   backToChat: "Kembali ke obrolan",
+  backToSettings: "Kembali ke pengaturan",
+  unreadChats: "{n} belum dibaca",
   connectionLost: "Koneksi terputus. Menghubungkan kembali…",
   skipToMessage: "Langsung ke kolom pesan",
   deleteAssistantConfirm: "Hapus {name}? Obrolan dan ingatannya tidak bisa dibuka lagi, dan ini tidak bisa dibatalkan.",

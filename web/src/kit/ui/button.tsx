@@ -14,10 +14,10 @@ export const buttonVariants = cva(
         destructive: "border-err/40 text-err hover:bg-err/10 active:bg-err/20",
       },
       size: {
-        default: "h-9 px-3.5 max-md:h-10",
-        sm: "h-8 px-3 max-md:h-10",
+        default: "h-9 px-3.5 max-md:h-11",
+        sm: "h-8 px-3 max-md:h-11",
         xs: "h-7 px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5",
-        icon: "size-8 max-md:size-10",
+        icon: "size-8 max-md:size-11",
         "icon-sm": "size-7",
       },
     },

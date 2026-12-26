@@ -91,7 +91,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     renderWithStore(<><Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} /><Chat /></>);
     expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("consumer-footer")).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Show chat list" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Show chat list" }));
     expect(screen.getByTestId("consumer-footer")).toBeInTheDocument();
   });
 

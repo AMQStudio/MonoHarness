@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { Schedule } from "../api/types";
 import { cronOf, localInput, moment, repeatOf, repeatText, weekday, type Repeat, watchText } from "../lib/schedules";
 import { chatName } from "../lib/chats";
+import { PHONE, useMedia } from "../lib/useMedia";
 import { chatAt, useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { errorText } from "./settings/parts";
@@ -17,6 +18,7 @@ const nameOf = (s: Schedule) => s.label ?? s.prompt;
 /** Everything Mono does at a set time: when next, for which chat, and pause, change, remove. */
 export function Scheduled() {
   const t = useT();
+  const phone = useMedia(PHONE);
   const locale = useStore((s) => s.resolvedLocale);
   const schedules = useStore((s) => s.schedules);
   const load = useStore((s) => s.loadSchedules);
@@ -40,11 +42,11 @@ export function Scheduled() {
 
   const edited = schedules.find((s) => s.id === editing);
   return (
-    <div className="relative h-full min-w-0 flex-1">
+    <div className="relative h-full min-w-0 flex-1 max-md:fixed max-md:inset-0 max-md:z-20">
       <div data-chat-stage className="mono-chat-stage relative h-full w-full">
         <main className="thin-scroll absolute inset-0 overflow-y-auto" aria-label={t.scheduled} data-testid="scheduled-page">
-          <div className="mono-pane-center mx-auto w-full px-4 py-6 md:py-10" style={{ maxWidth: "min(720px, var(--chat-w, 720px))" }}>
-            <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={() => close(null)}><ArrowLeft aria-hidden="true" />{t.backToChat}</Button>
+          <div className="mono-pane-center mx-auto w-full px-4 py-6 max-md:pt-[calc(18px+env(safe-area-inset-top,0px))] max-md:pr-[calc(16px+env(safe-area-inset-right,0px))] max-md:pb-[calc(96px+env(safe-area-inset-bottom,0px))] max-md:pl-[calc(16px+env(safe-area-inset-left,0px))] md:py-10" style={{ maxWidth: "min(720px, var(--chat-w, 720px))" }}>
+            {phone ? null : <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={() => close(null)}><ArrowLeft aria-hidden="true" />{t.backToChat}</Button>}
             <h1 className="text-[22px] leading-7 font-semibold text-fg">{t.scheduled}</h1>
             <p className="mt-2 text-sm text-mutedfg">{t.scheduledLead}</p>
             {gone ? <p role="status" className="mt-6 text-sm text-fg2">{t.scheduleGone}</p> : null}

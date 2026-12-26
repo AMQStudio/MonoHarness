@@ -3,6 +3,7 @@ import {
   AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
+import { BottomNav } from "./kit/BottomNav";
 import { DEFAULT_SIDEBAR_WIDTH, PANE_GAP, panelWidthPx, useSidePanelState } from "./kit/SidePanel";
 import { reducedMotion } from "./lib/motion";
 import { PHONE, WIDE, useMedia } from "./lib/useMedia";
@@ -86,9 +87,12 @@ export default function App({
   }, [setQuickSearchOpen]);
 
   useEffect(() => syncUrlState(), []);
-  // Settings and plugins cover the whole window; nothing behind them may take focus.
-  const covered = useStore((s) => s.settingsOpen);
+  // Settings and plugins cover the whole window on desktop; nothing behind them may take focus.
+  const settingsOpen = useStore((s) => s.settingsOpen);
+  const scheduled = useStore((s) => s.scheduledPage !== null);
   const activePlace = useStore((s) => s.activePlace);
+  const conversations = useStore((s) => s.conversations);
+  const initialLoading = useStore((s) => s.initialLoading);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const paneWidths = useStore((s) => s.paneWidths);
   const phone = useMedia(PHONE);
@@ -99,6 +103,8 @@ export default function App({
   const [still, setStill] = useState(true);
   const lastRightW = useRef(348);
 
+  const phoneChatOpen = phone && Boolean(activePlace) && !scheduled && !settingsOpen;
+  const covered = !phone && settingsOpen;
   const leftOpen = !phone && !sidebarCollapsed;
   const rightOpen = wide && sidePanel.open;
   const leftW = paneWidths.sidebar ?? DEFAULT_SIDEBAR_WIDTH;
@@ -106,6 +112,35 @@ export default function App({
     lastRightW.current = panelWidthPx(sidePanel.panel, stageW, leftOpen ? leftW : PANE_GAP, paneWidths.panel);
   }
   const rightW = lastRightW.current;
+
+  // Resizing up from the phone list opens the home chat so desktop never shows a blank pane.
+  useEffect(() => {
+    if (phone || !bootReady || initialLoading || activePlace || conversations.length === 0) return;
+    const souls = useStore.getState().souls;
+    const home = conversations.find((c) => c.kind === "contact" && souls.some((x) => x.id === c.main && x.is_default)) ?? conversations[0];
+    if (home) void useStore.getState().selectSession(home.place, true);
+  }, [phone, bootReady, initialLoading, activePlace, conversations]);
+
+  // Keep the composer visible above the virtual keyboard on browsers without interactive-widget support (iOS Safari).
+  useEffect(() => {
+    if (!phone || typeof window === "undefined" || !window.visualViewport) {
+      document.documentElement.style.removeProperty("--kb-h");
+      return;
+    }
+    const vv = window.visualViewport;
+    const sync = () => {
+      const offset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty("--kb-h", offset > 40 ? `${Math.round(offset)}px` : "0px");
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      document.documentElement.style.removeProperty("--kb-h");
+    };
+  }, [phone]);
 
   const [vpReady, setVpReady] = useState(rightOpen);
   useEffect(() => {
@@ -173,7 +208,7 @@ export default function App({
           "--stage-w": `${stageW}px`,
           "--vp-r": vpReady && rightOpen ? "calc(var(--right-w) + 10px)" : "0px",
         } as CSSProperties}
-        className="mono-page mono-shell relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg md:p-2.5 md:pl-0"
+        className="mono-page mono-shell relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg max-md:h-[calc(100dvh-var(--kb-h,0px))] md:p-2.5 md:pl-0"
         data-testid="app-shell"
         inert={covered}
       >
@@ -191,6 +226,7 @@ export default function App({
         <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <QuickSearch />
       </Suspense>
+      {phone ? <div inert={phoneChatOpen} aria-hidden={phoneChatOpen || undefined}><BottomNav /></div> : null}
       <Suspense fallback={null}>
         <Stay>{connectModelOpen ? <ConnectDialog provider={typeof connectModelOpen === "string" ? connectModelOpen : undefined} onClose={() => setConnectModelOpen(false)} /> : null}</Stay>
       </Suspense>

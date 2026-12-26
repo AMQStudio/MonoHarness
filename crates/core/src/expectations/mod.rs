@@ -963,11 +963,13 @@ const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 
 /// Whether `schedule` names the hours it runs at (`0 7,23 * * *`). One that runs all the time
 /// (`*/15 * * * *`, every hour, every 10 minutes) names none.
-#[must_use]
 fn is_at_set_hours(schedule: &RecurrenceSchedule) -> bool {
-    let RecurrenceSchedule::Cron(expression) = schedule else {
-        return false;
-    };
+    matches!(schedule, RecurrenceSchedule::Cron(expression) if cron_names_its_hours(expression))
+}
+
+/// Whether a cron expression says at which hours it runs, so that somebody chose them.
+#[must_use]
+pub fn cron_names_its_hours(expression: &str) -> bool {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     // The hour comes before day, month and weekday, with or without a field for seconds.
     let hour = fields.len().checked_sub(4).and_then(|at| fields.get(at));

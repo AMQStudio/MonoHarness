@@ -5,7 +5,11 @@ import { Velocity, offsetOf, resist, settle } from "../../lib/motion";
 /** How long a thrown thing would still go on (seconds): where that ends decides where it settles. */
 const CARRY = 0.2;
 /** The browser's own back swipe starts at the edge; ours begins beside it. */
-const EDGE = { from: 22, to: 72 };
+const EDGE = { from: 16, to: 72 };
+/** How far the list behind the open chat steps back, as a fraction of the screen width. */
+const LIST_SHIFT = 0.24;
+/** Resting opacity of the dim overlay over the list when a chat covers it. */
+const SCRIM_OPACITY = 0.35;
 
 interface Swipe {
   axis: "x" | "y";
@@ -99,42 +103,76 @@ export function useSheetDrag(el: HTMLElement | null, open: boolean, onClose: () 
   }, [el, open]);
 }
 
-/** On a phone the chat list opens with a swipe from beside the left edge and closes with one back. */
-export function useListSwipe(ref: RefObject<HTMLElement | null>, open: boolean, setOpen: (open: boolean) => void): void {
-  const state = useRef({ open, setOpen });
-  state.current = { open, setOpen };
+/** On a phone a swipe from the left edge pulls the open chat back to reveal the list underneath. */
+export function useChatBackSwipe(chatRef: RefObject<HTMLElement | null>, open: boolean, onClose: () => void): void {
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
+    if (!open) return;
     let from = 0;
-    const width = () => window.innerWidth;
-    const place = (at: number) => {
-      const el = ref.current;
-      if (el) el.style.translate = `${at > 0 ? resist(at) : Math.max(-width(), at)}px 0`;
+    let listEl: HTMLElement | null = null;
+    let scrimEl: HTMLElement | null = null;
+    const width = () => window.innerWidth || 1;
+    const shift = (at: number) => {
+      const w = width();
+      const progress = Math.max(0, Math.min(1, at / w));
+      if (chatRef.current) chatRef.current.style.translate = `${at}px 0`;
+      if (listEl) listEl.style.translate = `${-Math.round(w * LIST_SHIFT * (1 - progress))}px 0`;
+      if (scrimEl) scrimEl.style.opacity = String(SCRIM_OPACITY * (1 - progress));
     };
-    const release = (speed: number, opens: boolean) => {
-      const el = ref.current;
-      if (!el) return;
-      settle(el, "x", opens ? 0 : -width(), speed);
-      delete el.dataset.dragging;
-      if (!opens) state.current.setOpen(false);
+    const clearDrag = () => {
+      if (chatRef.current) delete chatRef.current.dataset.dragging;
+      if (listEl) delete listEl.dataset.dragging;
+      if (scrimEl) {
+        delete scrimEl.dataset.dragging;
+        scrimEl.style.opacity = "";
+      }
     };
-    const away = (at: number, speed: number) => at + speed * CARRY < -width() / 2;
-    const undoOpen = follow(document, {
+    const undo = follow(document, {
       axis: "x",
       direction: 1,
-      begins: (e) => phone() && !state.current.open && Boolean((e.target as Element).closest(".mono-page:not([inert])")) && !(e.target as Element).closest(".mono-pane")
-        && e.touches[0].clientX >= EDGE.from && e.touches[0].clientX <= EDGE.to && !scrolls(e, null, "x"),
-      start: () => { from = -width(); state.current.setOpen(true); },
-      move: (px) => { if (ref.current) ref.current.dataset.dragging = ""; place(from + px); },
-      end: (px, speed) => release(speed, !away(from + px, speed)),
+      begins: (e) => {
+        const el = chatRef.current;
+        if (!phone() || !el) return false;
+        const target = e.target as Element | null;
+        if (!target || !el.contains(target) || target.closest("input, textarea, select, iframe, [role=dialog]")) return false;
+        const x = e.touches[0].clientX;
+        return x >= EDGE.from && x <= EDGE.to && !scrolls(e, el, "x");
+      },
+      start: () => {
+        const el = chatRef.current;
+        if (!el) return;
+        listEl = document.querySelector<HTMLElement>("[data-phone-list]");
+        scrimEl = document.querySelector<HTMLElement>("[data-phone-scrim]");
+        for (const a of el.getAnimations?.() ?? []) if (a.id === "settle") a.cancel();
+        for (const a of listEl?.getAnimations?.() ?? []) if (a.id === "settle") a.cancel();
+        from = offsetOf(el, "x");
+        el.dataset.dragging = "";
+        if (listEl) listEl.dataset.dragging = "";
+        if (scrimEl) scrimEl.dataset.dragging = "";
+      },
+      move: (px) => {
+        const at = from + px;
+        shift(at < 0 ? -resist(-at, 28) : Math.min(width(), at));
+      },
+      end: (px, speed) => {
+        const el = chatRef.current;
+        const w = width();
+        const raw = from + px;
+        const at = Math.max(0, Math.min(w, raw));
+        const goes = at + speed * CARRY > w / 2;
+        if (el) settle(el, "x", goes ? w : 0, speed, raw);
+        if (listEl) {
+          const listFrom = -Math.round(w * LIST_SHIFT * (1 - at / w));
+          settle(listEl, "x", goes ? 0 : -Math.round(w * LIST_SHIFT), speed * LIST_SHIFT, listFrom);
+        }
+        clearDrag();
+        if (goes) close.current();
+      },
     });
-    const undoClose = follow(document, {
-      axis: "x",
-      direction: -1,
-      begins: (e) => phone() && state.current.open && Boolean(ref.current?.contains(e.target as Node)) && !scrolls(e, ref.current, "x"),
-      start: () => { from = ref.current ? offsetOf(ref.current, "x") : 0; if (ref.current) ref.current.dataset.dragging = ""; },
-      move: (px) => place(from + px),
-      end: (px, speed) => release(speed, !away(from + px, speed)),
-    });
-    return () => { undoOpen(); undoClose(); };
-  }, [ref]);
+    return () => {
+      undo();
+      clearDrag();
+    };
+  }, [chatRef, open]);
 }

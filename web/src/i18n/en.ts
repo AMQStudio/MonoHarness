@@ -233,6 +233,8 @@ export const en = {
   sidePanel: "Side panel",
   sidePanelEmpty: "Files, results and pages of apps open here, beside the chat. Nothing is open yet.",
   backToChat: "Back to chat",
+  backToSettings: "Back to settings",
+  unreadChats: "{n} unread",
   connectionLost: "Connection lost. Reconnecting…",
   skipToMessage: "Skip to the message field",
   deleteAssistantConfirm: "Delete {name}? Its chat and memory can no longer be opened, and this cannot be undone.",

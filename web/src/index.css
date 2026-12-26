@@ -37,6 +37,20 @@
   font-display: swap;
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
+/* Emoji that the device has no picture for, such as the latest ones. Fetched only when one is on the page. */
+@font-face {
+  font-family: "Emoji Fallback";
+  src: url("/fonts/NotoColorEmoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+0023, U+002A, U+0030-0039, U+200D, U+203C-3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+}
+/* Windows writes flags as two letters. */
+@font-face {
+  font-family: "Emoji Flags";
+  src: url("/fonts/NotoColorEmoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+1F1E6-1F1FF;
+}
 
 /* Values and roles: web/DESIGN.md. `kit/tokens.ts` mirrors them for plugin frames. */
 :root {
@@ -68,6 +82,9 @@
   --diff-remove: #fae5e0;
   --scrim: rgb(17 17 17 / 0.36);
   --overlay-shadow: 0 8px 28px -6px rgb(17 17 17 / 0.18), 0 2px 6px -2px rgb(17 17 17 / 0.1);
+  --glass-bg: rgb(255 255 255 / 0.86);
+  --glass-border: rgb(22 22 22 / 0.08);
+  --glass-shadow: 0 6px 24px -6px rgb(17 17 17 / 0.14), 0 1px 3px rgb(17 17 17 / 0.08);
   /* The colour of the assistant somebody talks to; `lib/look.ts` sets it on what belongs to one. */
   --who: #0c7a5b;
   --who-text: var(--who);
@@ -95,6 +112,9 @@
   --diff-remove: #3b201c;
   --scrim: rgb(0 0 0 / 0.55);
   --overlay-shadow: 0 12px 32px -6px rgb(0 0 0 / 0.6);
+  --glass-bg: rgb(39 39 43 / 0.86);
+  --glass-border: rgb(255 255 255 / 0.11);
+  --glass-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.35);
   color-scheme: dark;
 }
 
@@ -126,7 +146,7 @@
   --color-who: var(--who);
   --color-whotext: var(--who-text);
   --color-scrim: var(--scrim);
-  --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif, "Apple Color Emoji", "Noto Color Emoji", "Emoji Flags", "Segoe UI Emoji", "Emoji Fallback";
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   /* Type scale: 12/16 13/18 14/20 15/22 18/24 22/28 28/36. */
   --text-2xs: 0.75rem;
@@ -157,8 +177,8 @@
 }
 
 @layer base {
-  * { @apply border-border; }
-  html, body, #root { height: 100%; }
+  * { @apply border-border; -webkit-tap-highlight-color: transparent; }
+  html, body, #root { height: 100%; overscroll-behavior: none; }
   h1, h2, h3 { text-wrap: balance; }
   body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
   /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
@@ -320,9 +340,16 @@
   @starting-style { .mono-sheet { opacity: 1; scale: 1; translate: 0 100%; } }
   .mono-page { transition: scale var(--sheet-ms) var(--sheet); }
   body:has(.mono-sheet:not([data-leaving])) .mono-page { scale: 0.97; }
+  .mono-phone-list { transition: translate var(--sheet-ms) var(--sheet); will-change: translate; }
+  .mono-phone-list[data-chat-open]:not([data-entering]) { translate: -24% 0; }
+  .mono-phone-scrim { transition: opacity var(--sheet-ms) var(--sheet); opacity: 0; pointer-events: none; will-change: opacity; }
+  .mono-phone-scrim[data-chat-open]:not([data-entering]) { opacity: 0.35; }
+  .mono-chat-stage { transition: translate var(--sheet-ms) var(--sheet); will-change: translate; }
+  .mono-chat-stage[data-entering] { translate: 100% 0; transition: none; }
+  .mono-chat-stage[data-leaving] { translate: 100% 0; }
 }
 /* A finger moves things itself. */
-[data-dragging] { transition: none; }
+[data-dragging] { transition: none !important; }
 details::details-content { opacity: 0; transition: opacity var(--smooth-ms) var(--smooth), content-visibility var(--smooth-ms) allow-discrete; }
 details[open]::details-content { opacity: 1; }
 @supports (interpolate-size: allow-keywords) {
@@ -332,8 +359,12 @@ details[open]::details-content { opacity: 1; }
 }
 /* With reduced motion nothing moves; what opens and closes fades shortly. */
 @layer base { @media (prefers-reduced-motion: reduce) {
-  .mono-float, .mono-scrim, .mono-sheet, .mono-rise, .mono-sent, .mono-swap, .mono-reveal, .mono-reveal-x, .mono-pane, .mono-place { scale: none !important; translate: none !important; transition: opacity 120ms linear !important; }
+  .mono-float, .mono-scrim, .mono-sheet, .mono-rise, .mono-sent, .mono-swap, .mono-reveal, .mono-reveal-x, .mono-pane, .mono-place, .mono-phone-list, .mono-phone-scrim { scale: none !important; translate: none !important; transition: opacity 120ms linear !important; }
   .mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center { transition: none !important; }
+  @media (max-width: 767px) {
+    .mono-chat-stage { translate: none !important; transition: opacity 120ms linear !important; }
+    .mono-chat-stage[data-leaving] { opacity: 0; }
+  }
   .mono-pane[data-leaving], .mono-sheet[data-leaving] { opacity: 0; }
   .mono-reveal { grid-template-rows: 1fr !important; }
   .mono-reveal-x { grid-template-columns: 1fr !important; }
@@ -359,8 +390,27 @@ details[open]::details-content { opacity: 1; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
-/* Actions of a message come with the pointer, the keyboard or a touch on it. */
+/* Floating pills and round controls over scrolling content. */
 @layer components {
+  .mono-glass {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+  }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .mono-glass { background: var(--surface); }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .mono-glass { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  }
+  .mono-fade-top {
+    background: linear-gradient(to bottom, var(--fade-from, var(--canvas)) 0%, color-mix(in srgb, var(--fade-from, var(--canvas)) 82%, transparent) 42%, transparent 100%);
+  }
+  .mono-fade-bottom {
+    background: linear-gradient(to top, var(--fade-from, var(--canvas)) 0%, color-mix(in srgb, var(--fade-from, var(--canvas)) 82%, transparent) 42%, transparent 100%);
+  }
   /* Over the gap to the next message, so that messages stay close together. */
   .mono-hover-actions { position: absolute; top: calc(100% - 10px); z-index: 2; margin: 0; padding: 2px; border-radius: 999px; background: var(--canvas); opacity: 0; transition: opacity var(--snappy-ms) var(--snappy); }
   .mono-msg:hover .mono-hover-actions,

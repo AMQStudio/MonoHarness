@@ -111,7 +111,7 @@ export const SidePanel = memo(function SidePanel() {
       aria-label={t.sidePanel}
       data-testid="side-panel"
       onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) openPanel(null); }}
-      className="mono-pane absolute inset-y-0 right-0 z-30 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:inset-0 max-md:z-40 max-[1199px]:left-[var(--settled-l,0px)] md:rounded-3xl min-[1200px]:z-20 min-[1200px]:w-[var(--right-w,348px)]"
+      className="mono-pane pointer-events-auto absolute inset-y-0 right-0 z-30 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:inset-0 max-md:z-[45] max-md:pt-[env(safe-area-inset-top,0px)] max-[1199px]:left-[var(--settled-l,0px)] md:rounded-3xl min-[1200px]:z-20 min-[1200px]:w-[var(--right-w,348px)]"
     >
       {content}
     </aside>
@@ -132,12 +132,12 @@ export const SidePanel = memo(function SidePanel() {
   last.current = (
     <>
       {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={MIN_PANEL} keep={CHAT_MIN + leftOccupied} onDrag={(w) => dragPane("--right-w", w)} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
-      <div className="flex h-[60px] shrink-0 items-center gap-1 px-2.5">
-        {phone ? <IconButton label={t.backToChat} onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
+      <div className="flex h-[60px] shrink-0 items-center gap-1.5 px-2.5 max-md:pr-[calc(10px+env(safe-area-inset-right,0px))] max-md:pl-[calc(10px+env(safe-area-inset-left,0px))]">
+        {phone ? <IconButton label={t.backToChat} className="mono-glass size-11 text-fg2 hover:text-fg" onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
         <Tabs className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
-      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto md:rounded-b-3xl">
+      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto max-md:pb-[env(safe-area-inset-bottom,0px)] md:rounded-b-3xl">
         <Guard of={`${chat?.place} ${current}`}>
         {chat && own ? (
           <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">

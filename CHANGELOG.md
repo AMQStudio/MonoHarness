@@ -14,6 +14,9 @@
 - A daily or weekly schedule runs once on the days the clock is changed: not twice in the repeated
   hour, and right after the skipped one.
 - A scheduled task that could not start stays due and is tried again for an hour.
+- A watched chat, and a schedule that runs all the time (every 15 minutes), wait for the end of the
+  quiet time and then report once. Before, their messages came in the middle of it. A schedule at an
+  hour you chose keeps its time.
 - With several accounts of one messaging app, the account that answers is the one that shows
   "typing", and no other account speaks for one that is signed out.
 
@@ -23,6 +26,19 @@
   turned round halfway or resized by dragging, without dropping down or jumping in width.
 - The chat thread, composer, empty state, and header edges glide with the panes; text is not laid
   out again on every frame of the slide.
+- Navigation bars, search, chat headers, the jump-to-bottom button, and the composer now float as
+  rounded translucent pills with a soft edge fade and opaque fallbacks for reduced transparency.
+  The bottom bar has a sliding round highlight and shows icons with tooltips when narrow.
+- On phones the chat list is the home screen with floating **Chats** (unread chat count),
+  **Scheduled**, **Apps**, and **Settings** tabs, a floating **+** button for new assistants and
+  channels, grouped settings rows with section sub-pages, and a header menu holding plugin views.
+- Opening a phone chat slides it in from the right over the list (with a left-edge swipe back and
+  browser/Android Back walking dialog → panel → chat → list → previous tab), hides the tab bar,
+  moves the side panel into the chat menu, shows other unread chats on the back button, and puts
+  the composer controls in thumb order at 16 px text.
+- Added safe-area and virtual-keyboard sizing, 44 px phone touch targets, touch long-press for the
+  chat menu, no whole-page bounce or tap flash, live `theme-color`, and a relative web app manifest
+  with PNG icons for home-screen installs behind a path prefix.
 - The bottom bar of the sidebar uses equal columns, aligns with the list above, and fits every
   label in English and Indonesian down to the smallest sidebar width (240 px).
 - Plugin pages and HTML/PDF previews stay hidden behind the panel color until they have painted in
@@ -33,6 +49,8 @@
   per-assistant plugin rows showing status from each assistant's own state, dialog focus return on
   fast or reduced-motion close, narrow wrapping on proposal card buttons, and remaining English
   labels in file viewers and the Embeddings Key setting.
+- Emoji that the device has no picture for, such as the newest ones, are shown instead of an empty
+  box, in the picker and in messages. Flags are pictures on Windows too.
 - The language the page declares for screen readers and translators follows the language shown.
 
 ## v0.1.0-rc.2 (2026-12-25)
