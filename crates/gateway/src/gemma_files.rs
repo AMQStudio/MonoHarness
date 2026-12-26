@@ -155,6 +155,20 @@ async fn fetch_all(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The model, loaded from `folder` or from its usual place, for a process that does nothing else.
+/// Its files are fetched first when they are not there.
+pub async fn ready_gemma(folder: Option<PathBuf>) -> Result<Arc<LocalGemma>, String> {
+    let gemma = Arc::new(LocalGemma::new(folder.unwrap_or_else(default_gemma_dir)));
+    if !is_complete(gemma.folder()) {
+        fetch_all(gemma.folder()).await?;
+    }
+    let loading = Arc::clone(&gemma);
+    (tokio::task::spawn_blocking(move || loading.load()).await)
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(gemma)
+}
+
 /// Gets the model ready while the program already works: loads it, and fetches it first when it
 /// is not there. `then` runs once there are vectors.
 pub(crate) async fn prepare(

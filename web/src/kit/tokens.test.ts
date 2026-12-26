@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { THEME } from "./tokens";
 
-const css = readFileSync("src/index.css", "utf8");
+const css = readFileSync("src/kit/styles.css", "utf8");
 const VARS: Record<string, string> = { surface2: "surface-2", fg2: "fg-2", mutedfg: "muted-fg", borderstrong: "border-strong", accentfg: "accent-fg", diffadd: "diff-add", diffremove: "diff-remove" };
 
 function luminance(hex: string): number {
@@ -21,7 +21,7 @@ describe.each(["light", "dark"] as const)("%s colours", (mode) => {
   const c = THEME[mode];
   const surfaces = ["canvas", "sidebar", "surface", "surface2", "hover"] as const;
 
-  it("are the values of index.css", () => {
+  it("are the values of styles.css", () => {
     const at = css.indexOf(mode === "light" ? ":root {" : "\n.dark {");
     const block = css.slice(at, css.indexOf("\n}", at));
     for (const [name, value] of Object.entries(c)) expect(block).toContain(`--${VARS[name] ?? name}: ${value};`);

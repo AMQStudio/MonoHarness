@@ -19,6 +19,14 @@ const shared: PluginInfo = {
 };
 const own: PluginInfo = { id: "phone", name: "phone", display_name: "Phone", status: "stopped", enabled: false, assistant_scope: "per_assistant", assistants: ["work"], needs_pairing: true };
 
+it("pages of the host stand below the sections", () => {
+  const onOpen = vi.fn();
+  renderWithStore(<Settings links={[{ label: "Usage", icon: null, onOpen }]} />, chatStoreState([]));
+  act(() => useStore.getState().setSettings(true, "general"));
+  fireEvent.click(within(screen.getByTestId("settings-links")).getByRole("button", { name: "Usage" }));
+  expect(onOpen).toHaveBeenCalledOnce();
+});
+
 function open(section: (typeof SETTINGS_SECTIONS)[number], item?: string, managed = false) {
   const base = chatStoreState([]);
   const view = renderWithStore(<Settings />, {

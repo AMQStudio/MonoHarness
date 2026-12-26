@@ -26,7 +26,7 @@ keys, wire format names. Advanced settings are the only exception.
 
 ## 2. Tokens
 
-Values live in `src/index.css`. Components use semantic classes, never raw hex.
+Values live in `src/kit/styles.css`. Components use semantic classes, never raw hex.
 
 | Role | Light | Dark | Use |
 |---|---|---|---|
@@ -70,7 +70,7 @@ groups, 26 for the message field and the sheets of the window. A picture is a sq
 **Elevation**: things in the page are told apart by their surface, without a border; things above
 the page have a shadow. Cards are never nested.
 
-**Motion**: calm, and it answers at once. Three springs, as CSS variables in `index.css`; no component has
+**Motion**: calm, and it answers at once. Three springs, as CSS variables in `styles.css`; no component has
 a duration of its own.
 
 | Spring | For |

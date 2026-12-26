@@ -61,3 +61,23 @@ saved only when that works, and the model that answered becomes the selected mod
 page says why (for example a rejected key or an empty balance) and nothing is saved.
 
 **Skip for now** opens the app without a model. The chat then shows a card to connect one.
+
+## Several installations on one computer
+
+Every installation loads the model for the search in memory, EmbeddingGemma 2, by itself: about
+330 MB of memory each. One process can hold it for all of them:
+
+```bash
+monoharness embed-server --port 3850
+```
+
+It fetches the model once (220 MB) and answers on this computer only, without sign-in. Each
+installation then asks it instead of loading its own copy:
+
+```toml
+[embed]
+backend = "embeddinggemma2_remote"
+endpoint_url = "http://127.0.0.1:3850/v1/embeddings"
+```
+
+While it does not answer, assistants search their memory by words.

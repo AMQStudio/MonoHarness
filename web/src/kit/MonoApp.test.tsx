@@ -1,15 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import App from "./App";
-import { mockMessages } from "./api/mock";
-import { DICTS, resolveLocaleSetting, setBrand } from "./i18n";
-import { bucketForHour } from "./lib/greetings";
-import { useStore } from "./store";
+import { mockMessages } from "../api/mock";
+import { DICTS, resolveLocaleSetting, setBrand } from "../i18n";
+import { bucketForHour } from "../lib/greetings";
+import { useStore } from "../store";
+import { MonoApp } from "./MonoApp";
 
 function renderApp() {
   return render(
     <>
-      <App />
+      <MonoApp />
     </>,
   );
 }
@@ -203,7 +203,7 @@ describe("side panel", () => {
 
   it("the Scheduled page stays open when the page is loaded again", async () => {
     window.history.replaceState(null, "", "/?page=scheduled");
-    render(<App />);
+    render(<MonoApp />);
     await screen.findByTestId("scheduled-page");
     await waitFor(() => expect(useStore.getState()).toMatchObject({ initialLoading: false, loadingSessionPlace: null }));
     await waitFor(() => expect(useStore.getState().activePlace).not.toBeNull());

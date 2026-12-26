@@ -38,7 +38,7 @@ npm run build      # dist/index.html + fonts/ + brand/
   primitives, i18n helpers). Barrel: `src/kit/index.ts` (package export `./kit`).
   Composition props: `visibleSettingsSections`, `sidebarHeaderActionsSlot`,
   `sidebarFooterSlot`, `settingsHeaderSlot`, `hideSetup`.
-- `src/App.tsx` / `src/main.tsx` — MonoHarness local app shell only
+- `src/kit/MonoApp.tsx` — the whole app; `src/main.tsx` only mounts it
   (provider wiring, layout, setup gate, Ctrl+K).
 - `src/api/` — typed HTTP/SSE client (`client.ts`, same-origin + `X-Mono-CSRF`
   from `<meta name="mono-csrf">` or `/api/status`), types, and the

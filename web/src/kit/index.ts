@@ -1,8 +1,8 @@
 /**
  * Mono UI kit barrel — reusable boundary for MonoHarness and App Mono
  * consumers. Kit components talk to the backend only
- * through the injected MonoApiClient (see MonoClientProvider); the app
- * shell (src/App.tsx, src/main.tsx) wires the real client + composition.
+ * through the injected MonoApiClient (see MonoClientProvider). `MonoApp` is
+ * the whole app; the other exports are its parts.
  */
 export { MonoClientProvider, useMonoApi } from "./MonoClientProvider";
 export {
@@ -11,6 +11,7 @@ export {
 } from "./client";
 export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
+export { MonoApp } from "./MonoApp";
 export { Sidebar } from "./Sidebar";
 export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
@@ -69,6 +70,12 @@ export { SETTINGS_SECTIONS, type DeploymentMode } from "../store";
 import type { DeploymentMode, SettingsSection } from "../store";
 import type { ReactNode } from "react";
 
+export interface SettingsLink {
+  label: string;
+  icon: ReactNode;
+  onOpen: () => void;
+}
+
 /** Lightweight composition surface for consumers rendering a subset. */
 export interface MonoKitComposition {
   visibleSettingsSections?: SettingsSection[];
@@ -76,9 +83,8 @@ export interface MonoKitComposition {
   deploymentMode?: DeploymentMode;
   /** Name and wordmark of the product: MonoHarness ("harness", the default) or Mono. */
   brandVariant?: Brand;
-  sidebarHeaderActionsSlot?: ReactNode;
-  sidebarFooterSlot?: ReactNode;
-  settingsHeaderSlot?: ReactNode;
+  /** Pages of the host, such as usage, below the sections of the settings. */
+  settingsLinks?: SettingsLink[];
   /** Optional SaaS share handler; enables the Share Modal when provided. */
   onShare?: (req: import("./ChatCanvas").ShareRequest) => Promise<import("./ChatCanvas").ShareResult>;
   /** Hide the first-run setup wizard (consumer owns onboarding). */

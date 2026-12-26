@@ -1,5 +1,5 @@
 //! `monoharness` CLI library: `web`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`,
-//! `inspector`, `plugin`, `pair`, `secret`, `update`, `service` and `export-learning`.
+//! `inspector`, `plugin`, `pair`, `secret`, `update`, `service`, `embed-server` and `export-learning`.
 //! May call every workspace crate except `lab`. Invariant: no workspace crate depends on it.
 
 #![forbid(unsafe_code)]
@@ -70,6 +70,8 @@ pub enum Commands {
     Delegations(DelegationsArgs),
     /// Inspect, record, or forget shared user memory facts (`list`, `record`, `forget`).
     UserMemory(UserMemoryArgs),
+    /// Hold the memory model (EmbeddingGemma 2) once for several installations on this computer.
+    EmbedServer(EmbedServerArgs),
     /// Internal stdio entrypoint for the built-in workspace extension.
     #[command(hide = true, name = "__builtin-workspace")]
     BuiltinWorkspace {
@@ -157,6 +159,16 @@ pub struct ServeArgs {
     /// Optional bounded runtime duration in milliseconds before graceful shutdown.
     #[arg(long)]
     pub exit_after_ms: Option<u64>,
+}
+
+#[derive(Debug, Args)]
+pub struct EmbedServerArgs {
+    /// Loopback port to answer on.
+    #[arg(long, default_value_t = 3850)]
+    pub port: u16,
+    /// Folder of the model files (default: the cache folder of this user).
+    #[arg(long)]
+    pub folder: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Args)]
@@ -741,6 +753,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         Some(Commands::UserMemory(args)) => {
             commands::souls::cmd_user_memory(config_opt, json_mode, args, out)
         }
+        Some(Commands::EmbedServer(args)) => commands::embed_server::cmd_embed_server(args, out),
         Some(Commands::BuiltinWorkspace { args }) => {
             monoharness_workspace::stdio::run_stdio(&args);
             Ok(0)

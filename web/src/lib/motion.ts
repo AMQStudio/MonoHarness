@@ -1,6 +1,6 @@
 /**
  * Movement follows springs named by how fast they answer (`response`, seconds) and how they settle
- * (`damping`, 1 = no overshoot). The same three are CSS variables in `index.css`; `motion.test.ts`
+ * (`damping`, 1 = no overshoot). The same three are CSS variables in `kit/styles.css`; `motion.test.ts`
  * keeps both equal. CSS moves everything that has two states; this file adds what CSS cannot do:
  * staying until an exit has finished, and going on with the speed of a finger.
  */

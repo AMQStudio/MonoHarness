@@ -120,7 +120,7 @@ fn hot_db_pragmas_transactional_append_and_ordered_scan_across_shards() {
 
     // Verify per-shard FTS5 has 'secure-delete'=1.
     {
-        let shard_conn = monoharness_store::schema::open_readonly_shard(&shard_path).unwrap();
+        let shard_conn = monoharness_store::schema::open_read_only(&shard_path).unwrap();
         assert!(text::is_fts5_secure_delete_enabled(&shard_conn, "shard_fts").unwrap());
     }
 
@@ -1690,4 +1690,34 @@ fn place_tail_uses_index_filters_kinds_and_crosses_shards() {
         plan.contains("idx_events_place_seq"),
         "expected query plan to use idx_events_place_seq, got: {plan}"
     );
+}
+
+#[test]
+fn a_store_opened_to_read_shows_the_newest_events_and_changes_no_file() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path());
+    let mut writer = SegmentedStore::open(cfg.clone()).unwrap();
+    writer
+        .append(make_percept_record("ani", "room", 1, b"first"))
+        .unwrap();
+    let main_file = std::fs::read(cfg.hot_db_path()).unwrap();
+
+    let mut reader = SegmentedStore::open_to_read(cfg.clone()).unwrap();
+    assert_eq!(reader.read_in_order(None, 10).unwrap().len(), 1);
+    writer
+        .append(make_percept_record("ani", "room", 2, b"second"))
+        .unwrap();
+    assert_eq!(reader.read_in_order(None, 10).unwrap().len(), 2);
+    assert!(
+        reader
+            .append(make_percept_record("ani", "room", 3, b"third"))
+            .is_err()
+    );
+    drop(reader);
+    assert_eq!(std::fs::read(cfg.hot_db_path()).unwrap(), main_file);
+
+    drop(writer);
+    let closed = SegmentedStore::open_to_read(cfg).unwrap();
+    assert_eq!(closed.last_seq().unwrap().as_u64(), 2);
+    assert!(SegmentedStore::open_to_read(StoreConfig::new(dir.path().join("none"))).is_err());
 }

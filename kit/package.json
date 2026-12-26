@@ -18,6 +18,11 @@
       "types": "./kit/Brand.tsx",
       "default": "./kit/Brand.tsx"
     },
+    "./styles.css": "./styles.css",
+    "./kit/MonoApp": {
+      "types": "./kit/MonoApp.tsx",
+      "default": "./kit/MonoApp.tsx"
+    },
     "./kit/client": {
       "types": "./kit/client.ts",
       "default": "./kit/client.ts"
@@ -74,6 +79,8 @@
   "peerDependencies": {
     "@assistant-ui/react": "^0.15.40",
     "class-variance-authority": "^0.7.1",
+    "cldr-annotations-full": "^49.1.0",
+    "emojibase-data": "^18.0.0",
     "jszip": "^3.10.2",
     "lucide-react": ">=0.525.0",
     "mammoth": "^1.13.1",
