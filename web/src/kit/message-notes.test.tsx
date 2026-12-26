@@ -175,6 +175,14 @@ describe("the state of an assistant", () => {
     act(() => useStore.setState({ connectModelOpen: false }));
   });
 
+  it("offers no repair of the account in a hosted version, where it belongs to the host", () => {
+    show([], { ...at({ trouble: { code: "other", provider: "relay" } }), deploymentMode: "managed" });
+    const banner = within(screen.getByTestId("assistant-trouble"));
+    expect(banner.queryByRole("button", { name: "Fix the account" })).toBeNull();
+    expect(banner.getByRole("button", { name: "Use another model" })).toBeInTheDocument();
+    act(() => useStore.setState({ deploymentMode: "local" }));
+  });
+
   it("counts tokens where a model has no known price", () => {
     const free = { today: 0, month: 0, limit: null, tokens_today: 1_300_000, tokens_month: 2_000_000, unpriced: true };
     const paid = { today: 0.5, month: 1, limit: null, tokens_today: 700_000, tokens_month: 700_000 };

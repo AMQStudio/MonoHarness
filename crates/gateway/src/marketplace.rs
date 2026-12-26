@@ -983,6 +983,9 @@ pub(crate) fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result
     }
     let status = Command::new("tar")
         .args([
+            // As root, tar would hand the files to the owner named in the archive, which a
+            // container without that right refuses.
+            "--no-same-owner",
             "-xzf",
             &archive_path.display().to_string(),
             "-C",
