@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.1.0-rc.3 (unreleased)
+
+### Breaking changes
+
+- `quiet_hours` in the `[valve]` section counts to the minute ("22:30" is no longer rounded to the
+  hour), and a digest that falls in the quiet time is left out, or sent when it ends.
+
+### Quieter and more exact messages
+
+- The daily limit of messages an assistant sends by itself counts for each person who gets them, not
+  for the assistant. In a group one person who has had enough holds the message back.
+- A daily or weekly schedule runs once on the days the clock is changed: not twice in the repeated
+  hour, and right after the skipped one.
+- A scheduled task that could not start stays due and is tried again for an hour.
+- With several accounts of one messaging app, the account that answers is the one that shows
+  "typing", and no other account speaks for one that is signed out.
+
+### Calmer panes, bottom bar, and small fixes
+
+- Both side panes and the rounded chat card now move together on every frame, also when they are
+  turned round halfway or resized by dragging, without dropping down or jumping in width.
+- The chat thread, composer, empty state, and header edges glide with the panes; text is not laid
+  out again on every frame of the slide.
+- The bottom bar of the sidebar uses equal columns, aligns with the list above, and fits every
+  label in English and Indonesian down to the smallest sidebar width (240 px).
+- Plugin pages and HTML/PDF previews stay hidden behind the panel color until they have painted in
+  the current theme, with a short fallback timeout for pages that never answer, and wait indicators
+  only appear after 200 ms.
+- Fixed the clipped choices of the setting for who answers in groups, the ticking seconds shifting
+  the timezone button,
+  per-assistant plugin rows showing status from each assistant's own state, dialog focus return on
+  fast or reduced-motion close, narrow wrapping on proposal card buttons, and remaining English
+  labels in file viewers and the Embeddings Key setting.
+- The language the page declares for screen readers and translators follows the language shown.
+
 ## v0.1.0-rc.2 (2026-12-25)
 
 ### Promises and watched chats

@@ -1,11 +1,19 @@
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { useT } from "../useT";
 import { IconButton } from "./button";
 import { Inside, useStay } from "./stay";
+import { useFocusReturn } from "./useFocusReturn";
 import { useSheetDrag } from "./useSwipe";
+
+/** Prefers the first text field over the close button of the header. */
+function focusField(layer: HTMLElement): boolean {
+  const field = layer.querySelector<HTMLElement>("input:not([type='hidden'],[type='file'],[type='checkbox']), textarea, select");
+  field?.focus({ preventScroll: true });
+  return Boolean(field);
+}
 
 /**
  * Modal dialog above a scrim: traps focus, closes on Escape or outside click, returns focus. On a
@@ -24,7 +32,6 @@ export function Dialog({
   className?: string;
 }) {
   const t = useT();
-  const opener = useRef<Element | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
   // The owner may already have dropped what the closing dialog shows.
   const last = useRef({ title, children });
@@ -35,11 +42,11 @@ export function Dialog({
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [mount] = useState(() => (el: HTMLDivElement | null) => { sheet.current = el; setPanel(el); });
   useSheetDrag(panel, stay.open, onClose);
-  // An effect of the page runs after the dialog has let go of the focus.
-  useEffect(() => {
-    const at = document.activeElement;
-    if (leaving && opener.current instanceof HTMLElement && (at === document.body || sheet.current?.contains(at))) opener.current.focus();
-  }, [leaving]);
+  useFocusReturn(stay.open, sheet);
+  // Opened again while it was still leaving: its content is here already, so nothing else moves the focus in.
+  useLayoutEffect(() => {
+    if (stay.open && sheet.current && !sheet.current.contains(document.activeElement)) focusField(sheet.current);
+  }, [stay.open]);
   return (
     <RadixDialog.Root open={stay.open} onOpenChange={(next) => { if (!next) onClose(); }}>
       {stay.shown ? (
@@ -53,10 +60,7 @@ export function Dialog({
               data-leaving={leaving}
               aria-describedby={undefined}
               onOpenAutoFocus={(e) => {
-                opener.current = document.activeElement;
-                // Prefer the first text field over the header close button.
-                const field = (e.currentTarget as HTMLElement).querySelector<HTMLElement>("input:not([type='hidden'],[type='file'],[type='checkbox']), textarea, select");
-                if (field) { e.preventDefault(); field.focus({ preventScroll: true }); }
+                if (focusField(e.currentTarget as HTMLElement)) e.preventDefault();
               }}
               onCloseAutoFocus={(e) => e.preventDefault()}
               className={cn(

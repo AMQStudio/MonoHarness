@@ -1,5 +1,5 @@
 import { CalendarClock, Hash, LayoutGrid, PanelLeft, Plus, Puzzle, Search, Settings, UserPlus, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Conversation, PluginContribution } from "../api/types";
 import { chatName, sortChats } from "../lib/chats";
 import { PHONE, useMedia } from "../lib/useMedia";
@@ -18,7 +18,7 @@ import { useChatMenu } from "./ChatMenu";
 import { ChatRow } from "./ChatRow";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ResizeHandle } from "./ResizeHandle";
-import { panelKey } from "./SidePanel";
+import { dragPane, panelKey } from "./SidePanel";
 import { IconButton } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { MenuItem, Row, Shortcut } from "./ui/row";
@@ -33,7 +33,6 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
   const phone = useMedia(PHONE);
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
-  const width = useStore((s) => s.paneWidths.sidebar);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
   const layerOpen = useStore((s) => s.mobileSidebarOpen);
   const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
@@ -64,8 +63,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
           data-testid="sidebar"
           aria-label={t.chatList}
           onKeyDown={(e) => { if (phone && e.key === "Escape" && !e.defaultPrevented) setLayerOpen(false); }}
-          className="mono-pane relative flex h-full w-[var(--pane-width,312px)] shrink-0 flex-col bg-sidebar px-2 pt-3 pb-1 md:pt-1 md:pb-0 text-fg max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-full"
-          style={width ? { "--pane-width": `${width}px` } as CSSProperties : undefined}
+          className="mono-pane relative flex h-full w-[var(--left-w,312px)] shrink-0 flex-col bg-sidebar px-2 pt-3 pb-1 md:absolute md:inset-y-2.5 md:left-0 md:z-20 md:h-auto md:pt-1 md:pb-0 text-fg max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-full"
         >
           <div className="flex min-h-8 items-center gap-1 pb-3 pl-2">
             <BrandLockup width={150} />
@@ -85,7 +83,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
           <Chats canShare={canShare} />
           {footerSlot}
           <BottomNav />
-          {phone ? null : <ResizeHandle edge="right" label={t.resizeChatList} min={240} max={440} onResize={(w) => setPaneWidth("sidebar", w)} onClose={toggleSidebar} className="inset-y-0" />}
+          {phone ? null : <ResizeHandle edge="right" label={t.resizeChatList} min={240} max={440} onDrag={(w) => dragPane("--left-w", w)} onResize={(w) => setPaneWidth("sidebar", w)} onClose={toggleSidebar} className="inset-y-0" />}
         </aside>
       ) : null}
       <AssistantForm />
@@ -255,7 +253,7 @@ function BottomNav() {
   const view = (v: PluginContribution) => ({ label: v.title, icon: <PluginIcon id={v.plugin_id} name={v.plugin_name} symbol={v.icon} size={20} />, on: panel === panelKey(v), run: () => openPanel(panelKey(v)) });
   const first = views.length === 1 ? view(views[0]) : null;
   return (
-    <div role="navigation" aria-label={t.settings} className="flex gap-0.5 pt-2">
+    <div role="navigation" aria-label={t.settings} className="@container grid auto-cols-fr grid-flow-col gap-0.5 px-1 pt-2">
       {item(t.scheduled, <CalendarClock />, scheduled, () => openScheduled({}))}
       {item(t.plugins, <Puzzle />, settings === "plugins", () => setSettings(true, "plugins"))}
       {first ? item(first.label, first.icon, first.on, first.run) : views.length > 1 ? (
@@ -268,4 +266,4 @@ function BottomNav() {
   );
 }
 
-const NAV = "flex min-w-0 flex-auto flex-col items-center gap-1 rounded-lg px-2 py-2 text-xs font-medium text-mutedfg transition-[color,background-color,scale] hover:bg-canvas hover:text-fg active:scale-95 [&>svg]:size-5";
+const NAV = "flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-0.5 py-2 text-center text-[11px] leading-4 font-medium whitespace-nowrap text-mutedfg transition-[color,background-color,scale] @max-[250px]:px-0 @max-[250px]:text-[9.5px] @max-[250px]:tracking-[-0.02em] @min-[280px]:text-[11.5px] hover:bg-canvas hover:text-fg active:scale-95 [&>svg]:size-5";

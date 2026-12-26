@@ -40,19 +40,23 @@ export function Scheduled() {
 
   const edited = schedules.find((s) => s.id === editing);
   return (
-    <main className="thin-scroll min-w-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl" aria-label={t.scheduled} data-testid="scheduled-page">
-      <div className="mx-auto w-full max-w-[720px] px-4 py-6 md:py-10">
-        <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={() => close(null)}><ArrowLeft aria-hidden="true" />{t.backToChat}</Button>
-        <h1 className="text-[22px] leading-7 font-semibold text-fg">{t.scheduled}</h1>
-        <p className="mt-2 text-sm text-mutedfg">{t.scheduledLead}</p>
-        {gone ? <p role="status" className="mt-6 text-sm text-fg2">{t.scheduleGone}</p> : null}
-        {schedules.length === 0
-          ? <p className="mt-10 text-sm text-fg2">{t.scheduledEmpty}</p>
-          : <ul className="mt-6 rounded-2xl bg-surface2 px-4">{schedules.map((s) => <ScheduleRow key={s.id} schedule={s} locale={locale} onChange={() => setEditing(s.id)} onRemove={() => setRemoving(s)} />)}</ul>}
+    <div className="relative h-full min-w-0 flex-1">
+      <div data-chat-stage className="mono-chat-stage relative h-full w-full">
+        <main className="thin-scroll absolute inset-0 overflow-y-auto" aria-label={t.scheduled} data-testid="scheduled-page">
+          <div className="mono-pane-center mx-auto w-full px-4 py-6 md:py-10" style={{ maxWidth: "min(720px, var(--chat-w, 720px))" }}>
+            <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={() => close(null)}><ArrowLeft aria-hidden="true" />{t.backToChat}</Button>
+            <h1 className="text-[22px] leading-7 font-semibold text-fg">{t.scheduled}</h1>
+            <p className="mt-2 text-sm text-mutedfg">{t.scheduledLead}</p>
+            {gone ? <p role="status" className="mt-6 text-sm text-fg2">{t.scheduleGone}</p> : null}
+            {schedules.length === 0
+              ? <p className="mt-10 text-sm text-fg2">{t.scheduledEmpty}</p>
+              : <ul className="mt-6 rounded-2xl bg-surface2 px-4">{schedules.map((s) => <ScheduleRow key={s.id} schedule={s} locale={locale} onChange={() => setEditing(s.id)} onRemove={() => setRemoving(s)} />)}</ul>}
+          </div>
+          <Stay>{edited ? <ChangeSchedule key={edited.id} schedule={edited} onClose={() => setEditing(null)} /> : null}</Stay>
+          <Stay>{removing ? <RemoveSchedule schedule={removing} onClose={() => setRemoving(null)} /> : null}</Stay>
+        </main>
       </div>
-      <Stay>{edited ? <ChangeSchedule key={edited.id} schedule={edited} onClose={() => setEditing(null)} /> : null}</Stay>
-      <Stay>{removing ? <RemoveSchedule schedule={removing} onClose={() => setRemoving(null)} /> : null}</Stay>
-    </main>
+    </div>
   );
 }
 

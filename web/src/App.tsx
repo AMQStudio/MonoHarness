@@ -1,8 +1,11 @@
-import { Suspense, lazy, useEffect } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
+import { DEFAULT_SIDEBAR_WIDTH, PANE_GAP, panelWidthPx, useSidePanelState } from "./kit/SidePanel";
+import { reducedMotion } from "./lib/motion";
+import { PHONE, WIDE, useMedia } from "./lib/useMedia";
 import { syncUrlState } from "./lib/urlState";
 import { DICTS, setBrand } from "./i18n";
 import { Guard } from "./kit/ui/guard";
@@ -42,8 +45,13 @@ export default function App({
   const auth = useStore((s) => s.auth);
   const setDeploymentMode = useStore((s) => s.setDeploymentMode);
   const finishSetup = useStore((s) => s.finishSetup);
-  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const resolvedLocale = useStore((s) => s.resolvedLocale);
+  const t = DICTS[resolvedLocale];
   const skipSetup = useStore((s) => s.skipSetup);
+
+  useEffect(() => {
+    document.documentElement.lang = resolvedLocale;
+  }, [resolvedLocale]);
 
   useEffect(() => {
     setDeploymentMode(deploymentMode);
@@ -81,6 +89,48 @@ export default function App({
   // Settings and plugins cover the whole window; nothing behind them may take focus.
   const covered = useStore((s) => s.settingsOpen);
   const activePlace = useStore((s) => s.activePlace);
+  const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
+  const paneWidths = useStore((s) => s.paneWidths);
+  const phone = useMedia(PHONE);
+  const wide = useMedia(WIDE);
+  const sidePanel = useSidePanelState();
+  const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
+  const [stageW, setStageW] = useState(() => (typeof window === "undefined" ? 1430 : window.innerWidth - PANE_GAP));
+  const [still, setStill] = useState(true);
+  const lastRightW = useRef(348);
+
+  const leftOpen = !phone && !sidebarCollapsed;
+  const rightOpen = wide && sidePanel.open;
+  const leftW = paneWidths.sidebar ?? DEFAULT_SIDEBAR_WIDTH;
+  if (sidePanel.open) {
+    lastRightW.current = panelWidthPx(sidePanel.panel, stageW, leftOpen ? leftW : PANE_GAP, paneWidths.panel);
+  }
+  const rightW = lastRightW.current;
+
+  const [vpReady, setVpReady] = useState(rightOpen);
+  useEffect(() => {
+    if (!rightOpen) { setVpReady(false); return; }
+    if (still || reducedMotion()) { setVpReady(true); return; }
+    const timer = window.setTimeout(() => setVpReady(true), 560);
+    return () => window.clearTimeout(timer);
+  }, [rightOpen, still]);
+
+  useEffect(() => {
+    if (!shellEl) return;
+    const sync = () => { if (shellEl.clientWidth > 0) setStageW(shellEl.clientWidth - (phone ? 0 : PANE_GAP)); };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(shellEl);
+    return () => observer.disconnect();
+  }, [shellEl, phone]);
+
+  useEffect(() => {
+    if (!shellEl || !still) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setStill(false)); });
+    return () => { cancelAnimationFrame(outer); cancelAnimationFrame(inner); };
+  }, [shellEl, still]);
 
   if (!bootReady) {
     return (
@@ -112,7 +162,21 @@ export default function App({
 
   return (
     <MonoClientProvider>
-      <div className="mono-page relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg md:p-2.5 md:pl-0" data-testid="app-shell" inert={covered}>
+      <div
+        ref={setShellEl}
+        data-left-open={leftOpen || undefined}
+        data-right-open={rightOpen || undefined}
+        data-still={still || undefined}
+        style={{
+          "--left-w": `${leftW}px`,
+          "--right-w": `${rightW}px`,
+          "--stage-w": `${stageW}px`,
+          "--vp-r": vpReady && rightOpen ? "calc(var(--right-w) + 10px)" : "0px",
+        } as CSSProperties}
+        className="mono-page mono-shell relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg md:p-2.5 md:pl-0"
+        data-testid="app-shell"
+        inert={covered}
+      >
         <button
           type="button"
           className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-accent focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-accentfg"

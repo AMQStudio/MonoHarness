@@ -20,7 +20,6 @@ import { PHONE, WIDE, useMedia } from "../lib/useMedia";
 import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
 import { useStay } from "./ui/stay";
-import { useGlide } from "./ui/useGlide";
 import { useT } from "./useT";
 import { isHtmlMedia } from "./AssistantMedia";
 import { Composer, type ComposerPopover } from "./Composer";
@@ -53,7 +52,7 @@ function EmptyStarterPrompts() {
   const setDraft = useStore((s) => s.setDraft);
   const starters = [[ListChecks, t.starterPlan], [AlarmClock, t.starterSchedule], [NotebookPen, t.starterNote], [MessageCircleQuestion, t.starterHelp]] as const;
   return (
-    <div role="group" className="mono-rise mt-7 grid w-full gap-2 sm:grid-cols-2" data-testid="empty-starter-prompts" aria-label={t.starterUsePrompt}>
+    <div role="group" className="mono-rise mt-7 grid w-full grid-cols-1 gap-2 @min-[460px]:grid-cols-2" data-testid="empty-starter-prompts" aria-label={t.starterUsePrompt}>
       {starters.map(([Icon, prompt]) => (
         <button
           key={prompt}
@@ -139,8 +138,6 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   const announcement = status ? sentenceText(status.sentence) : lastAssistant?.text ? `${t.responseComplete} ${answer}` : "";
   const sendMessage = useStore((s) => s.sendMessage);
   const regenerate = useStore((s) => s.regenerate);
-  const mainRef = useRef<HTMLElement | null>(null);
-  useGlide(mainRef, "x", useStore((s) => `${s.sidebarCollapsed} ${s.panel !== null}`));
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
@@ -358,11 +355,12 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <div className="relative flex min-w-0 flex-1 md:gap-2.5">
-        <main ref={mainRef} style={tint(activeSoul)} className="mono-who relative flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas md:rounded-3xl" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
+        <div className="relative h-full min-w-0 flex-1">
+        <div data-chat-stage className="mono-chat-stage relative h-full w-full">
+        <main style={tint(activeSoul)} className="mono-who absolute inset-0 flex min-w-0 flex-col overflow-hidden" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
           <ChatHeader canShare={Boolean(onShare)} />
           {error ? (
-            <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
+            <div role="alert" style={{ paddingLeft: "calc(var(--settled-l, 0px) + 16px)", paddingRight: "calc(var(--settled-r, 0px) + 16px)" }} className="mono-pane-center shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
               {error}
             </div>
           ) : null}
@@ -372,6 +370,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
               <ThreadPrimitive.Viewport
                 ref={viewportRef as never}
                 onScroll={onViewportScroll}
+                style={{ marginRight: "var(--vp-r, 0px)" }}
                 onDragEnter={(e) => {
                   const kind = classifyChatDrag(e.dataTransfer);
                   if (!kind) return;
@@ -405,7 +404,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                 className="thin-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
               >
                 {showChatSkeleton ? (
-                  <div className="mx-auto w-full max-w-[720px] space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
+                  <div className="mono-pane-center mx-auto w-full space-y-4 px-4 py-8" style={{ maxWidth: "min(720px, var(--chat-w, 720px))" }} data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
                     <div className="ml-auto w-2/3"><Skeleton className="h-12 rounded-2xl" /></div>
                     <div className="w-4/5 space-y-2">
                       <Skeleton className="h-4 w-3/4 rounded-md" />
@@ -414,68 +413,73 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                     </div>
                   </div>
                 ) : messages.length === 0 && chat && (chat.kind === "channel" || chat.kind === "pair" || chat.kind === "app") ? (
-                  <div className="mono-rise mx-auto flex max-w-sm flex-col items-center px-4 pt-[89px] text-center">
-                    <ChatFace chat={chat} souls={souls} size={64} />
-                    <h2 className="mt-5 text-2xl font-semibold">{chatName(chat, souls, t)}</h2>
-                    <p className="mt-1.5 text-pretty text-sm text-mutedfg">{chat.kind === "pair" ? t.pairAbout : chat.kind === "app" ? t.appChatEmpty : t.channelEmpty}</p>
+                  <div className="mono-pane-center mx-auto flex w-full flex-col items-center px-4 pt-[89px] text-center" style={{ maxWidth: "min(384px, var(--chat-w, 384px))" }}>
+                    <span className="mono-rise"><ChatFace chat={chat} souls={souls} size={64} /></span>
+                    <h2 className="mono-rise mt-5 text-2xl font-semibold">{chatName(chat, souls, t)}</h2>
+                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{chat.kind === "pair" ? t.pairAbout : chat.kind === "app" ? t.appChatEmpty : t.channelEmpty}</p>
                   </div>
                 ) : messages.length === 0 ? (
-                  <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
+                  <div className="@container mono-pane-center mx-auto flex w-full flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]" style={{ maxWidth: "min(576px, var(--chat-w, 576px))" }}>
                     {activeSoul ? <BotAvatar soul={activeSoul} size={64} className="mono-rise" /> : <BrandSymbol size={56} className="mono-rise" />}
                     <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{newcomer ? t.firstGreeting.replace("{name}", activeSoul?.name ?? "Mono") : greeting}</h2>
                     <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul?.bio || t.emptySubtitle}</p>
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mono-place mx-auto w-full max-w-[772px] px-2.5 py-[21px]">
-                    <OlderMessages viewport={viewportRef} />
-                    <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mono-pane-center mx-auto w-full" style={{ maxWidth: "min(772px, var(--chat-w, 772px))" }}>
+                    <div className="mono-place px-2.5 py-[21px]">
+                      <OlderMessages viewport={viewportRef} />
+                      <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
+                    </div>
                   </div>
                 )}
               </ThreadPrimitive.Viewport>
 
-              <div className="relative shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4">
-                <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
-                <div
-                  data-testid="chat-composer-dropzone"
-                  data-glide="composer"
-                  className={cn(
-                    "mx-auto w-full max-w-[744px] rounded-3xl border-2 border-dashed transition-[opacity,border-color]",
-                    dragMode === "artifact" && "border-accent",
-                    dragMode === "files" && "border-borderstrong",
-                    !dragMode && "border-transparent",
-                  )}
-                  onDragEnter={(e) => {
-                    const kind = classifyChatDrag(e.dataTransfer) ?? "files";
-                    dragDepthRef.current += 1;
-                    setDragMode((prev) => (prev === kind ? prev : kind));
-                  }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "copy";
-                    const kind = classifyChatDrag(e.dataTransfer) ?? "files";
-                    setDragMode((prev) => (prev === kind ? prev : kind));
-                  }}
-                  onDragLeave={() => {
-                    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-                    if (dragDepthRef.current === 0) {
+              <div className="relative shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4" style={{ marginRight: "var(--vp-r, 0px)" }}>
+                <div className="mono-pane-center relative">
+                  <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
+                  <div
+                    data-testid="chat-composer-dropzone"
+                    data-glide="composer"
+                    style={{ maxWidth: "min(744px, calc(var(--chat-w, 776px) - 32px))" }}
+                    className={cn(
+                      "mx-auto w-full rounded-3xl border-2 border-dashed transition-[opacity,border-color]",
+                      dragMode === "artifact" && "border-accent",
+                      dragMode === "files" && "border-borderstrong",
+                      !dragMode && "border-transparent",
+                    )}
+                    onDragEnter={(e) => {
+                      const kind = classifyChatDrag(e.dataTransfer) ?? "files";
+                      dragDepthRef.current += 1;
+                      setDragMode((prev) => (prev === kind ? prev : kind));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "copy";
+                      const kind = classifyChatDrag(e.dataTransfer) ?? "files";
+                      setDragMode((prev) => (prev === kind ? prev : kind));
+                    }}
+                    onDragLeave={() => {
+                      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                      if (dragDepthRef.current === 0) {
+                        setDragMode(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dragDepthRef.current = 0;
+                      viewportDragDepthRef.current = 0;
                       setDragMode(null);
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    dragDepthRef.current = 0;
-                    viewportDragDepthRef.current = 0;
-                    setDragMode(null);
-                    handleFiles(e.dataTransfer.files);
-                  }}
-                  onPaste={(e) => {
-                    const files = Array.from(e.clipboardData.files);
-                    if (files.length) handleFiles(e.clipboardData.files);
-                  }}
-                >
-                  <Composer popover={openPopover} setPopover={setOpenPopover} />
+                      handleFiles(e.dataTransfer.files);
+                    }}
+                    onPaste={(e) => {
+                      const files = Array.from(e.clipboardData.files);
+                      if (files.length) handleFiles(e.clipboardData.files);
+                    }}
+                  >
+                    <Composer popover={openPopover} setPopover={setOpenPopover} />
+                  </div>
                 </div>
               </div>
             </ThreadPrimitive.Root>
@@ -494,6 +498,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
             onClose={() => setShareTarget(null)}
           />
         </main>
+        </div>
         <SidePanel />
         </div>
       </ActionsCtx.Provider>

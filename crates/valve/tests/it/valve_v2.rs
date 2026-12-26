@@ -12,7 +12,7 @@ use monoharness_protocol::{
 use monoharness_valve::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ApprovalLogRecord, ApprovalManager,
     ApprovalResolveError, AttestedPlacePresence, MAX_PROMPTS_PER_HOUR, MAX_RETRY_ON_HELD,
-    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
+    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest, QuietWindow,
     RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve, ValveConfig, ValveMode,
     ValveReasonTag, ValveSnapshot, approval_signing_preimage, classify_action_risk, compute_h_act,
     derive_approval_mac_key, evaluate_recipient_local_time, join_compaction_taint,
@@ -1079,18 +1079,21 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
 fn quiet_hours_dst_transitions_and_held_digest_handoff() {
     let tz = "America/New_York";
 
-    let sf_before = evaluate_recipient_local_time(utc_ms("2026-03-08T06:59:00Z"), tz, 22, 7)
-        .expect("spring before");
+    let sf_before =
+        evaluate_recipient_local_time(utc_ms("2026-03-08T06:59:00Z"), tz, QuietWindow::default())
+            .expect("spring before");
     assert_eq!(sf_before.hour, 1);
     assert!(sf_before.in_quiet_hours);
 
-    let sf_jump = evaluate_recipient_local_time(utc_ms("2026-03-08T07:00:00Z"), tz, 22, 7)
-        .expect("spring jump");
+    let sf_jump =
+        evaluate_recipient_local_time(utc_ms("2026-03-08T07:00:00Z"), tz, QuietWindow::default())
+            .expect("spring jump");
     assert_eq!(sf_jump.hour, 3);
     assert!(sf_jump.in_quiet_hours);
 
-    let sf_end = evaluate_recipient_local_time(utc_ms("2026-03-08T11:00:00Z"), tz, 22, 7)
-        .expect("spring end");
+    let sf_end =
+        evaluate_recipient_local_time(utc_ms("2026-03-08T11:00:00Z"), tz, QuietWindow::default())
+            .expect("spring end");
     assert_eq!(sf_end.hour, 7);
     assert!(!sf_end.in_quiet_hours);
 
@@ -1121,6 +1124,41 @@ fn quiet_hours_dst_transitions_and_held_digest_handoff() {
     let holds = valve.take_pending_digest_holds();
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].scheduled_at_ms, utc_ms("2026-03-08T12:00:00Z"));
+}
+
+#[test]
+fn the_daily_cap_counts_people_and_not_the_assistant() {
+    let now = utc_ms("2026-03-08T15:00:00Z");
+    let mut snap = v2_snapshot(now);
+    snap.current_wake_hint.is_proactive_notification = true;
+    snap.assistant = ActorId::new("budi");
+    snap.active_context_audience = None;
+    let cfg = ValveConfig {
+        proactive_cap_enabled: true,
+        proactive_daily_cap: 1,
+        ..ValveConfig::default()
+    };
+    let mut valve = Valve::with_default_policies(cfg, snap).expect("valve");
+    let mut say = |id: &str, to: &[&str]| {
+        let who = ("owner:muqsith", to);
+        let mut act = make_action(
+            id,
+            "chat.speak",
+            "room:main",
+            who,
+            Taint::Trusted,
+            b"hi",
+            now,
+        );
+        matches!(valve.action(&mut act), DoorDecision::Allow)
+    };
+    assert!(say("a", &["budi", "owner:muqsith"]));
+    assert!(
+        say("b", &["budi", "person:alice"]),
+        "somebody else has had none"
+    );
+    assert!(!say("c", &["budi", "person:alice"]));
+    assert!(!say("d", &["owner:muqsith", "person:alice"]));
 }
 
 #[test]

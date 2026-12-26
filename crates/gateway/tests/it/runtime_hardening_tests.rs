@@ -1136,6 +1136,7 @@ async fn bounded_cues_and_preview_channels_saturate_non_blockingly_without_deadl
     let total = DEFAULT_BOUNDED_QUEUE_CAP + 32;
     for i in 0..total {
         cues.emit(LifecycleCueEvent {
+            soul: None,
             wait_id: format!("wait-{i}"),
             kind: LifecycleCueKind::WorkingCue,
             place: None,
@@ -1154,6 +1155,7 @@ async fn bounded_cues_and_preview_channels_saturate_non_blockingly_without_deadl
     );
     // Slow subscriber remains subscribed after saturation and receives subsequent cues once drained.
     cues.emit(LifecycleCueEvent {
+        soul: None,
         wait_id: "wait-after".to_owned(),
         kind: LifecycleCueKind::ProgressNote,
         place: None,

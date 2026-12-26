@@ -1,5 +1,5 @@
 import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { PluginContribution, PluginContributions } from "../api/types";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
 import { CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
@@ -34,6 +34,35 @@ export function findPanel(contributions: PluginContributions | null, key: string
 
 /** Files and plugin views have the panel to themselves, up to its edges. */
 const OWN_TABS = [TASKS_TAB, FILES_TAB, PROFILE_TAB];
+const MIN_PANEL = 320;
+export const DEFAULT_SIDEBAR_WIDTH = 312;
+export const PANE_GAP = 10;
+
+/** Width of the right pane in exact pixels so the clipped chat card and pane share one value. */
+export function panelWidthPx(panel: string | null, stageWidth: number, leftOccupied: number, storedWidth: number | null): number {
+  const base = storedWidth ?? (panel && OWN_TABS.includes(panel) ? 348 : Math.round(Math.min(stageWidth * 0.46, 680)));
+  const maxAllowed = Math.max(MIN_PANEL, stageWidth - leftOccupied - CHAT_MIN);
+  return Math.round(Math.max(MIN_PANEL, Math.min(maxAllowed, base)));
+}
+
+/** Shared source of truth for whether the side panel can be shown right now. */
+export function useSidePanelState() {
+  const panel = useStore((s) => s.panel);
+  const preview = useStore((s) => s.pluginPreview);
+  const contributions = useStore((s) => s.contributions);
+  const chat = useStore((s) => chatAt(s, s.activePlace));
+  const chatsAreHere = useStore((s) => s.conversations.length > 0);
+  const hasChanges = useOpenChanges().length > 0;
+  const view = panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
+  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat && chatsAreHere : Boolean(panel && contributions && !view);
+  const open = Boolean(panel) && !missing && (Boolean(chat) || !OWN_TABS.includes(panel ?? ""));
+  return { panel, preview, contributions, chat, hasChanges, view, missing, open };
+}
+
+/** Sets the width of a pane while its edge is dragged; the shell renders it when the drag ends. */
+export function dragPane(name: "--left-w" | "--right-w", width: number) {
+  document.querySelector<HTMLElement>(".mono-shell")?.style.setProperty(name, `${width}px`);
+}
 
 /**
  * What belongs to the conversation, beside it on wide screens and over it on smaller ones: its
@@ -41,26 +70,19 @@ const OWN_TABS = [TASKS_TAB, FILES_TAB, PROFILE_TAB];
  */
 export const SidePanel = memo(function SidePanel() {
   const t = useT();
-  const panel = useStore((s) => s.panel);
-  const preview = useStore((s) => s.pluginPreview);
-  const contributions = useStore((s) => s.contributions);
   const openPanel = useStore((s) => s.openPanel);
   const closeTab = useStore((s) => s.closeTab);
-  const chat = useStore((s) => chatAt(s, s.activePlace));
-  const chatsAreHere = useStore((s) => s.conversations.length > 0);
-  const hasChanges = useOpenChanges().length > 0;
-  const width = useStore((s) => s.paneWidths.panel);
+  const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
+  const sidebarWidth = useStore((s) => s.paneWidths.sidebar);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
+  const { panel, preview, contributions, chat, hasChanges, view, missing, open } = useSidePanelState();
   const covers = !useMedia(WIDE);
   const phone = useMedia(PHONE);
   const ref = useRef<HTMLElement | null>(null);
+  const leftOccupied = phone || sidebarCollapsed ? PANE_GAP : sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH;
 
-  const view = panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
-  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat && chatsAreHere : Boolean(panel && contributions && !view);
   // A link can name a plugin that is gone, or a file from an earlier visit.
   useEffect(() => { if (missing) openPanel(null); }, [missing, openPanel]);
-
-  const open = Boolean(panel) && !missing && (Boolean(chat) || !OWN_TABS.includes(panel ?? ""));
   // Before the content of the panel can take the focus.
   useLayoutEffect(() => {
     if (!open) return;
@@ -89,8 +111,7 @@ export const SidePanel = memo(function SidePanel() {
       aria-label={t.sidePanel}
       data-testid="side-panel"
       onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) openPanel(null); }}
-      className="mono-pane absolute inset-0 z-20 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:z-40 md:rounded-3xl md:overflow-hidden min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:w-[var(--pane-width,var(--panel))] min-[1200px]:max-w-[calc(100%-400px)] min-[1200px]:shrink-0"
-      style={{ "--panel": panel && OWN_TABS.includes(panel) ? "348px" : "min(46%, 680px)", ...(width ? { "--pane-width": `${width}px` } : {}) } as CSSProperties}
+      className="mono-pane absolute inset-y-0 right-0 z-30 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:inset-0 max-md:z-40 max-[1199px]:left-[var(--settled-l,0px)] md:rounded-3xl min-[1200px]:z-20 min-[1200px]:w-[var(--right-w,348px)]"
     >
       {content}
     </aside>
@@ -110,13 +131,13 @@ export const SidePanel = memo(function SidePanel() {
   const current = own ?? (view ? panelKey(view) : panel);
   last.current = (
     <>
-      {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={320} keep={CHAT_MIN} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
+      {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={MIN_PANEL} keep={CHAT_MIN + leftOccupied} onDrag={(w) => dragPane("--right-w", w)} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
       <div className="flex h-[60px] shrink-0 items-center gap-1 px-2.5">
         {phone ? <IconButton label={t.backToChat} onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
         <Tabs className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
-      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto">
+      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto md:rounded-b-3xl">
         <Guard of={`${chat?.place} ${current}`}>
         {chat && own ? (
           <div key={`${chat.place} ${own}`} className="mono-place px-3 pb-6">

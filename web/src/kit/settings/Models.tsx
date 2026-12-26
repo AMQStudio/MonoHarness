@@ -168,7 +168,7 @@ function Director() {
   return (
     <Section title={t.channels}>
       <SettingRow stack label={t.director} hint={value === "off" ? t.directorOffHint : t.directorHint} error={change.error}>
-        <Select aria-label={t.director} value={value} disabled={change.busy} className="w-auto max-w-56" data-testid="default-director"
+        <Select aria-label={t.director} value={value} disabled={change.busy} className="w-auto max-w-full" data-testid="default-director"
           onChange={(e) => { const next = e.target.value; void change.run(next, () => save({ channels: { director: next } })); }}>
           <option value="auto">{t.directorAuto}</option>
           <option value="off">{t.directorOff}</option>

@@ -13,9 +13,9 @@ export function clampWidth(width: number, { min, max }: PaneLimits): number {
 
 /**
  * The edge between the chat and the pane it is placed in: drag it, use the arrow keys, Home and
- * End, or double-click for the usual width. The pane reads its width from `--pane-width`.
+ * End, or double-click for the usual width.
  */
-export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClose, className }: {
+export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onDrag, onClose, className }: {
   label: string;
   /** The side of the pane this edge is on. */
   edge: "left" | "right";
@@ -25,6 +25,8 @@ export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClos
   keep?: number;
   /** `null` is the usual width. */
   onResize: (width: number | null) => void;
+  /** Shows the width while the pointer moves; the page does not render for every step. */
+  onDrag: (width: number) => void;
   /** Called when the pane is dragged well below its smallest width. */
   onClose?: () => void;
   className?: string;
@@ -77,14 +79,13 @@ export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClos
     if (!d) return;
     const wanted = d.width + (e.clientX - d.x) * (edge === "right" ? 1 : -1);
     if (onClose && wanted < min - CLOSE_BELOW) {
-      ref.current?.parentElement?.style.setProperty("--pane-width", `${d.width}px`);
+        onDrag(d.width);
       end();
       onClose();
       return;
     }
     d.now = clampWidth(wanted, d.limits);
-    // Straight to the element: the chat does not render again for every step of the pointer.
-    ref.current?.parentElement?.style.setProperty("--pane-width", `${d.now}px`);
+    onDrag(d.now);
   };
   const onPointerUp = () => {
     const d = drag.current;
@@ -96,7 +97,7 @@ export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClos
     const d = drag.current;
     if (!d) return;
     end();
-    ref.current?.parentElement?.style.setProperty("--pane-width", `${d.width}px`);
+    onDrag(d.width);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const { now, max: most } = measure();
@@ -105,7 +106,9 @@ export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClos
     const next = { [grow]: now + STEP, [shrink]: now - STEP, Home: min, End: most }[e.key];
     if (next === undefined) return;
     e.preventDefault();
-    onResize(clampWidth(next, { min, max: most }));
+    const clamped = clampWidth(next, { min, max: most });
+    onDrag(clamped);
+    onResize(clamped);
   };
 
   return (
@@ -125,9 +128,9 @@ export function ResizeHandle({ label, edge, min, max, keep = 0, onResize, onClos
       onPointerCancel={onPointerCancel}
       onDoubleClick={() => onResize(null)}
       onKeyDown={onKeyDown}
-      className={cn("group/edge absolute z-10 w-6 cursor-col-resize touch-none outline-none select-none", edge === "right" ? "-right-5" : "-left-1", className)}
+      className={cn("group/edge absolute z-10 w-4 cursor-col-resize touch-none outline-none select-none", edge === "right" ? "-right-2" : "-left-[13px]", className)}
     >
-      <span aria-hidden="true" className="absolute inset-y-0 left-[3px] w-0.5 bg-borderstrong opacity-0 group-hover/edge:opacity-100 group-focus-visible/edge:bg-ring group-focus-visible/edge:opacity-100 group-data-[dragging]/edge:bg-ring group-data-[dragging]/edge:opacity-100" />
+      <span aria-hidden="true" className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-borderstrong opacity-0 group-hover/edge:opacity-100 group-focus-visible/edge:bg-ring group-focus-visible/edge:opacity-100 group-data-[dragging]/edge:bg-ring group-data-[dragging]/edge:opacity-100" />
     </div>
   );
 }

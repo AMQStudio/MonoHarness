@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 @property --who { syntax: "<color>"; inherits: true; initial-value: #0c7a5b; }
+@property --pane-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --pane-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -269,11 +271,48 @@
   .mono-sent { opacity: 0; translate: 0 32px; }
   .mono-place:not([data-still]) { opacity: 0; translate: 0 8px; }
 }
-/* Beside the chat a pane that leaves gives its room back at once; the chat glides into it. */
+.mono-chat-stage { background: var(--canvas); }
+/*
+ * Both desktop panes lie over the chat card. The layout takes its new place at once (--settled-*);
+ * the few parts that move follow --pane-l / --pane-r with one timing, so that they stay together.
+ * These are not inherited: a frame must not compute the styles of a whole conversation again.
+ */
 @media (min-width: 768px) {
-  .mono-pane[data-leaving] { position: absolute; inset-block: 0; }
-  .mono-pane[data-side="left"][data-leaving] { left: 0; z-index: 20; }
-  .mono-pane[data-side="right"][data-leaving] { right: 0; }
+  .mono-shell {
+    --left-w: 312px;
+    --right-w: 348px;
+    --settled-l: 10px;
+    --settled-r: 0px;
+    --vp-r: 0px;
+    --chat-w: calc(var(--stage-w, 100vw) - var(--settled-l) - var(--settled-r));
+  }
+  /* The list keeps its own room at its right edge, so the card begins where the list ends. */
+  .mono-shell[data-left-open] { --settled-l: var(--left-w); }
+  .mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-shell .mono-pane {
+    --pane-l: var(--settled-l);
+    --pane-r: var(--settled-r);
+    transition: --pane-l var(--sheet-ms) var(--sheet), --pane-r var(--sheet-ms) var(--sheet), translate 0s;
+  }
+  .mono-shell[data-still] :is(.mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-pane) { transition: none; }
+  @starting-style { .mono-shell .mono-pane:not([data-still]) { --pane-l: 10px; --pane-r: 0px; } }
+  .mono-chat-stage {
+    clip-path: inset(0px var(--pane-r) 0px var(--pane-l) round 26px);
+  }
+  .mono-shell .mono-pane[data-side="left"] {
+    translate: calc(var(--pane-l) - var(--left-w)) 0;
+  }
+  .mono-edge-left { translate: calc(var(--pane-l) - var(--settled-l)) 0; }
+  .mono-edge-right { translate: calc(var(--settled-r) - var(--pane-r)) 0; }
+  .mono-pane-center { translate: calc((var(--pane-l) - (var(--pane-r) - var(--vp-r))) / 2) 0; }
+}
+@media (min-width: 768px) and (max-width: 1199.98px) {
+  .mono-shell .mono-pane[data-side="right"] { transition: translate var(--sheet-ms) var(--sheet); }
+}
+@media (min-width: 1200px) {
+  .mono-shell[data-right-open] { --settled-r: calc(var(--right-w) + 10px); }
+  .mono-shell .mono-pane[data-side="right"] {
+    translate: calc(var(--right-w) + 10px - var(--pane-r)) 0;
+  }
 }
 /* On a phone a dialog is a sheet from the bottom edge, and the page steps back a little. */
 @media (max-width: 767px) {
@@ -294,6 +333,7 @@ details[open]::details-content { opacity: 1; }
 /* With reduced motion nothing moves; what opens and closes fades shortly. */
 @layer base { @media (prefers-reduced-motion: reduce) {
   .mono-float, .mono-scrim, .mono-sheet, .mono-rise, .mono-sent, .mono-swap, .mono-reveal, .mono-reveal-x, .mono-pane, .mono-place { scale: none !important; translate: none !important; transition: opacity 120ms linear !important; }
+  .mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center { transition: none !important; }
   .mono-pane[data-leaving], .mono-sheet[data-leaving] { opacity: 0; }
   .mono-reveal { grid-template-rows: 1fr !important; }
   .mono-reveal-x { grid-template-columns: 1fr !important; }
@@ -308,6 +348,7 @@ details[open]::details-content { opacity: 1; }
 .mono-dots i:nth-child(3) { animation-delay: .3s; }
 /* While an edge is dragged, no frame takes the pointer and no text is selected. */
 [data-resizing], [data-resizing] * { cursor: col-resize !important; user-select: none; }
+[data-resizing] :is(.mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-pane) { transition: none !important; }
 [data-resizing] iframe { pointer-events: none; }
 
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }

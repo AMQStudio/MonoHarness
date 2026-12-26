@@ -6,6 +6,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { Button } from "../ui/button";
+import { useT } from "../useT";
 
 function hasWebGlSupport(): boolean {
   if (typeof document === "undefined") return false;
@@ -42,6 +43,7 @@ export default function ThreeDViewer({
   name: string;
   buffer: ArrayBuffer;
 }) {
+  const t = useT();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const resetFnRef = useRef<(() => void) | null>(null);
   const [wireframe, setWireframe] = useState(false);
@@ -156,7 +158,7 @@ export default function ThreeDViewer({
           "",
           (gltf) => attachObject(gltf.scene),
           (err) => {
-            if (alive) setError(err instanceof Error ? err.message : "Could not parse 3D model");
+            if (alive) setError(err instanceof Error ? err.message : t.model3dParseError);
           },
         );
       }
@@ -181,7 +183,7 @@ export default function ThreeDViewer({
       };
       animate();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not initialize 3D viewer");
+      setError(e instanceof Error ? e.message : t.model3dInitError);
     }
 
     return () => {
@@ -200,7 +202,7 @@ export default function ThreeDViewer({
       }
       resetFnRef.current = null;
     };
-  }, [name, buffer]);
+  }, [name, buffer, t.model3dInitError, t.model3dParseError]);
 
   if (webglUnsupported) {
     return (
@@ -208,7 +210,7 @@ export default function ThreeDViewer({
         <Box className="size-8 text-mutedfg" aria-hidden="true" />
         <p className="text-sm font-medium text-fg">{name}</p>
         <p className="max-w-xs text-xs text-mutedfg">
-          Interactive 3D preview requires WebGL in your browser. Use Download to open this model locally.
+          {t.model3dWebglRequired}
         </p>
       </div>
     );
@@ -227,15 +229,15 @@ export default function ThreeDViewer({
       <div className="flex items-center gap-2 border-b border-border bg-surface2/40 px-3 py-1.5">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fg2">
           <Box className="size-3.5" aria-hidden="true" />
-          3D Model
+          {t.model3dLabel}
         </span>
         <div className="ml-auto flex items-center gap-1.5">
           <Button type="button" size="xs" variant={wireframe ? "default" : "outline"} onClick={() => setWireframe((w) => !w)}>
-            Wireframe
+            {t.wireframe}
           </Button>
           <Button type="button" size="xs" variant="outline" onClick={() => resetFnRef.current?.()}>
             <RotateCcw className="size-3" aria-hidden="true" />
-            Reset view
+            {t.resetView}
           </Button>
         </div>
       </div>

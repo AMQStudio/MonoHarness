@@ -5,6 +5,7 @@ import { SETTINGS_SECTIONS, useStore, type DeploymentMode, type SettingsSection 
 import type { Dictionary } from "../../i18n";
 import { Button } from "../ui/button";
 import { Row } from "../ui/row";
+import { useFocusReturn } from "../ui/useFocusReturn";
 import { useT } from "../useT";
 import { Advanced } from "./Advanced";
 import { Assistants } from "./Assistants";
@@ -48,6 +49,8 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
 
   const sections = SETTINGS_SECTIONS.filter((id) => (!managed || id !== "advanced") && (!visibleSections || visibleSections.includes(id)));
   const current = sections.includes(wanted) ? wanted : sections[0];
+
+  useFocusReturn(open, page);
 
   useEffect(() => {
     if (!open) return;

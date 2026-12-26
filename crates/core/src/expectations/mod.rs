@@ -688,6 +688,10 @@ pub struct LocalCronFields {
     pub dom: u32,
     pub month: u32,
     pub dow: u32,
+    /// The clock shows this minute for the second time today, because it was set back.
+    pub repeated: bool,
+    /// Minutes that the clock left out right before this one, because it was set forward.
+    pub skipped: u32,
 }
 
 /// Host-supplied pure function mapping `(timezone, epoch_ms)` -> `LocalCronFields`
@@ -872,8 +876,15 @@ impl ParsedCron {
             && let Ok(ms) = i64::try_from(epoch_min.saturating_mul(60_000))
             && let Some(fields) = (map_fn.0)(timezone, ms)
         {
-            return self.minutes.contains(&fields.minute)
-                && self.hours.contains(&fields.hour)
+            // What runs at set hours runs once a day, also on a day whose clock is changed: not
+            // again in the hour that comes twice, and right after one that is left out.
+            let set_hours = self.hours.len() < 24;
+            let now = fields.hour * 60 + fields.minute;
+            let earliest = now.saturating_sub(if set_hours { fields.skipped } else { 0 });
+            return !(set_hours && fields.repeated)
+                && (earliest..=now).any(|at| {
+                    self.hours.contains(&(at / 60)) && self.minutes.contains(&(at % 60))
+                })
                 && self.dows.contains(&fields.dow)
                 && self.months.contains(&fields.month)
                 && self.doms.contains(&fields.dom);
@@ -1035,6 +1046,8 @@ mod tests {
                 dom,
                 month,
                 dow,
+                repeated: false,
+                skipped: 0,
             })
         }
         let (jkt_next, jkt_slots) = super::advance_recurrence_schedule_with_tz(

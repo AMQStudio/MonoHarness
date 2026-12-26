@@ -124,11 +124,18 @@ pub struct ValveSnapshot {
     pub assistant_timezone: String,
     pub recipient_timezones: BTreeMap<ActorId, String>,
 
+    /// The assistant whose actions are judged.
+    #[serde(default = "default_assistant")]
+    pub assistant: ActorId,
     // Automated peer loop brake & A2A hop tracking (synced from CoreState)
     pub automated_actors: BTreeSet<ActorId>,
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     pub current_a2a_hop: Option<u8>,
     pub action_a2a_hops: BTreeMap<ActionId, u8>,
+}
+
+fn default_assistant() -> ActorId {
+    ActorId::new("soul")
 }
 
 fn default_utc_tz() -> String {
@@ -177,6 +184,7 @@ impl ValveSnapshot {
             to_known_address: None,
             assistant_timezone: default_utc_tz(),
             recipient_timezones: BTreeMap::new(),
+            assistant: default_assistant(),
             automated_actors: BTreeSet::new(),
             consecutive_automated_turns_by_place: BTreeMap::new(),
             current_a2a_hop: None,
@@ -220,9 +228,11 @@ impl ValveSnapshot {
     /// Synchronizes automated peer loop state directly from Core's projection.
     pub fn sync_peer_loop_state(
         &mut self,
+        assistant: ActorId,
         automated_actors: BTreeSet<ActorId>,
         consecutive_by_place: BTreeMap<PlaceId, u32>,
     ) {
+        self.assistant = assistant;
         self.automated_actors = automated_actors;
         self.consecutive_automated_turns_by_place = consecutive_by_place;
     }

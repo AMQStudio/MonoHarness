@@ -114,8 +114,8 @@ accounts = [{ body_id = "group", account_id = "wa:group:1203…@g.us" }]
 - **Token Budget & Chain Brake**:
   - Enforces optional `model.daily_token_budget` (`Option<u64>`, absent/`null` means unlimited) and `max_chain_wakes` (`8` default), blocking excess monitors/wakes (`BudgetExhausted`, `ChainBrake`) while exempting single-shot promises.
 - **DST-Safe Quiet Hours & Proactive Digests (`quiet_hours` in `monoharness-valve`)**:
-  - Uses `jiff::tz::TimeZone` (IANA timezones, no fixed offsets) for local wall-clock evaluation across `[quiet_start_hour, quiet_end_hour)` (`22:00..07:00` default).
-  - Non-urgent proactive notifications during quiet hours batch into `3x/day` digest hours `DIGEST_HOURS_LOCAL = [8, 13, 19]` (`ValveReasonTag::QuietHoursDigest`), capped at `PROACTIVE_DAILY_CAP = 8` (`DailyCapReached`).
+  - Uses `jiff::tz::TimeZone` (IANA timezones, no fixed offsets) for local wall-clock evaluation across the quiet window, to the minute (`22:00..07:00` default).
+  - Non-urgent proactive notifications during quiet hours batch into `3x/day` digest hours `DIGEST_HOURS_LOCAL = [8, 13, 19]` (`ValveReasonTag::QuietHoursDigest`), capped at `PROACTIVE_DAILY_CAP = 8` a day for each person it goes to (`DailyCapReached`). A digest hour inside the quiet window is left out; when none remains, the digest comes when the window ends.
   - Proactive classification derives strictly from `TurnCause` (`person`, `automated_peer`, `requested`, `proactive`, `digest`), never from urgency cutoffs or wordlists. Held items are persisted as `digest:` commitments in Core's commitment book and delivered once per `(place, audience)` group after the digest message obtains a receipt.
 
 ---

@@ -131,5 +131,10 @@ pub fn acquire_data_dir_lock(data_dir: &Path) -> Result<DataDirLock, LockError> 
 
 /// Takes `<data_dir>/plugins/<id>.lock`.
 pub fn acquire_plugin_lock(data_dir: &Path, plugin_id: &str) -> Result<FileLock, LockError> {
-    acquire_file_lock(&data_dir.join("plugins").join(format!("{plugin_id}.lock")))
+    acquire_file_lock(&plugin_lock_path(data_dir, plugin_id))
+}
+
+/// The lock file of a plugin. It stays when the plugin ends, so it tells that the plugin ran before.
+pub(crate) fn plugin_lock_path(data_dir: &Path, plugin_id: &str) -> PathBuf {
+    data_dir.join("plugins").join(format!("{plugin_id}.lock"))
 }

@@ -233,20 +233,15 @@ pub fn build_valve_self_snapshot(
     let local_view = {
         let tz = snapshot.assistant_timezone.trim();
         let tz = if tz.is_empty() { "UTC" } else { tz };
-        evaluate_recipient_local_time(
-            snapshot.t_now,
-            tz,
-            config.quiet_start_hour,
-            config.quiet_end_hour,
-        )
-        .ok()
-        .map(|view| {
-            let key = snapshot
-                .owner_actor_id
-                .clone()
-                .unwrap_or_else(|| monoharness_protocol::ActorId::new("soul"));
-            (key, view)
-        })
+        evaluate_recipient_local_time(snapshot.t_now, tz, config.quiet_window)
+            .ok()
+            .map(|view| {
+                let key = snapshot
+                    .owner_actor_id
+                    .clone()
+                    .unwrap_or_else(|| monoharness_protocol::ActorId::new("soul"));
+                (key, view)
+            })
     };
 
     let quiet_hours_active = config.quiet_hours_enabled
