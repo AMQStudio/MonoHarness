@@ -243,8 +243,8 @@ pub fn init_shard_schema(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Opens a sealed shard SQLite database strictly in read-only mode.
-pub fn open_readonly_shard(path: &Path) -> Result<Connection, StoreError> {
+/// Opens the database of a store or of a sealed shard; it cannot be written through this connection.
+pub fn open_read_only(path: &Path) -> Result<Connection, StoreError> {
     Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

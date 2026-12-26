@@ -93,6 +93,17 @@ impl SegmentedStore {
         })
     }
 
+    /// Opens an existing store to read its events. Nothing is written, not even when it is closed, and
+    /// vectors are not loaded, so this costs the same for a long history as for a short one.
+    pub fn open_to_read(config: StoreConfig) -> Result<Self, StoreError> {
+        let conn = schema::open_read_only(&config.hot_db_path())?;
+        Ok(Self {
+            config,
+            hot_conn: Mutex::new(conn),
+            vectors: RwLock::new(Box::new(BruteForceFlatIndex::new())),
+        })
+    }
+
     /// Returns the store configuration.
     #[must_use]
     pub fn config(&self) -> &StoreConfig {

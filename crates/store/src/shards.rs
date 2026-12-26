@@ -9,7 +9,7 @@ use monoharness_core::{EventKind, EventRecord, LogSeq, StoreError};
 use monoharness_protocol::{ActorId, EventId, PlaceId, Time};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::schema::{init_shard_schema, map_io_err, map_sqlite_err, open_readonly_shard};
+use crate::schema::{init_shard_schema, map_io_err, map_sqlite_err, open_read_only};
 use crate::text;
 
 /// Metadata describing one sealed read-only temporal shard.
@@ -330,7 +330,7 @@ pub fn open_verified_readonly_shard(
         verify_shard_checksum(shard, shards_dir)?;
         set.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
     }
-    open_readonly_shard(&shard.path(shards_dir))
+    open_read_only(&shard.path(shards_dir))
 }
 
 /// Verifies a sealed shard's on-disk `blake3` checksum.

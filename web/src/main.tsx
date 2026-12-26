@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
+import { MonoApp } from "./kit/MonoApp";
 import { Guard } from "./kit/ui/guard";
 import "./index.css";
 
@@ -9,6 +9,6 @@ if (!rootEl) throw new Error("Missing #root element");
 
 createRoot(rootEl).render(
   <StrictMode>
-    <Guard><App /></Guard>
+    <Guard><MonoApp /></Guard>
   </StrictMode>,
 );

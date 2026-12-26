@@ -3,6 +3,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { PHONE, useMedia } from "../../lib/useMedia";
 import { SETTINGS_SECTIONS, useStore, type DeploymentMode, type SettingsSection } from "../../store";
 import type { Dictionary } from "../../i18n";
+import type { SettingsLink } from "../index";
 import { Button, IconButton } from "../ui/button";
 import { Guard } from "../ui/guard";
 import { Cell, List } from "../ui/list";
@@ -31,9 +32,9 @@ export function sectionLabel(id: SettingsSection, t: Dictionary, managed = false
 }
 
 /** Settings as a full page on desktop; on phones, grouped rows and section sub-pages above the tab bar. */
-export function Settings({ visibleSections, headerSlot, deploymentMode }: {
+export function Settings({ visibleSections, links = [], deploymentMode }: {
   visibleSections?: SettingsSection[];
-  headerSlot?: ReactNode;
+  links?: SettingsLink[];
   deploymentMode?: DeploymentMode;
 }) {
   const t = useT();
@@ -92,12 +93,14 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
             className="thin-scroll min-h-0 flex-1 overflow-y-auto pt-[calc(18px+env(safe-area-inset-top,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-[calc(96px+env(safe-area-inset-bottom,0px))] pl-[calc(16px+env(safe-area-inset-left,0px))]"
           >
             <div className="mx-auto max-w-[688px] space-y-5">
-              <header className="flex items-center justify-between gap-2 px-1">
-                <h1 className="text-[22px] leading-7 font-semibold text-fg">{t.settings}</h1>
-                {headerSlot}
-              </header>
+              <h1 className="px-1 text-[22px] leading-7 font-semibold text-fg">{t.settings}</h1>
               {mainSections.length > 0 ? <List testId="settings-groups-main">{mainSections.map(row)}</List> : null}
               {extraSections.length > 0 ? <List testId="settings-groups-extra">{extraSections.map(row)}</List> : null}
+              {links.length > 0 ? (
+                <List testId="settings-links">
+                  {links.map((link) => <Cell key={link.label} icon={link.icon} title={link.label} value={<ChevronRight className="size-4 text-mutedfg" aria-hidden="true" />} onClick={link.onOpen} />)}
+                </List>
+              ) : null}
             </div>
           </main>
         </div>
@@ -137,7 +140,6 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
             <ArrowLeft aria-hidden="true" /><span>{t.setBack}</span>
           </Button>
           <p className="px-2 pt-3 pb-2.5 text-base font-semibold">{t.settings}</p>
-          {headerSlot}
         </div>
         <ul className="space-y-0">
           {sections.map((id) => {
@@ -151,6 +153,11 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
             );
           })}
         </ul>
+        {links.length > 0 ? (
+          <ul className="mt-3 border-t border-border pt-3" data-testid="settings-links">
+            {links.map((link) => <li key={link.label}><Row icon={link.icon} onClick={link.onOpen}>{link.label}</Row></li>)}
+          </ul>
+        ) : null}
       </nav>
       <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto rounded-2xl bg-canvas">
         <div className="mx-auto max-w-[688px] px-4 pt-12 pb-16"><Guard of={current}><Current /></Guard></div>

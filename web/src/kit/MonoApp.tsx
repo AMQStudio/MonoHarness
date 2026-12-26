@@ -1,41 +1,43 @@
 import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from "react";
-import {
-  AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
-  type MonoKitComposition,
-} from "./kit";
-import { BottomNav } from "./kit/BottomNav";
-import { DEFAULT_SIDEBAR_WIDTH, PANE_GAP, panelWidthPx, useSidePanelState } from "./kit/SidePanel";
-import { reducedMotion } from "./lib/motion";
-import { PHONE, WIDE, useMedia } from "./lib/useMedia";
-import { syncUrlState } from "./lib/urlState";
-import { DICTS, setBrand } from "./i18n";
-import { Guard } from "./kit/ui/guard";
-import { Stay } from "./kit/ui/stay";
-import { applyTheme, useStore } from "./store";
+import { DICTS, setBrand } from "../i18n";
+import { reducedMotion } from "../lib/motion";
+import { syncUrlState } from "../lib/urlState";
+import { PHONE, WIDE, useMedia } from "../lib/useMedia";
+import { applyTheme, useStore } from "../store";
+import { AuthGate } from "./AuthGate";
+import { BottomNav } from "./BottomNav";
+import { BrandSymbol } from "./Brand";
+import { Chat } from "./ChatCanvas";
+import type { MonoApiClient } from "./client";
+import { MonoClientProvider } from "./MonoClientProvider";
+import type { MonoKitComposition } from "./index";
+import { Sidebar } from "./Sidebar";
+import { DEFAULT_SIDEBAR_WIDTH, PANE_GAP, panelWidthPx, useSidePanelState } from "./SidePanel";
+import { Toasts } from "./Toasts";
+import { Guard } from "./ui/guard";
+import { Stay } from "./ui/stay";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
-const Settings = lazy(() => import("./kit/settings/Settings").then((m) => ({ default: m.Settings })));
-const ConnectModel = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectModel })));
-const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
+const Settings = lazy(() => import("./settings/Settings").then((m) => ({ default: m.Settings })));
+const ConnectModel = lazy(() => import("./ConnectModel").then((m) => ({ default: m.ConnectModel })));
+const QuickSearch = lazy(() => import("./QuickSearch").then((m) => ({ default: m.QuickSearch })));
 
-const ConnectDialog = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectDialog })));
+const ConnectDialog = lazy(() => import("./ConnectModel").then((m) => ({ default: m.ConnectDialog })));
 
 /**
- * MonoHarness local app shell. All reusable UI lives in src/kit; this file
- * only wires composition (provider, layout, auth gate, setup gate,
- * global shortcuts, address).
+ * The whole app: provider, layout, owner sign-in, first setup, shortcuts and address.
+ * MonoHarness runs it as it is; a hosted Mono passes its own client and slots.
  */
-export default function App({
+export function MonoApp({
+  client,
   hideSetup = false,
   hideAuthGate = false,
   visibleSettingsSections,
   deploymentMode = "local",
   brandVariant = "harness",
-  sidebarHeaderActionsSlot,
-  sidebarFooterSlot,
-  settingsHeaderSlot,
+  settingsLinks,
   onShare,
-}: MonoKitComposition = {}) {
+}: MonoKitComposition & { client?: MonoApiClient }) {
   setBrand(brandVariant);
   const needsSetup = useStore((s) => s.needsSetup);
   const bootReady = useStore((s) => s.bootReady);
@@ -177,7 +179,7 @@ export default function App({
 
   if (!hideAuthGate && auth && (!auth.registered || !auth.authenticated)) {
     return (
-      <MonoClientProvider>
+      <MonoClientProvider client={client}>
         <AuthGate />
         <Toasts />
       </MonoClientProvider>
@@ -186,7 +188,7 @@ export default function App({
 
   if (needsSetup === true && !hideSetup) {
     return (
-      <MonoClientProvider>
+      <MonoClientProvider client={client}>
         <Suspense fallback={null}>
           <ConnectModel onConnected={() => void finishSetup()} onSkip={() => void skipSetup()} />
         </Suspense>
@@ -196,7 +198,7 @@ export default function App({
   }
 
   return (
-    <MonoClientProvider>
+    <MonoClientProvider client={client}>
       <div
         ref={setShellEl}
         data-left-open={leftOpen || undefined}
@@ -219,11 +221,11 @@ export default function App({
         >
           {t.skipToMessage}
         </button>
-        <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
+        <Sidebar canShare={Boolean(onShare)} />
         <Guard of={activePlace ?? ""}><Chat onShare={onShare} /></Guard>
       </div>
       <Suspense fallback={null}>
-        <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
+        <Settings visibleSections={visibleSettingsSections} links={settingsLinks} deploymentMode={deploymentMode} />
         <QuickSearch />
       </Suspense>
       {phone ? <div inert={phoneChatOpen} aria-hidden={phoneChatOpen || undefined}><BottomNav /></div> : null}

@@ -24,9 +24,7 @@ import { Popover } from "./ui/popover";
 import { MenuItem, Row, Shortcut } from "./ui/row";
 import { useT } from "./useT";
 
-export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
-  headerActionsSlot?: ReactNode;
-  footerSlot?: ReactNode;
+export function Sidebar({ canShare = false }: {
   canShare?: boolean;
 } = {}) {
   const t = useT();
@@ -63,7 +61,6 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
           <div className="flex min-h-11 items-center gap-1.5 pr-1 pb-2.5 pl-2">
             <BrandLockup width={150} />
             <span className="ml-auto flex items-center gap-1.5">
-              {headerActionsSlot}
               {phone
                 ? <PluginViewsMenu />
                 : <IconButton label={t.hideChatList} onClick={toggleSidebar}><PanelLeft /></IconButton>}
@@ -79,7 +76,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
             </button>
             {phone ? null : <AddNew />}
           </div>
-          <Chats canShare={canShare} phone={phone} footerSlot={footerSlot} />
+          <Chats canShare={canShare} phone={phone} />
           {phone ? null : <BottomNav />}
           {phone ? null : <ResizeHandle edge="right" label={t.resizeChatList} min={240} max={440} onDrag={(w) => dragPane("--left-w", w)} onResize={(w) => setPaneWidth("sidebar", w)} onClose={toggleSidebar} className="inset-y-0" />}
         </aside>
@@ -228,7 +225,7 @@ const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["app", "f
 const LISTED = { app: 12, other: 5 } as const;
 
 /** Everybody one can talk to, as in a messenger: assistants, channels, what they say to each other, and earlier chats. */
-const Chats = memo(function Chats({ canShare, phone, footerSlot }: { canShare: boolean; phone: boolean; footerSlot?: ReactNode }) {
+const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phone: boolean }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const conversations = useStore((s) => s.conversations);
@@ -281,7 +278,6 @@ const Chats = memo(function Chats({ canShare, phone, footerSlot }: { canShare: b
               </section>
             );
           })}
-          {footerSlot}
         </>
       )}
       {chatMenu.menu}

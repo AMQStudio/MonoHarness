@@ -116,6 +116,7 @@ pub use cues::{
     CueRecorder, DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS, LifecycleCueEvent,
     LifecycleCueKind, WaitCueGuard, spawn_wait_cue_monitor,
 };
+pub use gemma_files::ready_gemma;
 pub use governance::{build_valve_config, build_valve_snapshot};
 pub use identity::{
     ACTOR_ID_DOMAIN_PREFIX, ActiveActorLink, DEFAULT_LINK_CHALLENGE_TTL_S,

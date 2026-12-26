@@ -88,11 +88,10 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
 
   it("a hidden chat list takes no space; the header brings it back", () => {
     useStore.setState({ sidebarCollapsed: true });
-    renderWithStore(<><Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} /><Chat /></>);
+    renderWithStore(<><Sidebar /><Chat /></>);
     expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("consumer-footer")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show chat list" }));
-    expect(screen.getByTestId("consumer-footer")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar")).toBeInTheDocument();
   });
 
   it("an assistant without a photo always gets the same icon and colour, its own once chosen; the main one keeps Mono's", () => {

@@ -118,6 +118,15 @@ impl LocalGemma {
         let _ = self.engine.set(engine);
         Ok(())
     }
+
+    /// The vector of `text` as it is, without the words that name a task.
+    pub fn vector(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        (self
+            .engine
+            .get()
+            .ok_or_else(|| broken("model", "it is not loaded")))?
+        .vector(text)
+    }
 }
 
 impl Engine {

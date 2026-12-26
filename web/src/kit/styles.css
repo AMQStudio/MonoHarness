@@ -1,0 +1,422 @@
+/* Colours, motion and rules of the kit. The app that uses it imports Tailwind first. */
+@source ".";
+@source "../lib";
+
+@property --who { syntax: "<color>"; inherits: true; initial-value: #0c7a5b; }
+@property --pane-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --pane-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Variable.ttf") format("truetype-variations");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Italic-Variable.ttf") format("truetype-variations");
+  font-weight: 300 900;
+  font-style: italic;
+  font-display: swap;
+}
+/* Code font. The browser fetches it the first time code is on the page. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Latin.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-LatinExt.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Emoji that the device has no picture for, such as the latest ones. Fetched only when one is on the page. */
+@font-face {
+  font-family: "Emoji Fallback";
+  src: url("/fonts/NotoColorEmoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+0023, U+002A, U+0030-0039, U+200D, U+203C-3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+}
+/* Windows writes flags as two letters. */
+@font-face {
+  font-family: "Emoji Flags";
+  src: url("/fonts/NotoColorEmoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+1F1E6-1F1FF;
+}
+
+/* Values and roles: web/DESIGN.md. `kit/tokens.ts` mirrors them for plugin frames. */
+:root {
+  --paper: #faf9f6;
+  --ivory: #e7e5dd;
+  --silver: #bbb8b0;
+  --graphite: #41413e;
+  --carbon: #111111;
+  --canvas: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f1f0ec;
+  --sidebar: #efeeea;
+  /* Hovered and selected rows. */
+  --hover: #e6e5df;
+  --fg: #161616;
+  --fg-2: #3b3b39;
+  --muted-fg: #64635f;
+  --border: #e6e5df;
+  --border-strong: #b9b8b0;
+  /* Outline of inputs and switches: 3:1 on every surface. */
+  --control: #85837b;
+  --ring: #161616;
+  --accent: #232322;
+  --accent-fg: #ffffff;
+  --ok: #14703a;
+  --warn: #7d5300;
+  --err: #b8341d;
+  --diff-add: #e0f1e5;
+  --diff-remove: #fae5e0;
+  --scrim: rgb(17 17 17 / 0.36);
+  --overlay-shadow: 0 8px 28px -6px rgb(17 17 17 / 0.18), 0 2px 6px -2px rgb(17 17 17 / 0.1);
+  --glass-bg: rgb(255 255 255 / 0.86);
+  --glass-border: rgb(22 22 22 / 0.08);
+  --glass-shadow: 0 6px 24px -6px rgb(17 17 17 / 0.14), 0 1px 3px rgb(17 17 17 / 0.08);
+  /* The colour of the assistant somebody talks to; `lib/look.ts` sets it on what belongs to one. */
+  --who: #0c7a5b;
+  --who-text: var(--who);
+  color-scheme: light;
+}
+.dark {
+  --canvas: #1c1c1f;
+  --surface: #29292d;
+  --surface-2: #29292d;
+  --sidebar: #000000;
+  --hover: #36363b;
+  --fg: #f7f6f3;
+  --fg-2: #d8d7d4;
+  --muted-fg: #a6a5ac;
+  --border: #333338;
+  --border-strong: #55555c;
+  --control: #85858d;
+  --ring: #f7f6f3;
+  --accent: #f0efeb;
+  --accent-fg: #161616;
+  --ok: #4cc97d;
+  --warn: #ffb020;
+  --err: #ff8b7a;
+  --diff-add: #17301f;
+  --diff-remove: #3b201c;
+  --scrim: rgb(0 0 0 / 0.55);
+  --overlay-shadow: 0 12px 32px -6px rgb(0 0 0 / 0.6);
+  --glass-bg: rgb(39 39 43 / 0.86);
+  --glass-border: rgb(255 255 255 / 0.11);
+  --glass-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.35);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-ivory: var(--ivory);
+  --color-silver: var(--silver);
+  --color-graphite: var(--graphite);
+  --color-carbon: var(--carbon);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface-2);
+  --color-sidebar: var(--sidebar);
+  --color-fg: var(--fg);
+  --color-fg2: var(--fg-2);
+  --color-mutedfg: var(--muted-fg);
+  --color-border: var(--border);
+  --color-borderstrong: var(--border-strong);
+  --color-control: var(--control);
+  --color-hover: var(--hover);
+  --color-ring: var(--ring);
+  --color-accent: var(--accent);
+  --color-accentfg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --color-diffadd: var(--diff-add);
+  --color-diffremove: var(--diff-remove);
+  --color-who: var(--who);
+  --color-whotext: var(--who-text);
+  --color-scrim: var(--scrim);
+  --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif, "Apple Color Emoji", "Noto Color Emoji", "Emoji Flags", "Segoe UI Emoji", "Emoji Fallback";
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  /* Type scale: 12/16 13/18 14/20 15/22 18/24 22/28 28/36. */
+  --text-2xs: 0.75rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.25rem;
+  /* Small marks, controls and rows, cards and menus, bubbles, the message field and the page. */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 20px;
+  --radius-3xl: 26px;
+  /* Only things above the page have a shadow. */
+  --shadow-overlay: var(--overlay-shadow);
+  --default-transition-duration: var(--snappy-ms);
+  --default-transition-timing-function: var(--snappy);
+}
+
+@layer base {
+  * { @apply border-border; -webkit-tap-highlight-color: transparent; }
+  html, body, #root { height: 100%; overscroll-behavior: none; }
+  h1, h2, h3 { text-wrap: balance; }
+  body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
+  /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
+     clear 2px ring offset (components may add richer rings on top). */
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  /* Code shows the characters that are in the file. */
+  code, pre, kbd, samp, .font-mono { font-variant-ligatures: none; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after, ::details-content { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
+  ::selection { background: var(--border-strong); color: var(--fg); }
+}
+
+/* Markdown prose (no typography plugin; brand-matched, readable column) */
+.md { @apply text-[15px] leading-[25px] break-words; }
+.md p { @apply my-3 first:mt-0 last:mb-0; }
+.md ul { @apply my-3 list-disc pl-6 space-y-1; }
+.md ol { @apply my-3 list-decimal pl-6 space-y-1; }
+.md h1 { @apply text-xl font-semibold mt-5 mb-2; }
+.md h2 { @apply text-lg font-semibold mt-5 mb-2; }
+.md h3 { @apply text-base font-semibold mt-4 mb-1.5; }
+.md a { @apply underline underline-offset-2 decoration-borderstrong; }
+.md blockquote { @apply border-l-2 border-borderstrong pl-4 my-3 text-fg2 italic; }
+.md table { @apply my-3 w-full border-collapse text-sm; }
+.md th, .md td { @apply border border-border px-2.5 py-1.5 text-left; }
+.md th { @apply bg-surface2 font-medium; }
+.md code { @apply font-mono text-[0.87em] bg-surface2 rounded-[4px] px-[5px] py-px; }
+.md pre { @apply font-mono text-xs leading-5 bg-surface2 text-fg rounded-xl p-4 overflow-x-auto my-3; }
+.md pre code { @apply bg-transparent border-0 p-0 text-inherit; }
+.md hr { @apply my-4 border-border; }
+.md img { @apply rounded-lg max-w-full; }
+/* Long-form reading measure for artifact previews (chat keeps .md leading). */
+.artifact-md { line-height: 1.75; }
+
+@keyframes mono-stream-fade {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+.aui-md[data-status="running"]:not(.mono-committed-speech *):empty::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :where(:not(ol):not(ul):not(pre)):last-child::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > pre:last-child code::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :where(:is(ol, ul):last-child) > :where(li:last-child:not(:has(* > li)))::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  border-radius: 999px;
+  background: var(--fg);
+}
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :last-child {
+  animation: mono-stream-fade var(--snappy-ms) var(--snappy);
+}
+/* A placeholder shows only when the wait is long enough to notice. */
+@keyframes mono-late { from { opacity: 0; } }
+.mono-late { animation: mono-late var(--snappy-ms) var(--snappy) 200ms backwards; }
+/* What belongs to an assistant carries its colour; names use the one that reads on this ground. */
+[style*="--who-soft"] { --who-text: var(--who); }
+.dark [style*="--who-soft"] { --who-text: var(--who-soft); }
+.mono-who { transition: --who var(--smooth-ms) var(--smooth); }
+/* Movement: three springs. `lib/motion.ts` has their formula, and a test keeps both equal. */
+:root {
+  --snappy-ms: 310ms;
+  --snappy: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --smooth-ms: 430ms;
+  --smooth: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --sheet-ms: 500ms;
+  --sheet: cubic-bezier(0.25, 0.85, 0.3, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --snappy: linear(0, 0.043, 0.138, 0.255, 0.373, 0.483, 0.58, 0.663, 0.732, 0.789, 0.835, 0.871, 0.9, 0.923, 0.941, 0.955, 0.966, 0.974, 0.98, 0.985, 0.989, 0.991, 0.994, 0.995, 1);
+    --smooth: linear(0, 0.042, 0.136, 0.251, 0.368, 0.478, 0.575, 0.658, 0.727, 0.785, 0.831, 0.868, 0.898, 0.921, 0.939, 0.953, 0.964, 0.973, 0.979, 0.984, 0.988, 0.991, 0.993, 0.995, 1);
+    --sheet: linear(0, 0.036, 0.121, 0.231, 0.349, 0.463, 0.568, 0.66, 0.738, 0.803, 0.855, 0.897, 0.928, 0.953, 0.97, 0.983, 0.992, 0.998, 1.001, 1.004, 1.005, 1.005, 1.005, 1.004, 1);
+  }
+}
+
+/* What opens comes in through @starting-style and leaves in its data-leaving state. Both are
+   transitions, so a second press turns the movement round where it is. */
+.mono-float { transform-origin: var(--radix-popover-content-transform-origin, 50% 100%); transition: opacity var(--smooth-ms) var(--smooth), scale var(--smooth-ms) var(--smooth); }
+.mono-scrim { transition: opacity var(--sheet-ms) var(--sheet); }
+.mono-sheet { transition: opacity var(--sheet-ms) var(--sheet), scale var(--sheet-ms) var(--sheet), translate var(--sheet-ms) var(--sheet); }
+.mono-rise { transition: opacity var(--smooth-ms) var(--smooth), translate var(--smooth-ms) var(--smooth); }
+.mono-reveal { display: grid; grid-template-rows: 1fr; transition: opacity var(--smooth-ms) var(--smooth), grid-template-rows var(--smooth-ms) var(--smooth), margin var(--smooth-ms) var(--smooth), padding var(--smooth-ms) var(--smooth); }
+.mono-pane { transition: translate var(--sheet-ms) var(--sheet); }
+.mono-sent { transition: opacity var(--smooth-ms) var(--smooth), translate var(--smooth-ms) var(--smooth); }
+.mono-reveal-x { display: grid; max-width: 100%; grid-template-columns: 1fr; transition: opacity var(--smooth-ms) var(--smooth), grid-template-columns var(--smooth-ms) var(--smooth); }
+/* Another conversation takes the place, as one piece. */
+.mono-place { transition: opacity var(--snappy-ms) var(--snappy), translate var(--snappy-ms) var(--snappy); }
+.mono-swap { transition: opacity var(--snappy-ms) var(--snappy), scale var(--snappy-ms) var(--snappy); }
+.mono-float[data-leaving] { opacity: 0; scale: 0.96; }
+.mono-scrim[data-leaving] { opacity: 0; }
+.mono-sheet[data-leaving] { opacity: 0; scale: 0.97; }
+.mono-rise[data-leaving] { opacity: 0; translate: 0 8px; }
+.mono-reveal[data-leaving] { opacity: 0; grid-template-rows: 0fr; margin-block: 0; padding-block: 0; }
+.mono-reveal-x[data-leaving] { opacity: 0; grid-template-columns: 0fr; }
+.mono-pane[data-side="left"][data-leaving] { translate: -100% 0; }
+.mono-pane[data-side="right"][data-leaving] { translate: 100% 0; }
+@starting-style {
+  .mono-float { opacity: 0; scale: 0.96; }
+  .mono-scrim { opacity: 0; }
+  .mono-sheet { opacity: 0; scale: 0.97; }
+  .mono-rise { opacity: 0; translate: 0 8px; }
+  .mono-reveal:not([data-still]) { opacity: 0; grid-template-rows: 0fr; margin-block: 0; padding-block: 0; }
+  .mono-reveal-x:not([data-still]) { opacity: 0; grid-template-columns: 0fr; }
+  .mono-pane[data-side="left"]:not([data-still]) { translate: -100% 0; }
+  .mono-pane[data-side="right"]:not([data-still]) { translate: 100% 0; }
+  .mono-swap { opacity: 0; scale: 0.96; }
+  .mono-sent { opacity: 0; translate: 0 32px; }
+  .mono-place:not([data-still]) { opacity: 0; translate: 0 8px; }
+}
+.mono-chat-stage { background: var(--canvas); }
+/*
+ * Both desktop panes lie over the chat card. The layout takes its new place at once (--settled-*);
+ * the few parts that move follow --pane-l / --pane-r with one timing, so that they stay together.
+ * These are not inherited: a frame must not compute the styles of a whole conversation again.
+ */
+@media (min-width: 768px) {
+  .mono-shell {
+    --left-w: 312px;
+    --right-w: 348px;
+    --settled-l: 10px;
+    --settled-r: 0px;
+    --vp-r: 0px;
+    --chat-w: calc(var(--stage-w, 100vw) - var(--settled-l) - var(--settled-r));
+  }
+  /* The list keeps its own room at its right edge, so the card begins where the list ends. */
+  .mono-shell[data-left-open] { --settled-l: var(--left-w); }
+  .mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-shell .mono-pane {
+    --pane-l: var(--settled-l);
+    --pane-r: var(--settled-r);
+    transition: --pane-l var(--sheet-ms) var(--sheet), --pane-r var(--sheet-ms) var(--sheet), translate 0s;
+  }
+  .mono-shell[data-still] :is(.mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-pane) { transition: none; }
+  @starting-style { .mono-shell .mono-pane:not([data-still]) { --pane-l: 10px; --pane-r: 0px; } }
+  .mono-chat-stage {
+    clip-path: inset(0px var(--pane-r) 0px var(--pane-l) round 26px);
+  }
+  .mono-shell .mono-pane[data-side="left"] {
+    translate: calc(var(--pane-l) - var(--left-w)) 0;
+  }
+  .mono-edge-left { translate: calc(var(--pane-l) - var(--settled-l)) 0; }
+  .mono-edge-right { translate: calc(var(--settled-r) - var(--pane-r)) 0; }
+  .mono-pane-center { translate: calc((var(--pane-l) - (var(--pane-r) - var(--vp-r))) / 2) 0; }
+}
+@media (min-width: 768px) and (max-width: 1199.98px) {
+  .mono-shell .mono-pane[data-side="right"] { transition: translate var(--sheet-ms) var(--sheet); }
+}
+@media (min-width: 1200px) {
+  .mono-shell[data-right-open] { --settled-r: calc(var(--right-w) + 10px); }
+  .mono-shell .mono-pane[data-side="right"] {
+    translate: calc(var(--right-w) + 10px - var(--pane-r)) 0;
+  }
+}
+/* On a phone a dialog is a sheet from the bottom edge, and the page steps back a little. */
+@media (max-width: 767px) {
+  .mono-sheet[data-leaving] { opacity: 1; scale: 1; translate: 0 100%; }
+  @starting-style { .mono-sheet { opacity: 1; scale: 1; translate: 0 100%; } }
+  .mono-page { transition: scale var(--sheet-ms) var(--sheet); }
+  body:has(.mono-sheet:not([data-leaving])) .mono-page { scale: 0.97; }
+  .mono-phone-list { transition: translate var(--sheet-ms) var(--sheet); will-change: translate; }
+  .mono-phone-list[data-chat-open]:not([data-entering]) { translate: -24% 0; }
+  .mono-phone-scrim { transition: opacity var(--sheet-ms) var(--sheet); opacity: 0; pointer-events: none; will-change: opacity; }
+  .mono-phone-scrim[data-chat-open]:not([data-entering]) { opacity: 0.35; }
+  .mono-chat-stage { transition: translate var(--sheet-ms) var(--sheet); will-change: translate; }
+  .mono-chat-stage[data-entering] { translate: 100% 0; transition: none; }
+  .mono-chat-stage[data-leaving] { translate: 100% 0; }
+}
+/* A finger moves things itself. */
+[data-dragging] { transition: none !important; }
+details::details-content { opacity: 0; transition: opacity var(--smooth-ms) var(--smooth), content-visibility var(--smooth-ms) allow-discrete; }
+details[open]::details-content { opacity: 1; }
+@supports (interpolate-size: allow-keywords) {
+  details { interpolate-size: allow-keywords; }
+  details::details-content { height: 0; overflow: clip; overflow-clip-margin: 4px; transition: opacity var(--smooth-ms) var(--smooth), height var(--smooth-ms) var(--smooth), content-visibility var(--smooth-ms) allow-discrete; }
+  details[open]::details-content { height: auto; }
+}
+/* With reduced motion nothing moves; what opens and closes fades shortly. */
+@layer base { @media (prefers-reduced-motion: reduce) {
+  .mono-float, .mono-scrim, .mono-sheet, .mono-rise, .mono-sent, .mono-swap, .mono-reveal, .mono-reveal-x, .mono-pane, .mono-place, .mono-phone-list, .mono-phone-scrim { scale: none !important; translate: none !important; transition: opacity 120ms linear !important; }
+  .mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center { transition: none !important; }
+  @media (max-width: 767px) {
+    .mono-chat-stage { translate: none !important; transition: opacity 120ms linear !important; }
+    .mono-chat-stage[data-leaving] { opacity: 0; }
+  }
+  .mono-pane[data-leaving], .mono-sheet[data-leaving] { opacity: 0; }
+  .mono-reveal { grid-template-rows: 1fr !important; }
+  .mono-reveal-x { grid-template-columns: 1fr !important; }
+  .mono-page { scale: none !important; }
+} }
+
+/* Something is working: a chat in the list, or the open turn. */
+/* Somebody is writing. */
+@keyframes mono-dots { 0%, 60%, 100% { opacity: .35; translate: 0; } 30% { opacity: 1; translate: 0 -3px; } }
+.mono-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--who-text, currentColor); animation: mono-dots 1.2s infinite var(--smooth); }
+.mono-dots i:nth-child(2) { animation-delay: .15s; }
+.mono-dots i:nth-child(3) { animation-delay: .3s; }
+/* While an edge is dragged, no frame takes the pointer and no text is selected. */
+[data-resizing], [data-resizing] * { cursor: col-resize !important; user-select: none; }
+[data-resizing] :is(.mono-chat-stage, .mono-edge-left, .mono-edge-right, .mono-pane-center, .mono-pane) { transition: none !important; }
+[data-resizing] iframe { pointer-events: none; }
+
+.thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+.thin-scroll::-webkit-scrollbar-track { background: transparent; }
+.thin-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* Floating pills and round controls over scrolling content. */
+@layer components {
+  .mono-glass {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+  }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .mono-glass { background: var(--surface); }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .mono-glass { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  }
+  .mono-fade-top {
+    background: linear-gradient(to bottom, var(--fade-from, var(--canvas)) 0%, color-mix(in srgb, var(--fade-from, var(--canvas)) 82%, transparent) 42%, transparent 100%);
+  }
+  .mono-fade-bottom {
+    background: linear-gradient(to top, var(--fade-from, var(--canvas)) 0%, color-mix(in srgb, var(--fade-from, var(--canvas)) 82%, transparent) 42%, transparent 100%);
+  }
+  /* Over the gap to the next message, so that messages stay close together. */
+  .mono-hover-actions { position: absolute; top: calc(100% - 10px); z-index: 2; margin: 0; padding: 2px; border-radius: 999px; background: var(--canvas); opacity: 0; transition: opacity var(--snappy-ms) var(--snappy); }
+  .mono-msg:hover .mono-hover-actions,
+  .mono-msg:focus-within .mono-hover-actions,
+  .mono-msg:focus .mono-hover-actions,
+  .mono-hover-actions:has([aria-expanded="true"]) { opacity: 1; }
+}

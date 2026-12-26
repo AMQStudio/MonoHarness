@@ -1,4 +1,5 @@
 pub mod approvals;
+pub mod embed_server;
 pub mod export_learning;
 pub mod inspect;
 pub mod link;
