@@ -7,6 +7,9 @@
 - `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
   `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
 
+- `workspace.run` tells the assistant which programs there are (node, python3, …) without their
+  versions; `workspace.env_info` has the versions, and `unknown` for a program that does not say.
+
 ### Privacy
 
 - MonoHarness sends no usage data anymore. The library that runs the memory model (ONNX Runtime)
@@ -32,6 +35,8 @@
 
 ### Fixed
 
+- On a slow computer the workspace could stay unavailable for about a minute after the start: it
+  asked every program for its version before it answered. It now asks when somebody wants to know.
 - An answer that ended while the page was loading no longer stays at "Thinking" until the next
   reload.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
