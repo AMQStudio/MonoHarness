@@ -41,6 +41,7 @@
   reload.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- A page that is loaded while an answer is written shows the answer from its first word.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
