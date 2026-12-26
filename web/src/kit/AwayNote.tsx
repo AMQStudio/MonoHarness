@@ -37,7 +37,6 @@ export function AwayNote() {
   const api = useMonoApi();
   const souls = useStore((s) => s.souls);
   const selectSession = useStore((s) => s.selectSession);
-  const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
   const since = useAwaySince();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [open, setOpen] = useState(false);
@@ -57,7 +56,7 @@ export function AwayNote() {
       {jobs.map((j) => {
         const soul = souls.find((x) => x.id === j.soul_id);
         return (
-          <MenuItem key={j.id} icon={soul ? <BotAvatar soul={soul} size={24} /> : null} trailing={j.state === "failed" ? <TriangleAlert className="text-err" aria-label={t.taskFailed} /> : <Check className="text-ok" />} onClick={() => { setOpen(false); setJobs([]); setLayerOpen(false); void selectSession(j.place ?? `web:${j.soul_id}`); }}>
+          <MenuItem key={j.id} icon={soul ? <BotAvatar soul={soul} size={24} /> : null} trailing={j.state === "failed" ? <TriangleAlert className="text-err" aria-label={t.taskFailed} /> : <Check className="text-ok" />} onClick={() => { setOpen(false); setJobs([]); void selectSession(j.place ?? `web:${j.soul_id}`); }}>
             {j.title}{j.step ? <span className="block truncate text-xs text-mutedfg">{j.step}</span> : null}
           </MenuItem>
         );

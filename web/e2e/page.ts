@@ -5,15 +5,19 @@ import { expect, type Locator, type Page } from "@playwright/test";
 export async function ensureSidebarOpen(page: Page): Promise<Locator> {
   const sidebar = page.getByTestId("sidebar");
   // On a phone an open panel covers the chat and its way back to the list.
-  const back = page.getByTestId("side-panel").getByRole("button", { name: "Back to chat" });
-  if (await back.isVisible()) await back.click();
-  if (!(await sidebar.isVisible().catch(() => false))) {
+  const panel = page.getByTestId("side-panel");
+  if ((await panel.isVisible().catch(() => false)) && (await panel.getAttribute("inert")) === null) {
+    const back = panel.getByRole("button", { name: "Back to chat" });
+    if (await back.isVisible().catch(() => false)) await back.click();
+  }
+  if (!(await sidebar.isVisible().catch(() => false)) || (await sidebar.getAttribute("inert")) !== null) {
     await page
       .getByRole("button", { name: /show chat list|open sidebar|expand sidebar|menu|toggle sessions/i })
       .first()
       .click();
   }
   await expect(sidebar).toBeVisible();
+  await expect(sidebar).not.toHaveAttribute("inert", "");
   return sidebar;
 }
 
@@ -32,9 +36,18 @@ export async function collapseAndExpandSidebar(page: Page): Promise<void> {
 /** Opens the side panel, which starts on the tasks, and goes to one of its tabs. */
 export async function openSidePanel(page: Page, title: string): Promise<Locator> {
   const panel = page.getByTestId("side-panel");
+  const direct = page.getByTestId("side-panel-button");
+  const menuBtn = page.getByTestId("chat-header-menu-button");
   // After a reload the panel comes back by itself, once the chats are here.
-  await expect(page.getByTestId("side-panel-button")).toBeVisible();
-  if (!page.url().includes("panel=")) await page.getByTestId("side-panel-button").click();
+  await expect(direct.or(menuBtn).first()).toBeVisible();
+  if (!page.url().includes("panel=")) {
+    if (await direct.isVisible().catch(() => false)) {
+      await direct.click();
+    } else {
+      await menuBtn.click();
+      await clickMenuAction(page, /side panel/i);
+    }
+  }
   await expect(panel).toBeVisible();
   return switchSidePanel(panel, title);
 }
@@ -94,8 +107,8 @@ export async function toggleFirstTurnStep(page: Page, expectedOutput: string): P
 }
 
 export async function openSchedules(page: Page): Promise<Locator> {
-  const sidebar = await ensureSidebarOpen(page);
-  await sidebar.getByRole("button", { name: "Scheduled", exact: true }).click();
+  await ensureSidebarOpen(page);
+  await page.getByTestId("bottom-nav").getByRole("button", { name: "Scheduled", exact: true }).click();
   const view = page.getByTestId("scheduled-page");
   await expect(view).toBeVisible();
   return view;

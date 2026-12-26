@@ -47,7 +47,8 @@ impl BodyRouter {
         }
     }
 
-    /// Notes that a plugin has all it needs, such as a linked phone, and starts now.
+    /// Notes that a plugin has all it needs, such as a linked phone, or had it once: from now on
+    /// its assistant speaks with it alone, also while it is away.
     pub(crate) fn plugin_starts(&self, instance: PluginInstance) {
         let mut state = self.inner.lock_unpoisoned("router lock");
         state.switched_on.insert(instance);

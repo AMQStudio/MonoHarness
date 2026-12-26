@@ -1450,20 +1450,22 @@ impl Valve {
             && (self.config.is_rule_active(ValveRuleToggle::QuietHours)
                 || self.config.is_rule_active(ValveRuleToggle::ProactiveCap))
         {
-            let recipient = action
-                .audience
-                .members
-                .iter()
-                .find(|a| a.as_str() != "soul")
+            // The people it goes to; assistants who are there as well need no protection.
+            let mut recipients: Vec<ActorId> = (action.audience.members.iter())
+                .filter(|a| **a != self.snapshot.assistant)
+                .filter(|a| !self.snapshot.automated_actors.contains(*a))
                 .cloned()
-                .unwrap_or_else(|| actor.clone());
+                .collect();
+            if recipients.is_empty() {
+                recipients.push(actor.clone());
+            }
             let tz_name = {
                 let tz = self.snapshot.assistant_timezone.trim();
                 if tz.is_empty() { "UTC" } else { tz }
             };
 
             match evaluate_proactive_notification(
-                &recipient,
+                &recipients,
                 tz_name,
                 self.snapshot.t_now,
                 &self.proactive_tracker,
@@ -1471,7 +1473,9 @@ impl Valve {
                 &self.config,
             ) {
                 ProactiveEvaluation::AllowImmediate { local_date } => {
-                    self.proactive_tracker.record_sent(&recipient, local_date);
+                    for recipient in &recipients {
+                        self.proactive_tracker.record_sent(recipient, local_date);
+                    }
                 }
                 ProactiveEvaluation::HoldDigest {
                     reason,

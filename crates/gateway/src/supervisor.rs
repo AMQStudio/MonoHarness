@@ -1076,6 +1076,14 @@ async fn supervise(
             }
             if !announced {
                 announced = true;
+                // One that ran before is away, not absent: no other account speaks in its place.
+                let ran_before = inner
+                    .env_ctx()
+                    .data_dir
+                    .is_some_and(|dir| crate::lock::plugin_lock_path(&dir, &id).exists());
+                if ran_before {
+                    inner.router.plugin_starts(inner.instance(&id));
+                }
                 inner.set_state_needs(
                     &id,
                     PluginState::NeedsSetup,
@@ -1395,7 +1403,8 @@ async fn run_once(
                     .await
             }
             (BodyTransportConfig::UnixSocket { path }, _) => {
-                inner.router.connect_unix_socket(path).await
+                let own_id = expected_body_id.clone();
+                inner.router.connect_unix_socket(path, own_id, id).await
             }
             (BodyTransportConfig::Stdio { .. }, None) => Err(
                 crate::waist2::BodyRpcError::Transport("missing stdio".to_owned()),

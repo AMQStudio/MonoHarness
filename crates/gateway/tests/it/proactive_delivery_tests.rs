@@ -681,7 +681,7 @@ fn bot_loop_stops_at_limit_and_human_resets() {
         0,
         &[chat_speak_desc()],
     );
-    doors.sync_peer_loop_state(automated.clone(), below);
+    doors.sync_peer_loop_state(ActorId::new("soul"), automated.clone(), below);
     assert!(matches!(
         doors.inbound(&mut make_bot_msg(&bot_a)),
         DoorDecision::Allow
@@ -691,7 +691,7 @@ fn bot_loop_stops_at_limit_and_human_resets() {
     let limit = monoharness_valve::DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS;
     let mut at_limit = BTreeMap::new();
     at_limit.insert(room.clone(), limit);
-    doors.sync_peer_loop_state(automated.clone(), at_limit);
+    doors.sync_peer_loop_state(ActorId::new("soul"), automated.clone(), at_limit);
     let refused = doors.inbound(&mut make_bot_msg(&bot_b));
     assert!(
         matches!(refused, DoorDecision::Refuse { ref reason, .. } if reason == "peer_loop_brake"),
@@ -701,7 +701,7 @@ fn bot_loop_stops_at_limit_and_human_resets() {
     // Human speaks -> Core resets count to 0 -> next automated message allowed again.
     let mut reset = BTreeMap::new();
     reset.insert(room.clone(), 0);
-    doors.sync_peer_loop_state(automated, reset);
+    doors.sync_peer_loop_state(ActorId::new("soul"), automated, reset);
     assert!(matches!(
         doors.inbound(&mut make_bot_msg(&bot_a)),
         DoorDecision::Allow

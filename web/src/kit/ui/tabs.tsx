@@ -14,15 +14,15 @@ interface ChoiceProps<T extends string> {
 }
 
 /** Puts `mark` behind the selected item; after a choice it slides there from where it is. */
-function useMark(mark: RefObject<HTMLSpanElement | null>, value: string | undefined): void {
+export function useMark(mark: RefObject<HTMLSpanElement | null>, value: string | undefined): void {
   const placed = useRef(value);
   const place = () => {
     const el = mark.current;
-    const on = el?.parentElement?.querySelector<HTMLElement>("[aria-selected=true], [aria-checked=true]");
+    const on = el?.parentElement?.querySelector<HTMLElement>("[aria-selected=true], [aria-checked=true], [aria-current=page]");
     if (!el) return;
     const was = el.getBoundingClientRect();
     el.hidden = !on;
-    if (!on) return;
+    if (!on) { placed.current = value; return; }
     const chosen = placed.current !== value;
     placed.current = value;
     if (chosen) for (const running of el.getAnimations?.() ?? []) running.cancel();
@@ -91,7 +91,7 @@ export function Tabs<T extends string>({ className, ...props }: ChoiceProps<T>) 
       tabs
       markClass="rounded-md bg-hover"
       className={cn("no-scrollbar flex min-w-0 gap-0.5 overflow-x-auto p-0.5", className)}
-      itemClass={(on) => cn("h-8 shrink-0 max-w-48 rounded-md px-2.5 text-sm max-md:h-10", on ? "font-medium text-fg" : "text-mutedfg hover:bg-hover hover:text-fg")}
+      itemClass={(on) => cn("h-8 shrink-0 max-w-48 rounded-md px-2.5 text-sm max-md:h-11", on ? "font-medium text-fg" : "text-mutedfg hover:bg-hover hover:text-fg")}
     />
   );
 }
@@ -104,7 +104,7 @@ export function Segmented<T extends string>({ className, ...props }: ChoiceProps
       tabs={false}
       markClass="rounded-[4px] bg-surface shadow-[0_1px_2px_rgb(17_17_17/0.16)] dark:bg-borderstrong"
       className={cn("inline-flex gap-0.5 rounded-md bg-surface2 p-[3px] dark:bg-canvas", className)}
-      itemClass={(on) => cn("h-7 flex-auto justify-center rounded-[4px] px-2.5 text-sm max-md:h-10", on ? "font-medium text-fg" : "text-fg2 hover:text-fg")}
+      itemClass={(on) => cn("h-7 flex-auto justify-center rounded-[4px] px-2.5 text-sm max-md:h-11", on ? "font-medium text-fg" : "text-fg2 hover:text-fg")}
     />
   );
 }

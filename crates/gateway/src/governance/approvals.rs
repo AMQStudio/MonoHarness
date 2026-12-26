@@ -162,7 +162,7 @@ pub fn resolve_place_plugin(
 /// Valve configuration the CLI, TUI, and admin methods derive from the gateway config.
 #[must_use]
 pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
-    let mut out = ValveConfig {
+    ValveConfig {
         mode: match cfg.valve.mode.as_str() {
             "partial" => ValveMode::Partial,
             "off" => ValveMode::Off,
@@ -175,6 +175,7 @@ pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
         budget_guard_enabled: cfg.valve.budget_guard,
         chain_brake_enabled: cfg.valve.chain_brake,
         quiet_hours_enabled: cfg.valve.quiet_hours,
+        quiet_window: cfg.valve.quiet_window(),
         proactive_cap_enabled: cfg.valve.proactive_cap,
         max_chain_wakes: cfg.valve.max_chain_wakes,
         daily_token_budget: cfg.daily_token_budget,
@@ -183,14 +184,7 @@ pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
         never_answer: cfg.valve.never_answer.clone(),
         always_answer: cfg.valve.always_answer.clone(),
         ..ValveConfig::default()
-    };
-    if let Some(h) = cfg.valve.quiet_start_hour() {
-        out.quiet_start_hour = h;
     }
-    if let Some(h) = cfg.valve.quiet_end_hour() {
-        out.quiet_end_hour = h;
-    }
-    out
 }
 
 /// Builds the initial [`monoharness_valve::ValveSnapshot`] for `cfg`, seeding the owner actor,

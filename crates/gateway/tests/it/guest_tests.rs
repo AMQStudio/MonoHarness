@@ -1281,6 +1281,7 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
     // 1. Emitting WorkingCue for PLACE must dispatch chat.typing to body-whatsapp.
     cues.emit(monoharness_gateway::LifecycleCueEvent {
         kind: monoharness_gateway::LifecycleCueKind::WorkingCue,
+        soul: None,
         wait_id: "wait-1".to_owned(),
         place: Some(PlaceId::new(PLACE)),
         elapsed_ms: 1_000,
@@ -1494,6 +1495,7 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
         mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("/whoami"));
         cues.emit(monoharness_gateway::LifecycleCueEvent {
             kind: monoharness_gateway::LifecycleCueKind::WorkingCue,
+            soul: None,
             wait_id: "wait-restart-1".to_owned(),
             place: Some(PlaceId::new(PLACE)),
             elapsed_ms: 1_000,

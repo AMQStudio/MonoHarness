@@ -62,7 +62,6 @@ export interface State {
   resolvedLocale: "en" | "id";
   deploymentMode: DeploymentMode;
   sidebarCollapsed: boolean;
-  mobileSidebarOpen: boolean;
   status: StatusResponse | null;
   needsSetup: boolean | null;
   bootReady: boolean;
@@ -115,6 +114,7 @@ export interface State {
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   settingsOpen: boolean;
+  settingsMenu: boolean;
   settingsSection: SettingsSection;
   /** The one thing whose page is open in the section: an account, assistant, person or plugin. */
   settingsItem: string | null;
@@ -142,7 +142,7 @@ export interface State {
   setLocale: (l: LocaleSetting) => void;
   setDeploymentMode: (mode: DeploymentMode) => void;
   toggleSidebar: () => void;
-  setMobileSidebarOpen: (open: boolean) => void;
+  closeChat: () => void;
   /** Assistants and conversations; opens one when none is open. */
   loadAssistants: () => Promise<void>;
   loadConversations: () => Promise<void>;
@@ -206,6 +206,8 @@ export interface State {
   loadPlugins: (soulId?: string) => Promise<void>;
   /** Without a section the last one opens again. */
   setSettings: (open: boolean, section?: SettingsSection, item?: string) => void;
+  /** Opens the phone Settings index page of grouped rows. */
+  openSettingsMenu: () => void;
   setNotification: (kind: NotificationKind, on: boolean) => void;
   setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
   setQuickSearchOpen: (open: boolean) => void;

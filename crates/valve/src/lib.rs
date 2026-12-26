@@ -40,9 +40,8 @@ pub use policy::{
 };
 pub use quiet_hours::{
     DIGEST_HOURS_LOCAL, HeldDigestSchedule, LocalDateKey, LocalTimeView, PROACTIVE_DAILY_CAP,
-    ProactiveCapTracker, ProactiveEvaluation, QUIET_END_HOUR, QUIET_START_HOUR, QuietHoursError,
-    evaluate_proactive_notification, evaluate_recipient_local_time, is_hour_in_quiet_window,
-    next_digest_slot_ms,
+    ProactiveCapTracker, ProactiveEvaluation, QuietHoursError, QuietWindow,
+    evaluate_proactive_notification, evaluate_recipient_local_time, next_digest_slot_ms,
 };
 pub use rbac::{
     ApprovalMode, CAP_OWNER_TELL, PERMISSION_AGENT_CONVERSE, PlaceAccessRule, RbacConfig,

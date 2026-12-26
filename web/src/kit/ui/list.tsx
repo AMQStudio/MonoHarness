@@ -16,7 +16,7 @@ export function List({ title, action, children, testId }: { title?: string; acti
 const CELL = "flex min-h-12 w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left text-sm [&>svg]:size-4.5 [&>svg]:shrink-0 [&>svg]:text-mutedfg";
 
 /** One line of a list. With `onClick` all of it is a button. */
-export function Cell({ icon, title, hint, value, children, onClick, label }: { icon?: ReactNode; title: ReactNode; hint?: ReactNode; value?: ReactNode; children?: ReactNode; onClick?: () => void; label?: string }) {
+export function Cell({ icon, title, hint, value, children, onClick, label, testId }: { icon?: ReactNode; title: ReactNode; hint?: ReactNode; value?: ReactNode; children?: ReactNode; onClick?: () => void; label?: string; testId?: string }) {
   const inner = (
     <>
       {icon}
@@ -24,10 +24,10 @@ export function Cell({ icon, title, hint, value, children, onClick, label }: { i
       {value ? <span className="max-w-1/2 truncate text-mutedfg">{value}</span> : null}
     </>
   );
-  if (!onClick) return <div className={CELL}>{inner}{children}</div>;
+  if (!onClick) return <div data-testid={testId} className={CELL}>{inner}{children}</div>;
   return children
-    ? <div className="flex items-center pr-4"><button type="button" aria-label={label} onClick={onClick} className={cn(CELL, "transition-colors hover:bg-hover")}>{inner}</button>{children}</div>
-    : <button type="button" aria-label={label} onClick={onClick} className={cn(CELL, "transition-colors hover:bg-hover")}>{inner}</button>;
+    ? <div className="flex items-center pr-4"><button type="button" data-testid={testId} aria-label={label} onClick={onClick} className={cn(CELL, "transition-colors hover:bg-hover")}>{inner}</button>{children}</div>
+    : <button type="button" data-testid={testId} aria-label={label} onClick={onClick} className={cn(CELL, "transition-colors hover:bg-hover")}>{inner}</button>;
 }
 
 export interface Option<T extends string> { id: T; label: string; hint?: string; icon?: ReactNode }

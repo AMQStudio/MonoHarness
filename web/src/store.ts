@@ -19,7 +19,7 @@ import { requestsOf } from "./lib/requests";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import { onPageSleep, pageAsleep } from "./lib/pageSleep";
 import {
-  applyTheme, isSetupSkipped, persistActivePlace, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
+  applyTheme, isPhoneViewport, isSetupSkipped, persistActivePlace, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
   storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme, forgetInBrowser } from "./store-persist";
 import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
@@ -303,7 +303,7 @@ function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolea
 }
 
 /** Full pages lie over the chat, so what opens beside it closes them. */
-const CLOSE_PAGES = { settingsOpen: false };
+const CLOSE_PAGES = { settingsOpen: false, settingsMenu: false };
 
 /** The chat that opens when there is no other choice: the one with the main assistant. */
 const homeChat = (conversations: readonly Conversation[], souls: readonly Soul[]) =>
@@ -850,7 +850,6 @@ export const useStore = create<State>((set, get) => ({
   resolvedLocale: detectLocale(storedLocale()),
   deploymentMode: "local",
   sidebarCollapsed: storedSidebarCollapsed(),
-  mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
   bootReady: false,
@@ -891,6 +890,7 @@ export const useStore = create<State>((set, get) => ({
   plugins: [],
   marketplace: [],
   settingsOpen: false,
+  settingsMenu: false,
   settingsSection: "general",
   settingsItem: null,
   pinnedPlaces: storedPinnedPlaces(),
@@ -931,7 +931,7 @@ export const useStore = create<State>((set, get) => ({
     try { localStorage.setItem("mono_sidebar_collapsed", next ? "1" : "0"); } catch { /* noop */ }
     return { sidebarCollapsed: next };
   }),
-  setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
+  closeChat: () => set({ activePlace: null, panel: null, pluginPreview: null, changes: null, scheduledPage: null, settingsOpen: false, settingsMenu: false, contexts: [], loadingSessionPlace: null, error: null }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
   setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
@@ -1249,8 +1249,13 @@ export const useStore = create<State>((set, get) => ({
         unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),
       }));
       // The open chat was deleted elsewhere: on another page, or by an assistant.
-      const next = isGone ? homeChat(conversations, get().souls) : undefined;
-      if (next) await get().selectSession(next.place, true);
+      if (isGone) {
+        if (isPhoneViewport()) get().closeChat();
+        else {
+          const next = homeChat(conversations, get().souls);
+          if (next) await get().selectSession(next.place, true);
+        }
+      }
     } catch (e) {
       if (get().conversations.length === 0) set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
     }
@@ -1262,8 +1267,9 @@ export const useStore = create<State>((set, get) => ({
       set({ souls });
       const { activePlace, conversations } = get();
       const chat = conversations.find((c) => c.place === activePlace)
-        ?? homeChat(conversations, souls);
+        ?? (isPhoneViewport() ? undefined : homeChat(conversations, souls));
       if (chat) await get().selectSession(chat.place, true);
+      else if (activePlace && isPhoneViewport()) set({ activePlace: null });
     } catch (e) {
       set({ error: e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric });
     }
@@ -1794,7 +1800,7 @@ export const useStore = create<State>((set, get) => ({
       set({ schedules: await api.listSchedules() });
     } catch { /* the list on screen stays */ }
   },
-  openScheduled: (scheduledPage) => set({ scheduledPage, ...(scheduledPage ? { panel: null, settingsOpen: false, mobileSidebarOpen: false } : {}) }),
+  openScheduled: (scheduledPage) => set({ scheduledPage, ...(scheduledPage ? { panel: null, settingsOpen: false, settingsMenu: false } : {}) }),
   loadProviders: async () => {
     try {
       const providers = await api.listProviders();
@@ -1815,7 +1821,15 @@ export const useStore = create<State>((set, get) => ({
     ]);
   },
   setSettings: (open, section, item) =>
-    set((s) => ({ settingsOpen: open, settingsSection: section ?? s.settingsSection, settingsItem: section ? item ?? null : s.settingsItem })),
+    set((s) => ({
+      settingsOpen: open,
+      settingsMenu: false,
+      settingsSection: section ?? s.settingsSection,
+      settingsItem: section ? item ?? null : s.settingsItem,
+      ...(open ? { scheduledPage: null } : {}),
+    })),
+  openSettingsMenu: () =>
+    set({ settingsOpen: true, settingsMenu: true, settingsItem: null, scheduledPage: null, panel: null, pluginPreview: null, changes: null }),
   setNotification: (kind, on) => {
     const notifications = { ...get().notifications, [kind]: on };
     try { localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(notifications)); } catch { /* noop */ }

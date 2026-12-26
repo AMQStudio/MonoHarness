@@ -310,7 +310,7 @@ pub fn apply_soul_config_overlay(
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 cfg.valve.quiet_hours_start = None;
-            } else if crate::config::parse_quiet_hour_str(trimmed).is_ok() {
+            } else if crate::config::parse_quiet_time(trimmed).is_ok() {
                 cfg.valve.quiet_hours_start = Some(trimmed.to_owned());
             }
         }
@@ -318,7 +318,7 @@ pub fn apply_soul_config_overlay(
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 cfg.valve.quiet_hours_end = None;
-            } else if crate::config::parse_quiet_hour_str(trimmed).is_ok() {
+            } else if crate::config::parse_quiet_time(trimmed).is_ok() {
                 cfg.valve.quiet_hours_end = Some(trimmed.to_owned());
             }
         }

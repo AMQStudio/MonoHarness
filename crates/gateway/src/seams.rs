@@ -83,6 +83,7 @@ pub trait DoorController: Doors + Send {
     /// Synchronizes automated peer loop state from Core into the door controller.
     fn sync_peer_loop_state(
         &mut self,
+        _assistant: ActorId,
         _automated_actors: std::collections::BTreeSet<ActorId>,
         _consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
     ) {
@@ -365,7 +366,8 @@ impl Doors for ValveDoorController {
             }
         }
         // Nobody should be asked about words that cannot be sent.
-        if self.router.as_ref().is_some_and(|r| !r.can_be_said(action)) {
+        let assistant = self.valve.snapshot().assistant.as_str();
+        if (self.router.as_ref()).is_some_and(|r| !r.can_be_said(action, assistant)) {
             return DoorDecision::Refuse {
                 rule: "app.not_connected".to_owned(),
                 reason: crate::waist2::NOT_SENT.to_owned(),
@@ -575,14 +577,7 @@ impl DoorController for ValveDoorController {
         next.budget_guard_enabled = config.valve.budget_guard;
         next.chain_brake_enabled = config.valve.chain_brake;
         next.quiet_hours_enabled = config.valve.quiet_hours;
-        next.quiet_start_hour = config
-            .valve
-            .quiet_start_hour()
-            .unwrap_or(monoharness_valve::QUIET_START_HOUR);
-        next.quiet_end_hour = config
-            .valve
-            .quiet_end_hour()
-            .unwrap_or(monoharness_valve::QUIET_END_HOUR);
+        next.quiet_window = config.valve.quiet_window();
         next.proactive_cap_enabled = config.valve.proactive_cap;
         next.max_chain_wakes = config.valve.max_chain_wakes;
         next.daily_token_budget = config.daily_token_budget;
@@ -651,12 +646,15 @@ impl DoorController for ValveDoorController {
 
     fn sync_peer_loop_state(
         &mut self,
+        assistant: ActorId,
         automated_actors: std::collections::BTreeSet<ActorId>,
         consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
     ) {
-        self.valve
-            .snapshot_mut()
-            .sync_peer_loop_state(automated_actors, consecutive_by_place);
+        self.valve.snapshot_mut().sync_peer_loop_state(
+            assistant,
+            automated_actors,
+            consecutive_by_place,
+        );
     }
 
     fn set_wake_hint(&mut self, hint: monoharness_valve::WakeDispatchHint) {

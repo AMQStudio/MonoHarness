@@ -1421,6 +1421,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
         recorder.clone(),
         "fast-wait",
         None,
+        None,
         1_000,
         10_000,
     );
@@ -1438,6 +1439,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
         clock.clone(),
         recorder.clone(),
         "med-wait",
+        None,
         Some(PlaceId::new("room:cue")),
         1_000,
         10_000,
@@ -1471,6 +1473,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
         clock.clone(),
         recorder.clone(),
         "long-wait",
+        None,
         Some(PlaceId::new("room:cue")),
         1_000,
         10_000,

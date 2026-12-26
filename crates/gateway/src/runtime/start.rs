@@ -246,7 +246,7 @@ impl GatewayRuntime {
                         | crate::cues::LifecycleCueKind::ProgressNote
                 ) && let Some(place) = cue.place
                 {
-                    cue_router.spawn_typing_cue(place, true);
+                    cue_router.spawn_typing_cue(cue.soul.as_deref(), place, true);
                 }
             }
         });

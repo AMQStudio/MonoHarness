@@ -88,7 +88,7 @@ test("3.3: provider folder expands discovered models and toggles a model on", as
   // Settings opens from the chat list, which is a layer of its own on phones.
   const showList = page.getByRole("button", { name: "Show chat list" });
   if (await showList.isVisible()) await showList.click();
-  await page.getByTestId("sidebar").getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("bottom-nav").getByRole("button", { name: "Settings" }).click();
   await page.getByTestId("settings-models").click();
   await expect(page.getByTestId("account-deepseek")).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("account-deepseek-row").getByRole("button", { name: /^Manage/ }).click();

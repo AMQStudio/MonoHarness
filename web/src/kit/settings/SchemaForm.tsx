@@ -1,5 +1,5 @@
 import { DICTS } from "../../i18n";
-import { SETTING_GROUPS } from "../../i18n/id";
+import { SETTING_GROUPS, SETTING_LABELS } from "../../i18n/id";
 import { useEffect, useMemo, useState } from "react";
 import type { SettingDescriptor } from "../../api/types";
 import { useStore, type SettingsSection } from "../../store";
@@ -140,7 +140,7 @@ export function SchemaForm({ query }: { query: string }) {
       <div key={keyOf(row)} data-testid="schema-row" className="space-y-1.5 py-3">
         <label htmlFor={row.editable ? `schema-${row.path.join(".")}` : undefined} className="block font-mono text-xs break-all text-fg">{row.path.join(".")}</label>
         <p className="text-xs leading-[18px] text-mutedfg">
-          {row.d.label}{row.d.description ? `. ${row.d.description}` : ""}{row.d.apply_mode === "restart_required" ? ` ${t.setNeedsRestart}` : ""}
+          {t === DICTS.id ? SETTING_LABELS[row.d.label] ?? row.d.label : row.d.label}{row.d.description ? `. ${row.d.description}` : ""}{row.d.apply_mode === "restart_required" ? ` ${t.setNeedsRestart}` : ""}
         </p>
         {row.editable ? <Control row={row} value={drafts[keyOf(row)] ?? saved(row)} onChange={(v) => setDrafts((prev) => ({ ...prev, [keyOf(row)]: v }))} />
           : owner ? <Button size="sm" variant="outline" onClick={() => setSettings(true, owner)}>{t.setSecretElsewhere}</Button>

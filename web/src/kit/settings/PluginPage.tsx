@@ -174,6 +174,29 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
   const turn = (next: boolean) => switchPlugin(api, plugin.id, next, onChanged, soulId);
   const checks = useRef(0);
   const [paired, setPaired] = useState(false);
+  const [ownStates, setOwnStates] = useState<Record<string, PluginInfo>>({});
+  useEffect(() => {
+    if (!listed || souls.length === 0) return;
+    let alive = true;
+    void Promise.all(
+      souls.map((s) =>
+        api.listPlugins(s.id)
+          .then((list) => [s.id, list.find((p) => p.id === plugin.id)] as const)
+          .catch(() => [s.id, undefined] as const),
+      ),
+    ).then((entries) => {
+      if (!alive) return;
+      const next: Record<string, PluginInfo> = {};
+      for (const [id, info] of entries) if (info) next[id] = info;
+      setOwnStates(next);
+    });
+    return () => { alive = false; };
+  }, [api, listed, plugin.id, plugin.assistants, souls]);
+  const assistantHint = (id: string) => {
+    const info = ownStates[id];
+    if (info) return pluginState(info, locale, t).text;
+    return plugin.assistants?.includes(id) ? t.on : plugin.needs_pairing ? t.setNeedsPairing : t.off;
+  };
   // The plugin says for a moment after its start that it is not paired.
   const settling = paired && !!plugin.needs?.includes("pairing");
   const starting = settling || (plugin.enabled && plugin.status === "stopped" && !state.problem);
@@ -198,7 +221,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
       {listed ? (
         <Section title={t.setWhoUses} hint={t.setPerAssistantHint} testId="plugin-assistants">
           {souls.map((s) => (
-            <SettingRow key={s.id} label={s.name} hint={plugin.assistants?.includes(s.id) ? t.on : t.off}>
+            <SettingRow key={s.id} label={s.name} hint={assistantHint(s.id)}>
               <Button size="sm" variant="ghost" aria-label={`${t.setSetUp} ${name}: ${s.name}`} onClick={() => setSettings(true, "plugins", `${plugin.id}@${s.id}`)}>{t.setSetUp}</Button>
             </SettingRow>
           ))}

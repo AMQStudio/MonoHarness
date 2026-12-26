@@ -107,9 +107,8 @@ impl GatewayOwner {
         else {
             return false;
         };
-        let start = cfg.valve.quiet_start_hour().unwrap_or(22);
-        let end = cfg.valve.quiet_end_hour().unwrap_or(6);
-        monoharness_valve::is_hour_in_quiet_window(fields.hour as u8, start, end)
+        let minute = u16::try_from(fields.hour * 60 + fields.minute).unwrap_or(0);
+        cfg.valve.quiet_window().contains(minute)
     }
 
     /// Runs the stateless `Classify` speak check for a channel after its pause expires.

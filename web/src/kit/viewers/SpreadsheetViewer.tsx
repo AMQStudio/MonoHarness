@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import readXlsxFile from "read-excel-file/browser";
 import JSZip from "jszip";
 import { DataTableView, type TableSheet } from "./DataTableView";
+import { useT } from "../useT";
 import { cn } from "../../lib/utils";
 
 function formatCellValue(value: unknown): string {
@@ -270,6 +271,7 @@ export default function SpreadsheetViewer({
   name: string;
   buffer: ArrayBuffer;
 }) {
+  const t = useT();
   const [sheets, setSheets] = useState<TableSheet[]>([]);
   const [activeSheet, setActiveSheet] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -287,7 +289,7 @@ export default function SpreadsheetViewer({
       }
       const parsed = await readXlsxFile(buffer);
       const baseSheets = parsed.map((s) => ({
-        name: s.sheet || "Sheet",
+        name: s.sheet || t.sheetDefault,
         rows: s.data.map((row) => row.map(formatCellValue)),
       }));
       return fillXlsxMissingFormulaValues(buffer, baseSheets);
@@ -300,19 +302,19 @@ export default function SpreadsheetViewer({
       })
       .catch((e) => {
         if (!alive) return;
-        setError(e instanceof Error ? e.message : "Could not parse spreadsheet");
+        setError(e instanceof Error ? e.message : t.spreadsheetParseError);
         setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [name, buffer]);
+  }, [name, buffer, t.sheetDefault, t.spreadsheetParseError]);
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="spreadsheet-loading">
+      <div className="mono-late flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="spreadsheet-loading">
         <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
-        Loading spreadsheet…
+        {t.loadingSpreadsheet}
       </div>
     );
   }
@@ -320,7 +322,7 @@ export default function SpreadsheetViewer({
   if (error || sheets.length === 0) {
     return (
       <div className="p-6 text-center text-xs text-mutedfg" data-testid="spreadsheet-fallback">
-        {error ?? "This spreadsheet contains no readable sheets. Click Download to open it locally."}
+        {error ?? t.spreadsheetEmpty}
       </div>
     );
   }
@@ -330,7 +332,7 @@ export default function SpreadsheetViewer({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="spreadsheet-viewer">
       {sheets.length > 1 ? (
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface2/40 px-3 py-1.5" role="tablist" aria-label="Sheets">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface2/40 px-3 py-1.5" role="tablist" aria-label={t.sheetsLabel}>
           {sheets.map((s, idx) => (
             <button
               key={`${s.name}-${idx}`}

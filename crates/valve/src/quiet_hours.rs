@@ -15,13 +15,39 @@ use serde::{Deserialize, Serialize};
 use crate::config::ValveConfig;
 use crate::reason_tags::ValveReasonTag;
 
-/// Default local quiet-hours start (`22:00`).
-pub const QUIET_START_HOUR: u8 = 22;
-/// Default local quiet-hours end (`07:00`).
-pub const QUIET_END_HOUR: u8 = 7;
+/// The part of a day, in local minutes after midnight, in which nobody is disturbed: `[start, end)`,
+/// also across midnight. Equal ends leave no quiet time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietWindow {
+    pub start: u16,
+    pub end: u16,
+}
+
+impl Default for QuietWindow {
+    /// `22:00..07:00`.
+    fn default() -> Self {
+        Self {
+            start: 22 * 60,
+            end: 7 * 60,
+        }
+    }
+}
+
+impl QuietWindow {
+    /// Whether the local time `minute` (after midnight) is quiet.
+    #[must_use]
+    pub const fn contains(self, minute: u16) -> bool {
+        if self.start <= self.end {
+            minute >= self.start && minute < self.end
+        } else {
+            minute >= self.start || minute < self.end
+        }
+    }
+}
+
 /// Default proactive notification daily cap per recipient (`8/day`).
 pub const PROACTIVE_DAILY_CAP: u32 = 8;
-/// Three local digest delivery hours outside `22:00..07:00` (`08:00`, `13:00`, `19:00`).
+/// The three local hours at which held messages are delivered (`08:00`, `13:00`, `19:00`).
 pub const DIGEST_HOURS_LOCAL: [u8; 3] = [8, 13, 19];
 
 /// Errors evaluating local timezone or DST transitions.
@@ -64,8 +90,7 @@ pub struct LocalTimeView {
 pub fn evaluate_recipient_local_time(
     t_now: Time,
     tz_name: &str,
-    q_start_hour: u8,
-    q_end_hour: u8,
+    quiet: QuietWindow,
 ) -> Result<LocalTimeView, QuietHoursError> {
     let tz = TimeZone::get(tz_name).map_err(|e| QuietHoursError::InvalidTimezone {
         tz: tz_name.to_owned(),
@@ -78,7 +103,7 @@ pub fn evaluate_recipient_local_time(
     let zoned = ts.to_zoned(tz);
     let hour = u8::try_from(zoned.hour()).unwrap_or(0);
     let minute = u8::try_from(zoned.minute()).unwrap_or(0);
-    let in_quiet_hours = is_hour_in_quiet_window(hour, q_start_hour, q_end_hour);
+    let in_quiet_hours = quiet.contains(u16::from(hour) * 60 + u16::from(minute));
 
     Ok(LocalTimeView {
         date: LocalDateKey {
@@ -93,24 +118,13 @@ pub fn evaluate_recipient_local_time(
     })
 }
 
-/// Evaluates whether local `hour` (`0..=23`) falls within `[q_start, q_end)` (wrapping midnight).
-#[must_use]
-pub const fn is_hour_in_quiet_window(hour: u8, q_start_hour: u8, q_end_hour: u8) -> bool {
-    if q_start_hour == q_end_hour {
-        return false;
-    }
-    if q_start_hour > q_end_hour {
-        hour >= q_start_hour || hour < q_end_hour
-    } else {
-        hour >= q_start_hour && hour < q_end_hour
-    }
-}
-
-/// Computes the next local `3x/day` digest slot timestamp strictly after `t_now`.
+/// Computes the next local digest time strictly after `t_now`. A digest does not disturb the quiet
+/// time either: slots inside it are left out, and when that leaves none, it comes at its end.
 pub fn next_digest_slot_ms(
     t_now: Time,
     tz_name: &str,
     digest_hours_local: [u8; 3],
+    quiet: Option<QuietWindow>,
 ) -> Result<Time, QuietHoursError> {
     let tz = TimeZone::get(tz_name).map_err(|e| QuietHoursError::InvalidTimezone {
         tz: tz_name.to_owned(),
@@ -122,6 +136,13 @@ pub fn next_digest_slot_ms(
         .map_err(|e| QuietHoursError::InvalidTimestamp(e.to_string()))?;
     let zoned = ts.to_zoned(tz.clone());
     let mut day = zoned.date();
+    let mut slots: Vec<u16> = (digest_hours_local.iter())
+        .map(|&hour| u16::from(hour) * 60)
+        .filter(|&minute| !quiet.is_some_and(|quiet| quiet.contains(minute)))
+        .collect();
+    if let (true, Some(quiet)) = (slots.is_empty(), quiet) {
+        slots.push(quiet.end);
+    }
 
     for day_offset in 0..=1 {
         if day_offset == 1 {
@@ -129,8 +150,9 @@ pub fn next_digest_slot_ms(
                 .tomorrow()
                 .map_err(|e| QuietHoursError::InvalidTimestamp(e.to_string()))?;
         }
-        for &slot_hour in &digest_hours_local {
-            let slot_dt = day.at(i8::try_from(slot_hour).unwrap_or(8), 0, 0, 0);
+        for &slot in &slots {
+            let [hour, minute] = [slot / 60, slot % 60].map(|part| i8::try_from(part).unwrap_or(0));
+            let slot_dt = day.at(hour, minute, 0, 0);
             let slot_zoned = slot_dt
                 .to_zoned(tz.clone())
                 .map_err(|e| QuietHoursError::InvalidTimestamp(e.to_string()))?;
@@ -184,8 +206,10 @@ impl ProactiveCapTracker {
             .unwrap_or(0)
     }
 
-    /// Records one proactive notification sent to `recipient` on `local_date`.
+    /// Records one proactive notification sent to `recipient` on `local_date`; earlier days are
+    /// forgotten.
     pub fn record_sent(&mut self, recipient: &ActorId, local_date: LocalDateKey) {
+        self.counts.retain(|(_, date), _| *date >= local_date);
         let entry = self
             .counts
             .entry((recipient.clone(), local_date))
@@ -208,29 +232,27 @@ pub enum ProactiveEvaluation {
 }
 
 /// Evaluates local quiet hours, `C_daily` proactive cap, and `3x/day` digest scheduling.
+///
+/// A message to several people is held as soon as one of them has had enough for today.
 pub fn evaluate_proactive_notification(
-    recipient: &ActorId,
+    recipients: &[ActorId],
     tz_name: &str,
     t_now: Time,
     tracker: &ProactiveCapTracker,
     snapshot_sent_today: u32,
     config: &ValveConfig,
 ) -> ProactiveEvaluation {
-    let Ok(local) = evaluate_recipient_local_time(
-        t_now,
-        tz_name,
-        config.quiet_start_hour,
-        config.quiet_end_hour,
-    ) else {
+    let Ok(local) = evaluate_recipient_local_time(t_now, tz_name, config.quiet_window) else {
         return ProactiveEvaluation::RefuseInvalidTz;
     };
 
-    let sent_today = tracker
-        .count_for(recipient, local.date)
-        .max(snapshot_sent_today);
+    let sent_today = (recipients.iter())
+        .map(|recipient| tracker.count_for(recipient, local.date))
+        .fold(snapshot_sent_today, u32::max);
+    let quiet = config.quiet_hours_enabled.then_some(config.quiet_window);
     if config.proactive_cap_enabled && sent_today >= config.proactive_daily_cap {
         let scheduled_at_ms =
-            next_digest_slot_ms(t_now, tz_name, config.digest_hours_local).unwrap_or(t_now);
+            next_digest_slot_ms(t_now, tz_name, config.digest_hours_local, quiet).unwrap_or(t_now);
         return ProactiveEvaluation::HoldDigest {
             reason: ValveReasonTag::DailyCapReached,
             scheduled_at_ms,
@@ -239,7 +261,7 @@ pub fn evaluate_proactive_notification(
 
     if config.quiet_hours_enabled && local.in_quiet_hours {
         let scheduled_at_ms =
-            next_digest_slot_ms(t_now, tz_name, config.digest_hours_local).unwrap_or(t_now);
+            next_digest_slot_ms(t_now, tz_name, config.digest_hours_local, quiet).unwrap_or(t_now);
         return ProactiveEvaluation::HoldDigest {
             reason: ValveReasonTag::QuietHoursDigest,
             scheduled_at_ms,
@@ -248,5 +270,56 @@ pub fn evaluate_proactive_notification(
 
     ProactiveEvaluation::AllowImmediate {
         local_date: local.date,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Local minutes after midnight in Jakarta (UTC+7) on 1 Jan 1970.
+    fn jakarta(day: u64, hour: u64, minute: u64) -> Time {
+        Time::from_millis(((day * 24 + hour + 17) * 60 + minute) * 60_000)
+    }
+
+    fn digest(at: Time, quiet: Option<QuietWindow>) -> Time {
+        next_digest_slot_ms(at, "Asia/Jakarta", DIGEST_HOURS_LOCAL, quiet).expect("a time")
+    }
+
+    #[test]
+    fn quiet_time_counts_minutes_and_crosses_midnight() {
+        let night = QuietWindow {
+            start: 21 * 60 + 30,
+            end: 6 * 60 + 15,
+        };
+        for (hour, minute, quiet) in [
+            (21, 29, false),
+            (21, 30, true),
+            (6, 14, true),
+            (6, 15, false),
+        ] {
+            assert_eq!(night.contains(hour * 60 + minute), quiet, "{hour}:{minute}");
+        }
+        assert!(!QuietWindow { start: 60, end: 60 }.contains(60));
+    }
+
+    #[test]
+    fn a_digest_never_comes_in_the_quiet_time() {
+        let until = |start, end| Some(QuietWindow { start, end });
+        // Until 09:30: the slot at eight is left out.
+        assert_eq!(
+            digest(jakarta(1, 2, 0), until(22 * 60, 9 * 60 + 30)),
+            jakarta(1, 13, 0)
+        );
+        assert_eq!(digest(jakarta(1, 2, 0), None), jakarta(1, 8, 0));
+        // From 07:00 to 20:15 no slot is left: it comes when the quiet time ends.
+        assert_eq!(
+            digest(jakarta(1, 9, 0), until(7 * 60, 20 * 60 + 15)),
+            jakarta(1, 20, 15)
+        );
+        assert_eq!(
+            digest(jakarta(1, 21, 0), until(7 * 60, 20 * 60 + 15)),
+            jakarta(2, 20, 15)
+        );
     }
 }

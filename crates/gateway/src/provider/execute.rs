@@ -340,6 +340,7 @@ impl GatewayModelExecutor {
             Arc::clone(&self.clock),
             self.cues.clone(),
             format!("model:{request_id}"),
+            soul_id.clone(),
             wait_place.clone(),
             self.working_cue_ms,
             self.progress_note_ms,

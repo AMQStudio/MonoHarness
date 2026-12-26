@@ -197,7 +197,9 @@ export function UniversalFilePreview({
   htmlTestId,
   className,
 }: UniversalFilePreviewProps) {
-  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const resolvedLocale = useStore((s) => s.resolvedLocale);
+  const t = DICTS[resolvedLocale];
+  const dark = useStore((s) => s.theme === "dark" || (s.theme === "system" && typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches));
   const named = useMemo(() => classifyPreviewKind(name, mime), [name, mime]);
   const [zoom, setZoom] = useState(1);
   const [fetchedBytes, setFetchedBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
@@ -205,6 +207,7 @@ export function UniversalFilePreview({
   const [fetching, setFetching] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaNonce, setMediaNonce] = useState(0);
+  const [pdfReady, setPdfReady] = useState(false);
 
   const inlineBytes = useMemo<Uint8Array<ArrayBuffer> | null>(() => {
     if (bytes) return bytes;
@@ -248,7 +251,7 @@ export function UniversalFilePreview({
     setFetchError(null);
     void fetch(streamUrl, { credentials: "same-origin", signal: ctrl.signal })
       .then(async (res) => {
-        if (!res.ok) throw new Error(`Failed to load file (${res.status})`);
+        if (!res.ok) throw new Error(t.fileLoadFailed.replace("{status}", String(res.status)));
         const ab = await res.arrayBuffer();
         if (!ctrl.signal.aborted) {
           setFetchedBytes(new Uint8Array(ab));
@@ -292,6 +295,13 @@ export function UniversalFilePreview({
   useEffect(() => {
     setMediaError(null);
   }, [mediaUrl, kind]);
+
+  useEffect(() => {
+    if (kind !== "pdf" || !mediaUrl) return;
+    setPdfReady(false);
+    const timer = window.setTimeout(() => setPdfReady(true), 1500);
+    return () => window.clearTimeout(timer);
+  }, [kind, mediaUrl]);
 
   const resolvedText = useMemo(() => {
     if (textContent !== undefined) return textContent;
@@ -348,7 +358,7 @@ export function UniversalFilePreview({
 
   if (fetching) {
     return (
-      <div className="flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="universal-preview-loading">
+      <div className="mono-late flex items-center justify-center p-8 text-xs text-mutedfg" data-testid="universal-preview-loading">
         <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
         {t.loading}
       </div>
@@ -459,11 +469,11 @@ export function UniversalFilePreview({
     return (
       <div className={cn("flex flex-col gap-2 p-3", className)} data-testid="universal-image-preview">
         <div className="flex items-center justify-end gap-1">
-          <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label="Zoom out">
+          <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label={t.zoomOut}>
             <ZoomOut className="size-3.5" aria-hidden="true" />
           </Button>
           <span className="min-w-10 text-center font-mono text-2xs text-mutedfg">{Math.round(zoom * 100)}%</span>
-          <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} aria-label="Zoom in">
+          <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} aria-label={t.zoomIn}>
             <ZoomIn className="size-3.5" aria-hidden="true" />
           </Button>
         </div>
@@ -495,7 +505,7 @@ export function UniversalFilePreview({
               className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-fg hover:bg-hover"
             >
               <ExternalLink className="size-3" aria-hidden="true" />
-              Open
+              {t.open}
             </a>
           ) : null}
           <Button type="button" size="xs" variant="outline" onClick={triggerDownload}>
@@ -504,7 +514,16 @@ export function UniversalFilePreview({
           </Button>
         </div>
         {mediaUrl ? (
-          <iframe src={mediaUrl} title={name} className="min-h-[65vh] w-full flex-1 border-0 bg-canvas" />
+          <div className="relative min-h-[65vh] flex-1 bg-canvas">
+            {pdfReady ? null : <p role="status" className="mono-late pointer-events-none absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}
+            <iframe
+              src={mediaUrl}
+              title={name}
+              style={{ colorScheme: dark ? "dark" : "light" }}
+              onLoad={() => setPdfReady(true)}
+              className={cn("h-full min-h-[65vh] w-full border-0 bg-canvas transition-opacity", pdfReady ? "opacity-100" : "opacity-0")}
+            />
+          </div>
         ) : (
           fallbackCard
         )}
@@ -577,7 +596,7 @@ export function UniversalFilePreview({
 
   if (effectiveBytes && (kind === "spreadsheet" || kind === "docx" || kind === "pptx" || kind === "model3d")) {
     const lazyLoader = (
-      <div className="flex items-center justify-center p-8 text-xs text-mutedfg">
+      <div className="mono-late flex items-center justify-center p-8 text-xs text-mutedfg">
         <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
         {t.loading}
       </div>

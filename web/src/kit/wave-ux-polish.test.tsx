@@ -40,7 +40,6 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     sidebarCollapsed: false,
-    mobileSidebarOpen: false,
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
@@ -76,29 +75,28 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("on phones the closed chat list is not on the page, also when the desktop list was hidden; choosing a chat closes it", async () => {
+  it("on phones the chat list is the home screen; opening a chat covers it and marks it inert, and going back returns focus", async () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = phoneMatchMedia;
     try {
-      useStore.setState({ sidebarCollapsed: true, mobileSidebarOpen: false });
+      useStore.setState({ sidebarCollapsed: true, activePlace: null });
       renderWithStore(<><Sidebar /><Chat /></>);
-      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
-
-      const opener = screen.getAllByRole("button", { name: "Show chat list" })[0];
-      opener.focus();
-      fireEvent.click(opener);
       const list = screen.getByTestId("sidebar");
-      expect(within(list).getByRole("button", { name: "Close" })).toHaveFocus();
-      expect(screen.getByRole("main", { hidden: true })).toHaveAttribute("inert");
+      expect(list).toBeInTheDocument();
+      expect(list).not.toHaveAttribute("inert");
+      expect(screen.queryByRole("main")).not.toBeInTheDocument();
 
-      fireEvent.keyDown(list, { key: "Escape" });
-      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
-      await waitFor(() => expect(opener).toHaveFocus());
-      expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+      const rowBtn = screen.getAllByTestId(/^session-row-/)[0].querySelector("button") as HTMLElement;
+      rowBtn.focus();
+      fireEvent.click(rowBtn);
+      await waitFor(() => expect(screen.getByRole("main")).toBeInTheDocument());
+      expect(list).toHaveAttribute("inert");
 
-      fireEvent.click(opener);
-      fireEvent.click(screen.getAllByTestId(/^session-row-/)[0].querySelector("button") as HTMLElement);
-      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+      const back = screen.getByRole("button", { name: /Show chat list/i });
+      fireEvent.click(back);
+      await waitFor(() => expect(screen.queryByRole("main")).not.toBeInTheDocument());
+      expect(list).not.toHaveAttribute("inert");
+      await waitFor(() => expect(rowBtn).toHaveFocus());
     } finally {
       window.matchMedia = originalMatchMedia;
     }

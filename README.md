@@ -244,7 +244,7 @@ We have limited review capacity. Small, focused bug fixes are the most likely to
 
 The source code and technical documentation in this repository are licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright © 2026 Abdul Muqsith (AMQStudio)`).
 
-The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/Mono_Brand_Kit/03_Font/Figtree/) are licensed separately under the [SIL Open Font License 1.1](assets/Mono_Brand_Kit/03_Font/Figtree/OFL.txt). The **JetBrains Mono** files in [`web/public/fonts/`](web/public/fonts/) use the same license ([text](web/public/fonts/JetBrainsMono-OFL.txt)).
+The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/Mono_Brand_Kit/03_Font/Figtree/) are licensed separately under the [SIL Open Font License 1.1](assets/Mono_Brand_Kit/03_Font/Figtree/OFL.txt). The **JetBrains Mono** files in [`web/public/fonts/`](web/public/fonts/) use the same license ([text](web/public/fonts/JetBrainsMono-OFL.txt)). So does **Noto Color Emoji** in the same folder ([text](web/public/fonts/NotoColorEmoji-OFL.txt)).
 
 ## Trademarks and forks
 

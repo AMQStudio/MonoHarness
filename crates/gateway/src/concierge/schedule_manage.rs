@@ -11,6 +11,8 @@ const WATCH_QUIET_MS: u64 = 60_000;
 const WATCH_AT_MOST_MS: u64 = 300_000;
 /// How long a schedule waits for the assistant to finish what it does in the same conversation.
 const WAITS_AT_MOST_MS: u64 = 300_000;
+/// What cannot be started is tried again for this long.
+const TRIES_FOR_MS: u64 = 3_600_000;
 /// A watch has no time of its own.
 const NO_TIME_MS: u64 = u64::MAX / 4;
 
@@ -405,6 +407,7 @@ fn watch_prompt(sched: &PersistedSchedule, chat: &str, seen: Seen, now_ms: u64) 
 
 pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver<bool>) {
     let mut watched: std::collections::HashMap<String, Seen> = std::collections::HashMap::new();
+    let mut failing: std::collections::HashSet<String> = std::collections::HashSet::new();
     tell_watches(&owner).await;
     loop {
         tokio::select! {
@@ -422,6 +425,12 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 watched.remove(&sched.id);
                 continue;
             }
+            // Nobody chose the moment, so it can wait until the quiet time is over.
+            let any_time = match sched.cron.as_deref() {
+                Some(cron) => !monoharness_core::cron_names_its_hours(cron),
+                None => sched.watch.is_some(),
+            };
+            let quiet = any_time && owner.soul_is_quiet_hours(&sched.soul_id, now_ms);
             let mut fired = sched.clone();
             let mut since_ms = sched.next_due_ms;
             if let Some(chat) = sched.watch.clone() {
@@ -431,17 +440,22 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 };
                 let seen = watched.entry(sched.id.clone()).or_insert(start);
                 look(&owner, &sched, &chat, seen).await;
+                if quiet && seen.messages > 0 {
+                    seen.last_ms = now_ms;
+                }
                 since_ms = seen.last_ms;
-                if !seen.is_due(now_ms) || has_to_wait(&owner, &sched, since_ms, now_ms).await {
+                if quiet
+                    || !seen.is_due(now_ms)
+                    || has_to_wait(&owner, &sched, since_ms, now_ms).await
+                {
                     continue;
                 }
                 fired.prompt = watch_prompt(&sched, &chat, *seen, now_ms);
                 sched.watched_seq = Some(seen.seq);
-                *seen = Seen {
-                    seq: seen.seq,
-                    ..Seen::default()
-                };
-            } else if now_ms < since_ms || has_to_wait(&owner, &sched, since_ms, now_ms).await {
+            } else if quiet
+                || now_ms < since_ms
+                || has_to_wait(&owner, &sched, since_ms, now_ms).await
+            {
                 continue;
             }
             sched.last_run_ms = Some(now_ms);
@@ -455,36 +469,35 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 sched.status = "completed".to_owned();
                 Some(ExpectationLifecycleState::Kept)
             };
-            let _ = commit_schedule_update(&owner, exp_id, next_state, &sched).await;
-            let msg = format!(
-                "{FIRED_PREFIX}{}] {}",
-                fired.label.as_deref().unwrap_or(&fired.id),
-                fired.prompt
-            );
-            owner.notify_schedule_fired(json!({ "type": "schedule_fired", "kind": "schedule_fired", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "prompt": fired.prompt, "next_due_ms": sched.next_due_ms, "fired_at_ms": now_ms }));
-            owner.notify_schedule_fired(json!({ "type": "promise_alert", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "fired_at_ms": now_ms }));
+            let name = fired.label.as_deref().unwrap_or(&fired.id);
+            let msg = format!("{FIRED_PREFIX}{name}] {}", fired.prompt);
             let taint = if fired.from_others {
                 Taint::Untrusted
             } else {
                 Taint::Trusted
             };
-            start_turn(&owner, &fired, &msg, taint).await;
-        }
-    }
-}
-
-/// Starts what a schedule asks for. The queue can be full for a moment, so it is tried more than once.
-async fn start_turn(owner: &GatewayOwner, fired: &PersistedSchedule, msg: &str, taint: Taint) {
-    const TRIES: u64 = 4;
-    for n in 1..=TRIES {
-        let started = owner.turn_submit_scheduled(msg, &fired.place, &fired.soul_id, taint);
-        let Err(err) = started.await else { return };
-        let name = fired.label.as_deref().unwrap_or(&fired.id);
-        let more = if n < TRIES { "tried again" } else { "given up" };
-        let line = format!("schedule '{name}' did not start, {more}: {}", err.message);
-        owner.runlog().warn("schedules", &line);
-        if n < TRIES {
-            tokio::time::sleep(std::time::Duration::from_secs(n)).await;
+            let started = owner.turn_submit_scheduled(&msg, &fired.place, &fired.soul_id, taint);
+            if let Err(err) = started.await {
+                let again = now_ms.saturating_sub(since_ms) < TRIES_FOR_MS;
+                if failing.insert(fired.id.clone()) || !again {
+                    let then = if again { "tried again" } else { "given up" };
+                    let line = format!("schedule '{name}' did not start, {then}: {}", err.message);
+                    owner.runlog().warn("schedules", &line);
+                }
+                if again {
+                    continue; // It stays due.
+                }
+            }
+            failing.remove(&fired.id);
+            if let Some(seen) = watched.get_mut(&fired.id) {
+                *seen = Seen {
+                    seq: seen.seq,
+                    ..Seen::default()
+                };
+            }
+            let _ = commit_schedule_update(&owner, exp_id, next_state, &sched).await;
+            owner.notify_schedule_fired(json!({ "type": "schedule_fired", "kind": "schedule_fired", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "prompt": fired.prompt, "next_due_ms": sched.next_due_ms, "fired_at_ms": now_ms }));
+            owner.notify_schedule_fired(json!({ "type": "promise_alert", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "fired_at_ms": now_ms }));
         }
     }
 }

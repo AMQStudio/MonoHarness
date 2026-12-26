@@ -13,6 +13,7 @@ import { SetupPage } from "./SetupPage";
 import { Button } from "./ui/button";
 import { Input, Select } from "./ui/field";
 import { Inside, Reveal, useStay } from "./ui/stay";
+import { useFocusReturn } from "./ui/useFocusReturn";
 
 /** Providers shown before "More". The order is the server's. */
 const FIRST_CHOICES = 5;
@@ -310,11 +311,20 @@ export function ConnectDialog({ provider, onClose }: { provider?: string; onClos
   const finishSetup = useStore((s) => s.finishSetup);
   const page = useRef<HTMLDivElement | null>(null);
   const { shown, leaving, open } = useStay(true, page);
+  useFocusReturn(open, page);
   if (!shown) return null;
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal forceMount>
-        <Dialog.Content ref={page} forceMount inert={leaving} data-leaving={leaving} aria-describedby={undefined} className="mono-sheet fixed inset-0 z-50 bg-canvas outline-none">
+        <Dialog.Content
+          ref={page}
+          forceMount
+          inert={leaving}
+          data-leaving={leaving}
+          aria-describedby={undefined}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          className="mono-sheet fixed inset-0 z-50 bg-canvas outline-none"
+        >
           <Dialog.Title className="sr-only">{t.connectTitle}</Dialog.Title>
           <Inside><ConnectModel provider={provider} onClose={onClose} onConnected={() => { onClose(); void finishSetup(); }} /></Inside>
         </Dialog.Content>

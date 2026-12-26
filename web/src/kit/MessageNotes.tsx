@@ -302,7 +302,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
               <span className="flex gap-1.5 text-xs text-mutedfg"><KeyRound aria-hidden="true" className="size-3.5 shrink-0" />{t.proposalSecret}</span>
             </label>
           ) : null}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" variant={risk === "risky" ? "destructive" : "default"} disabled={busy}>{t.applyChange}</Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void decide("cancel")}>{t.cancel}</Button>
           </div>

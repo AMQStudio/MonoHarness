@@ -388,8 +388,16 @@ pub(crate) fn jiff_cron_mapper(
 ) -> Option<monoharness_core::LocalCronFields> {
     let tz = jiff::tz::TimeZone::get(timezone.trim()).unwrap_or(jiff::tz::TimeZone::UTC);
     let ts = jiff::Timestamp::from_millisecond(epoch_ms).ok()?;
-    let zoned = ts.to_zoned(tz);
+    let zoned = ts.to_zoned(tz.clone());
+    let offset = zoned.offset();
+    let ambiguous = tz.to_ambiguous_timestamp(zoned.datetime()).offset();
+    let repeated =
+        matches!(ambiguous, jiff::tz::AmbiguousOffset::Fold { after, .. } if after == offset);
+    let minute_before = jiff::Timestamp::from_millisecond(epoch_ms - 60_000).ok()?;
+    let gained = offset.seconds() - tz.to_offset(minute_before).seconds();
     Some(monoharness_core::LocalCronFields {
+        repeated,
+        skipped: u32::try_from(gained / 60).unwrap_or(0),
         minute: u32::try_from(zoned.minute()).ok()?,
         hour: u32::try_from(zoned.hour()).ok()?,
         dom: u32::try_from(zoned.day()).ok()?,
@@ -1570,7 +1578,7 @@ fn sync_peer_loop_state(state: &monoharness_core::CoreState, doors: &mut dyn Doo
         .filter(|(place, _)| !crate::channels::is_group_place(place.as_str()))
         .map(|(place, n)| (place.clone(), *n))
         .collect();
-    doors.sync_peer_loop_state(automated, turns);
+    doors.sync_peer_loop_state(state.soul_actor_id.clone(), automated, turns);
     let of_the_owner = state
         .actor_facts
         .iter()

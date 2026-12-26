@@ -97,8 +97,14 @@ test.describe("sidebar", () => {
     await expect(betaRow).toBeVisible();
     await expect(page.getByTestId("chat-state-new").or(page.getByTestId("session-unread-dot")).first()).toBeVisible();
 
-    // Plugin entry opens plugin view
-    await sidebar.getByRole("button", { name: "Demo Board" }).click();
+    // Plugin entry opens plugin view (inside the list header menu on phones).
+    const directView = sidebar.getByRole("button", { name: "Demo Board" });
+    if (await directView.isVisible().catch(() => false)) {
+      await directView.click();
+    } else {
+      await sidebar.getByRole("button", { name: "More" }).click();
+      await clickMenuAction(page, /demo board/i);
+    }
     await expect(page.locator("iframe").first().contentFrame().getByText("Demo Board Ready")).toBeVisible();
 
     // Search via QuickSearch

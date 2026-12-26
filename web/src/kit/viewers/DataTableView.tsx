@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Input } from "../ui/field";
+import { useT } from "../useT";
 
 export interface TableSheet {
   name: string;
@@ -16,6 +17,7 @@ export function DataTableView({
   rows: string[][];
   testId?: string;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const headers = rows[0] ?? [];
   const bodyRows = useMemo(() => rows.slice(1), [rows]);
@@ -37,7 +39,7 @@ export function DataTableView({
   if (rows.length === 0) {
     return (
       <div className="p-6 text-center text-xs text-mutedfg" data-testid={testId}>
-        Empty table
+        {t.emptyTable}
       </div>
     );
   }
@@ -50,13 +52,13 @@ export function DataTableView({
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter rows…"
-            aria-label="Filter rows"
+            placeholder={t.filterRows}
+            aria-label={t.filterRowsLabel}
             className="h-7 pl-8 text-xs"
           />
         </div>
         <span className="shrink-0 font-mono text-2xs text-mutedfg">
-          {filtered.length} {filtered.length === 1 ? "row" : "rows"} · {colCount} cols
+          {(filtered.length === 1 ? t.tableRowOne : t.tableStats).replace("{rows}", String(filtered.length)).replace("{cols}", String(colCount))}
         </span>
       </div>
       <div className="thin-scroll min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-surface">
@@ -68,7 +70,7 @@ export function DataTableView({
                   key={idx}
                   className="border-b border-r border-border px-2.5 py-1.5 font-semibold last:border-r-0"
                 >
-                  {headers[idx] || `Col ${idx + 1}`}
+                  {headers[idx] || t.tableCol.replace("{n}", String(idx + 1))}
                 </th>
               ))}
             </tr>
@@ -92,7 +94,7 @@ export function DataTableView({
       </div>
       {filtered.length > MAX_RENDERED_ROWS ? (
         <p className="text-2xs text-mutedfg">
-          Showing first {MAX_RENDERED_ROWS} of {filtered.length} matching rows.
+          {t.tableTruncated.replace("{shown}", String(MAX_RENDERED_ROWS)).replace("{total}", String(filtered.length))}
         </p>
       ) : null}
     </div>

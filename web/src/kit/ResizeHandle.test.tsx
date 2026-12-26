@@ -10,11 +10,12 @@ if (typeof window.PointerEvent === "undefined") window.PointerEvent = class exte
 /** jsdom has no layout: the pane is `width` wide in a row of 1000. */
 function setup(width: number, props: Partial<Parameters<typeof ResizeHandle>[0]> = {}) {
   const onResize = vi.fn();
+  const onDrag = vi.fn();
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width } as DOMRect);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   HTMLElement.prototype.setPointerCapture = vi.fn();
-  render(<div><aside><ResizeHandle label="Resize" edge="left" min={320} keep={400} onResize={onResize} {...props} /></aside></div>);
-  return { handle: screen.getByRole("separator", { name: "Resize" }), onResize };
+  render(<div><aside><ResizeHandle label="Resize" edge="left" min={320} keep={400} onResize={onResize} onDrag={onDrag} {...props} /></aside></div>);
+  return { handle: screen.getByRole("separator", { name: "Resize" }), onResize, onDrag };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -29,11 +30,11 @@ describe("ResizeHandle", () => {
     expect(onResize.mock.calls).toEqual([[516], [484], [320], [600]]);
   });
   it("follows the pointer, leaves room for the chat, and saves on release", () => {
-    const { handle, onResize } = setup(500);
+    const { handle, onResize, onDrag } = setup(500);
     fireEvent.pointerDown(handle, { button: 0, clientX: 500, pointerId: 1 });
     expect(document.documentElement.dataset.resizing).toBe("");
     fireEvent.pointerMove(handle, { clientX: 100 });
-    expect(handle.parentElement?.style.getPropertyValue("--pane-width")).toBe("600px");
+    expect(onDrag).toHaveBeenLastCalledWith(600);
     expect(onResize).not.toHaveBeenCalled();
     fireEvent.pointerUp(handle);
     expect(onResize).toHaveBeenCalledExactlyOnceWith(600);
@@ -46,14 +47,14 @@ describe("ResizeHandle", () => {
   });
   it("closes a pane dragged well below its smallest width, and keeps its width", () => {
     const onClose = vi.fn();
-    const { handle, onResize } = setup(264, { edge: "right", min: 220, max: 420, keep: 0, onClose });
+    const { handle, onResize, onDrag } = setup(264, { edge: "right", min: 220, max: 420, keep: 0, onClose });
     fireEvent.pointerDown(handle, { button: 0, clientX: 264, pointerId: 1 });
     fireEvent.pointerMove(handle, { clientX: 160 });
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.pointerMove(handle, { clientX: 100 });
     expect(onClose).toHaveBeenCalledOnce();
     expect(onResize).not.toHaveBeenCalled();
-    expect(handle.parentElement?.style.getPropertyValue("--pane-width")).toBe("264px");
+    expect(onDrag).toHaveBeenLastCalledWith(264);
   });
   it("is remembered in this browser, and damaged storage is ignored", () => {
     useStore.getState().setPaneWidth("panel", 700);

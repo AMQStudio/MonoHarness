@@ -80,12 +80,14 @@ export function buildSandboxedHtmlDoc(
 })();
 </script>`
     : "";
-  const baseStyle = `<style>html,body{margin:0;padding:12px;${autoResize ? "height:auto;min-height:0;" : "min-height:100%;"}font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#141413" : "#ffffff"};color:${dark ? "#faf9f6" : "#111111"};}</style>`;
-  // Put policy before all untrusted markup, even a spoofed or missing <head>.
+  const themeMeta = `<meta name="color-scheme" content="${dark ? "dark" : "light"}">`;
+  const baseStyle = `<style>html,body{margin:0;padding:12px;${autoResize ? "height:auto;min-height:0;" : "min-height:100%;"}font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#1c1c1f" : "#ffffff"};color:${dark ? "#f7f6f3" : "#161616"};}</style>`;
+  // Put policy before all untrusted markup, even a spoofed or missing <head>. A whole page keeps
+  // the white sheet a browser gives it: it may name a dark text color and no background.
   if (/^\s*(?:<!doctype|<html|<head)/i.test(rawCode)) {
     return `<!doctype html>${INLINE_HTML_CSP}${autoResizeStyle}${rawCode}${resizeScript}`;
   }
-  return `<!doctype html><html><head>${INLINE_HTML_CSP}${baseStyle}${autoResizeStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head>${INLINE_HTML_CSP}${themeMeta}${baseStyle}${autoResizeStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
 }
 
 /**
@@ -133,19 +135,35 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
     () => buildSandboxedHtmlDoc(code, frameId, dark, autoResize),
     [code, frameId, dark, autoResize],
   );
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setReady(false);
+    const timer = window.setTimeout(() => setReady(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [srcDoc]);
 
   return (
-    <iframe
-      ref={iframeRef}
-      title={title}
-      data-testid={testId}
-      sandbox="allow-scripts"
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      srcDoc={srcDoc}
-      style={autoResize ? { height: frameHeight, minHeight: floor } : undefined}
-      className={cn("block w-full border-0 bg-canvas", className)}
-    />
+    <div className="relative w-full overflow-hidden bg-canvas" style={autoResize ? { height: frameHeight, minHeight: floor } : undefined}>
+      <iframe
+        ref={iframeRef}
+        title={title}
+        data-testid={testId}
+        sandbox="allow-scripts"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        srcDoc={srcDoc}
+        onLoad={() => {
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => setReady(true));
+          } else {
+            setReady(true);
+          }
+        }}
+        style={{ colorScheme: dark ? "dark" : "light", ...(autoResize ? { height: frameHeight, minHeight: floor } : undefined) }}
+        className={cn("block w-full border-0 bg-canvas transition-opacity", ready ? "opacity-100" : "opacity-0", className)}
+      />
+    </div>
   );
 });
 

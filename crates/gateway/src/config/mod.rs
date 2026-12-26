@@ -455,25 +455,20 @@ impl ValveSectionConfig {
         }
     }
 
-    /// Parses optional `quiet_hours_start` (`"HH:MM"` or `"HH"`) into a `0..=23` hour.
+    /// The quiet time as set, with the usual one for what is not.
     #[must_use]
-    pub fn quiet_start_hour(&self) -> Option<u8> {
-        self.quiet_hours_start
-            .as_deref()
-            .and_then(|s| parse_quiet_hour_str(s).ok())
-    }
-
-    /// Parses optional `quiet_hours_end` (`"HH:MM"` or `"HH"`) into a `0..=23` hour.
-    #[must_use]
-    pub fn quiet_end_hour(&self) -> Option<u8> {
-        self.quiet_hours_end
-            .as_deref()
-            .and_then(|s| parse_quiet_hour_str(s).ok())
+    pub fn quiet_window(&self) -> monoharness_valve::QuietWindow {
+        let usual = monoharness_valve::QuietWindow::default();
+        let at = |set: &Option<String>| parse_quiet_time(set.as_deref()?).ok();
+        monoharness_valve::QuietWindow {
+            start: at(&self.quiet_hours_start).unwrap_or(usual.start),
+            end: at(&self.quiet_hours_end).unwrap_or(usual.end),
+        }
     }
 }
 
-/// Parses `"22"`, `"22:00"`, `"06:30"` into hour `0..=23`.
-pub(crate) fn parse_quiet_hour_str(raw: &str) -> Result<u8, String> {
+/// Parses `"22"`, `"22:00"` or `"06:30"` into minutes after midnight.
+pub(crate) fn parse_quiet_time(raw: &str) -> Result<u16, String> {
     let trimmed = raw.trim();
     let (h_str, m_str) = match trimmed.split_once(':') {
         Some((h, m)) => (h.trim(), Some(m.trim())),
@@ -487,8 +482,9 @@ pub(crate) fn parse_quiet_hour_str(raw: &str) -> Result<u8, String> {
             "hour out of range in '{trimmed}' (expected 0..=23)"
         ));
     }
+    let mut min: u8 = 0;
     if let Some(m) = m_str {
-        let min: u8 = m
+        min = m
             .parse()
             .map_err(|_| format!("invalid minute in '{trimmed}' (expected HH:MM)"))?;
         if min > 59 {
@@ -497,7 +493,7 @@ pub(crate) fn parse_quiet_hour_str(raw: &str) -> Result<u8, String> {
             ));
         }
     }
-    Ok(hour)
+    Ok(u16::from(hour) * 60 + u16::from(min))
 }
 
 impl Default for ValveSectionConfig {

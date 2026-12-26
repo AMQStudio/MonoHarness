@@ -69,7 +69,6 @@ export function formatTimezoneTime(tz: string, nowMs: number): { time: string; o
       timeZone: tz,
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
       hour12: false,
     }).format(now);
     let offset = "";
@@ -82,7 +81,7 @@ export function formatTimezoneTime(tz: string, nowMs: number): { time: string; o
     } catch { /* ignore */ }
     return { time, offset };
   } catch {
-    return { time: "--:--:--", offset: "" };
+    return { time: "--:--", offset: "" };
   }
 }
 
@@ -111,7 +110,7 @@ export function TimezonePicker({
   const allTimezones = useMemo(() => getAllTimezones(), []);
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const id = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
 

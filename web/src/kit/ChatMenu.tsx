@@ -17,7 +17,10 @@ export interface ChatRef {
  * The actions of one chat, the same in the list and in the header: pin, rename, fork, share, delete.
  * One menu serves every row; `toggle` opens it at the pressed button.
  */
-export function useChatMenu(canShare: boolean): {
+export function useChatMenu(
+  canShare: boolean,
+  options?: { align?: "start" | "end"; extraItems?: (close: () => void) => ReactNode },
+): {
   openPlace: string | null;
   renaming: ChatRef | null;
   stopRenaming: () => void;
@@ -50,13 +53,14 @@ export function useChatMenu(canShare: boolean): {
           open={open !== null}
           onOpenChange={(next) => { if (!next) setOpen(null); }}
           anchor={open?.anchor}
-          align="start"
+          align={options?.align ?? "start"}
           aria-label={open ? `${t.moreActions}: ${open.chat.title}` : undefined}
           data-testid="chat-menu"
           className="w-52"
           // The rename field takes the focus itself.
           {...(renaming ? { onCloseAutoFocus: (e: Event) => e.preventDefault() } : {})}
         >
+          {options?.extraItems ? options.extraItems(() => setOpen(null)) : null}
           {item(pinned ? <PinOff /> : <Pin />, pinned ? t.unpinChat : t.pinChat, (c) => togglePin(c.place))}
           {chat?.kind === "contact" ? item(<Pencil />, t.editBot, () => setAssistantForm(chat.main))
             : chat?.kind === "pair" ? null : item(<Pencil />, t.renameSession, (c) => setRenaming(c))}

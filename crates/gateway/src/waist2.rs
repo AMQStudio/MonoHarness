@@ -661,6 +661,19 @@ fn conn_at<'a>(
         })
 }
 
+/// Whether an app is connected by which `soul` can write to the chat `place`. Without one of its own
+/// it writes with that of the main assistant, and that one, which looks after the others, with any.
+fn can_speak_at(st: &RouterState, soul: &str, place: &PlaceId) -> bool {
+    let is_main = soul == crate::souls::DEFAULT_SOUL_ID;
+    own_apps_at(st, Some(soul), place).next().is_some()
+        || (!has_app_switched_on(st, Some(soul), place)
+            && st.bodies.values().any(|conn| {
+                conn.is_alive()
+                    && has_app_of(conn, std::slice::from_ref(place))
+                    && (is_main || !st.body_soul.contains_key(&conn.body_id))
+            }))
+}
+
 /// Whether `soul` has a linked app that the chat `place` belongs to, connected or not.
 fn has_app_switched_on(st: &RouterState, soul: Option<&str>, place: &PlaceId) -> bool {
     if !crate::concierge::chats::is_connected_app(place.as_str()) {
@@ -1193,15 +1206,9 @@ impl BodyRouter {
     }
 
     /// Dispatches a generic `chat.typing` cue (`working_cue` / `progress_note` -> native typing)
-    /// to the connected adapter owning `place`, if that adapter declares `chat.typing`.
-    pub(crate) fn spawn_typing_cue(&self, place: PlaceId, composing: bool) {
-        let conn = {
-            let st = self.inner.lock_unpoisoned("router lock");
-            st.place_to_body
-                .get(&place)
-                .and_then(|bid| st.bodies.get(bid))
-                .cloned()
-        };
+    /// to the app by which `soul` is at `place`, if that adapter declares `chat.typing`.
+    pub(crate) fn spawn_typing_cue(&self, soul: Option<&str>, place: PlaceId, composing: bool) {
+        let conn = conn_at(&self.inner.lock_unpoisoned("router lock"), soul, &place).cloned();
         let Some(conn) = conn else { return };
         if !conn.is_alive() {
             return;
@@ -1330,12 +1337,11 @@ impl BodyRouter {
             .collect()
     }
 
-    /// Whether what `action` says can arrive: the app of its chat is connected. True for all that is
-    /// not said in a chat.
-    pub(crate) fn can_be_said(&self, action: &Action) -> bool {
-        !is_said(action)
-            || (self.inner.lock_unpoisoned("router lock").bodies.values())
-                .any(|conn| conn.is_alive() && has_app_of(conn, &action.places))
+    /// Whether what `soul` says with `action` can arrive: the app it speaks with in that chat is
+    /// connected. True for all that is not said in a chat.
+    pub(crate) fn can_be_said(&self, action: &Action, soul: &str) -> bool {
+        let st = self.inner.lock_unpoisoned("router lock");
+        !is_said(action) || (action.places.iter()).any(|place| can_speak_at(&st, soul, place))
     }
 
     /// The body that owns `place`, if one is connected.
@@ -1504,19 +1510,29 @@ impl BodyRouter {
     }
 
     #[cfg(unix)]
-    pub async fn connect_unix_socket(&self, path: &Path) -> Result<BodyId, BodyRpcError> {
+    pub(crate) async fn connect_unix_socket(
+        &self,
+        path: &Path,
+        expected_body_id: Option<BodyId>,
+        plugin_id: &str,
+    ) -> Result<BodyId, BodyRpcError> {
         let stream = UnixStream::connect(path).await.map_err(|e| {
             BodyRpcError::Transport(format!("failed to connect '{}': {e}", path.display()))
         })?;
         let (read_half, write_half) = stream.into_split();
-        self.connect_ndjson_stream(read_half, write_half, None)
+        let plugin = Some(plugin_id);
+        self.connect_ndjson_stream_for_soul(read_half, write_half, expected_body_id, None, plugin)
             .await
     }
 
     /// Non-Unix stub: Unix-domain-socket transport is unavailable here.
     #[cfg(not(unix))]
-    pub async fn connect_unix_socket(&self, path: &Path) -> Result<BodyId, BodyRpcError> {
-        let _ = self;
+    pub(crate) async fn connect_unix_socket(
+        &self,
+        path: &Path,
+        _expected_body_id: Option<BodyId>,
+        _plugin_id: &str,
+    ) -> Result<BodyId, BodyRpcError> {
         Err(BodyRpcError::Transport(format!(
             "unix socket transport unavailable on this platform: {}",
             path.display()
@@ -2344,6 +2360,7 @@ impl BodyRouter {
             Arc::clone(&self.clock),
             self.cues.clone(),
             action.action_id.to_string(),
+            soul_id.map(str::to_owned),
             primary_place,
             self.working_cue_ms,
             self.progress_note_ms,
@@ -2892,6 +2909,11 @@ mod tests {
         (st.switched_on).insert(("whatsapp".to_owned(), Some("mia".to_owned())));
         let group = PlaceId::new("wa:group:1");
         assert_eq!(claim_place(&mut st, &BodyId::new("wa"), &group), Ok(()));
+        assert!(
+            !can_speak_at(&st, "mia", &group),
+            "nobody is asked about it"
+        );
+        assert!(can_speak_at(&st, "soul", &group) && can_speak_at(&st, "budi", &group));
 
         assert!(conn_at(&st, Some("mia"), &group).is_none(), "hers is away");
         assert!(conn_at(&st, Some("budi"), &group).is_some());
