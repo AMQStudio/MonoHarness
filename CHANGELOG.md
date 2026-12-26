@@ -7,6 +7,14 @@
 - `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
   `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
 
+### Privacy
+
+- MonoHarness sends no usage data anymore. The library that runs the memory model (ONNX Runtime)
+  did so by itself in the releases that ship this model, up to rc.3: a random device id, the
+  processor, the memory and operating system of the computer, and how often the model ran, to
+  Microsoft. Never messages or memories. What it kept is in
+  `~/.cache/Microsoft/DeveloperTools/.onnxruntime` and may be deleted.
+
 ### Faster, and one app for every host
 
 - The list of chats no longer gets slower with every assistant that has nothing to do: their history
@@ -18,6 +26,7 @@
   `docs/install.md`.
 - Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
   without the right to change owners.
+- Apps that can be installed are described in the language of the screen.
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
 

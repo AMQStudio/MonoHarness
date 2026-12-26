@@ -68,6 +68,7 @@ fn onnx_runtime(library: &Path) -> Result<&'static Environment, EmbedError> {
     static RUNTIME: OnceLock<Result<Environment, String>> = OnceLock::new();
     let start = || {
         let builder = ort::init_from(library).map_err(|e| e.to_string())?;
+        let builder = builder.with_telemetry(false);
         builder.build().map_err(|e| e.to_string())
     };
     (RUNTIME.get_or_init(start).as_ref()).map_err(|e| broken("ONNX Runtime", e))
