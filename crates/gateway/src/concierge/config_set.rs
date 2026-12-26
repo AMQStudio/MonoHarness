@@ -53,7 +53,25 @@ fn wanted_settings(
             flattened.entry(canonical.to_owned()).or_insert(v);
         }
     }
+    for (key, value) in &mut flattened {
+        let meant = find_setting(key).and_then(|setting| written_out(&setting.kind, value));
+        *value = meant.unwrap_or_else(|| value.clone());
+    }
     Ok(flattened)
+}
+
+/// The value of a setting that the model wrote as text, such as "60000" for a number. Many small
+/// models write every value that way, also after they are told what the setting expects.
+fn written_out(kind: &SettingKind, value: &Value) -> Option<Value> {
+    let text = value.as_str()?.trim();
+    let meant: Value = serde_json::from_str(text.strip_suffix(".0").unwrap_or(text)).ok()?;
+    let is_right = match kind {
+        SettingKind::Bool => meant.is_boolean(),
+        SettingKind::Number { .. } => meant.is_number(),
+        SettingKind::List => meant.is_array(),
+        _ => false,
+    };
+    is_right.then_some(meant)
 }
 
 /// Why this call cannot work, known before the owner is asked: a setting that does not exist.

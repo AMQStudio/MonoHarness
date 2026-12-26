@@ -41,6 +41,10 @@
   reload.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
+  that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
+  a change that stand beside its id. All of this was refused each time the model tried, so setting
+  up an app by chat ended half done.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
