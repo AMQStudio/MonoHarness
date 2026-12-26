@@ -16,6 +16,10 @@
 - `monoharness embed-server` holds the memory model (EmbeddingGemma 2, about 330 MB of memory) once
   for several installations on one computer; see "Several installations on one computer" in
   `docs/install.md`.
+- Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
+  without the right to change owners.
+- In a hosted version an assistant that cannot answer no longer offers to repair the account of the
+  model, which belongs to the host.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
