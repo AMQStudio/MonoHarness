@@ -1975,21 +1975,13 @@ fn workspace_env_info_and_dynamic_run_description() {
         .iter()
         .find(|c| c.id.as_str() == "workspace.run")
         .unwrap();
-    assert!(
-        run_cap.description.contains("node ("),
-        "expected node runtime summary in description: {}",
-        run_cap.description
-    );
-    assert!(
-        run_cap.description.contains("ffmpeg ("),
-        "expected ffmpeg runtime summary in description: {}",
-        run_cap.description
-    );
-    assert!(
-        run_cap.description.contains("pandoc ("),
-        "expected pandoc runtime summary in description: {}",
-        run_cap.description
-    );
+    let (_, listed) = run_cap
+        .description
+        .split_once("available runtimes: ")
+        .expect("runtimes in the description");
+    for name in ["node", "ffmpeg", "pandoc"] {
+        assert!(listed.contains(name), "expected {name} in: {listed}");
+    }
 
     let _ = exec_cap(
         &mut body,
