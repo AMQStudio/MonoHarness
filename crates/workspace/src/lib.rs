@@ -88,7 +88,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,7 @@ const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a command gets to clean up between the polite and the forced signal.
 const TERMINATION_GRACE: Duration = Duration::from_millis(100);
 
-/// Runtime tool discovered on the effective `PATH` during plugin startup.
+/// Runtime tool on the effective `PATH`, with the version it reports.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DetectedRuntime {
     pub name: String,
@@ -174,7 +174,10 @@ pub struct WorkspaceBody {
     config: WorkspaceConfig,
     workspace_root: PathBuf,
     effective_path: String,
-    detected_runtimes: Vec<DetectedRuntime>,
+    /// Runtime tools found at startup, without running them.
+    runtimes: Vec<FoundRuntime>,
+    /// Their versions, asked for once when `env_info` is first called.
+    detected_runtimes: Arc<OnceLock<Vec<DetectedRuntime>>>,
     /// Commands of an assistant can be confined here.
     confined: bool,
     rbac_enabled: bool,
@@ -194,12 +197,12 @@ impl Default for WorkspaceBody {
 
 impl WorkspaceBody {
     /// Creates a [`WorkspaceBody`] using `config`, resolving `workspace_root` and `rbac_enabled`
-    /// from configuration/environment and probing runtimes on effective `PATH` once at startup.
+    /// from configuration/environment and finding runtimes on effective `PATH` once at startup.
     #[must_use]
     pub fn with_config(config: WorkspaceConfig) -> Self {
         let workspace_root = config.resolve_workspace_root();
         let effective_path = build_effective_path(&config.extra_path);
-        let detected_runtimes = probe_runtimes(&effective_path);
+        let runtimes = find_runtimes(&effective_path);
         let confined = confine::works(config.environment_mode);
         let rbac_enabled = is_rbac_enabled_from_env();
         let state_base = resolve_state_dir_from_env().unwrap_or_else(|| workspace_root.clone());
@@ -217,7 +220,8 @@ impl WorkspaceBody {
             config,
             workspace_root,
             effective_path,
-            detected_runtimes,
+            runtimes,
+            detected_runtimes: Arc::default(),
             confined,
             rbac_enabled,
             held_actions: Arc::new(Mutex::new(HashSet::new())),
@@ -564,10 +568,9 @@ impl WorkspaceBody {
         &self.effective_path
     }
 
-    /// Returns the runtimes probed on effective `PATH` at startup.
-    #[must_use]
-    pub fn detected_runtimes(&self) -> &[DetectedRuntime] {
-        &self.detected_runtimes
+    fn detected_runtimes(&self) -> &[DetectedRuntime] {
+        self.detected_runtimes
+            .get_or_init(|| probe_versions(&self.runtimes, &self.effective_path))
     }
 
     fn current_timestamp_ms(&self) -> u64 {
@@ -1148,7 +1151,7 @@ impl WorkspaceBody {
         let max_timeout = self.config.max_timeout_secs.max(default_timeout);
         let limits = format!(
             "timeout: {default_timeout}s default / {max_timeout}s max; available runtimes: {}",
-            format_concise_runtime_summary(&self.detected_runtimes),
+            runtime_names(&self.runtimes),
         );
         const BACKGROUND: &str = "Commands still running after ~10s automatically move to the background (promoted_to_bg) and return control immediately; pass bg: true to background from the start. You will be notified automatically when a background command finishes — do not poll; use workspace.bg_status only when you need the result before continuing.";
         let run_input_schema = json!({
@@ -1846,7 +1849,7 @@ impl WorkspaceBody {
             "proxy_configured": proxy_configured,
             "node_path": node_path,
             "cache_env": cache_env,
-            "detected_runtimes": self.detected_runtimes,
+            "detected_runtimes": self.detected_runtimes(),
         }))
     }
 
@@ -3641,8 +3644,18 @@ fn probe_runtime_version(bin_path: &Path, args: &[&str], effective_path: &str) -
     Some(capped)
 }
 
-fn probe_runtimes(effective_path: &str) -> Vec<DetectedRuntime> {
-    const SPECS: &[(&[&str], &[&str])] = &[
+type VersionArgs = &'static [&'static str];
+
+#[derive(Clone)]
+struct FoundRuntime {
+    name: &'static str,
+    path: PathBuf,
+    version_args: VersionArgs,
+}
+
+/// Finds runtime tools without running any: a slow computer must not delay the handshake.
+fn find_runtimes(effective_path: &str) -> Vec<FoundRuntime> {
+    const SPECS: &[(&[&str], VersionArgs)] = &[
         (&["node"], &["--version"]),
         (&["npm"], &["--version"]),
         (&["npx"], &["--version"]),
@@ -3658,47 +3671,38 @@ fn probe_runtimes(effective_path: &str) -> Vec<DetectedRuntime> {
         (&["cargo"], &["--version"]),
         (&["go"], &["version"]),
     ];
+    SPECS
+        .iter()
+        .filter_map(|(names, version_args)| {
+            names.iter().find_map(|&name| {
+                Some(FoundRuntime {
+                    name,
+                    path: find_on_path(name, effective_path)?,
+                    version_args,
+                })
+            })
+        })
+        .collect()
+}
 
-    let mut runtimes = Vec::new();
-    for (candidates, args) in SPECS {
-        for &bin_name in *candidates {
-            if let Some(bin_path) = find_on_path(bin_name, effective_path)
-                && let Some(version) = probe_runtime_version(&bin_path, args, effective_path)
-            {
-                runtimes.push(DetectedRuntime {
-                    name: bin_name.to_owned(),
-                    path: bin_path.display().to_string(),
-                    version,
-                });
-                break;
-            }
-        }
-    }
+fn probe_versions(runtimes: &[FoundRuntime], effective_path: &str) -> Vec<DetectedRuntime> {
     runtimes
+        .iter()
+        .map(|found| DetectedRuntime {
+            name: found.name.to_owned(),
+            path: found.path.display().to_string(),
+            version: probe_runtime_version(&found.path, found.version_args, effective_path)
+                .unwrap_or_else(|| "unknown".to_owned()),
+        })
+        .collect()
 }
 
-fn concise_version(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("Python ")
-        .or_else(|| trimmed.strip_prefix("git version "))
-        .or_else(|| trimmed.strip_prefix("ffmpeg version "))
-        .or_else(|| trimmed.strip_prefix("go version "))
-        .or_else(|| trimmed.strip_prefix("pandoc "))
-        .unwrap_or(trimmed);
-    let first_token = stripped.split_whitespace().next().unwrap_or(stripped);
-    first_token.chars().take(32).collect()
-}
-
-fn format_concise_runtime_summary(runtimes: &[DetectedRuntime]) -> String {
+fn runtime_names(runtimes: &[FoundRuntime]) -> String {
     if runtimes.is_empty() {
         return "none detected on PATH".to_owned();
     }
-    runtimes
-        .iter()
-        .map(|rt| format!("{} ({})", rt.name, concise_version(&rt.version)))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let names: Vec<_> = runtimes.iter().map(|found| found.name).collect();
+    names.join(", ")
 }
 
 /// Ends every process in the child's group: a polite signal first, then a forced one for
@@ -3958,12 +3962,23 @@ mod wave3_tests {
     }
 
     #[test]
-    fn probe_runtimes_has_no_hardcoded_npm_package_names() {
-        let probed = probe_runtimes("");
-        assert!(
-            probed.iter().all(|r| r.name != "remotion"),
-            "probe_runtimes must only inspect generic toolchains: {probed:?}"
-        );
+    #[cfg(unix)]
+    fn a_slow_program_does_not_delay_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().expect("folder");
+        let node = bin.path().join("node");
+        let ran = bin.path().join("ran");
+        let script = format!("#!/bin/sh\n: > '{}'\necho v22.1.0\n", ran.display());
+        std::fs::write(&node, script).expect("program");
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let path = bin.path().display().to_string();
+
+        let found = find_runtimes(&path);
+        assert_eq!(runtime_names(&found), "node");
+        assert!(!ran.exists(), "finding a program must not run it");
+
+        let asked = probe_versions(&found, &path);
+        assert_eq!(asked[0].version, "v22.1.0");
     }
 
     #[test]
