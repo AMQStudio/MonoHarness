@@ -21,6 +21,7 @@ use genai::webc::{Error as WebcError, StreamTimeout};
 use genai::{Client, Error as GenaiError, Headers, ModelIden, ModelSpec, ServiceTarget, WebConfig};
 use serde_json::{Value, json};
 
+use crate::disclosure::TOOL_CALL;
 use crate::model::common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_STREAM_TOTAL_CAP_MS,
     NO_TIME_LIMIT_MS,
@@ -1580,12 +1581,14 @@ fn call_id(reference: &str) -> String {
 
 /// Earlier calls with their results, as calls and results. Shown as text from the person, they
 /// teach a model that saying what it will do is all it does, and that the call comes from others.
-fn past_calls(messages: &[ModelMessage]) -> Vec<Option<[ChatMessage; 2]>> {
+fn past_calls(request: &ModelRequest) -> Vec<Option<(ToolCall, ToolResponse)>> {
+    let messages = &request.messages;
+    let offered = |name: &str| request.native_tools.iter().any(|tool| tool.name == name);
     let text = |msg: &ModelMessage| match msg.parts.as_slice() {
         [MessagePart::Text(text)] => Some(text.clone()),
         _ => None,
     };
-    let mut out: Vec<Option<[ChatMessage; 2]>> = messages.iter().map(|_| None).collect();
+    let mut out: Vec<Option<(ToolCall, ToolResponse)>> = messages.iter().map(|_| None).collect();
     let mut results = std::collections::HashMap::new();
     for msg in messages {
         if msg.meta.as_ref().is_some_and(|meta| meta.is_tool_result)
@@ -1602,14 +1605,26 @@ fn past_calls(messages: &[ModelMessage]) -> Vec<Option<[ChatMessage; 2]>> {
             && let Some((reference, capability, _, body)) = transcript_record(&text, "TOOL_CALL")
             && let Some(result) = results.remove(reference)
         {
+            let mut arguments: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(body).unwrap_or_default();
+            // Only tools of this request are named. The others were called by their id, as they
+            // would be now; without that tool the call stays text.
+            let mut fn_name = crate::model::native_tool_name(capability);
+            if !offered(&fn_name) {
+                fn_name = crate::model::native_tool_name(TOOL_CALL);
+                if !offered(&fn_name) {
+                    continue;
+                }
+                arguments.insert("id".to_owned(), json!(capability));
+            }
             let call = ToolCall {
                 call_id: call_id(reference),
-                fn_name: crate::model::native_tool_name(capability),
-                fn_arguments: serde_json::from_str(body).unwrap_or_else(|_| json!({})),
+                fn_name,
+                fn_arguments: arguments.into(),
                 thought_signatures: None,
             };
             let response = ToolResponse::from_tool_call(&call, result);
-            *slot = Some([ChatMessage::from(vec![call]), ChatMessage::from(response)]);
+            *slot = Some((call, response));
         }
     }
     // Some providers refuse a message from the person right after a result, so calls that the
@@ -1634,7 +1649,7 @@ fn past_calls(messages: &[ModelMessage]) -> Vec<Option<[ChatMessage; 2]>> {
 /// References of the calls that go out as calls.
 fn call_refs<'a>(
     messages: &'a [ModelMessage],
-    past: &[Option<[ChatMessage; 2]>],
+    past: &[Option<(ToolCall, ToolResponse)>],
 ) -> BTreeSet<&'a str> {
     messages
         .iter()
@@ -1653,15 +1668,25 @@ fn build_genai_chat_request(
     let mut system_parts: Vec<String> = Vec::new();
     let mut messages: Vec<ChatMessage> = Vec::new();
 
-    let past = if native_tools_active {
-        past_calls(&request.messages)
+    // Other adapters put calls and results into their requests in ways of their own.
+    let past = if native_tools_active && target_adapter == AdapterKind::OpenAI {
+        past_calls(request)
     } else {
         request.messages.iter().map(|_| None).collect()
     };
     let told = call_refs(&request.messages, &past);
     for (msg, pair) in request.messages.iter().zip(past) {
-        if let Some(pair) = pair {
-            messages.extend(pair);
+        if let Some((call, response)) = pair {
+            // What the assistant said right before a call is part of the same message.
+            match messages.last_mut() {
+                Some(said)
+                    if said.role == ChatRole::Assistant && !said.content.contains_tool_call() =>
+                {
+                    said.content.push(ContentPart::ToolCall(call));
+                }
+                _ => messages.push(ChatMessage::from(vec![call])),
+            }
+            messages.push(ChatMessage::from(response));
             continue;
         }
         if msg.meta.as_ref().is_some_and(|meta| {
@@ -2493,20 +2518,43 @@ mod tests {
         assert_eq!(chat.messages[2].content.first_text(), Some("now trigger"));
     }
 
-    #[test]
-    fn earlier_calls_go_out_as_calls_with_their_results() {
-        let record = |id: &str, result: bool, text: &str| {
-            ModelMessage::with_meta(
-                MessageRole::User,
-                text,
-                crate::model::TranscriptMessageMeta {
-                    is_tool_call: !result,
-                    is_tool_result: result,
-                    call_ref: Some(id.to_owned()),
-                    ..Default::default()
-                },
-            )
-        };
+    fn call(id: &str, capability: &str, body: &str) -> ModelMessage {
+        record(
+            id,
+            false,
+            format!("[TOOL_CALL ref={id} capability={capability}]\n{body}\n[/TOOL_CALL]"),
+        )
+    }
+
+    fn result(id: &str, capability: &str, state: &str, body: &str) -> ModelMessage {
+        record(
+            id,
+            true,
+            format!(
+                "[TOOL_RESULT ref={id} capability={capability} {state}]\n> {body}\n[/TOOL_RESULT]"
+            ),
+        )
+    }
+
+    fn record(id: &str, is_tool_result: bool, text: String) -> ModelMessage {
+        ModelMessage::with_meta(
+            MessageRole::User,
+            text,
+            crate::model::TranscriptMessageMeta {
+                is_tool_call: !is_tool_result,
+                is_tool_result,
+                call_ref: Some(id.to_owned()),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn said(text: &str) -> ModelMessage {
+        ModelMessage::text(MessageRole::Assistant, text)
+    }
+
+    /// The messages of a request with `history`, when `tools` are offered to `adapter`.
+    fn sent(history: Vec<ModelMessage>, tools: &[&str], adapter: AdapterKind) -> Vec<ChatMessage> {
         let mut req = ModelRequest::text(
             monoharness_protocol::EventId::new(10),
             monoharness_core::ModelPurpose::Reason,
@@ -2514,68 +2562,135 @@ mod tests {
             "stable system",
             "now trigger",
         );
-        req.messages = vec![
-            record(
-                "act-3",
-                true,
-                "[TOOL_RESULT ref=act-3 capability=workspace.read outcome=done]\n> alone\n[/TOOL_RESULT]",
-            ),
+        req.messages = history;
+        req.native_tools = tools
+            .iter()
+            .map(|id| crate::model::NativeToolDef {
+                capability_id: (*id).to_owned(),
+                name: crate::model::native_tool_name(id),
+                description: String::new(),
+                parameters: json!({"type": "object"}),
+                places: Vec::new(),
+                default_place: None,
+            })
+            .collect();
+        build_genai_chat_request(&req, adapter, !tools.is_empty(), false).messages
+    }
+
+    fn roles(messages: &[ChatMessage]) -> String {
+        messages
+            .iter()
+            .map(|m| match m.role {
+                ChatRole::Assistant => 'a',
+                ChatRole::Tool => 't',
+                _ => 'u',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn earlier_calls_go_out_as_calls_with_their_results() {
+        let history = vec![
+            // Its call is not in the history anymore.
+            result("act-1", "workspace.read", "outcome=done", "alone"),
             ModelMessage::text(MessageRole::User, "write it down"),
-            record(
-                "act-2",
-                false,
-                "[TOOL_CALL ref=act-2 capability=workspace.write]\n{\"path\":\"a\"}\n[/TOOL_CALL]",
-            ),
-            record(
-                "act-2",
-                true,
-                "[TOOL_RESULT ref=act-2 capability=workspace.write outcome=held reason=PendingApproval]\n> wait\n[/TOOL_RESULT]",
-            ),
-            record(
-                "act-2",
-                true,
-                "[TOOL_RESULT ref=act-2 capability=workspace.write outcome=done]\n> written\n[/TOOL_RESULT]",
-            ),
-            ModelMessage::text(MessageRole::Assistant, "Written."),
-            record(
-                "act-4",
-                false,
-                "[TOOL_CALL ref=act-4 capability=workspace.read]\n{\"path\":\"a\"}\n[/TOOL_CALL]",
-            ),
-            record(
-                "act-4",
-                true,
-                "[TOOL_RESULT ref=act-4 capability=workspace.read outcome=done]\n> just now\n[/TOOL_RESULT]",
-            ),
+            call("act-2", "workspace.write", r#"{"path":"a"}"#),
+            result("act-2", "workspace.write", "outcome=held", "wait"),
+            result("act-2", "workspace.write", "outcome=done", "written"),
+            said("Written."),
+            // Not answered yet: a call of this step, its result, and the notes.
+            call("act-3", "workspace.read", r#"{"path":"a"}"#),
+            result("act-3", "workspace.read", "outcome=done", "just now"),
             ModelMessage::text(MessageRole::User, "notes of this step"),
         ];
+        let tools = ["workspace.read", "workspace.write"];
 
-        let chat = build_genai_chat_request(&req, AdapterKind::OpenAI, true, false);
-        let roles: Vec<&ChatRole> = chat.messages.iter().map(|m| &m.role).collect();
-        assert_eq!(
-            roles,
-            [
-                &ChatRole::User,
-                &ChatRole::User,
-                &ChatRole::Assistant,
-                &ChatRole::Tool,
-                &ChatRole::Assistant,
-                // Not answered yet: a call of this step, its result, and the notes.
-                &ChatRole::User,
-                &ChatRole::User,
-                &ChatRole::User
-            ]
-        );
-        let call = chat.messages[2].content.tool_calls()[0];
-        assert_eq!(call.fn_name, "workspace_write");
-        assert_eq!(call.fn_arguments, json!({"path": "a"}));
-        assert_eq!(call.call_id, "00000act2");
-        let result = chat.messages[3].content.tool_responses()[0];
-        assert_eq!(result.call_id, call.call_id);
-        assert_eq!(result.content, "outcome=done\n> written");
+        let chat = sent(history.clone(), &tools, AdapterKind::OpenAI);
+        assert_eq!(roles(&chat), "uuatauuu");
+        let made = chat[2].content.tool_calls()[0];
+        assert_eq!(made.fn_name, "workspace_write");
+        assert_eq!(made.fn_arguments, json!({"path": "a"}));
+        assert_eq!(made.call_id, "00000act2");
+        let answer = chat[3].content.tool_responses()[0];
+        assert_eq!(answer.call_id, made.call_id);
+        assert_eq!(answer.content, "outcome=done\n> written");
 
         // Without native tools the model writes its calls as text, and reads them so.
-        let written = build_genai_chat_request(&req, AdapterKind::OpenAI, false, false);
-        assert!(written.messages.iter().all(|m| m.role != ChatRole::Tool));
+        let written = sent(history.clone(), &[], AdapterKind::OpenAI);
+        assert!(!roles(&written).contains('t'));
+        for other in [AdapterKind::Anthropic, AdapterKind::Gemini] {
+            assert_eq!(
+                format!("{:?}", sent(history.clone(), &tools, other)),
+                format!("{written:?}"),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn earlier_calls_name_only_tools_of_the_request() {
+        let history = vec![
+            call("act-1", "mail.send", r#"{"to":"a"}"#),
+            result("act-1", "mail.send", "outcome=done", "sent"),
+            said("Sent."),
+        ];
+        let through = sent(history.clone(), &["tool.call"], AdapterKind::OpenAI);
+        assert_eq!(roles(&through), "ata");
+        let made = through[0].content.tool_calls()[0];
+        assert_eq!(made.fn_name, "tool_call");
+        assert_eq!(made.fn_arguments, json!({"id": "mail.send", "to": "a"}));
+        assert_eq!(through[1].content.tool_responses()[0].call_id, made.call_id);
+
+        let text = sent(history, &["workspace.read"], AdapterKind::OpenAI);
+        assert_eq!(roles(&text), "uua");
+    }
+
+    #[test]
+    fn arguments_of_earlier_calls_are_always_an_object() {
+        for body in [r#""a""#, "7", "[1]", "null", "{broken", ""] {
+            let chat = sent(
+                vec![
+                    call("act-1", "workspace.read", body),
+                    result("act-1", "workspace.read", "outcome=error", "no"),
+                    said("No."),
+                ],
+                &["workspace.read"],
+                AdapterKind::OpenAI,
+            );
+            assert_eq!(
+                chat[0].content.tool_calls()[0].fn_arguments,
+                json!({}),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_before_an_earlier_call_are_in_the_message_of_the_call() {
+        let chat = sent(
+            vec![
+                ModelMessage::text(MessageRole::User, "look"),
+                said("One moment."),
+                call("act-1", "workspace.read", "{}"),
+                result("act-1", "workspace.read", "outcome=done", "one"),
+                call("act-2", "workspace.read", "{}"),
+                result("act-2", "workspace.read", "outcome=done", "two"),
+                said("And the last."),
+                call("act-3", "workspace.read", "{}"),
+                result("act-3", "workspace.read", "outcome=done", "three"),
+                said("Done."),
+            ],
+            &["workspace.read"],
+            AdapterKind::OpenAI,
+        );
+        assert_eq!(roles(&chat), "uatatata");
+        for (at, words) in [
+            (1, Some("One moment.")),
+            (3, None),
+            (5, Some("And the last.")),
+        ] {
+            assert_eq!(chat[at].content.first_text(), words);
+            assert_eq!(chat[at].content.tool_calls().len(), 1);
+        }
     }
 }
