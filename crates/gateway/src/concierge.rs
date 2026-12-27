@@ -130,6 +130,7 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_MEMORY_SEARCH
             | CAP_CHATS_READ
             | CAP_OWNER_TELL
+            | CAP_SOUL_MANAGE
     )
 }
 
@@ -772,7 +773,7 @@ async fn execute_concierge_action_with_provenance(
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
-        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload).await,
+        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload, prov).await,
         CAP_SCHEDULE_MANAGE => {
             let taint = prov.map_or(monoharness_protocol::Taint::Trusted, |p| p.taint);
             handle_schedule_manage(owner, payload, taint).await

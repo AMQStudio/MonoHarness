@@ -1231,6 +1231,60 @@ async fn an_assistant_that_is_asked_can_look_something_up() {
     }
 }
 
+/// The owner may teach an assistant something in its own chat. Mono, who changes the same
+/// instructions later and never saw that, must not drop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn what_the_owner_taught_an_assistant_elsewhere_is_not_dropped() {
+    const TAUGHT: &str = "Cakes cost 5.\n- We are \"certified\".";
+    const NEW: &str = "Cakes cost 6.";
+    for capability in ["harness.change", "system.soul_manage"] {
+        let payload = match capability {
+            "harness.change" => json!({ "changes": [{ "id": "soul.character",
+                "input": { "soul_id": "mia", "instructions": NEW } }] }),
+            _ => json!({ "action": "update", "soul_id": "mia", "instructions": NEW }),
+        };
+        let change = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act", "capability_id": capability, "places": ["__concierge__"],
+                "people": [], "payload": payload.to_string(), "motivation": 4,
+                "confidence_0_20": 18, "used_ids": [],
+            }],
+        })
+        .to_string();
+        let model = ScriptedModelProvider::from_replies([
+            ScriptedReply::text(change.clone()),
+            ScriptedReply::text(think_reply_json("the price is 6")),
+            ScriptedReply::text(change),
+            ScriptedReply::text(think_reply_json("done")),
+        ]);
+        let dir = test_dir();
+        let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(model), vec![], None).await;
+        let config = json!({ "soul": { "instructions": TAUGHT } });
+        owner
+            .souls_create(
+                &json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": config }),
+            )
+            .expect("create assistant");
+        owner.wait_concierge_ready().await;
+        // The refusal shows the lines. Whoever leaves them out after that means it.
+        for expected in [TAUGHT, NEW] {
+            (owner.turn_submit_to_soul("Cakes cost 6 now", None, Some("web:soul"), None, "soul"))
+                .await
+                .expect("submitted");
+            settled_events(owner.handle()).await;
+            let list = owner.souls_list().expect("list");
+            let mia = (list["souls"].as_array().into_iter().flatten())
+                .find(|soul| soul["soul_id"] == "mia")
+                .expect("mia");
+            assert_eq!(
+                mia["config"]["soul"]["instructions"], expected,
+                "{capability}"
+            );
+        }
+    }
+}
+
 /// What an assistant read of others stays with what it asks another one for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
