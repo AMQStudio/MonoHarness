@@ -1635,3 +1635,67 @@ fn words_that_were_held_are_known_to_be_sent() -> Result<(), CoreError> {
     );
     Ok(())
 }
+
+struct RefuseDoors {
+    refuse: &'static str,
+}
+
+impl Doors for RefuseDoors {
+    fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+        DoorDecision::Allow
+    }
+    fn context(&mut self, _plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
+        DoorDecision::Allow
+    }
+    fn action(&mut self, action: &mut Action) -> DoorDecision {
+        if action.capability_id.as_str() == self.refuse {
+            DoorDecision::Refuse {
+                rule: "limit".to_owned(),
+                reason: "used up".to_owned(),
+            }
+        } else {
+            DoorDecision::Allow
+        }
+    }
+}
+
+#[test]
+fn calls_refused_in_one_step_are_told_to_the_model_before_the_turn_gives_up()
+-> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true), ("system.soul_manage", false)])?;
+    let mut doors = RefuseDoors {
+        refuse: "system.soul_manage",
+    };
+    let wake1 = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("dua asisten", Some("turn-r"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("wake");
+    let create = |name: &str, wake| act("system.soul_manage", name.as_bytes(), &[wake]);
+
+    // Both calls were written before the model could know of the refusal.
+    let refused = core.step(
+        Input::ModelResult {
+            request_id: wake1,
+            acts: vec![create(r#"{"n":1}"#, wake1), create(r#"{"n":2}"#, wake1)],
+        },
+        t(200),
+        &mut doors,
+    )?;
+    assert_eq!(count_label(&core, "turn.failed"), 0);
+    let wake2 = wake_request(&refused).expect("the model hears of the refusal");
+
+    // It knows now, and asks for the same again.
+    let again = core.step(
+        Input::ModelResult {
+            request_id: wake2,
+            acts: vec![create(r#"{"n":3}"#, wake2)],
+        },
+        t(300),
+        &mut doors,
+    )?;
+    assert!(wake_request(&again).is_none());
+    assert_eq!(count_label(&core, "turn.failed"), 1);
+    Ok(())
+}

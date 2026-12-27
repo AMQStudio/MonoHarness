@@ -47,6 +47,9 @@
 - A page that is loaded while an answer is written shows the answer from its first word.
 - Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
   next answers hidden: those that wait for the same turn are answered in it, and shown there.
+- Several things asked for at once, such as nine new assistants, no longer end without an answer when
+  a limit stops two of them: the assistant hears of the limit first and says what was done and what
+  was not.
 - An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
   that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
   a change that stand beside its id. All of this was refused each time the model tried, so setting
