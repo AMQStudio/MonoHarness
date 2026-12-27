@@ -779,7 +779,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             "{mut_cap} MUST have identity_changing=true"
         );
         assert!(
-            d.parameters.is_some() || d.description.contains("JSON payload"),
+            d.parameters.is_some() || mut_cap == CAP_CONFIG_SET,
             "{mut_cap} needs its arguments"
         );
     }
@@ -2697,6 +2697,20 @@ async fn interaction_request_accepts_question_alias_choices_and_actionable_error
         body["interaction"]["prompt"], "Mau dibuatkan apa?",
         "{body}"
     );
+
+    // Models also write the list as text.
+    let fields = json!([{ "key": "hours", "label": "Jam buka", "options": [{ "label": "Pagi" }] }]);
+    let (outcome, _, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({ "kind": "form", "prompt": "Kapan?", "fields": fields.to_string() }),
+            "ask with the list as text",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{body}");
+    let field = &body["interaction"]["kind"]["fields"][0];
+    assert_eq!(field["label"], "Jam buka", "{body}");
+    assert_eq!(field["options"], json!(["Pagi"]), "{body}");
 
     // Top-level `options` shorthand builds a single choice field.
     let (outcome, _, body) = h
