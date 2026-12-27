@@ -42,6 +42,10 @@
   asked every program for its version before it answered. It now asks when somebody wants to know.
 - An answer that ended while the page was loading no longer stays at "Thinking" until the next
   reload.
+- An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
+  a chat go to the model as its own calls with their results. They were shown as words of the
+  person, so after some calls a model only announced the next one ("I will delete it") and stopped
+  there.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - A page that is loaded while an answer is written shows the answer from its first word.
