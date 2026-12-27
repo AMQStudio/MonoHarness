@@ -211,6 +211,9 @@ pub const OUTCOME_LOST_IN_RESTART: &str = "interrupted_by_restart";
 pub struct OpenAction {
     pub action_id: ActionId,
     pub capability_id: CapabilityId,
+    /// Where it was running; empty for one that is held.
+    #[serde(default)]
+    pub places: Vec<PlaceId>,
 }
 
 /// Work the previous process left unfinished, found by [`Core::open`] and continued by
