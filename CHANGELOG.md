@@ -4,6 +4,12 @@
 
 ### Breaking changes
 
+- Channels (`channels.json`, `channel.create`, `channel.level`, `channel.update`) replace
+  `level = "important"` and `level = "active"` with `level = "host"`. The separate initiative checker
+  types and helpers (`SpeakKind`, `SpeakCheckOutput`, `build_speak_check_request`,
+  `parse_speak_check_output`, `should_speak_at_level`) are removed; internal channels share the
+  group weigher (`build_group_request`, `parse_group_output`).
+
 - `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
   `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
 
@@ -35,6 +41,13 @@
 - An assistant can be a guest in a group (`valve.guest_in`), for example in a class: it answers what it
   knows when nobody else does. Tell it "join in there, answer when you know it". In a group under "May
   get answers" it serves people as before.
+- Internal channels set to `host` now use the same group weigher as connected app groups and stay
+  silent when the model fails or times out. During quiet hours only urgent answers with a concrete
+  reply pass through; non-urgent deadlines wait until quiet hours end. Channel pause checks no
+  longer emit emoji reactions.
+- Group-weighing HTTP requests carry `x-mono-purpose: group-weigh;v=2` (no message content) across all
+  provider dialects so relays can match the format version without parsing prompts. Non-weighing
+  requests omit this header.
 
 ### Models
 

@@ -2806,7 +2806,7 @@ fn run_channel_timing_cmd(args: &[String]) -> Result<ExitCode, String> {
         &cases,
         &provider,
         &model,
-        monoharness_reason::channel_routing::ChannelLevel::Important,
+        monoharness_reason::channel_routing::ChannelLevel::Host,
     );
     if json {
         println!(

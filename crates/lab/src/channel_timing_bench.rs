@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use monoharness_reason::channel_routing::{
-    ChannelLevel, RoutingMember, build_director_request, build_speak_check_request,
-    parse_director_output, parse_speak_check_output, route_deterministic, should_speak_at_level,
+    ChannelLevel, GroupQuestion, GroupRole, RoutingMember, build_director_request,
+    build_group_request, parse_director_output, parse_group_output, route_deterministic,
 };
 use monoharness_reason::model::ModelProvider;
 use serde::{Deserialize, Serialize};
@@ -330,19 +330,50 @@ pub fn run_channel_timing_with_provider(
     let (mut speak_total, mut missed) = (0usize, 0usize);
 
     for c in cases {
-        let (members, _) = to_routing_members(&c.members);
-        let history: Vec<(String, String)> = c
-            .messages
-            .iter()
-            .map(|m| (m.from.clone(), m.text.clone()))
-            .collect();
-        let req = build_speak_check_request(model, &members, &history, level);
-        let sc = match provider.invoke(&req) {
-            Ok(ok) => parse_speak_check_output(&ok.raw_text, &members),
-            Err(_) => parse_speak_check_output("", &members),
+        let will_speak = if level == ChannelLevel::Called {
+            false
+        } else {
+            let (members, main) = to_routing_members(&c.members);
+            let assistant = members
+                .iter()
+                .find(|m| m.soul_id == main)
+                .map_or("Mono", |m| m.display_name.as_str());
+            let instructions: String = members
+                .iter()
+                .filter_map(|m| {
+                    let bio = m.bio.as_deref().map(str::trim).filter(|b| !b.is_empty())?;
+                    Some(format!("- {}: {bio}", m.display_name))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let new: Vec<(usize, String, String)> = c
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (i, m.from.clone(), m.text.clone()))
+                .collect();
+            if let Some(&(last, _, _)) = new.last() {
+                let req = build_group_request(
+                    model,
+                    &GroupQuestion {
+                        assistant,
+                        group: c.group.as_deref().unwrap_or(""),
+                        role: GroupRole::Host,
+                        instructions: &instructions,
+                        recent: &[],
+                        new: &new,
+                        lessons: &[],
+                    },
+                );
+                let verdict = provider
+                    .invoke(&req)
+                    .ok()
+                    .and_then(|ok| parse_group_output(&ok.raw_text, last));
+                verdict.is_some_and(|v| v.answer.is_some())
+            } else {
+                false
+            }
         };
-        let (allow, _) = should_speak_at_level(level, sc.kind, false, sc.has_new_fact);
-        let will_speak = sc.speak && allow;
         let expect_speak = c.expect.eq_ignore_ascii_case("speak");
         if expect_speak {
             speak_total += 1;
@@ -532,14 +563,14 @@ mod tests {
             },
         ];
         let p_timing = ScriptedJsonProvider::new(vec![
-            r#"{"speak":false,"soul_id":"mono","kind":null,"has_new_fact":false,"reason":"banter"}"#,
-            r#"{"speak":true,"soul_id":"mono","kind":"deadline","has_new_fact":true,"reason":"flight"}"#,
+            r#"{"heard":"joking","open":false,"message":null,"from":"person","say":null,"urgent":false,"lesson":null}"#,
+            r#"{"heard":"departure time","open":true,"message":0,"from":"me","say":"Tomorrow at 8.","urgent":false,"lesson":null}"#,
         ]);
         let rm = run_channel_timing_with_provider(
             &timing,
             &p_timing,
             "scripted-model",
-            ChannelLevel::Important,
+            ChannelLevel::Host,
         );
         assert_eq!(rm.wrong_interrupts, 0);
         assert_eq!(rm.missed, 0);

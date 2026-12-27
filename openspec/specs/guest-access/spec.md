@@ -57,6 +57,24 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **AND** they are weighed again after a rest of 5 seconds that doubles up to 2 minutes, together with what was written since, and are recorded once only
 - **AND** after 10 minutes a message is given up, and the owner reads once in their chat with the assistant that group chats cannot be followed, until a group is weighed again
 
+#### Scenario: Group-weigh requests carry a versioned HTTP header
+- **WHEN** MonoHarness sends a group-weighing classify request over HTTP (for an open group or an internal channel at `host`)
+- **THEN** the request carries the non-PII header `x-mono-purpose: group-weigh;v=2` across OpenAI-compatible, Messages, and GenerateContent provider dialects
+- **AND** ordinary turns, director requests, and exchange-progress requests do NOT send `x-mono-purpose`
+- **AND** relays that do not recognize the version forward the request to the model unchanged
+
+### Requirement: Internal Channels Share the Group Weigher
+An internal channel's participation level SHALL be `called` (default, silent unless addressed) or `host` (unaddressed messages paused for `pause_ms` and weighed by the group weigher and `parse_group_output`). The assistant selector (director) remains separate.
+
+#### Scenario: Internal channel at host fails closed
+- **WHEN** an internal channel has `level = "host"` and the weigh request fails, times out, or returns unreadable output
+- **THEN** the channel stays silent and records quiet reason `weigh_unavailable`
+
+#### Scenario: Internal channel at host waits for urgent during quiet hours
+- **WHEN** an internal channel has `level = "host"` and quiet hours are active
+- **THEN** a non-urgent open question stays silent with quiet reason `quiet_hours`
+- **AND** an urgent message with a non-empty `say` wakes the main assistant
+
 ### Requirement: The Assistant Is a Guest or a Host in a Group
 In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows. A group in both lists SHALL be one in which it is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
 

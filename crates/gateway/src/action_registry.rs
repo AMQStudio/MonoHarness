@@ -191,7 +191,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"title":"string","members":["soul_id"],"main":"soul_id?","folder":"string?","level":"called|important|active?","director":"string?"}"#,
+        schema: r#"{"title":"string","members":["soul_id"],"main":"soul_id?","folder":"string?","level":"called|host?","director":"string?"}"#,
         secret: None,
     },
     DomainSpec {
@@ -235,7 +235,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Light,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"id":"channel_id_or_place","level":"called|important|active"}"#,
+        schema: r#"{"id":"channel_id_or_place","level":"called|host"}"#,
         secret: None,
     },
     DomainSpec {
@@ -257,7 +257,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"id":"channel_id_or_place","title?":"string","members?":["soul_id"],"main?":"soul_id","folder?":"string|null","level?":"called|important|active","director?":"string|null","pause_ms?":"integer|null"}"#,
+        schema: r#"{"id":"channel_id_or_place","title?":"string","members?":["soul_id"],"main?":"soul_id","folder?":"string|null","level?":"called|host","director?":"string|null","pause_ms?":"integer|null"}"#,
         secret: None,
     },
     DomainSpec {

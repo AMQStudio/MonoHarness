@@ -3483,17 +3483,26 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     assert_eq!(is_called(3), ("rapat jam berapa", false));
     {
         let captured = h.captured.lock().expect("captured");
-        let weighed: Vec<String> = (captured.iter())
+        let weigh_reqs: Vec<_> = (captured.iter())
             .filter(|request| request.purpose == ModelPurpose::Classify)
-            .map(flatten_prompt)
-            .filter(|prompt| prompt.contains("You speak only when somebody is left waiting"))
+            .filter(|request| {
+                flatten_prompt(request).contains("You speak only when somebody is left waiting")
+            })
             .collect();
         assert_eq!(
-            weighed.len(),
+            weigh_reqs.len(),
             1,
             "one question for what was written together"
         );
-        assert!(weighed[0].contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
+        assert_eq!(
+            weigh_reqs[0].extra_headers,
+            vec![(
+                monoharness_gateway::GROUP_WEIGH_HEADER.to_owned(),
+                monoharness_gateway::GROUP_WEIGH_HEADER_VALUE.to_owned(),
+            )]
+        );
+        let prompt = flatten_prompt(weigh_reqs[0]);
+        assert!(prompt.contains("0. Joko: seru ya kemarin\n1. Joko: rapat jam berapa"));
     }
 
     // The owner opens the other group: its question is taken up, and not written a second time.
