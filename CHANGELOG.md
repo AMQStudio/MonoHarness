@@ -29,6 +29,8 @@
   `docs/install.md`.
 - Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
   without the right to change owners.
+- Of a long message, such as a pasted table of 2,000 rows, the chat shows the beginning; "Show all"
+  opens the rest. It filled the chat, so that the answer was many screens away from the question.
 - Apps that can be installed are described in the language of the screen.
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
