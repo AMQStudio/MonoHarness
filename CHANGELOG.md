@@ -48,6 +48,9 @@
   there.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
+  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
+  behind the card.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
 - A page that is loaded while an answer is written shows the answer from its first word.

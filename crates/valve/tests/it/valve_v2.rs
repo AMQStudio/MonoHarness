@@ -1017,6 +1017,15 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert_ne!(saves(true, None), DoorDecision::Allow);
     assert_ne!(saves(true, Some("another")), DoorDecision::Allow);
     assert_ne!(saves(false, Some("saves")), DoorDecision::Allow);
+    // Nobody is asked about a step that was chosen before the last words in its turn were read.
+    let mut unread =
+        Valve::with_default_policies(ValveConfig::default(), with_net.clone()).expect("v");
+    unread.observe_unread_message(&ActionId::new("opens"));
+    assert!(matches!(
+        unread.action(&mut opens.clone()),
+        DoorDecision::Refuse { ref rule, .. } if rule == monoharness_core::UNREAD_MESSAGE
+    ));
+    assert!(unread.snapshot().pending_approvals.is_empty());
 
     // Owner ApprovalGrant(H_act) unlocks the held R_2 action cleanly
     valve.approve_action_signed(&r2_delete, false, ActorId::new("owner:muqsith"));
