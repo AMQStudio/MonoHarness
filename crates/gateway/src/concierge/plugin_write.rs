@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use tokio::fs;
+
 use super::*;
 use crate::action_registry::{SecretFieldSpec, UndoRecord};
 
@@ -67,6 +69,12 @@ async fn look(folder: &Path, id: &str) -> Value {
 fn mark_of(code: &[u8]) -> String {
     let hash = monoharness_core::blake3::hash(code);
     hash[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes the plugin file into `folder`, which may not exist yet.
+async fn keep(folder: &Path, code: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(folder).await?;
+    fs::write(folder.join(FILE), code).await
 }
 
 /// Marks the draft as it is now, so that no other one is published by the same card.
@@ -134,13 +142,14 @@ async fn activate(
     looked: &Value,
 ) -> Result<Value, String> {
     let dir = home(owner, id);
-    let put = || -> std::io::Result<()> {
-        std::fs::copy(version_dir(owner, id, version).join(FILE), dir.join(FILE))?;
+    let put = async {
+        fs::copy(version_dir(owner, id, version).join(FILE), dir.join(FILE)).await?;
         let manifest = looked["manifest"].as_str().unwrap_or_default();
-        std::fs::write(dir.join("mono.plugin.toml"), manifest)?;
-        std::fs::write(dir.join("version"), version.to_string())
+        fs::write(dir.join("mono.plugin.toml"), manifest).await?;
+        fs::write(dir.join("version"), version.to_string()).await
     };
-    put().map_err(|e| format!("the app was not put in place: {e}"))?;
+    put.await
+        .map_err(|e| format!("the app was not put in place: {e}"))?;
     let mut args = arguments(&dir, id);
     for key in looked["secrets"].as_array().into_iter().flatten() {
         let name = key["env"].as_str().unwrap_or_default();
@@ -163,26 +172,27 @@ pub(crate) async fn publish(
     secret: Option<&str>,
 ) -> Result<(Value, UndoRecord), String> {
     let id = input["plugin_id"].as_str().unwrap_or_default();
-    let code = std::fs::read(draft_dir(owner, id).join(FILE)).map_err(|e| e.to_string())?;
+    let draft = fs::read(draft_dir(owner, id).join(FILE)).await;
+    let code = draft.map_err(|e| e.to_string())?;
     if input["draft"].as_str() != Some(&mark_of(&code)) {
         return Err("the draft changed after this card was shown: a new card is needed".to_owned());
     }
     let before = current_version(owner, id);
-    let is_at_work =
-        |v: u32| std::fs::read(version_dir(owner, id, v).join(FILE)).is_ok_and(|old| old == code);
+    let at_work = match before {
+        Some(v) => fs::read(version_dir(owner, id, v).join(FILE)).await.ok(),
+        None => None,
+    };
     // The same file again only brings the next key.
-    let version = match before.filter(|v| is_at_work(*v)) {
+    let version = match before.filter(|_| at_work.as_ref() == Some(&code)) {
         Some(same) => same,
         None => versions(owner, id).last().map_or(1, |last| last + 1),
     };
     let dir = version_dir(owner, id, version);
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(dir.join(FILE), &code))
-        .map_err(|e| format!("the version was not kept: {e}"))?;
+    (keep(&dir, &code).await).map_err(|e| format!("the version was not kept: {e}"))?;
     let looked = look(&dir, id).await;
     if looked["ok"] != json!(true) {
         if before != Some(version) {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = fs::remove_dir_all(&dir).await;
         }
         return Err(format!("the draft has problems: {}", looked["problems"]));
     }
@@ -257,10 +267,9 @@ pub(crate) async fn restore(
             looked["problems"]
         ));
     }
-    let draft = draft_dir(owner, id);
-    std::fs::create_dir_all(&draft)
-        .and_then(|()| std::fs::copy(dir.join(FILE), draft.join(FILE)))
-        .map_err(|e| e.to_string())?;
+    let code = fs::read(dir.join(FILE)).await.map_err(|e| e.to_string())?;
+    let kept = keep(&draft_dir(owner, id), &code).await;
+    kept.map_err(|e| e.to_string())?;
     let done = activate(owner, id, to, &looked).await?;
     let undo = UndoRecord {
         id: "plugin.restore".to_owned(),
@@ -319,7 +328,7 @@ pub(super) async fn handle_plugin_write(
         );
     }
     let dir = draft_dir(owner, id);
-    let now = std::fs::read_to_string(dir.join(FILE)).ok();
+    let now = fs::read_to_string(dir.join(FILE)).await.ok();
     let edits = args.get("edits").and_then(Value::as_array);
     let edits = edits.map_or(&[][..], Vec::as_slice);
     let code = req_non_empty_str(&args, "code").map(str::to_owned);
@@ -342,8 +351,7 @@ pub(super) async fn handle_plugin_write(
     if code.len() > MOST_CODE {
         return invalid_params("code: the file is too long");
     }
-    let kept = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(FILE), &code));
-    if let Err(e) = kept {
+    if let Err(e) = keep(&dir, code.as_bytes()).await {
         return failed("DRAFT_NOT_KEPT", e.to_string());
     }
     let looked = look(&dir, id).await;
