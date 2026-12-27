@@ -267,7 +267,7 @@ pub(crate) async fn with_group_ids(
 
 /// The assistants whose chats `asker` may read: its own, and for the main assistant, which looks
 /// after the others, those of all.
-fn whose_chats(owner: &GatewayOwner, asker: &str) -> Vec<String> {
+pub(super) fn whose_chats(owner: &GatewayOwner, asker: &str) -> Vec<String> {
     let mut souls = vec![asker.to_owned()];
     if asker == crate::souls::DEFAULT_SOUL_ID {
         souls.extend(owner.soul_ids().into_iter().filter(|soul| soul != asker));
@@ -595,12 +595,55 @@ pub(super) async fn handle_owner_tell(
         .session_seed_messages(&prov.soul_id, &format!("web:{}", prov.soul_id), vec![first])
         .await
     {
-        Ok(_) => done(json!({
-            "ok": true,
-            "told": true,
-            "next": "Whoever asked still waits. Unless you answered them already, do it now in this chat: what you know from your instructions, and that you passed the rest on.",
-        })),
+        Ok(_) => {
+            // The owner has it already, so one that could not be kept is no reason to say it again.
+            if let Err(why) = super::records::keep_told(owner, prov, what).await {
+                owner.runlog().warn(
+                    "memory",
+                    &format!("what the owner was told was not kept: {why}"),
+                );
+            }
+            done(json!({
+                "ok": true,
+                "told": true,
+                "next": "Whoever asked still waits. Unless you answered them already, do it now in this chat: what you know from your instructions, and that you passed the rest on.",
+            }))
+        }
         Err(e) => failed("STORE_ERROR", e.message),
+    }
+}
+
+/// The name and the phone number of who wrote what the turn of `prov` answers. In a group that is
+/// one of its members.
+pub(super) async fn who_wrote(
+    owner: &GatewayOwner,
+    soul_id: &str,
+    place: &str,
+    prov: Option<&crate::waist2::ActionProvenance>,
+) -> (String, Option<String>) {
+    let chat = name_of_chat(owner, soul_id, place).await;
+    let Some(prov) = prov else {
+        return (chat, None);
+    };
+    let last = owner
+        .handle()
+        .place_tail_for_soul(
+            Some(soul_id),
+            monoharness_protocol::PlaceId::new(place),
+            &[EventKind::Percept],
+            None,
+            20,
+        )
+        .await
+        .unwrap_or_default();
+    let theirs = (last.iter().rev())
+        .filter(|event| event.origin_actor.actor_id() == &prov.origin_actor)
+        .find_map(Heard::of);
+    match theirs {
+        Some(said) if said.chat.as_deref() != Some(said.from.as_str()) => {
+            (format!("{} ({chat})", said.from), said.phone)
+        }
+        said => (chat, said.and_then(|said| said.phone)),
     }
 }
 

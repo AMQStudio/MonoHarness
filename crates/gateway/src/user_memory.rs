@@ -22,6 +22,16 @@ use serde::{Deserialize, Serialize};
 /// Categories a user fact may belong to.
 pub const USER_MEMORY_CATEGORIES: [&str; 4] = ["profile", "preference", "fact", "context"];
 
+/// The category of what an assistant keeps about somebody it serves (`records.keep`). It is never
+/// put into a prompt; only `records.read` shows it.
+pub const KEPT_FOR_PEOPLE: &str = "kept";
+
+/// A change of what is kept: the record that goes, and the one that comes.
+pub type KeptChange<T> = (Option<u64>, Option<(UserFact, T)>);
+
+/// What came of it: the id of the new record, and what the caller put beside it.
+pub type KeptNow<T> = (Option<u64>, Option<T>);
+
 /// One shared user fact with provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserFact {
@@ -60,6 +70,11 @@ impl UserMemoryStore {
     /// Appends one fact and returns its persisted event id so callers can attach a
     /// `kept` reference and delete the exact fact later via [`Self::forget_fact`].
     pub fn record_with_id(&self, fact: &UserFact) -> Result<u64, String> {
+        let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        Self::record_in(&mut store, fact)
+    }
+
+    fn record_in(store: &mut SegmentedStore, fact: &UserFact) -> Result<u64, String> {
         let payload = serde_json::to_vec(fact).map_err(|e| e.to_string())?;
         let person = ActorId::new(fact.person_id.clone());
         let rec = EventRecord::new_root(
@@ -75,15 +90,53 @@ impl UserMemoryStore {
             Vec::new(),
             None,
         );
-        let mut store = self.inner.lock().map_err(|e| e.to_string())?;
         let id = store.append(rec).map_err(|e| e.to_string())?;
         Ok(id.as_u64())
+    }
+
+    /// What assistants keep about those they serve, each with the id by which it is changed.
+    pub fn kept(&self) -> Result<Vec<(u64, UserFact)>, String> {
+        let store = self.inner.lock().map_err(|e| e.to_string())?;
+        Self::kept_in(&store)
+    }
+
+    fn kept_in(store: &SegmentedStore) -> Result<Vec<(u64, UserFact)>, String> {
+        let mut facts = Self::active(store)?;
+        facts.retain(|(_, fact)| fact.category == KEPT_FOR_PEOPLE);
+        Ok(facts)
+    }
+
+    /// Changes what is kept. `decide` sees everything that is kept, and nothing else changes it
+    /// before the change is written, so two people cannot get what only one can have.
+    pub fn change_kept<T, E>(
+        &self,
+        now_ms: u64,
+        decide: impl FnOnce(Vec<(u64, UserFact)>) -> Result<KeptChange<T>, E>,
+    ) -> Result<Result<KeptNow<T>, E>, String> {
+        let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        let (goes, comes) = match decide(Self::kept_in(&store)?) {
+            Ok(change) => change,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        // The new one first: a stop in between leaves one too many, never one too few.
+        let (id, comes) = match comes {
+            Some((fact, more)) => (Some(Self::record_in(&mut store, &fact)?), Some(more)),
+            None => (None, None),
+        };
+        if let Some(goes) = goes {
+            Self::forget_in(&mut store, goes, now_ms)?;
+        }
+        Ok(Ok((id, comes)))
     }
 
     /// Appends a deletion tombstone for a previously recorded fact id. Returns `Ok(true)` if
     /// an active fact with that id existed and was deleted, `Ok(false)` otherwise.
     pub fn forget_fact(&self, fact_id: u64, now_ms: u64) -> Result<bool, String> {
         let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        Self::forget_in(&mut store, fact_id, now_ms)
+    }
+
+    fn forget_in(store: &mut SegmentedStore, fact_id: u64, now_ms: u64) -> Result<bool, String> {
         let events = store
             .read_in_order(None, usize::MAX)
             .map_err(|e| e.to_string())?;
@@ -144,6 +197,28 @@ impl UserMemoryStore {
         self.collect_facts(persons_owned.as_deref(), categories, None)
     }
 
+    /// Every fact that was not deleted, in the order in which it was recorded, with its id.
+    fn active(store: &SegmentedStore) -> Result<Vec<(u64, UserFact)>, String> {
+        let events = store
+            .read_in_order(None, usize::MAX)
+            .map_err(|e| e.to_string())?;
+        let facts = || (events.iter()).filter(|ev| ev.kind == EventKind::ActorFacts);
+        let deleted: std::collections::BTreeSet<u64> = facts()
+            .filter_map(|ev| {
+                let change: serde_json::Value =
+                    serde_json::from_slice(ev.payload.as_bytes()).ok()?;
+                change.get("deleted_fact_id")?.as_u64()
+            })
+            .collect();
+        Ok(facts()
+            .filter(|ev| !deleted.contains(&ev.id.as_u64()))
+            .filter_map(|ev| {
+                let fact = serde_json::from_slice(ev.payload.as_bytes()).ok()?;
+                Some((ev.id.as_u64(), fact))
+            })
+            .collect())
+    }
+
     fn collect_facts(
         &self,
         persons: Option<&[String]>,
@@ -153,29 +228,12 @@ impl UserMemoryStore {
         let Ok(store) = self.inner.lock() else {
             return Vec::new();
         };
-        let Ok(events) = store.read_in_order(None, usize::MAX) else {
+        let Ok(active) = Self::active(&store) else {
             return Vec::new();
         };
-        let mut deleted: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
-        for ev in &events {
-            if ev.kind != EventKind::ActorFacts {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
-                && let Some(id) = v.get("deleted_fact_id").and_then(serde_json::Value::as_u64)
-            {
-                deleted.insert(id);
-            }
-        }
         let mut keyed: BTreeMap<(String, String, String), UserFact> = BTreeMap::new();
         let mut keyless: Vec<UserFact> = Vec::new();
-        for ev in events {
-            if ev.kind != EventKind::ActorFacts || deleted.contains(&ev.id.as_u64()) {
-                continue;
-            }
-            let Ok(fact) = serde_json::from_slice::<UserFact>(ev.payload.as_bytes()) else {
-                continue;
-            };
+        for (_, fact) in active {
             // Up to v0.1.0-rc.3 how much an assistant is trusted was kept here too, as bytes.
             if fact.text.contains('\0') {
                 continue;
@@ -266,6 +324,42 @@ impl UserMemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many ask for the same at once: one gets it, and the others see that it is gone.
+    #[test]
+    fn what_only_one_can_have_goes_to_one_of_many_who_ask_at_once() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let store = UserMemoryStore::open(dir.path()).expect("open user memory");
+        let start = std::sync::Barrier::new(8);
+        let ask = &|who: usize| {
+            start.wait();
+            let asked = store.change_kept(1, |there| {
+                if !there.is_empty() {
+                    return Err(());
+                }
+                let fact = UserFact {
+                    person_id: format!("guest-{who}"),
+                    category: KEPT_FOR_PEOPLE.to_owned(),
+                    key: None,
+                    text: "16:00".to_owned(),
+                    origin_soul_id: "bot".to_owned(),
+                    source_event_id: None,
+                    created_ms: 1,
+                };
+                Ok((None, Some((fact, ()))))
+            });
+            asked.expect("the store works").is_ok()
+        };
+        let got = std::thread::scope(|scope| {
+            let asks: Vec<_> = (0..8).map(|who| scope.spawn(move || ask(who))).collect();
+            let answers = asks.into_iter().map(|ask| ask.join().expect("no panic"));
+            answers.filter(|got| *got).count()
+        });
+        assert_eq!(got, 1);
+        drop(store);
+        let again = UserMemoryStore::open(dir.path()).expect("open again");
+        assert_eq!(again.kept().expect("kept").len(), 1, "also after a restart");
+    }
 
     #[test]
     fn hard_forget_scrubs_person_facts_with_zero_residue_and_preserves_others() {
