@@ -32,6 +32,13 @@
 - Somebody who quotes an assistant there, to laugh about it or to show it to others, no longer calls
   it. An answer to a question of the assistant still does.
 - An assistant knows when nobody called it. When it cannot tell what is meant, it asks nothing.
+- An assistant in a group now asks itself one question before it speaks: who is left waiting if I stay
+  silent, and for whom? It leaves alone what people ask each other and what it has no answer to. What
+  anybody could answer gets 30 seconds first. A warning in an emergency does not wait. It no longer
+  reacts to thanks or greetings there unless somebody calls it.
+- An assistant can be a guest in a group (`valve.guest_in`), for example in a class: it answers what it
+  knows when nobody else does. Tell it "join in there, answer when you know it". In a group under "May
+  get answers" it serves people as before.
 
 ### Plugins
 
@@ -82,6 +89,8 @@
 
 ### Fixed
 
+- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
+  now given after the start.
 - When MonoHarness was killed, an app could hand a message over again that was already in the log, and
   whoever wrote it got two answers.
 - A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
@@ -99,6 +108,8 @@
   reload.
 - A message in a connected app is answered also when the app was restarted while the answer was being
   written.
+- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
+  away, the first question was answered again instead of the second one.
 - An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
   a chat go to the model as its own calls with their results. They were shown as words of the
   person, so after some calls a model only announced the next one ("I will delete it") and stopped

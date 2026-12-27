@@ -128,6 +128,7 @@ export const id: Dictionary = {
   field_group: "Grup",
   field_never_answer: "Tidak pernah dijawab",
   field_always_answer: "Boleh dijawab",
+  field_guest_in: "Ikut sebagai tamu",
   field_number: "Nomor",
   field_may: "Boleh",
   field_sees: "Bisa melihat",

@@ -1,7 +1,7 @@
 //! What a person hears from a turn that ends because nothing it tried worked.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use monoharness_core::Input;
@@ -123,10 +123,11 @@ async fn a_turn_that_gives_up_names_the_last_error() {
     assert!(notice.contains("Last error: disk is read-only"), "{notice}");
 }
 
-/// Answers once it is allowed to.
+/// Gives as many answers as it is allowed to.
 struct Patient {
     inner: ScriptedModelProvider,
-    may_answer: Arc<AtomicBool>,
+    asked: AtomicUsize,
+    may_answer: Arc<AtomicUsize>,
 }
 
 impl ModelProvider for Patient {
@@ -135,7 +136,8 @@ impl ModelProvider for Patient {
     }
 
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
-        while !self.may_answer.load(Ordering::SeqCst) {
+        let nth = self.asked.fetch_add(1, Ordering::SeqCst);
+        while nth >= self.may_answer.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.inner.invoke(request)
@@ -147,9 +149,10 @@ impl ModelProvider for Patient {
 async fn an_answer_that_could_not_be_sent_comes_once_the_app_is_back() {
     let mut inner = ScriptedModelProvider::new();
     inner.set_fallback(act_reply("chat.speak", "wa:dm:1", "Buka jam 9."));
-    let may_answer = Arc::new(AtomicBool::new(false));
+    let may_answer = Arc::new(AtomicUsize::new(0));
     let provider = Patient {
         inner,
+        asked: AtomicUsize::new(0),
         may_answer: may_answer.clone(),
     };
     let secrets = ProviderSecrets::default();
@@ -187,7 +190,7 @@ async fn an_answer_that_could_not_be_sent_comes_once_the_app_is_back() {
     while (handle.router()).is_body_connected(&BodyId::new("body-chat")) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    may_answer.store(true, Ordering::SeqCst);
+    may_answer.store(usize::MAX, Ordering::SeqCst);
     let events = crate::settled_events(&handle).await;
     assert_eq!(crate::open_turns(&events), 0, "nothing could be sent");
 
@@ -271,4 +274,91 @@ async fn an_answer_lost_on_its_way_comes_once_the_app_is_back() {
         .map(|action| String::from_utf8_lossy(action.payload.as_bytes()).into_owned())
         .collect();
     assert_eq!(said, ["Buka jam 9."]);
+}
+
+/// Somebody writes twice. The first message was answered before the app went away, so only the
+/// second one is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_message_whose_answer_was_lost_is_asked_again() {
+    let first = act_reply("chat.speak", "wa:dm:1", "Buka jam 9.");
+    let mut inner = ScriptedModelProvider::from_replies([first]);
+    inner.set_fallback(act_reply("chat.speak", "wa:dm:1", "Ada parkir."));
+    let may_answer = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(Patient {
+        inner,
+        asked: AtomicUsize::new(0),
+        may_answer: may_answer.clone(),
+    });
+    let secrets = ProviderSecrets::default();
+    let mut cfg = test_gateway_config();
+    cfg.runtime.burst_debounce_ms = 0;
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let runtime = start_runtime(
+        cfg,
+        &secrets,
+        crate::tool_disclosure_tests::guardrails(None),
+        runtime_options(&secrets, clock.clone(), Some(provider.clone())),
+    )
+    .await;
+    let handle = runtime.handle();
+    let connect =
+        |behavior| spawn_ndjson_mock_body(&handle, "body-chat", "wa:dm:1", "chat.speak", behavior);
+    let gone = async |body: tokio::task::JoinHandle<_>| {
+        body.abort();
+        while (handle.router()).is_body_connected(&BodyId::new("body-chat")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (first, first_ctrl) = connect(MockBodyBehavior::ImmediateDone);
+    let _commands = first_ctrl.wait_connected().await;
+
+    for (n, text) in ["jam berapa buka?", "ada parkir?"].iter().enumerate() {
+        let mut percept = Percept::minimal(
+            ActorId::new("per_owner"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new(["per_owner", "soul"].map(ActorId::new)),
+            Time::from_millis(1_000_000 + n as u64),
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        percept.addressees = vec![ActorId::new("soul")];
+        handle
+            .submit_and_wait(Input::Percept(Box::new(percept)))
+            .await
+            .expect("submit percept");
+    }
+    may_answer.store(1, Ordering::SeqCst);
+    while provider.asked.load(Ordering::SeqCst) < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    gone(first).await;
+    let (second, second_ctrl) = connect(MockBodyBehavior::Fail(
+        "nothing was sent: the app of this chat is not connected",
+    ));
+    let _commands = second_ctrl.wait_connected().await;
+    may_answer.store(usize::MAX, Ordering::SeqCst);
+    crate::settled_events(&handle).await;
+    gone(second).await;
+
+    let (chat, chat_ctrl) = connect(MockBodyBehavior::ImmediateDone);
+    let _commands = chat_ctrl.wait_connected().await;
+    clock.advance_by(30_000);
+    let mut heard: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        let events = handle.read_events().await.expect("read events");
+        heard = (events.iter())
+            .filter(|event| event.kind == monoharness_core::EventKind::Percept)
+            .map(|event| String::from_utf8_lossy(event.payload.as_bytes()).into_owned())
+            .collect();
+        if heard.len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    crate::settled_events(&handle).await;
+    runtime.shutdown().await;
+    assert_eq!(heard, ["jam berapa buka?", "ada parkir?", "ada parkir?"]);
+    let said: Vec<String> = (chat.await.expect("chat body").iter())
+        .map(|action| String::from_utf8_lossy(action.payload.as_bytes()).into_owned())
+        .collect();
+    assert_eq!(said, ["Ada parkir."]);
 }

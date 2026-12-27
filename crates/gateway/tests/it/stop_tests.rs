@@ -34,6 +34,18 @@ pub(crate) async fn connect_silent_body(
     mpsc::UnboundedReceiver<(Waist2Method, Value)>,
     mpsc::UnboundedSender<String>,
 ) {
+    connect_silent_body_with(handle, CAPABILITY, places, knows).await
+}
+
+pub(crate) async fn connect_silent_body_with(
+    handle: &GatewayHandle,
+    capability: &'static str,
+    places: &[&str],
+    knows: Option<fn(ActionId) -> StateQueryStatus>,
+) -> (
+    mpsc::UnboundedReceiver<(Waist2Method, Value)>,
+    mpsc::UnboundedSender<String>,
+) {
     let (gateway, body) = tokio::io::duplex(64 * 1024);
     let (gateway_read, gateway_write) = tokio::io::split(gateway);
     let (body_read, mut body_write) = tokio::io::split(body);
@@ -72,11 +84,12 @@ pub(crate) async fn connect_silent_body(
                         body_id: BodyId::new("body-silent"),
                         protocol_version: CURRENT_PROTOCOL_VERSION,
                         capabilities: vec![CapabilityDescriptor {
-                            id: CapabilityId::new(CAPABILITY),
+                            id: CapabilityId::new(capability),
                             description: "Long work".to_owned(),
                             places: places.clone(),
                             // Reads run at the same time.
                             flags: CapabilityFlags {
+                                communicative: capability == "chat.speak",
                                 kind: Some(CapabilityKind::Read),
                                 ..CapabilityFlags::default()
                             },

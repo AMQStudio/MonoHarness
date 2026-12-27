@@ -3,7 +3,8 @@
 //!
 //! A model weighs, but not for every message. In a quiet group it is asked at once. In a busy one
 //! it is asked less often: soon about what has a question mark, later about everything else
-//! together. In doubt the assistant waits, so that people can answer themselves, and looks again.
+//! together. The model says who is left waiting if the assistant stays silent, and for whom. What
+//! anybody could answer waits first, so that people can do it themselves, and is looked at again.
 //! What people there did not want answered is remembered. While the model does not say anything
 //! usable, nobody is meant to have called: the messages wait for the next try, and nothing is
 //! answered meanwhile except what does call the assistant.
@@ -24,7 +25,7 @@ use crate::GatewayOwner;
 use crate::notices::render_unread_groups;
 use crate::sync_util::UnpoisonedMutexExt as _;
 use monoharness_reason::channel_routing::{
-    GroupQuestion, GroupVerdict, build_group_request, parse_group_output,
+    GroupQuestion, GroupRole, GroupVerdict, build_group_request, parse_group_output,
 };
 
 /// People write one thing in several messages, and often somebody else answers.
@@ -112,9 +113,7 @@ fn rules_now(
     linked: Option<&str>,
     percept: &Percept,
 ) -> Option<(Option<String>, String)> {
-    if !is_open(owner, percept) {
-        return None;
-    }
+    let role = role_in(owner, percept)?;
     let router = owner.handle().router();
     // It is still that assistant's app, unless another one has it now.
     let taken_over = (!owner.has_app_of(linked, &percept.place))
@@ -126,12 +125,16 @@ fn rules_now(
     }
     .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
     let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
-    let rules = rules(&soul, &instructions_there(owner, &soul, &percept.place));
+    let rules = rules(
+        &soul,
+        role,
+        &instructions_there(owner, &soul, &percept.place),
+    );
     Some((linked, rules))
 }
 
-fn rules(soul: &str, instructions: &str) -> String {
-    format!("{soul}\n{instructions}")
+fn rules(soul: &str, role: GroupRole, instructions: &str) -> String {
+    format!("{soul} {}\n{instructions}", role.as_str())
 }
 
 /// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
@@ -150,20 +153,20 @@ pub(super) async fn run_open_groups(
             biased;
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
             heard = heard.recv() => match heard {
-                Some((linked, percept)) if is_open(&owner, &percept) => {
-                    vec![(linked, Held::new(uncalled(percept)))]
-                }
                 Some((linked, percept)) => {
-                    if is_said_in_a_group(&percept) && percept.addressees.is_empty() {
-                        passed.lock_unpoisoned("messages passed over lock").push(Passed {
-                            percept: percept.clone(),
-                            since: Instant::now(),
-                            linked: linked.clone(),
-                            rules: None,
-                        });
-                    }
-                    hand_on(&owner, linked, percept).await;
-                    continue;
+                    let Some(role) = role_in(&owner, &percept) else {
+                        if is_said_in_a_group(&percept) && percept.addressees.is_empty() {
+                            passed.lock_unpoisoned("messages passed over lock").push(Passed {
+                                percept: percept.clone(),
+                                since: Instant::now(),
+                                linked: linked.clone(),
+                                rules: None,
+                            });
+                        }
+                        hand_on(&owner, linked, percept).await;
+                        continue;
+                    };
+                    vec![(linked, Held::new(uncalled(percept, role)))]
                 }
                 None => break,
             },
@@ -317,6 +320,8 @@ async fn listen(
         }
         let (soul, name) = owner.assistant_at(linked.as_deref(), place);
         let instructions = instructions_there(&owner, &soul, place);
+        let role = (held.last().and_then(|held| role_in(&owner, &held.percept)))
+            .unwrap_or(GroupRole::Guest);
         let is_busy = habits.is_busy();
         for held in &mut held {
             (held.need).get_or_insert_with(|| Need::of(&held.percept, is_busy));
@@ -335,7 +340,14 @@ async fn listen(
             GroupVerdict::default()
         } else {
             habits.weighed.push_back(Instant::now());
-            let weighing = weigh(&owner, (&soul, &name), &instructions, place, &held, &batch);
+            let weighing = weigh(
+                &owner,
+                (&soul, &name, role),
+                &instructions,
+                place,
+                &held,
+                &batch,
+            );
             let verdict = tokio::select! {
                 verdict = tokio::time::timeout(PATIENCE, weighing) => verdict.ok().flatten(),
                 _ = shutdown.changed() => Some(GroupVerdict::default()),
@@ -364,24 +376,28 @@ async fn listen(
         (owner.runlog()).info(
             "groups",
             &format!(
-                "{place}: {name} weighed {} new, answers {}, waits with {}",
+                "{place}: {name} weighed {} new, and {}",
                 batch.len(),
-                verdict.answer.len(),
-                verdict.wait.len()
+                match (verdict.answer, verdict.is_for_anyone) {
+                    (None, _) => "nobody waits for it",
+                    (Some(_), true) => "can answer one if nobody else does",
+                    (Some(_), false) => "answers one",
+                }
             ),
         );
         if let Some(lesson) = &verdict.lesson {
             Lessons::of(&owner).learn(place, lesson);
         }
         for (i, mut item) in batch.into_iter().enumerate() {
-            if verdict.answer.contains(&i) {
+            if verdict.answer == Some(i) {
+                if verdict.is_for_anyone && !item.has_waited {
+                    item.has_waited = true;
+                    item.since = Instant::now();
+                    item.need = Some(Need::Later);
+                    held.push(item);
+                    continue;
+                }
                 item.percept.addressees = vec![ActorId::new(&soul)];
-            } else if verdict.wait.contains(&i) && !item.has_waited {
-                item.has_waited = true;
-                item.since = Instant::now();
-                item.need = Some(Need::Later);
-                held.push(item);
-                continue;
             } else if !is_wordless(&item) {
                 passed
                     .lock_unpoisoned("messages passed over lock")
@@ -389,7 +405,7 @@ async fn listen(
                         percept: item.percept.clone(),
                         since: item.since,
                         linked: linked.clone(),
-                        rules: Some(rules(&soul, &instructions)),
+                        rules: Some(rules(&soul, role, &instructions)),
                     });
             }
             record(&owner, linked.clone(), item).await;
@@ -477,11 +493,12 @@ pub(crate) fn is_only_quoted(percept: &Percept) -> bool {
         && is_said_in_a_group(percept)
 }
 
-/// Marks a message that called nobody, so that the assistant knows it when it is to answer.
-fn uncalled(mut percept: Percept) -> Percept {
+/// Marks a message that called nobody with what the assistant is in that group, so that it knows both
+/// when it is to answer.
+fn uncalled(mut percept: Percept, role: GroupRole) -> Percept {
     let message = serde_json::from_slice(percept.payload.as_bytes());
     if let Ok(serde_json::Value::Object(mut message)) = message {
-        message.insert(UNCALLED_MEMBER.to_owned(), true.into());
+        message.insert(UNCALLED_MEMBER.to_owned(), role.as_str().into());
         let marked = serde_json::Value::Object(message).to_string();
         percept.payload = OpaquePayload::from_bytes(marked.as_bytes());
     }
@@ -500,13 +517,19 @@ fn is_said_in_a_group(percept: &Percept) -> bool {
         && percept.named.is_empty()
 }
 
-/// Whether the assistant answers in this group without being called.
-fn is_open(owner: &GatewayOwner, percept: &Percept) -> bool {
+/// What the assistant is in this group, or `None` when it answers there only when it is called. As a
+/// guest it says less, so that counts where the owner named the group twice.
+fn role_in(owner: &GatewayOwner, percept: &Percept) -> Option<GroupRole> {
     let valve = &owner.config_snapshot().valve;
-    is_said_in_a_group(percept)
-        && (monoharness_valve::names_chat(&valve.always_answer, percept)
+    if !is_said_in_a_group(percept) || monoharness_valve::is_named(&valve.never_answer, percept) {
+        None
+    } else if monoharness_valve::names_chat(&valve.guest_in, percept) {
+        Some(GroupRole::Guest)
+    } else {
+        (monoharness_valve::names_chat(&valve.always_answer, percept)
             || is_allowed_something(owner, percept))
-        && !monoharness_valve::is_named(&valve.never_answer, percept)
+        .then_some(GroupRole::Host)
+    }
 }
 
 /// Whether the owner said what this group may ask.
@@ -559,7 +582,7 @@ fn instructions_there(owner: &GatewayOwner, soul: &str, place: &PlaceId) -> Stri
 /// out. `kept_back` are older ones that are not decided now.
 async fn weigh(
     owner: &GatewayOwner,
-    (soul, name): (&str, &str),
+    (soul, name, role): (&str, &str, GroupRole),
     instructions: &str,
     place: &PlaceId,
     kept_back: &[Held],
@@ -575,13 +598,12 @@ async fn weigh(
         let text = with_quote(quote.as_ref(), &text);
         match held.need {
             Some(Need::Never) => aside.push((from, text)),
-            _ if held.has_waited => new.push((i, from, format!("{text} (waited)"))),
             _ => new.push((i, from, text)),
         }
     }
-    if new.is_empty() {
+    let Some(&(last, _, _)) = new.last() else {
         return Some(GroupVerdict::default());
-    }
+    };
     let kinds = [EventKind::Percept, EventKind::Action];
     let recent = owner
         .handle()
@@ -615,6 +637,7 @@ async fn weigh(
         &GroupQuestion {
             assistant: name,
             group: title.as_deref().unwrap_or_default(),
+            role,
             instructions,
             recent: &recent,
             new: &new,
@@ -625,7 +648,7 @@ async fn weigh(
         .lowest_side_call_effort_for_soul(soul, ModelPurpose::Classify);
     let answer = tokio::task::spawn_blocking(move || provider.invoke(&request)).await;
     match answer {
-        Ok(Ok(success)) => parse_group_output(&success.raw_text),
+        Ok(Ok(success)) => parse_group_output(&success.raw_text, last),
         Ok(Err(e)) => {
             (owner.runlog()).warn("groups", &format!("{place} was not weighed: {e}"));
             None

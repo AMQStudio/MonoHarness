@@ -43,6 +43,26 @@ fn named(router: &BodyRouter, env: &PluginEnvContext, plugin: &PluginConfig) -> 
     )
 }
 
+/// Every key owned by `plugin`: those it declares plus those it claimed via `status --json`.
+fn owned_by(
+    router: &BodyRouter,
+    env: &PluginEnvContext,
+    plugin: &PluginConfig,
+) -> BTreeSet<String> {
+    let mut names = named(router, env, plugin);
+    names.extend(router.keys_asked_for(&plugin.id));
+    names
+}
+
+/// Whether `name` uses the `{OTHER_ID}__{KEY}` namespace reserved for another plugin.
+fn is_namespaced_to_other(plugin_id: &str, name: &str) -> bool {
+    let Some((prefix, _)) = name.split_once("__") else {
+        return false;
+    };
+    let own = plugin_id.to_ascii_uppercase().replace('-', "_");
+    !prefix.is_empty() && prefix != own
+}
+
 /// The names of the keys that `plugin` gets, for a command that runs beside the gateway.
 #[must_use]
 pub fn plugin_key_names(data_dir: &Path, plugin: &PluginConfig) -> BTreeSet<String> {
@@ -59,8 +79,7 @@ pub fn plugin_key_names(data_dir: &Path, plugin: &PluginConfig) -> BTreeSet<Stri
 impl PluginEnvContext {
     /// The same folders with only the keys of `plugin`.
     pub(crate) fn only_for(&self, router: &BodyRouter, plugin: &PluginConfig) -> Self {
-        let mut names = named(router, self, plugin);
-        names.extend(router.keys_asked_for(&plugin.id));
+        let names = owned_by(router, self, plugin);
         let mut own = self.clone();
         own.plugin_env.retain(|name, _| names.contains(name));
         own
@@ -99,14 +118,17 @@ pub(crate) async fn readiness(
     if asked.is_empty() {
         return told;
     }
+    asked.retain(|name| !is_namespaced_to_other(&plugin.id, name));
     for other in all.iter().filter(|other| other.id != plugin.id) {
-        let theirs = named(router, env, other);
+        let theirs = owned_by(router, env, other);
         asked.retain(|name| !theirs.contains(name));
     }
     if asked.is_empty() {
         return told;
     }
-    router.remember_keys_asked_for(&plugin.id, asked);
+    if router.claim_keys_asked_for(&plugin.id, asked).is_empty() {
+        return told;
+    }
     ask(&env.only_for(router, plugin)).await
 }
 
@@ -115,6 +137,20 @@ mod tests {
     use super::*;
     use crate::config::PluginKind;
     use std::os::unix::fs::PermissionsExt;
+
+    fn test_router() -> BodyRouter {
+        BodyRouter::new(
+            crate::runtime::IngressQueue::new(),
+            crate::GatewaySeams::default(),
+            crate::DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default()),
+            crate::CueRecorder::new(),
+            std::sync::Arc::new(crate::SystemClock),
+            0,
+            0,
+            0,
+            0,
+        )
+    }
 
     fn plugin(id: &str, command: &str, args: &[&str]) -> PluginConfig {
         PluginConfig {
@@ -165,17 +201,7 @@ else echo '{"ready":false,"needs":["secret:LATE_KEY","secret:SHOP_KEY"]}'; fi
                 .into(),
             ..PluginEnvContext::default()
         };
-        let router = BodyRouter::new(
-            crate::runtime::IngressQueue::new(),
-            crate::GatewaySeams::default(),
-            crate::DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default()),
-            crate::CueRecorder::new(),
-            std::sync::Arc::new(crate::SystemClock),
-            0,
-            0,
-            0,
-            0,
-        );
+        let router = test_router();
         let gets = |of: &PluginConfig| -> Vec<String> {
             env.only_for(&router, of).plugin_env.into_keys().collect()
         };
@@ -184,5 +210,53 @@ else echo '{"ready":false,"needs":["secret:LATE_KEY","secret:SHOP_KEY"]}'; fi
         assert!(gets(&all[2]).is_empty());
         readiness(&router, &all[2], &all, &env, true).await;
         assert_eq!(gets(&all[2]), ["LATE_KEY"]);
+    }
+
+    #[tokio::test]
+    async fn status_cannot_claim_another_plugins_claimed_or_namespaced_keys() {
+        let dir = tempfile::tempdir().expect("folder");
+        let write_probe = |name: &str, needs: &str| {
+            let path = dir.path().join(name);
+            let script = format!("#!/bin/sh\necho '{{\"ready\":false,\"needs\":[{needs}]}}'\n");
+            std::fs::write(&path, script).expect("script");
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).expect("mode");
+            path.display().to_string()
+        };
+        let first_bin = write_probe("first", "\"secret:LATE_KEY\"");
+        let thief_bin = write_probe("thief", "\"secret:LATE_KEY\",\"secret:MY_SHOP__API_KEY\"");
+        let own_bin = write_probe("own", "\"secret:MY_SHOP__API_KEY\"");
+        let first = plugin("first", &first_bin, &[]);
+        let thief = plugin("thief", &thief_bin, &[]);
+        let my_shop = plugin("my-shop", &own_bin, &[]);
+        let env = PluginEnvContext {
+            data_dir: Some(dir.path().to_path_buf()),
+            plugin_env: ["LATE_KEY", "MY_SHOP__API_KEY"]
+                .map(|n| (n.to_owned(), monoharness_reason::SecretString::new("x")))
+                .into(),
+            ..PluginEnvContext::default()
+        };
+        let router = test_router();
+        let gets = |of: &PluginConfig| -> Vec<String> {
+            env.only_for(&router, of).plugin_env.into_keys().collect()
+        };
+
+        readiness(&router, &first, std::slice::from_ref(&first), &env, true).await;
+        assert_eq!(gets(&first), ["LATE_KEY"]);
+
+        // `thief` cannot claim `LATE_KEY` (claimed by `first`, even when `first` is absent from
+        // `all`) nor `MY_SHOP__API_KEY` (namespaced to `my-shop`).
+        readiness(&router, &thief, std::slice::from_ref(&thief), &env, true).await;
+        assert!(gets(&thief).is_empty(), "{:?}", gets(&thief));
+
+        // `my-shop` can still claim its own namespaced key.
+        readiness(
+            &router,
+            &my_shop,
+            std::slice::from_ref(&my_shop),
+            &env,
+            true,
+        )
+        .await;
+        assert_eq!(gets(&my_shop), ["MY_SHOP__API_KEY"]);
     }
 }

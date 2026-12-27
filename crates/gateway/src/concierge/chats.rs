@@ -247,7 +247,7 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
     }
 }
 
-/// Entries of `valve.always_answer` that name a group keep the id of the group that has the name
+/// Entries of `valve.always_answer` or `valve.guest_in` that name a group keep the id of the group that has the name
 /// now: "Board" becomes "Board (wa:group:1)". The names of people stay as they are.
 pub(crate) async fn with_group_ids(
     owner: &GatewayOwner,

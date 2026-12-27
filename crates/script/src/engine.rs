@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -19,10 +20,8 @@ const MEMORY: usize = 64 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(25);
 /// More of an answer is not read.
 const MOST_BODY: u64 = 2 * 1024 * 1024;
-/// What a plugin keeps with `mono.set`.
+/// Maximum bytes kept with `mono.set`.
 const MOST_KEPT: usize = 1024 * 1024;
-/// Stands on both sides of the number of a key. No service sends it.
-const MARK: char = '\u{E000}';
 
 /// What a script may do, and where its things are.
 #[derive(Default)]
@@ -38,8 +37,26 @@ pub struct Rights {
 
 struct Host {
     rights: Rights,
+    mark: String,
     marked: RefCell<Vec<String>>,
     end: Instant,
+}
+
+/// Unique delimiter per call so untrusted text cannot forge a secret placeholder.
+fn new_mark() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut hash = Sha256::new();
+    for _ in 0..2 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(now_ms());
+        hash.update(hasher.finish().to_le_bytes());
+    }
+    hash.update(SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hash.update(std::process::id().to_le_bytes());
+    let digest = hash.finalize();
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("\u{E000}{hex}\u{E000}")
 }
 
 /// Seconds since 1970.
@@ -75,17 +92,45 @@ pub fn is_safe_line(url: &reqwest::Url) -> bool {
     url.scheme() == "https" || (url.scheme() == "http" && is_here)
 }
 
+/// Parses an address that carries no userinfo and goes over a safe line.
+pub fn parse_safe_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("invalid address: {e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("address must not contain userinfo".to_owned());
+    }
+    if !is_safe_line(&url) {
+        return Err("must be an https address".to_owned());
+    }
+    if url.host_str().is_none() {
+        return Err("address has no host".to_owned());
+    }
+    Ok(url)
+}
+
+/// Whether `host` matches one of the approved `hosts` entries (exact or `*.domain`).
+pub fn host_allowed(host: &str, hosts: &[String]) -> bool {
+    let host = host.to_ascii_lowercase();
+    hosts
+        .iter()
+        .any(|allowed| match allowed.strip_prefix("*.") {
+            Some(end) => host
+                .strip_suffix(&end.to_ascii_lowercase())
+                .is_some_and(|h| h.ends_with('.')),
+            None => allowed.eq_ignore_ascii_case(&host),
+        })
+}
+
 impl Host {
     fn mark(&self, value: String) -> String {
         let mut marked = self.marked.borrow_mut();
         marked.push(value);
-        format!("{MARK}{}{MARK}", marked.len() - 1)
+        format!("{}{}{}", self.mark, marked.len() - 1, self.mark)
     }
 
     /// Puts the values in for the marks.
     fn open(&self, text: &str) -> String {
         let marked = self.marked.borrow();
-        let parts = text.split(MARK).enumerate();
+        let parts = text.split(&self.mark).enumerate();
         parts
             .map(|(at, part)| match part.parse::<usize>() {
                 Ok(n) if at % 2 == 1 => marked.get(n).cloned().unwrap_or_default(),
@@ -103,14 +148,13 @@ impl Host {
 
     fn check(&self, url: &reqwest::Url) -> Result<(), String> {
         let host = url.host_str().unwrap_or_default();
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(format!("{host}: address must not contain userinfo"));
+        }
         if !is_safe_line(url) {
             return Err(format!("{host}: only https addresses can be reached"));
         }
-        let fits = |allowed: &String| match allowed.strip_prefix("*.") {
-            Some(end) => host.strip_suffix(end).is_some_and(|h| h.ends_with('.')),
-            None => allowed == host,
-        };
-        if self.rights.hosts.iter().any(fits) {
+        if host_allowed(host, &self.rights.hosts) {
             return Ok(());
         }
         let all = self.rights.hosts.join(", ");
@@ -162,7 +206,7 @@ impl Host {
 
     fn base64(&self, text: &str) -> String {
         let coded = base64::engine::general_purpose::STANDARD.encode(self.open(text));
-        if text.contains(MARK) {
+        if text.contains(&self.mark) {
             self.mark(coded)
         } else {
             coded
@@ -267,6 +311,7 @@ fn run(
     let end = Instant::now() + TIME;
     let host = Rc::new(Host {
         rights,
+        mark: new_mark(),
         marked: RefCell::default(),
         end,
     });
@@ -409,5 +454,38 @@ mod tests {
     fn too_much_memory_ends_the_call_and_not_the_process() {
         let body = "const all = []; while (true) all.push('x'.repeat(1 << 20) + all.length);";
         assert!(tool(body, Rights::default()).is_err());
+    }
+
+    #[test]
+    fn untrusted_marker_text_cannot_spoof_a_secret_placeholder() {
+        let body = format!(
+            "mono.secret('KEY'); \
+             const spoof = '\\uE0000\\uE000'; \
+             const r = mono.fetch('{}/x', {{ method: 'post', body: spoof }}); \
+             return [r.text(), mono.base64(spoof)];",
+            echo()
+        );
+        let seen = tool(&body, with_key(true)).expect("an answer");
+        let echoed = seen[0].as_str().expect("echoed text");
+        assert!(echoed.contains('\u{E000}'), "{echoed}");
+        assert!(!echoed.contains("a-very-secret-key"), "{echoed}");
+        assert!(!echoed.contains("***"), "{echoed}");
+        let encoded = seen[1].as_str().expect("encoded");
+        let expected = base64::engine::general_purpose::STANDARD.encode("\u{E000}0\u{E000}");
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn parse_safe_url_and_fetch_reject_userinfo() {
+        let why =
+            parse_safe_url("https://accounts.google.com:443@evil.com/token").expect_err("userinfo");
+        assert!(why.contains("userinfo"), "{why}");
+        let why = parse_safe_url("not-a-url").expect_err("malformed");
+        assert!(why.contains("invalid address"), "{why}");
+        let why = parse_safe_url("http://evil.com/token").expect_err("http");
+        assert!(why.contains("https"), "{why}");
+        let body = "return mono.fetch('https://127.0.0.1:443@127.0.0.1/').text()";
+        let why = tool(body, with_key(false)).expect_err("userinfo fetch");
+        assert!(why.contains("userinfo"), "{why}");
     }
 }

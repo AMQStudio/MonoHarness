@@ -1195,7 +1195,7 @@ async fn a_linked_app_speaks_to_the_assistant_that_holds_it() {
         let asked = model.0.lock().expect("requests").clone();
         let weighed = asked
             .iter()
-            .find(|request| request.contains("Which of the new messages"));
+            .find(|request| request.contains("You speak only when somebody is left waiting"));
         if let Some(weighed) = weighed {
             assert!(weighed.contains("You know the timetable."), "{weighed}");
             assert!(weighed.contains("ask for the time"), "{weighed}");
