@@ -21,11 +21,11 @@ pub(super) fn interrupted(state: &CoreState) -> Interrupted {
     let in_flight = state
         .in_flight_actions
         .values()
-        .map(|a| (&a.action_id, &a.capability_id));
+        .map(|a| (&a.action_id, &a.capability_id, a.places.clone()));
     let held = state
         .pending_approvals
         .values()
-        .map(|a| (&a.action_id, &a.capability_id));
+        .map(|a| (&a.action_id, &a.capability_id, Vec::new()));
     let mut messages: Vec<&EventRecord> = state
         .unconsumed_inputs
         .values()
@@ -41,7 +41,8 @@ pub(super) fn interrupted(state: &CoreState) -> Interrupted {
             .collect(),
         actions: in_flight
             .chain(held)
-            .map(|(action_id, capability_id)| OpenAction {
+            .map(|(action_id, capability_id, places)| OpenAction {
+                places,
                 action_id: action_id.clone(),
                 capability_id: capability_id.clone(),
             })

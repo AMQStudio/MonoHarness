@@ -589,15 +589,16 @@ struct RouterState {
     unaddressed: Option<mpsc::UnboundedSender<Unaddressed>>,
 }
 
+/// How a receipt begins when the words of an assistant certainly reached nobody.
+pub(crate) const NOT_SENT: &str = "nothing was sent";
 /// What an assistant reads when it wrote in a chat whose app is away.
-pub(crate) const NOT_SENT: &str = "nothing was sent: the app of this chat is not connected";
+pub(crate) const APP_AWAY: &str = "nothing was sent: the app of this chat is not connected";
 
 /// Whether an action puts something into a chat of a connected app. Only that app can do it; any
 /// other one would take the words and nobody would read them.
-fn is_said(action: &Action) -> bool {
-    action.capability_id.as_str().starts_with("chat.")
-        && (action.places.first())
-            .is_some_and(|p| crate::concierge::chats::is_connected_app(p.as_str()))
+fn is_said(capability_id: &CapabilityId, places: &[PlaceId]) -> bool {
+    capability_id.as_str().starts_with("chat.")
+        && (places.first()).is_some_and(|p| crate::concierge::chats::is_connected_app(p.as_str()))
 }
 
 /// Whether one of `places` belongs to the app of `conn`: `wa:dm:62…` to the one with `wa:…` places.
@@ -1346,7 +1347,8 @@ impl BodyRouter {
     /// connected. True for all that is not said in a chat.
     pub(crate) fn can_be_said(&self, action: &Action, soul: &str) -> bool {
         let st = self.inner.lock_unpoisoned("router lock");
-        !is_said(action) || (action.places.iter()).any(|place| can_speak_at(&st, soul, place))
+        !is_said(&action.capability_id, &action.places)
+            || (action.places.iter()).any(|place| can_speak_at(&st, soul, place))
     }
 
     /// The body that owns `place`, if one is connected.
@@ -1780,13 +1782,15 @@ impl BodyRouter {
         const POLL_MS: u64 = 100;
         let deadline = self.clock.now().saturating_add_ms(RESTART_ANSWER_MS);
         let bodies = loop {
-            let bodies = self.bodies_offering(&action.capability_id, soul_id);
+            let bodies = self.bodies_offering(&action, soul_id);
             if !bodies.is_empty() || self.clock.now() >= deadline {
                 break bodies;
             }
             let next = self.clock.now().saturating_add_ms(POLL_MS);
             self.clock.sleep_until(next).await;
         };
+        // The app of a chat keeps what it began, so what it does not know never left.
+        let mut never_left = is_said(&action.capability_id, &action.places) && !bodies.is_empty();
         for (n, body_id) in bodies.into_iter().enumerate() {
             // Stop, a crash of the body and the body's own late receipt all settle it as usual.
             if n > 0 && !self.settlement.is_pending(&action.action_id) {
@@ -1824,32 +1828,47 @@ impl BodyRouter {
                             () = self.clock.sleep_until(deadline) => {}
                         }
                     }
+                    never_left = false;
                     break;
                 }
-                _ => {}
+                Ok(StateQueryStatus::Unknown) => {}
+                _ => never_left = false,
             }
         }
+        let (outcome, detail) = if never_left {
+            (
+                ReceiptOutcome::Failed,
+                format!("{NOT_SENT}: the process restarted before the app of this chat took it"),
+            )
+        } else {
+            (
+                ReceiptOutcome::Unknown,
+                "the process restarted while this action ran; it may or may not have happened"
+                    .to_owned(),
+            )
+        };
         make_terminal_receipt(
             action.action_id,
             action.capability_id,
             None,
-            ReceiptOutcome::Unknown,
+            outcome,
             Some(monoharness_core::OUTCOME_LOST_IN_RESTART.to_owned()),
-            "the process restarted while this action ran; it may or may not have happened"
-                .to_owned(),
+            detail,
             TerminationReason::Normal,
             self.clock.now(),
         )
     }
 
-    /// Live bodies that offer `capability_id` to `soul_id`.
-    fn bodies_offering(&self, capability_id: &CapabilityId, soul_id: &str) -> Vec<BodyId> {
+    /// Live bodies that may have run `action` for `soul_id`.
+    fn bodies_offering(&self, action: &OpenAction, soul_id: &str) -> Vec<BodyId> {
         let st = self.inner.lock_unpoisoned("router lock");
         st.bodies
             .iter()
             .filter(|(id, conn)| {
                 conn.is_alive()
-                    && conn.capabilities().iter().any(|c| &c.id == capability_id)
+                    && (conn.capabilities().iter()).any(|c| c.id == action.capability_id)
+                    && (!is_said(&action.capability_id, &action.places)
+                        || has_app_of(conn, &action.places))
                     && st.body_soul.get(*id).is_none_or(|bound| bound == soul_id)
             })
             .map(|(id, _)| id.clone())
@@ -2181,7 +2200,7 @@ impl BodyRouter {
             };
             // The main assistant looks after the others: what the owner has it say to a chat of an
             // app that only another assistant has goes out there.
-            let speaks_for_another = is_said(&action)
+            let speaks_for_another = is_said(&action.capability_id, &action.places)
                 && is_for_owner
                 && holder.is_none_or(|soul| soul == crate::souls::DEFAULT_SOUL_ID)
                 && !(st.bodies.values()).any(|conn| {
@@ -2228,7 +2247,10 @@ impl BodyRouter {
                     .bodies
                     .values()
                     .filter(|conn| body_supports(conn) && soul_ok(conn))
-                    .filter(|conn| !is_said(&action) || has_app_of(conn, &action.places))
+                    .filter(|conn| {
+                        !is_said(&action.capability_id, &action.places)
+                            || has_app_of(conn, &action.places)
+                    })
                     .cloned()
                     .collect();
                 // Dynamic-place adapter fallback (e.g. `wa:dm:...` -> body declaring `wa:system`,
@@ -2276,8 +2298,8 @@ impl BodyRouter {
                         *effective_places = cap.places.clone();
                     }
                     (Some(conn), None)
-                } else if providers.is_empty() && is_said(&action) {
-                    (None, Some(("ERR_APP_NOT_CONNECTED", NOT_SENT.to_owned())))
+                } else if providers.is_empty() && is_said(&action.capability_id, &action.places) {
+                    (None, Some(("ERR_APP_NOT_CONNECTED", APP_AWAY.to_owned())))
                 } else if providers.is_empty() {
                     let place_owned = primary_place
                         .as_ref()

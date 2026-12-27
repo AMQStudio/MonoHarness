@@ -71,6 +71,8 @@
 
 ### Fixed
 
+- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
+  now given after the start.
 - When MonoHarness was killed, an app could hand a message over again that was already in the log, and
   whoever wrote it got two answers.
 - A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
