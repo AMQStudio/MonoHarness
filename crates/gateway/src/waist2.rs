@@ -580,6 +580,9 @@ struct RouterState {
     contexts: crate::plugin_context::PluginContexts,
     looks: crate::plugin_looks::PluginLooks,
     archive: Option<Arc<crate::app_archive::AppArchive>>,
+    /// Files of old messages that an assistant was shown: what it calls them, and the assistant,
+    /// place and id of the message.
+    old_files: BTreeMap<String, [String; 3]>,
     /// Who weighs what nobody in a group addressed to an assistant.
     unaddressed: Option<mpsc::UnboundedSender<Unaddressed>>,
 }
@@ -2698,6 +2701,56 @@ impl BodyRouter {
             self.clock.as_ref(),
         )
         .await
+    }
+
+    /// A name under which a tool can open the file of `message`, which is from before its app was
+    /// connected. `None` when nothing was sent with it.
+    pub(crate) fn name_old_file(&self, message: &crate::app_archive::Archived) -> Option<String> {
+        let said: Value = serde_json::from_str(&message.payload).ok()?;
+        let id = said["message_id"]
+            .as_str()
+            .filter(|_| said["type"] == "media")?;
+        let of = [message.soul.clone(), message.place.clone(), id.to_owned()];
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        if let Some((name, _)) = st.old_files.iter().find(|(_, known)| **known == of) {
+            return Some(name.clone());
+        }
+        let name = format!(
+            "old:{:016x}{:016x}",
+            generate_run_nonce(),
+            generate_run_nonce()
+        );
+        st.old_files.insert(name.clone(), of);
+        Some(name)
+    }
+
+    /// The app that has the file of the old message `id`, and what it calls the file. The error is a
+    /// code.
+    pub fn old_file(
+        &self,
+        soul: &str,
+        place: &str,
+        id: &str,
+    ) -> Result<(BodyId, String), &'static str> {
+        let archive = self.archive().ok_or("message_not_found")?;
+        let message = archive
+            .message(soul, place, id)
+            .ok_or("message_not_found")?;
+        let holder = Some(soul).filter(|soul| !soul.is_empty());
+        // Only the account that got the message can fetch what belongs to it.
+        let at = PlaceId::new(place);
+        let body = (self.body_at(holder, &at)).filter(|_| self.has_app_at(holder, &at));
+        let body = body.ok_or("plugin_unavailable")?;
+        let read = |old: &crate::app_archive::Archived| -> Value {
+            serde_json::from_str(&old.payload).unwrap_or_default()
+        };
+        let next = archive.next(&message).map(|next| {
+            let said = read(&next);
+            serde_json::json!({ "id": said["message_id"], "from_me": said["from_me"] == true, "at_ms": next.at_ms })
+        });
+        let said = read(&message);
+        let file = serde_json::json!({ "place": place, "id": id, "from_me": said["from_me"] == true, "phone": said["sender_phone"], "next": next });
+        Ok((body, format!("message:{file}")))
     }
 
     /// Fetches a blob from a connected body via Waist-2 `blob/get`, returning the raw JSON result

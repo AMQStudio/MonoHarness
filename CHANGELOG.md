@@ -50,6 +50,8 @@
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
+- An assistant that reads the chats of an app can also open the files that were sent there, also from
+  before the app was connected. It saw only their names.
 - A page that is loaded while an answer is written shows the answer from its first word.
 - Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
   next answers hidden: those that wait for the same turn are answered in it, and shown there.
