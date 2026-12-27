@@ -1,11 +1,16 @@
 //! What a person hears from a turn that ends because nothing it tried worked.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use monoharness_core::Input;
-use monoharness_gateway::{DoorsAdapter, SystemClock};
-use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
-use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
+use monoharness_gateway::{DoorsAdapter, SystemClock, VirtualClock};
+use monoharness_protocol::{ActorId, Audience, BodyId, OpaquePayload, Percept, PlaceId, Time};
+use monoharness_reason::{
+    ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
+    ScriptedModelProvider,
+};
 
 use crate::fixtures::{act_reply, runtime_options, start_runtime, test_gateway_config};
 use crate::gateway_tests::{MockBodyBehavior, spawn_ndjson_mock_body};
@@ -64,4 +69,154 @@ async fn a_turn_that_gives_up_names_the_last_error() {
         panic!("expected one notice, got {said:?}");
     };
     assert!(notice.contains("Last error: disk is read-only"), "{notice}");
+}
+
+/// Answers once it is allowed to.
+struct Patient {
+    inner: ScriptedModelProvider,
+    may_answer: Arc<AtomicBool>,
+}
+
+impl ModelProvider for Patient {
+    fn provider_name(&self) -> &str {
+        self.inner.provider_name()
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        while !self.may_answer.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.inner.invoke(request)
+    }
+}
+
+/// The app is restarted while the answer is written. A person there cannot press "Try again".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_could_not_be_sent_comes_once_the_app_is_back() {
+    let mut inner = ScriptedModelProvider::new();
+    inner.set_fallback(act_reply("chat.speak", "wa:dm:1", "Buka jam 9."));
+    let may_answer = Arc::new(AtomicBool::new(false));
+    let provider = Patient {
+        inner,
+        may_answer: may_answer.clone(),
+    };
+    let secrets = ProviderSecrets::default();
+    let mut cfg = test_gateway_config();
+    cfg.runtime.burst_debounce_ms = 0;
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let runtime = start_runtime(
+        cfg,
+        &secrets,
+        crate::tool_disclosure_tests::guardrails(None),
+        runtime_options(&secrets, clock.clone(), Some(Arc::new(provider))),
+    )
+    .await;
+    let handle = runtime.handle();
+    let connect = || {
+        let behavior = MockBodyBehavior::ImmediateDone;
+        spawn_ndjson_mock_body(&handle, "body-chat", "wa:dm:1", "chat.speak", behavior)
+    };
+    let (stopped, stopped_ctrl) = connect();
+    let _commands = stopped_ctrl.wait_connected().await;
+
+    let mut percept = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("wa:dm:1"),
+        Audience::new(["per_owner", "soul"].map(ActorId::new)),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"jam berapa buka?".as_slice()),
+    );
+    percept.addressees = vec![ActorId::new("soul")];
+    handle
+        .submit_and_wait(Input::Percept(Box::new(percept)))
+        .await
+        .expect("submit percept");
+    stopped.abort();
+    while (handle.router()).is_body_connected(&BodyId::new("body-chat")) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    may_answer.store(true, Ordering::SeqCst);
+    let events = crate::settled_events(&handle).await;
+    assert_eq!(crate::open_turns(&events), 0, "nothing could be sent");
+
+    let (chat, chat_ctrl) = connect();
+    let _commands = chat_ctrl.wait_connected().await;
+    clock.advance_by(30_000);
+    let before = events.len();
+    for _ in 0..200 {
+        if handle.read_events().await.expect("read events").len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let events = crate::settled_events(&handle).await;
+    assert_eq!(crate::open_turns(&events), 0, "{events:#?}");
+    runtime.shutdown().await;
+
+    let said: Vec<String> = (chat.await.expect("chat body").iter())
+        .map(|action| String::from_utf8_lossy(action.payload.as_bytes()).into_owned())
+        .collect();
+    assert_eq!(said, ["Buka jam 9."]);
+}
+
+/// The app goes away after the answer was handed to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_lost_on_its_way_comes_once_the_app_is_back() {
+    let mut provider = ScriptedModelProvider::new();
+    provider.set_fallback(act_reply("chat.speak", "wa:dm:1", "Buka jam 9."));
+    let secrets = ProviderSecrets::default();
+    let mut cfg = test_gateway_config();
+    cfg.runtime.burst_debounce_ms = 0;
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let runtime = start_runtime(
+        cfg,
+        &secrets,
+        crate::tool_disclosure_tests::guardrails(None),
+        runtime_options(&secrets, clock.clone(), Some(Arc::new(provider))),
+    )
+    .await;
+    let handle = runtime.handle();
+    let connect =
+        |behavior| spawn_ndjson_mock_body(&handle, "body-chat", "wa:dm:1", "chat.speak", behavior);
+    let (stopped, stopped_ctrl) = connect(MockBodyBehavior::Fail(
+        "nothing was sent: the app of this chat is not connected",
+    ));
+    let _commands = stopped_ctrl.wait_connected().await;
+
+    let mut percept = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("wa:dm:1"),
+        Audience::new(["per_owner", "soul"].map(ActorId::new)),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"jam berapa buka?".as_slice()),
+    );
+    percept.addressees = vec![ActorId::new("soul")];
+    handle
+        .submit_and_wait(Input::Percept(Box::new(percept)))
+        .await
+        .expect("submit percept");
+    let events = crate::settled_events(&handle).await;
+    assert_eq!(crate::open_turns(&events), 0, "{events:#?}");
+    stopped.abort();
+    while (handle.router()).is_body_connected(&BodyId::new("body-chat")) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let (chat, chat_ctrl) = connect(MockBodyBehavior::ImmediateDone);
+    let _commands = chat_ctrl.wait_connected().await;
+    clock.advance_by(30_000);
+    let before = events.len();
+    for _ in 0..200 {
+        if handle.read_events().await.expect("read events").len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    crate::settled_events(&handle).await;
+    runtime.shutdown().await;
+
+    let said: Vec<String> = (chat.await.expect("chat body").iter())
+        .map(|action| String::from_utf8_lossy(action.payload.as_bytes()).into_owned())
+        .collect();
+    assert_eq!(said, ["Buka jam 9."]);
 }

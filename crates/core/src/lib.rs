@@ -120,6 +120,7 @@ pub use state::{
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
     ToolErrorStreak, TurnCause, WakeSnapshotRecord,
 };
+pub use turn::recorded_percept;
 pub use turn::{
     TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
     ensure_night_sleep_monitor, has_unfinished_work, ingest_task_report_lessons,
