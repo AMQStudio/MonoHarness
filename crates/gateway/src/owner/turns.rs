@@ -84,7 +84,7 @@ impl GatewayOwner {
             .read_events_after_seq(Some(soul_id), cursor, usize::MAX)
             .await?;
         // A turn that only waits for an answer has nothing new, and still has to be shown.
-        for started in self.handle.open_turns(soul_id).await? {
+        for started in self.handle.open_turns(soul_id, false).await? {
             markers.extend(
                 self.handle
                     .get_event_for_soul(Some(soul_id), started)
@@ -110,7 +110,7 @@ impl GatewayOwner {
         soul_id: &str,
         place: &str,
     ) -> Result<Option<UnseenTurn>, crate::GatewayError> {
-        let open = self.turns_open_of(soul_id).await?;
+        let open = self.turns_open(soul_id, true).await?;
         Ok(open.into_iter().rfind(|turn| turn.place == place))
     }
 
@@ -119,8 +119,16 @@ impl GatewayOwner {
         &self,
         soul_id: &str,
     ) -> Result<Vec<UnseenTurn>, crate::GatewayError> {
+        self.turns_open(soul_id, false).await
+    }
+
+    async fn turns_open(
+        &self,
+        soul_id: &str,
+        opens: bool,
+    ) -> Result<Vec<UnseenTurn>, crate::GatewayError> {
         let mut found = Vec::new();
-        for started in self.handle.open_turns(soul_id).await? {
+        for started in self.handle.open_turns(soul_id, opens).await? {
             let marker = self
                 .handle
                 .get_event_for_soul(Some(soul_id), started)
