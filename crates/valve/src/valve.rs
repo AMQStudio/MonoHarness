@@ -1342,6 +1342,9 @@ impl Valve {
         if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
             if can_ask {
+                if let Some(refused) = self.before_unread_words(action) {
+                    return refused;
+                }
                 self.snapshot
                     .pending_approvals
                     .retain(|_, p| self.snapshot.t_now <= p.expires_at_ms);
@@ -1399,6 +1402,8 @@ impl Valve {
         {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);
+            } else if let Some(refused) = self.before_unread_words(action) {
+                return refused;
             } else {
                 self.snapshot
                     .pending_approvals
@@ -1524,6 +1529,22 @@ impl Valve {
         }
 
         (DoorDecision::Allow, None, "valve.action.allow".to_owned())
+    }
+
+    /// The refusal of a step that was chosen before the last words in its turn were read. To ask
+    /// about it helps nobody: these words may call it off, and would wait behind the question.
+    fn before_unread_words(
+        &self,
+        action: &Action,
+    ) -> Option<(DoorDecision, Option<ValveReasonTag>, String)> {
+        let rule = monoharness_core::UNREAD_MESSAGE.to_owned();
+        (self.snapshot.unread_message.as_ref() == Some(&action.action_id)).then(|| {
+            let decision = DoorDecision::Refuse {
+                rule: rule.clone(),
+                reason: "unread_message".to_owned(),
+            };
+            (decision, Some(ValveReasonTag::PendingApproval), rule)
+        })
     }
 
     fn judge_memory_write(
@@ -1725,6 +1746,10 @@ impl Doors for Valve {
 
     fn observe_trusted_start(&mut self, action_id: &ActionId) {
         self.snapshot.trusted_start = Some(action_id.clone());
+    }
+
+    fn observe_unread_message(&mut self, action_id: &ActionId) {
+        self.snapshot.unread_message = Some(action_id.clone());
     }
 
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {

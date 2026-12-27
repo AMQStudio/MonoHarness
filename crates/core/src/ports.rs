@@ -492,6 +492,10 @@ pub trait Doors {
     /// Step 7: outbound action inspection before dispatch.
     fn action(&mut self, action: &mut Action) -> DoorDecision;
 
+    /// Tells the action door, right before it judges `action_id`, that somebody wrote in its turn
+    /// after the model was asked, so the model has not read those words yet. Default: ignored.
+    fn observe_unread_message(&mut self, _action_id: &ActionId) {}
+
     /// Tells the action door, right before it judges `action_id`, that the message leaves the
     /// conversation it came from: `readers` are the people known to read the destination, `None`
     /// when nobody knows who reads it. Not called for a reply in the same conversation.
