@@ -1196,44 +1196,39 @@ impl ModelProvider for LooksUpFirst {
     }
 }
 
-/// The assistant that is asked can use the same tools as the one that waits for its answer.
+/// The assistant that is asked can look something up in its own chats for the one that works for
+/// the owner, but not for a request that passes on what others wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_assistant_that_is_asked_can_look_something_up() {
     let dir = test_dir();
     let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(LooksUpFirst), vec![], None).await;
-    owner
-        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
-        .expect("create assistant");
-    owner.wait_concierge_ready().await;
-    let ask = json!({ "to": "mia", "need": "KASBON", "place": "web:soul" });
-    let ask = Action {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
-        action_id: ActionId::new("act-ask"),
-        capability_id: CapabilityId::new(monoharness_gateway::CAP_ASSISTANT_ASK),
-        places: vec![PlaceId::new("web:soul")],
-        audience: Audience::new([ActorId::new("per_owner")]),
-        origin_actor: OriginActor::new(ActorId::new("per_owner")),
-        taint: Taint::Trusted,
-        payload: OpaquePayload::from_bytes(ask.to_string().as_bytes()),
-        correlation_id: None,
-        expected_effect: None,
-        h_act: None,
-        timestamp_ms: Time::from_millis(1),
-    };
-    let asker = Some("soul".to_owned());
-    (owner.handle().router()).spawn_dispatch_action(ask, asker, None, None);
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let log = owner.handle().read_events_for_soul(Some("mia")).await;
-        // The tool itself answers, that only the owner may look there.
-        let answered = log.unwrap_or_default().iter().any(|event| {
-            String::from_utf8_lossy(event.payload.as_bytes()).contains("memory.search refused")
+    for (assistant, from_others) in [("mia", false), ("nia", true)] {
+        let new = json!({ "soul_id": assistant, "idempotency_key": assistant, "config_patch": {} });
+        owner.souls_create(&new).expect("create assistant");
+        owner.wait_concierge_ready().await;
+        let ask = json!({
+            "sender_soul_id": "soul", "target_soul_id": assistant, "message": { "text": "KASBON" },
+            "place": format!("web:pair-{assistant}+soul"), "from_others": from_others,
+            "idempotency_key": assistant,
         });
-        if answered {
-            return;
+        (owner.delegations_submit_as(&ask, "soul").await).expect("submitted");
+        let mut found = None;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let log = owner.handle().read_events_for_soul(Some(assistant)).await;
+            found = log.unwrap_or_default().iter().find_map(|event| {
+                let text = String::from_utf8_lossy(event.payload.as_bytes()).into_owned();
+                let is_answer = matches!(&event.detail, Some(EventDetail::Receipt { capability_id, .. })
+                    if capability_id.as_str() == "memory.search");
+                is_answer.then_some(text)
+            });
+            if found.is_some() {
+                break;
+            }
         }
+        let answer = found.expect("the one that asks keeps the other from using its tools");
+        assert_eq!(answer.contains("refused"), from_others, "{answer}");
     }
-    panic!("the one that asks keeps the other from using its tools");
 }
 
 /// What an assistant read of others stays with what it asks another one for.

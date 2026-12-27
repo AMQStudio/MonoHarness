@@ -1,5 +1,5 @@
 //! `chats.read`: what people wrote in the chats of connected apps, for the owner.
-use super::harness_change::is_owner_trusted;
+use super::harness_change::may_look_in_chats;
 use super::*;
 
 use monoharness_core::{EventKind, EventRecord, LogSeq};
@@ -295,7 +295,7 @@ pub(super) async fn handle_chats_read(
         Ok(args) => args,
         Err(why) => return invalid_params(&why),
     };
-    if let Err(why) = is_owner_trusted(owner, super::CAP_CHATS_READ, prov) {
+    if let Err(why) = may_look_in_chats(owner, super::CAP_CHATS_READ, prov) {
         return refuse("FORBIDDEN", json!({ "code": "FORBIDDEN", "message": why }));
     }
     let asker = prov.map_or(crate::souls::DEFAULT_SOUL_ID, |p| p.soul_id.as_str());
