@@ -247,7 +247,7 @@ fn put_right(types: &[&str], value: &mut Value, path: &str) -> Result<(), String
         let whole = number
             .as_f64()
             .filter(|n| n.fract() == 0.0 && n.abs() < 9e15);
-        whole.map(|n| json!(n as i64)).filter(&is_wanted)
+        whole.map(|n| json!(n as i64)).filter(is_wanted)
     };
     let Some(text) = value.as_str().map(|text| text.trim().to_owned()) else {
         if let Some(whole) = whole(value) {
