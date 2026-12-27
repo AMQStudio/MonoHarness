@@ -190,13 +190,17 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, frames, None);
     }
     let gate = state.turns.place_gate(&soul_id, &place);
+    let send_gate = state.turns.send_gate(&soul_id, &place);
+    let mut sending = send_gate.clone().try_lock_owned().ok();
     let is_idle =
         |turns: &ActiveTurnRegistry| turns.active_turn_id_for_place(&soul_id, &place).is_none();
-    if is_idle(&state.turns) {
+    if sending.is_some() && is_idle(&state.turns) {
         show_open_turn(state, &soul_id, &place).await;
     }
-    if is_idle(&state.turns)
+    if sending.is_some()
+        && is_idle(&state.turns)
         && let Ok(place_guard) = gate.clone().try_lock_owned()
+        && let Some(sending) = sending.take()
     {
         let (_, rx) = spawn_queued_or_immediate_turn(
             state.clone(),
@@ -206,6 +210,7 @@ async fn chat_sse_response(
             auto_title,
             attachment_handle_ids,
             place_guard,
+            sending,
         )
         .await;
         return turn_event_sse_stream(state, Vec::new(), Some(rx));
@@ -233,6 +238,11 @@ async fn chat_sse_response(
     ));
     let state_q = state.clone();
     tokio::spawn(async move {
+        // What was sent before this one is with the runtime, and its turn is shown.
+        let sending = match sending {
+            Some(sending) => sending,
+            None => send_gate.lock_owned().await,
+        };
         let active = || state_q.turns.active_turn_id_for_place(&soul_id, &place);
         let mut running = active();
         let mut free = None;
@@ -253,6 +263,7 @@ async fn chat_sse_response(
                 &attachment_handle_ids,
             )
             .await;
+            drop(sending);
             match taken {
                 Ok(taken) => taken,
                 Err(err) => {
@@ -277,6 +288,7 @@ async fn chat_sse_response(
                 auto_title,
                 attachment_handle_ids,
                 place_guard,
+                sending,
             )
             .await;
             (turn_id, Vec::new(), Some(rx))

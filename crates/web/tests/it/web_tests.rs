@@ -2200,6 +2200,45 @@ async fn a_second_message_joins_the_running_turn() {
     drop(env.rt);
 }
 
+/// Two messages that wait while the last turn is being stored. The runtime puts both into one turn,
+/// so both have to show that one: a turn of its own for the other would never end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_that_wait_for_the_same_place_share_one_turn() {
+    let place = "web:soul:queue-test";
+    let env = slow_first_answer(place).await;
+    let send = |text: &str| {
+        let path = "/api/sessions/web%3Asoul%3Aqueue-test/chat";
+        let request = json_req("POST", path, &json!({ "text": text }), &env, true);
+        let app = env.app.clone();
+        tokio::spawn(async move { call(&app, request).await.2 })
+    };
+    let a_moment = || tokio::time::sleep(std::time::Duration::from_millis(100));
+
+    let turns = &env.state.turns;
+    let stored = turns.place_gate("soul", place).lock_owned().await;
+    let one = send("one");
+    a_moment().await;
+    let (last, _) =
+        turns.start_turn_with_prompt("soul".into(), place.into(), 1, None, "before".into());
+    let two = send("two");
+    a_moment().await;
+    turns.forget(&last);
+    drop(stored);
+
+    let both = async { tokio::join!(one, two) };
+    let (one, two) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("a message is shown as a turn that never ends");
+    for body in [one.expect("one"), two.expect("two")] {
+        let (parts, status) = common::parts_and_status(&sse_envelopes(&body));
+        assert!(parts.iter().any(|p| p["kind"] == "speech"), "{body}");
+        assert_eq!(status["status"], "completed", "{body}");
+    }
+    let working = turns.active_turn_id_for_place("soul", place);
+    assert_eq!(working, None, "nothing works here any more");
+    drop(env.rt);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells()
  {
