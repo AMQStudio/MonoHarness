@@ -35,6 +35,8 @@
 
 ### Fixed
 
+- A command whose output is cut short, as in `monoharness service print | head -1`, no longer ends
+  with "error: Broken pipe", at times.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
