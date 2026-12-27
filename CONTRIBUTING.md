@@ -77,10 +77,6 @@ Explain how you found the bug, how you verified the fix, and what you actually o
 - Include exact `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` results for the affected crates (and `web/` test/build output for WebUI changes).
 - WebUI changes (`crates/web` or `web/`) require **before and after screenshots** uploaded to the PR description (do not commit screenshots into the repo).
 
-### 3 open PRs per person
-
-You may have at most **3 open PRs** at a time. A fourth will be closed upon opening. Get one merged or closed before opening another.
-
 ### Keep your PR mergeable
 
 A PR with merge conflicts against `main` gets a `needs-rebase` label. If conflicts remain unresolved for **7 days** with no activity, the PR will be closed.
