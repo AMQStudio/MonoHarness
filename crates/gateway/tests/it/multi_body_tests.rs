@@ -1012,3 +1012,39 @@ async fn a_message_is_asked_for_again_only_while_the_log_lacks_it() {
         rt.shutdown().await;
     }
 }
+
+/// An app that did not hear that a message was accepted, as when the gateway was killed in between,
+/// hands it over again. Whoever wrote it gets one answer.
+#[tokio::test]
+async fn a_message_that_is_handed_over_twice_is_heard_once() {
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let options = runtime_options(
+        &secrets,
+        clock,
+        Some(Arc::new(ScriptedModelProvider::new())),
+    );
+    let doors = DoorsAdapter(ClosedDoor(Arc::new(AtomicBool::new(true))));
+    let rt = start_runtime(test_gateway_config(), &secrets, doors, options).await;
+    let (_, mut app) = connect_duplex_body(&rt.handle(), "wa-body", Vec::new(), "wa.send").await;
+    let said = |at, id: &str, text: &str| {
+        let words = serde_json::json!({ "type": "text", "message_id": id, "text": text });
+        make_percept("per_alice", "wa:dm:1", at, words.to_string().as_bytes())
+    };
+    for (rpc, message) in [
+        (10, said(1_000_010, "A1", "is it open?")),
+        // Handed over later, it has another time.
+        (11, said(1_000_900, "A1", "is it open?")),
+        // The same words in a new message, and other words in an edited one.
+        (12, said(1_000_950, "A2", "is it open?")),
+        (13, said(1_000_990, "A1", "is it open today?")),
+    ] {
+        send_percept_req(&app.outbound_tx, rpc, message);
+        let answer = app.responses_rx.recv().await.expect("answer");
+        assert!(answer.error.is_none(), "the app forgets it: {answer:?}");
+    }
+    let events = rt.handle().read_events().await.expect("events");
+    let kept = events.iter().filter(|e| e.kind == EventKind::Percept);
+    assert_eq!(kept.count(), 3);
+    rt.shutdown().await;
+}
