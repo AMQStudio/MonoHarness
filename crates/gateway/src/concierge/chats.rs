@@ -72,6 +72,8 @@ pub(super) struct Heard {
     pub phone: Option<String>,
     pub text: String,
     pub at_ms: u64,
+    /// What was sent with it, as `workspace.read` opens it.
+    pub files: Vec<String>,
 }
 
 impl Heard {
@@ -81,7 +83,11 @@ impl Heard {
         }
         let place = event.place.as_str();
         let said = AppMessage::read(place, event.payload.as_bytes())?;
-        Self::new(place, said, event.timestamp_ms.as_millis())
+        let mut heard = Self::new(place, said, event.timestamp_ms.as_millis())?;
+        heard.files = (event.attachments.iter())
+            .map(|file| file.handle_id.clone())
+            .collect();
+        Some(heard)
     }
 
     /// One that the assistant itself wrote there.
@@ -101,12 +107,23 @@ impl Heard {
             phone: None,
             text: crate::runtime::extract_plain_message_text(event.payload.as_bytes()),
             at_ms: event.timestamp_ms.as_millis(),
+            files: Vec::new(),
         })
     }
 
     /// One from before the app was connected.
     fn old(message: &crate::app_archive::Archived) -> Option<Self> {
         Self::new(&message.place, message.message()?, message.at_ms)
+    }
+
+    /// Like [`Self::old`], and what was sent with it can be opened.
+    fn old_with_files(
+        owner: &GatewayOwner,
+        message: &crate::app_archive::Archived,
+    ) -> Option<Self> {
+        let mut heard = Self::old(message)?;
+        (heard.files).extend(owner.handle().router().name_old_file(message));
+        Some(heard)
     }
 
     fn new(place: &str, said: AppMessage, at_ms: u64) -> Option<Self> {
@@ -127,6 +144,7 @@ impl Heard {
             phone: said.phone,
             text: said.text,
             at_ms,
+            files: Vec::new(),
         })
     }
 
@@ -286,6 +304,17 @@ fn once_each(heard: &mut Vec<Heard>) {
     heard.dedup_by(|a, b| (a.at_ms, &a.place, &a.text) == (b.at_ms, &b.place, &b.text));
 }
 
+/// One message as `chats.read` shows it. What was sent with it stands under the name that the tools
+/// for files know.
+fn as_read(m: &Heard, at: String) -> Value {
+    let mut said = json!({ "id": m.place, "chat": m.chat, "from": m.from, "phone": m.phone, "at": at, "text": m.text });
+    if !m.files.is_empty() {
+        let named = m.files.iter().map(|name| json!({ "blob_ref": name }));
+        said["files"] = named.collect();
+    }
+    said
+}
+
 pub(super) async fn handle_chats_read(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -359,7 +388,7 @@ pub(super) async fn handle_chats_read(
         }
         old.sort_by_key(|m| m.id);
         old.dedup_by_key(|m| m.id);
-        heard.extend(old.iter().filter_map(Heard::old));
+        heard.extend((old.iter()).filter_map(|old| Heard::old_with_files(owner, old)));
         once_each(&mut heard);
     }
     let heard = heard.into_iter().filter(|m| m.at_ms >= since);
@@ -390,7 +419,7 @@ pub(super) async fn handle_chats_read(
         .map(|(_, name)| name)
         .collect::<std::collections::BTreeSet<_>>();
         let mut read = json!({
-            "messages": shown.iter().map(|m| json!({ "id": m.place, "chat": m.chat, "from": m.from, "phone": m.phone, "at": at(m.at_ms), "text": m.text })).collect::<Vec<_>>(),
+            "messages": shown.iter().map(|m| as_read(m, at(m.at_ms))).collect::<Vec<_>>(),
             "older_left_out": found.len() - shown.len(),
         });
         if !writing.is_empty() {
@@ -567,6 +596,7 @@ mod tests {
             phone: None,
             text: "Tugas".into(),
             at_ms: 1,
+            files: Vec::new(),
         };
         for chat in ["wa:group:1@g.us", "wa:*", "statistik"] {
             assert!(heard.is_in(chat), "{chat}");
@@ -579,6 +609,40 @@ mod tests {
         assert!(!is_connected_app("wa:system"));
     }
 
+    /// An assistant that only reads a chat has no other way to open what was sent there.
+    #[test]
+    fn a_file_sent_in_a_chat_can_be_opened() {
+        use monoharness_protocol::{ActorId, AttachmentHandle, Audience, ModalitySlot, Time};
+        let said = r#"{"type":"media","kind":"document","chat_kind":"group","chat_title":"Basis Data","sender_name":"Pak Ridho","filename":"Tugas 2.pdf"}"#;
+        let mut event = EventRecord::new_root(
+            EventKind::Percept,
+            Time::from_millis(1),
+            ActorId::new("guest_1"),
+            monoharness_protocol::PlaceId::new("wa:group:1@g.us"),
+            Audience::new([ActorId::new("guest_1")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("guest_1")),
+            monoharness_protocol::Taint::Untrusted,
+            monoharness_core::NumericFeatures::default(),
+            monoharness_protocol::OpaquePayload(said.as_bytes().to_vec()),
+            Vec::new(),
+            None,
+        );
+        event.attachments = vec![AttachmentHandle {
+            handle_id: "att_1".into(),
+            modality_slot: ModalitySlot::SensorBlob,
+            byte_len: 9,
+            expires_at_ms: Time::from_millis(2),
+            embed_model_ver: String::new(),
+            filename: Some("Tugas 2.pdf".into()),
+        }];
+        let read = as_read(&Heard::of(&event).expect("message"), "today".into());
+        assert_eq!(read["files"], json!([{ "blob_ref": "att_1" }]));
+        assert_eq!(read["text"], "📄 Tugas 2.pdf");
+        event.attachments.clear();
+        let read = as_read(&Heard::of(&event).expect("message"), "today".into());
+        assert!(read.get("files").is_none(), "{read}");
+    }
+
     #[test]
     fn a_message_heard_and_archived_is_shown_once() {
         let at = |at_ms: u64, text: &str| Heard {
@@ -588,6 +652,7 @@ mod tests {
             phone: None,
             text: text.into(),
             at_ms,
+            files: Vec::new(),
         };
         let mut heard = vec![
             at(5, "Kapan?"),

@@ -54,6 +54,8 @@
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
+- An assistant that reads the chats of an app can also open the files that were sent there, also from
+  before the app was connected. It saw only their names.
 - A page that is loaded while an answer is written shows the answer from its first word.
 - What an assistant asks a tool or an app for is read the way the tool declares it, before you are
   asked for permission: a number written as text counts, and a call that could only fail goes back to
