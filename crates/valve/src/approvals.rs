@@ -1336,8 +1336,10 @@ impl ApprovalManager {
         self.prompts_emitted_total = self.prompts_emitted_total.saturating_add(1);
     }
 
-    /// The owner is here and sees what waits, so the limits on unanswered prompts start anew.
+    /// The owner is here and sees what waits, so the limits on unanswered prompts start anew. What
+    /// the owner asks for now may be what was asked before: a price that went up and down again.
     pub fn owner_spoke(&mut self) {
+        self.dedup_last_prompt_ms.clear();
         self.prompt_timestamps_ms.clear();
         self.trusted_prompt_timestamps_ms.clear();
         self.untrusted_prompt_timestamps_ms.clear();

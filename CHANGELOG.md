@@ -60,6 +60,8 @@
   that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
   a change that stand beside its id. All of this was refused each time the model tried, so setting
   up an app by chat ended half done.
+- A change can be taken back and made again: a price that went up, down and up again within ten
+  minutes was refused ("too many approvals"), although each change had been allowed.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
