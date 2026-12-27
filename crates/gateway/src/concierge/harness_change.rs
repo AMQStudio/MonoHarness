@@ -323,7 +323,8 @@ pub(super) async fn handle_harness_change(
         Ok(m) => m,
         Err(r) => return r,
     };
-    let Some(raw_changes) = args.get("changes").and_then(Value::as_array) else {
+    let changes = args.get("changes").cloned().map(as_meant);
+    let Some(raw_changes) = changes.as_ref().and_then(Value::as_array) else {
         return invalid_params("harness.change requires non-empty array 'changes'");
     };
     if raw_changes.is_empty() {
@@ -350,7 +351,15 @@ pub(super) async fn handle_harness_change(
                 }),
             );
         };
-        let input = raw.get("input").cloned().unwrap_or_else(|| json!({}));
+        let input = raw.get("input").cloned().map_or_else(
+            || {
+                // Small models put the fields of the input beside the id.
+                let mut beside = raw.as_object().cloned().unwrap_or_default();
+                beside.remove("id");
+                Value::Object(beside)
+            },
+            as_meant,
+        );
         // Always strip any model-supplied secret or `from` value.
         let mut clean_input = input.as_object().cloned().unwrap_or_default();
         clean_input.remove("from");
