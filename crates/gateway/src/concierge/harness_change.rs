@@ -397,6 +397,14 @@ pub(super) async fn handle_harness_change(
                 );
             }
         };
+        if action_id == "soul.character"
+            && let Some(soul) = clean_input_val["soul_id"].as_str()
+            && let Some(old) = from.as_str()
+            && let Some(new) = clean_input_val["instructions"].as_str()
+            && let Some(refused) = super::chats::taught_elsewhere(owner, prov, soul, old, new).await
+        {
+            return refused;
+        }
         let (of, to) = split_target(owner, &clean_input_val);
         // The card shows the name; what is applied is the group that has it now.
         if let Some(id) = group_id {
