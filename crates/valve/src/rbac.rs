@@ -424,11 +424,20 @@ impl RbacConfig {
 /// Passes something on to the owner from a chat with somebody else.
 pub const CAP_OWNER_TELL: &str = "owner.tell";
 
+/// Keeps something for somebody the assistant serves.
+pub const CAP_RECORDS_KEEP: &str = "records.keep";
+/// Shows what was kept: to the owner everything, to anybody else what is theirs.
+pub const CAP_RECORDS_READ: &str = "records.read";
+
 /// What an assistant may use for somebody the owner has not added, unless a role grants more:
-/// talking in that chat, and telling the owner.
+/// talking in that chat, telling the owner, and keeping what they ask for.
 #[must_use]
 pub fn is_for_everyone(capability: &str) -> bool {
-    capability.starts_with("chat.") || capability == CAP_OWNER_TELL
+    capability.starts_with("chat.")
+        || matches!(
+            capability,
+            CAP_OWNER_TELL | CAP_RECORDS_KEEP | CAP_RECORDS_READ
+        )
 }
 
 /// Matches a capability/permission pattern supporting exact match, `"*"`, `"prefix.*"`, and `"prefix*"`.
