@@ -1943,15 +1943,35 @@ async fn round2_item6_redirect_removes_retracted_reply_from_both_next_prompts() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn round2_item10_channel_pause_resets_and_records_quiet_and_react() {
-    let classify_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let classify_c = Arc::clone(&classify_calls);
+async fn round2_item10_channel_pause_resets_and_records_quiet_with_weigh_header() {
+    let seen_headers = Arc::new(std::sync::Mutex::new(Vec::<(
+        monoharness_core::ModelPurpose,
+        Vec<(String, String)>,
+    )>::new()));
+    let headers_c = Arc::clone(&seen_headers);
+    let weigh_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let weigh_c = Arc::clone(&weigh_calls);
+    let weigh_hdr = (
+        monoharness_gateway::GROUP_WEIGH_HEADER.to_owned(),
+        monoharness_gateway::GROUP_WEIGH_HEADER_VALUE.to_owned(),
+    );
+    let weigh_hdr_c = weigh_hdr.clone();
     let provider = Arc::new(FlexibleProvider::new(move |req| {
+        headers_c
+            .lock()
+            .unwrap()
+            .push((req.purpose, req.extra_headers.clone()));
         if req.purpose == monoharness_core::ModelPurpose::Classify {
-            classify_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if req.extra_headers.contains(&weigh_hdr_c) {
+                weigh_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return make_classify_ok(
+                    req,
+                    r#"{"heard":"they are joking","open":false,"message":null,"from":"person","say":null,"urgent":false,"lesson":null}"#,
+                );
+            }
             return make_classify_ok(
                 req,
-                r#"{"speak":false,"soul_id":"soul","kind":null,"has_new_fact":false,"react_emoji":"👍","reason":"just banter"}"#,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"banter"}"#,
             );
         }
         make_speak_ok(req, json!({ "text": "unused" }))
@@ -1984,8 +2004,8 @@ async fn round2_item10_channel_pause_resets_and_records_quiet_and_react() {
             "title": "Lounge",
             "members": ["soul", helper_id],
             "main": "soul",
-            "level": "important",
-            "director": "off"
+            "level": "host",
+            "director": "auto"
         })),
     )
     .await;
@@ -1999,32 +2019,168 @@ async fn round2_item10_channel_pause_resets_and_records_quiet_and_react() {
     .await;
     assert_eq!(st, StatusCode::OK, "patch pause_ms: {patched}");
 
-    // The second message comes within the pause, which begins again: one check for both.
+    // The second message comes within the pause, which begins again: one weigh for both.
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "haha nice joke" })).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "lol totally" })).await;
 
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     assert_eq!(
-        classify_calls.load(std::sync::atomic::Ordering::SeqCst),
+        weigh_calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "pause reset must fire speak check only once"
+        "pause reset must fire group weigher only once"
+    );
+    let recorded = seen_headers.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .filter(|(p, _)| *p == monoharness_core::ModelPurpose::Classify)
+            .any(|(_, h)| h.is_empty()),
+        "director classify call must not send weigh header: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|(p, h)| *p == monoharness_core::ModelPurpose::Classify && h.contains(&weigh_hdr)),
+        "expected versioned weigh header on classify call: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .filter(|(p, _)| *p != monoharness_core::ModelPurpose::Classify)
+            .all(|(_, h)| !h
+                .iter()
+                .any(|(k, _)| k == monoharness_gateway::GROUP_WEIGH_HEADER)),
+        "non-weigh requests must not send weigh header: {recorded:?}"
     );
     let (_, quiet) = send_json(&env, "GET", &format!("/api/places/{ch_place}/quiet"), None).await;
-    assert_eq!(quiet["quiet"][0]["reason"], "just banter", "quiet: {quiet}");
-    let (_, msgs) = send_json(
+    assert_eq!(
+        quiet["quiet"][0]["reason"], "nothing_open",
+        "quiet: {quiet}"
+    );
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_channel_weigh_fails_closed_and_lets_only_urgent_through_quiet_hours() {
+    let reply = Arc::new(std::sync::Mutex::new("unreadable".to_owned()));
+    let reply_c = Arc::clone(&reply);
+    let woke = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let woke_c = Arc::clone(&woke);
+    let weigh_hdr = (
+        monoharness_gateway::GROUP_WEIGH_HEADER.to_owned(),
+        monoharness_gateway::GROUP_WEIGH_HEADER_VALUE.to_owned(),
+    );
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            if req.extra_headers.contains(&weigh_hdr) {
+                let text = reply_c.lock().unwrap().clone();
+                return make_classify_ok(req, &text);
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody named"}"#,
+            );
+        }
+        assert!(
+            !req.extra_headers
+                .iter()
+                .any(|(k, _)| k == monoharness_gateway::GROUP_WEIGH_HEADER),
+            "ordinary turn must not send weigh header"
+        );
+        woke_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        make_speak_ok(req, json!({ "text": "Stay safe." }))
+    }));
+    let dir = common::test_dir("conv-host-weigh-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    cfg.valve.quiet_hours = true;
+    cfg.valve.quiet_hours_start = Some("00:00".to_owned());
+    cfg.valve.quiet_hours_end = Some("23:59".to_owned());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
         &env,
-        "GET",
-        &format!("/api/sessions/{ch_place}/messages"),
-        None,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
     )
     .await;
-    let has_react = msgs["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["react"]["emoji"] == "👍" && m["react"]["soul_id"] == "soul");
-    assert!(has_react, "expected reaction on message: {msgs}");
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Ops",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+    let _ = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/channels/{ch_place}"),
+        Some(json!({ "pause_ms": 200 })),
+    )
+    .await;
+
+    let wait_quiet_len = |want: usize| {
+        let env = &env;
+        let ch_place = &ch_place;
+        async move {
+            let mut last = json!({});
+            for _ in 0..50 {
+                let (_, q) =
+                    send_json(env, "GET", &format!("/api/places/{ch_place}/quiet"), None).await;
+                if q["quiet"].as_array().is_some_and(|a| a.len() >= want) {
+                    return q;
+                }
+                last = q;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            last
+        }
+    };
+
+    // Unreadable output fails closed (silent).
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "status?" })).await;
+    let q1 = wait_quiet_len(1).await;
+    assert_eq!(q1["quiet"][0]["reason"], "weigh_unavailable", "q1: {q1}");
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Non-urgent open question waits during quiet hours.
+    *reply.lock().unwrap() = r#"{"heard":"deadline question","open":true,"message":0,"from":"me","say":"Due Friday.","urgent":false,"lesson":null}"#.to_owned();
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "when is it due?" })).await;
+    let q2 = wait_quiet_len(2).await;
+    assert_eq!(q2["quiet"][1]["reason"], "quiet_hours", "q2: {q2}");
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Urgent answer bypasses quiet hours.
+    *reply.lock().unwrap() = r#"{"heard":"gas leak","open":true,"message":0,"from":"anyone","say":"Leave the room and shut the valve.","urgent":true,"lesson":null}"#.to_owned();
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "it smells like gas" })).await;
+    for _ in 0..50 {
+        if woke.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        woke.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "urgent answer must pass quiet hours"
+    );
 
     env.rt.shutdown().await;
 }

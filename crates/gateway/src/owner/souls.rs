@@ -111,39 +111,45 @@ impl GatewayOwner {
         cfg.valve.quiet_window().contains(minute)
     }
 
-    /// Runs the stateless `Classify` speak check for a channel after its pause expires.
-    pub fn run_speak_check(
+    /// What the owner wrote as instructions for `soul_id`, or empty when unset.
+    #[must_use]
+    pub fn soul_instructions(&self, soul_id: &str) -> String {
+        let instructions = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.soul_settings().instructions
+        } else {
+            self.soul_record(soul_id)
+                .and_then(|soul| soul.instructions())
+        };
+        instructions.unwrap_or_default()
+    }
+
+    /// Weighs unaddressed messages in an external group or internal channel with the shared
+    /// group weigher. Fail-closed: returns `None` on missing route, error, timeout, or unreadable output.
+    pub async fn weigh_group(
         &self,
+        soul: &str,
         place: &str,
-        members: &[crate::channel_routing::RoutingMember],
-        recent_messages: &[(String, String)],
-        level: crate::channels::ChannelLevel,
-    ) -> crate::channel_routing::SpeakCheckOutput {
-        let (provider, model) = self.handle.metered_classify_route();
-        let mut req = crate::channel_routing::build_speak_check_request(
-            &model,
-            members,
-            recent_messages,
-            level,
-        );
-        req.reasoning_effort = self.handle.live_model().lowest_side_call_effort_for_soul(
-            crate::souls::DEFAULT_SOUL_ID,
-            ModelPurpose::Classify,
-        );
-        match provider.invoke(&req) {
-            Ok(success) => {
-                crate::channel_routing::parse_speak_check_output(&success.raw_text, members)
+        question: &crate::channel_routing::GroupQuestion<'_>,
+        last: usize,
+    ) -> Option<crate::channel_routing::GroupVerdict> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(45);
+        let (provider, model) = self.handle.metered_classify_route_for_soul(Some(soul))?;
+        let mut request = crate::channel_routing::build_group_request(&model, question);
+        request.reasoning_effort = self
+            .handle
+            .live_model()
+            .lowest_side_call_effort_for_soul(soul, ModelPurpose::Classify);
+        let weighing = tokio::task::spawn_blocking(move || provider.invoke(&request));
+        match tokio::time::timeout(PATIENCE, weighing).await {
+            Ok(Ok(Ok(success))) => {
+                crate::channel_routing::parse_group_output(&success.raw_text, last)
             }
-            Err(err) => {
-                self.runlog.warn(
-                    "speak_check",
-                    &format!("speak check failed at {place}: {err}"),
-                );
-                crate::channel_routing::SpeakCheckOutput {
-                    reason: "speak_check_unavailable".to_owned(),
-                    ..crate::channel_routing::SpeakCheckOutput::default()
-                }
+            Ok(Ok(Err(e))) => {
+                self.runlog
+                    .warn("groups", &format!("{place} was not weighed: {e}"));
+                None
             }
+            Ok(Err(_)) | Err(_) => None,
         }
     }
 

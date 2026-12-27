@@ -126,7 +126,7 @@ export interface Conversation {
   /** Assistants at work here now. */
   running: string[];
   /** How readily assistants speak without being called. */
-  level?: "called" | "important" | "active";
+  level?: "called" | "host";
   /** The model that finds out who is meant: "auto", "off" or a model. */
   director?: string;
   folder?: string;

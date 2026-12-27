@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::model::{
     CallOutcome, MessagePart, MessageRole, ModelCallFailure, ModelCallRecord, ModelCallSuccess,
     ModelProvider, ModelRequest, OutputLimitProfile, ProviderFailureClass, RetryBudget, TokenUsage,
-    classify_http_status, decode_model_response, send_with_retries,
+    classify_http_status, decode_model_response, send_with_retries, validate_extra_header_name,
 };
 use crate::secrets::{SecretString, redact_secrets};
 
@@ -282,6 +282,12 @@ impl MessagesModelProvider {
                     .json(&payload);
                 for (k, v) in &self.config.extra_headers {
                     req = req.header(k.as_str(), v.as_str());
+                }
+                for (name, value) in &request.extra_headers {
+                    let Ok(trimmed) = validate_extra_header_name(name) else {
+                        continue;
+                    };
+                    req = req.header(trimmed.as_str(), value.as_str());
                 }
                 if let Some(key) = &self.config.api_key {
                     let clean = key.expose().trim();

@@ -575,9 +575,76 @@ fn spawn_director_wake(
     });
 }
 
+struct ChannelWeighBatch {
+    recent: Vec<(String, String)>,
+    new: Vec<(usize, String, String)>,
+}
+
+fn channel_weigh_messages(owner: &GatewayOwner, msgs: &[Value]) -> ChannelWeighBatch {
+    fn text_of(m: &Value) -> &str {
+        m.get("text").and_then(Value::as_str).unwrap_or("").trim()
+    }
+    let last_assistant = msgs
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) != Some("user"));
+    let (before, after) = match last_assistant {
+        Some(idx) => (&msgs[..=idx], &msgs[idx + 1..]),
+        None => (&[][..], msgs),
+    };
+    let recent = before
+        .iter()
+        .rev()
+        .take(20)
+        .rev()
+        .map(|m| {
+            let who = m
+                .get("soul_id")
+                .and_then(Value::as_str)
+                .map_or_else(|| "person".to_owned(), |sid| owner.soul_display_name(sid));
+            (who, text_of(m).to_owned())
+        })
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    let new = after
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .map(text_of)
+        .filter(|text| !text.is_empty())
+        .enumerate()
+        .map(|(i, text)| (i, "person".to_owned(), text.to_owned()))
+        .collect();
+    ChannelWeighBatch { recent, new }
+}
+
+fn channel_weigh_instructions(
+    owner: &GatewayOwner,
+    main_soul: &str,
+    members: &[monoharness_gateway::RoutingMember],
+) -> String {
+    let mut instructions = owner.soul_instructions(main_soul);
+    if members.len() > 1 || instructions.is_empty() {
+        let team: Vec<String> = members
+            .iter()
+            .filter_map(|m| {
+                let bio = m.bio.as_deref().map(str::trim).filter(|b| !b.is_empty())?;
+                Some(format!("- {}: {bio}", m.display_name))
+            })
+            .collect();
+        if !team.is_empty() {
+            if !instructions.is_empty() {
+                instructions.push('\n');
+            }
+            instructions.push_str("Assistants in this channel cover:\n");
+            instructions.push_str(&team.join("\n"));
+        }
+    }
+    instructions
+}
+
 fn spawn_channel_pause_check(
     owner: Arc<GatewayOwner>,
     place: String,
+    title: String,
     main_soul: String,
     members: Vec<String>,
     routing_members: Vec<monoharness_gateway::RoutingMember>,
@@ -610,88 +677,62 @@ fn spawn_channel_pause_check(
         if !still_current {
             return;
         }
-        let recent = chat_log::recent_chat(&owner, &main_soul, &place).await;
-        let msgs = chat_log::messages(&owner, &recent, &main_soul, &place);
-        let last_msg_id = msgs
-            .iter()
-            .rev()
-            .find_map(|m| {
-                m.get("id").and_then(|v| {
-                    v.as_u64()
-                        .map(|n| n.to_string())
-                        .or_else(|| v.as_str().map(ToOwned::to_owned))
-                })
-            })
-            .unwrap_or_default();
-        let history = recent_history_pairs(&msgs);
-        let owner_bg = Arc::clone(&owner);
-        let place_bg = place.clone();
-        let members_bg = routing_members.clone();
-        let sc = tokio::task::spawn_blocking(move || {
-            owner_bg.run_speak_check(&place_bg, &members_bg, &history, level)
-        })
-        .await
-        .unwrap_or_default();
+        let recent_events = chat_log::recent_chat(&owner, &main_soul, &place).await;
+        let msgs = chat_log::messages(&owner, &recent_events, &main_soul, &place);
+        let ChannelWeighBatch { recent, new } = channel_weigh_messages(&owner, &msgs);
+        let Some(&(last, _, _)) = new.last() else {
+            return;
+        };
+        let instructions = channel_weigh_instructions(&owner, &main_soul, &routing_members);
+        let assistant = owner.soul_display_name(&main_soul);
+        let verdict = owner
+            .weigh_group(
+                &main_soul,
+                &place,
+                &monoharness_gateway::GroupQuestion {
+                    assistant: &assistant,
+                    group: &title,
+                    role: monoharness_gateway::GroupRole::Host,
+                    instructions: &instructions,
+                    recent: &recent,
+                    new: &new,
+                    lessons: &[],
+                },
+                last,
+            )
+            .await;
         let now = owner.handle().clock().now().as_millis();
         let is_quiet_hours = owner.soul_is_quiet_hours(&main_soul, now);
-        let (allow, gate_reason) = monoharness_gateway::should_speak_at_level(
-            level,
-            sc.kind,
-            is_quiet_hours,
-            sc.has_new_fact,
-        );
-        if sc.speak && allow {
-            if let Some(target_soul) = sc.soul_id {
+        let quiet_reason = match verdict {
+            None => "weigh_unavailable",
+            Some(ref v) if v.answer.is_none() => "nothing_open",
+            Some(ref v) if is_quiet_hours && !v.is_urgent => "quiet_hours",
+            Some(_) => {
                 spawn_director_wake(
                     owner,
                     place,
-                    target_soul,
+                    main_soul,
                     members,
-                    "Speak in at most two sentences with only the new fact, correction, risk, deadline, or task update.".to_owned(),
+                    "Nobody called you; this was left open in the channel. Answer briefly in at most two sentences, or stay silent if nothing needs saying.".to_owned(),
                     monoharness_protocol::Taint::Untrusted,
                 );
+                return;
             }
-            return;
-        }
-        let reason = if !sc.speak {
-            sc.reason
-        } else {
-            gate_reason.to_owned()
         };
-        let mut notify_react = false;
-        {
-            let mut ch_store = owner
-                .handle()
-                .channels()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let _ = ch_store.push_quiet(
-                &place,
-                monoharness_gateway::QuietRecord {
-                    soul_id: sc.soul_id.clone().unwrap_or_else(|| main_soul.clone()),
-                    reason,
-                    kind: sc.kind.map(|k| k.as_str().to_owned()),
-                    timestamp_ms: now,
-                },
-            );
-            if let Some(emoji) = sc.react_emoji
-                && let Some(sid) = sc.soul_id
-                && !last_msg_id.is_empty()
-            {
-                let _ = ch_store.set_react(
-                    &place,
-                    &last_msg_id,
-                    monoharness_gateway::ReactItem {
-                        emoji,
-                        soul_id: sid,
-                    },
-                );
-                notify_react = true;
-            }
-        }
-        if notify_react {
-            owner.notify_message_changed(&place, &last_msg_id);
-        }
+        let mut ch_store = owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = ch_store.push_quiet(
+            &place,
+            monoharness_gateway::QuietRecord {
+                soul_id: main_soul,
+                reason: quiet_reason.to_owned(),
+                kind: None,
+                timestamp_ms: now,
+            },
+        );
     });
 }
 
@@ -930,6 +971,7 @@ pub async fn chat_handler(
             let main_bg = ch.main.clone();
             let director_bg = ch.director.clone();
             let level_bg = ch.level;
+            let title_bg = ch.title.clone();
             let raw_text_bg = raw_text.clone();
             let rm_bg = routing_members.clone();
             tokio::spawn(async move {
@@ -1014,7 +1056,7 @@ pub async fn chat_handler(
                     )
                 {
                     spawn_channel_pause_check(
-                        owner_bg, place_bg, main_bg, members_bg, rm_bg, level_bg,
+                        owner_bg, place_bg, title_bg, main_bg, members_bg, rm_bg, level_bg,
                     );
                 }
             });
@@ -1029,10 +1071,7 @@ pub async fn chat_handler(
             note: None,
         });
         needs_pause_check = ch.level != monoharness_gateway::ChannelLevel::Called
-            && matches!(
-                route.why,
-                monoharness_gateway::RouteWhy::Off | monoharness_gateway::RouteWhy::Unsure
-            );
+            && route.why == monoharness_gateway::RouteWhy::Unsure;
         let primary;
         {
             let mut ch_store = s
@@ -1209,6 +1248,7 @@ pub async fn chat_handler(
             spawn_channel_pause_check(
                 Arc::clone(&s.owner),
                 place.clone(),
+                ch.title.clone(),
                 ch.main.clone(),
                 ch.members.clone(),
                 ch_routing_members,

@@ -3,9 +3,10 @@
 use monoharness_core::ModelPurpose;
 use monoharness_protocol::EventId;
 use monoharness_reason::{
-    GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig,
-    GenerateContentModelProvider, MessagesModelConfig, MessagesModelProvider, ModelProvider,
-    ModelRequest, ProviderFailureClass, SecretString, anyof_response_schema,
+    GROUP_WEIGH_HEADER, GROUP_WEIGH_HEADER_VALUE, GenAiDialect, GenAiModelConfig,
+    GenAiModelProvider, GenerateContentModelConfig, GenerateContentModelProvider, GroupQuestion,
+    GroupRole, MessagesModelConfig, MessagesModelProvider, ModelProvider, ModelRequest,
+    ProviderFailureClass, SecretString, anyof_response_schema, build_group_request,
     strict_thought_batch_schema,
 };
 use serde_json::{Value, json};
@@ -64,6 +65,7 @@ fn anthropic_request_shape_and_headers() {
     assert_eq!(c.header("x-api-key"), Some("sk-ant-test"));
     assert_eq!(c.header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(c.header("authorization"), None);
+    assert_eq!(c.header(GROUP_WEIGH_HEADER), None);
     let body: Value = serde_json::from_str(&c.body).unwrap();
     assert_eq!(body["system"], "be brief");
     assert!(body["max_tokens"].as_u64().unwrap() > 0);
@@ -258,6 +260,7 @@ fn gemini_request_shape_headers_and_schema() {
     assert_eq!(c.target, "/v1beta/models/gemini-2.5-flash:generateContent");
     assert_eq!(c.header("x-goog-api-key"), Some("gem-secret"));
     assert_eq!(c.header("authorization"), None);
+    assert_eq!(c.header(GROUP_WEIGH_HEADER), None);
 
     let body: Value = serde_json::from_str(&c.body).unwrap();
     assert!(body.get("store").is_none(), "must not send store");
@@ -333,4 +336,59 @@ fn gemini_errors_classify_status_and_scrub_secrets() {
         assert_eq!(err.status_code, Some(status));
         assert!(!err.detail.contains("gem-secret-123"), "{}", err.detail);
     }
+}
+
+#[test]
+fn group_weigh_header_is_sent_across_all_http_dialects_only_for_weigh_requests() {
+    let weigh = build_group_request(
+        "test-model",
+        &GroupQuestion {
+            assistant: "Mono",
+            group: "Shop",
+            role: GroupRole::Host,
+            instructions: "Answer shop questions.",
+            recent: &[],
+            new: &[(0, "Rina".to_owned(), "open today?".to_owned())],
+            lessons: &[],
+        },
+    );
+    let plain = request();
+
+    let a_srv = FakeServer::start(|_| anthropic_ok());
+    let a = anthropic_provider(&a_srv, "sk-ant-test");
+    a.invoke(&weigh).expect("anthropic weigh");
+    a.invoke(&plain).expect("anthropic plain");
+    let a_cap = a_srv.captured();
+    assert_eq!(
+        a_cap[0].header(GROUP_WEIGH_HEADER),
+        Some(GROUP_WEIGH_HEADER_VALUE)
+    );
+    assert_eq!(a_cap[1].header(GROUP_WEIGH_HEADER), None);
+
+    let g_srv = FakeServer::start(|_| gemini_ok(false));
+    let g = gemini_provider(&g_srv, "gem-secret");
+    g.invoke(&weigh).expect("gemini weigh");
+    g.invoke(&plain).expect("gemini plain");
+    let g_cap = g_srv.captured();
+    assert_eq!(
+        g_cap[0].header(GROUP_WEIGH_HEADER),
+        Some(GROUP_WEIGH_HEADER_VALUE)
+    );
+    assert_eq!(g_cap[1].header(GROUP_WEIGH_HEADER), None);
+
+    let o_srv = FakeServer::start(|_| openai_ok());
+    let o_cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        o_srv.url(),
+        Some(SecretString::new("sk-oai-test")),
+    );
+    let o = GenAiModelProvider::new(o_cfg).expect("openai provider");
+    o.invoke(&weigh).expect("openai weigh");
+    o.invoke(&plain).expect("openai plain");
+    let o_cap = o_srv.captured();
+    assert_eq!(
+        o_cap[0].header(GROUP_WEIGH_HEADER),
+        Some(GROUP_WEIGH_HEADER_VALUE)
+    );
+    assert_eq!(o_cap[1].header(GROUP_WEIGH_HEADER), None);
 }

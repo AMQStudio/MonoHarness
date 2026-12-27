@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use monoharness_core::EventKind;
 use monoharness_core::Input;
-use monoharness_core::{EventKind, ModelPurpose};
 use monoharness_protocol::{ActorId, OpaquePayload, Percept, PlaceId, UNCALLED_MEMBER};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -24,9 +24,7 @@ use super::chats::{Heard, both_sides};
 use crate::GatewayOwner;
 use crate::notices::render_unread_groups;
 use crate::sync_util::UnpoisonedMutexExt as _;
-use monoharness_reason::channel_routing::{
-    GroupQuestion, GroupRole, GroupVerdict, build_group_request, parse_group_output,
-};
+use monoharness_reason::channel_routing::{GroupQuestion, GroupRole, GroupVerdict};
 
 /// People write one thing in several messages, and often somebody else answers.
 const PAUSE: Duration = Duration::from_secs(2);
@@ -34,7 +32,6 @@ const PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 /// So long a message without a question mark in a busy group, or a doubtful one, is kept back.
 const LATER: Duration = Duration::from_secs(30);
-const PATIENCE: Duration = Duration::from_secs(45);
 /// More questions to the model than this within [`BUSY_FOR`] make a group busy.
 const QUIET: usize = 4;
 const BUSY_FOR: Duration = Duration::from_mins(3);
@@ -349,7 +346,7 @@ async fn listen(
                 &batch,
             );
             let verdict = tokio::select! {
-                verdict = tokio::time::timeout(PATIENCE, weighing) => verdict.ok().flatten(),
+                verdict = weighing => verdict,
                 _ = shutdown.changed() => Some(GroupVerdict::default()),
             };
             habits.note(verdict.is_some());
@@ -566,12 +563,7 @@ fn with_quote(quote: Option<&(String, String)>, text: &str) -> String {
 
 /// What the assistant is told to do, and what the owner allows in this group.
 fn instructions_there(owner: &GatewayOwner, soul: &str, place: &PlaceId) -> String {
-    let instructions = if soul == crate::souls::DEFAULT_SOUL_ID {
-        owner.soul_settings().instructions
-    } else {
-        owner.soul_record(soul).and_then(|soul| soul.instructions())
-    };
-    let mut instructions = instructions.unwrap_or_default();
+    let mut instructions = owner.soul_instructions(soul);
     for may in (allowed_there(owner, place).iter()).filter(|may| !may.is_empty()) {
         instructions.push_str(&format!("\nThe owner allows this group: {may}"));
     }
@@ -631,30 +623,22 @@ async fn weigh(
         .chain(aside)
         .collect();
     let title = batch.iter().find_map(|held| words(&held.percept)?.2);
-    let (provider, model) = (owner.handle()).metered_classify_route_for_soul(Some(soul))?;
-    let mut request = build_group_request(
-        &model,
-        &GroupQuestion {
-            assistant: name,
-            group: title.as_deref().unwrap_or_default(),
-            role,
-            instructions,
-            recent: &recent,
-            new: &new,
-            lessons: &Lessons::of(owner).there(place),
-        },
-    );
-    request.reasoning_effort = (owner.handle().live_model())
-        .lowest_side_call_effort_for_soul(soul, ModelPurpose::Classify);
-    let answer = tokio::task::spawn_blocking(move || provider.invoke(&request)).await;
-    match answer {
-        Ok(Ok(success)) => parse_group_output(&success.raw_text, last),
-        Ok(Err(e)) => {
-            (owner.runlog()).warn("groups", &format!("{place} was not weighed: {e}"));
-            None
-        }
-        Err(_) => None,
-    }
+    owner
+        .weigh_group(
+            soul,
+            place.as_str(),
+            &GroupQuestion {
+                assistant: name,
+                group: title.as_deref().unwrap_or_default(),
+                role,
+                instructions,
+                recent: &recent,
+                new: &new,
+                lessons: &Lessons::of(owner).there(place),
+            },
+            last,
+        )
+        .await
 }
 
 #[cfg(test)]

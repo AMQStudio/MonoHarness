@@ -12,7 +12,7 @@ export function fieldWords(key: string, t: Dictionary): string {
 export function settingWords(key: string, value: string, locale: string, t: Dictionary): string {
   const words: Record<string, Record<string, string>> = {
     approval_mode: { ask: t.permAsk, auto: t.permBlock, never: t.permNever },
-    level: { called: t.levelCalled, important: t.levelImportant, active: t.levelActive },
+    level: { called: t.levelCalled, host: t.levelHost },
     director: { auto: t.auto, off: t.directorOff },
     theme: { light: t.light, dark: t.dark, system: t.system },
     language: { id: "Bahasa Indonesia", en: "English" },

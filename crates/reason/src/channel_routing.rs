@@ -16,8 +16,7 @@ use crate::model::{ModelRequest, ResponseSchemaMode};
 pub enum ChannelLevel {
     #[default]
     Called,
-    Important,
-    Active,
+    Host,
 }
 
 impl ChannelLevel {
@@ -25,8 +24,7 @@ impl ChannelLevel {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Called => "called",
-            Self::Important => "important",
-            Self::Active => "active",
+            Self::Host => "host",
         }
     }
 
@@ -34,12 +32,17 @@ impl ChannelLevel {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "called" => Some(Self::Called),
-            "important" => Some(Self::Important),
-            "active" => Some(Self::Active),
+            "host" => Some(Self::Host),
             _ => None,
         }
     }
 }
+
+/// Non-PII HTTP header identifying group-weighing classify requests and their JSON format version.
+/// Relays that do not recognize the version forward the request to the model unchanged.
+pub const GROUP_WEIGH_HEADER: &str = "x-mono-purpose";
+/// Value of [`GROUP_WEIGH_HEADER`] for the current group-weighing JSON format.
+pub const GROUP_WEIGH_HEADER_VALUE: &str = "group-weigh;v=2";
 
 /// One channel member described for matching and the director prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +537,10 @@ pub fn build_group_request(model: &str, asked: &GroupQuestion<'_>) -> ModelReque
         prompt,
     );
     req.response_schema = ResponseSchemaMode::None;
+    req.extra_headers.push((
+        GROUP_WEIGH_HEADER.to_owned(),
+        GROUP_WEIGH_HEADER_VALUE.to_owned(),
+    ));
     req
 }
 
@@ -570,6 +577,8 @@ pub struct GroupVerdict {
     pub answer: Option<usize>,
     /// People can answer that as well, so they get the time for it first.
     pub is_for_anyone: bool,
+    /// Somebody can be harmed within minutes and the assistant can answer: passes quiet hours.
+    pub is_urgent: bool,
     /// What people there do not want answered.
     pub lesson: Option<String>,
 }
@@ -580,12 +589,13 @@ pub struct GroupVerdict {
 pub fn parse_group_output(raw: &str, last: usize) -> Option<GroupVerdict> {
     let read: GroupReading = serde_json::from_str(strip_json_fence(raw)).ok()?;
     let can_settle = (read.say.as_deref()).is_some_and(|say| !say.trim().is_empty());
-    let is_urgent = read.urgent == Some(true) && can_settle;
+    let is_urgent = read.open && read.urgent == Some(true) && can_settle;
     let is_for_anyone = read.from == Some(OpenFor::Anyone) && can_settle && !is_urgent;
     let answers = read.open && (read.from == Some(OpenFor::Me) || is_for_anyone || is_urgent);
     Some(GroupVerdict {
         answer: answers.then(|| read.message.unwrap_or(last).min(last)),
         is_for_anyone,
+        is_urgent,
         lesson: read.lesson,
     })
 }
@@ -853,179 +863,6 @@ impl ChannelExchangeState {
     }
 }
 
-/// Reason category for unsolicited channel speech at `important`/`active` level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SpeakKind {
-    Correction,
-    MissingFact,
-    Risk,
-    Deadline,
-    TaskDone,
-}
-
-impl SpeakKind {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Correction => "correction",
-            Self::MissingFact => "missing_fact",
-            Self::Risk => "risk",
-            Self::Deadline => "deadline",
-            Self::TaskDone => "task_done",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "correction" => Some(Self::Correction),
-            "missing_fact" => Some(Self::MissingFact),
-            "risk" => Some(Self::Risk),
-            "deadline" => Some(Self::Deadline),
-            "task_done" => Some(Self::TaskDone),
-            _ => None,
-        }
-    }
-}
-
-/// Output parsed from the channel pause-timer speak check `Classify` call.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SpeakCheckOutput {
-    pub speak: bool,
-    pub soul_id: Option<String>,
-    pub kind: Option<SpeakKind>,
-    pub has_new_fact: bool,
-    pub react_emoji: Option<String>,
-    pub reason: String,
-}
-
-/// Builds the stateless speak-check `ModelRequest` run after the channel pause expires.
-#[must_use]
-pub fn build_speak_check_request(
-    model: &str,
-    members: &[RoutingMember],
-    recent_messages: &[(String, String)],
-    level: ChannelLevel,
-) -> ModelRequest {
-    let mut member_lines = String::new();
-    for m in members {
-        match m.bio.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(bio) => {
-                member_lines.push_str(&format!("- {}: {} — {}\n", m.soul_id, m.display_name, bio))
-            }
-            None => member_lines.push_str(&format!("- {}: {}\n", m.soul_id, m.display_name)),
-        }
-    }
-    let mut history = String::new();
-    let start = recent_messages.len().saturating_sub(40);
-    for (who, msg) in &recent_messages[start..] {
-        let clipped: String = msg.chars().take(400).collect();
-        history.push_str(&format!("{who}: {clipped}\n"));
-    }
-    let prompt = format!(
-        "Decide if one assistant should speak up uninvited in this group channel (level={}).\n\
-         Return JSON ONLY: {{\"speak\":true|false,\"soul_id\":null|\"<soul_id>\",\"kind\":null|\"correction\"|\"missing_fact\"|\"risk\"|\"deadline\"|\"task_done\",\"has_new_fact\":true|false,\"react_emoji\":null|\"<emoji>\",\"reason\":\"<short>\"}}.\n\
-         In doubt stay silent (speak=false). Use react_emoji only when a brief acknowledgment fits instead of speaking.\n\n\
-         Members:\n{member_lines}\nRecent messages:\n{history}",
-        level.as_str()
-    );
-    let mut req = ModelRequest::text(
-        EventId::new(0),
-        ModelPurpose::Classify,
-        model,
-        "You are a stateless channel participation judge. Return JSON ONLY.",
-        prompt,
-    );
-    req.response_schema = ResponseSchemaMode::None;
-    req
-}
-
-/// Parses a speak-check response; defaults to silent on unreadable output.
-#[must_use]
-pub fn parse_speak_check_output(raw: &str, members: &[RoutingMember]) -> SpeakCheckOutput {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(strip_json_fence(raw)) else {
-        return SpeakCheckOutput {
-            reason: "speak_check_unreadable".to_owned(),
-            ..SpeakCheckOutput::default()
-        };
-    };
-    let speak = v
-        .get("speak")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let soul_id = v
-        .get("soul_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|id| members.iter().any(|m| m.soul_id == *id))
-        .map(ToOwned::to_owned);
-    let kind = v
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .and_then(SpeakKind::parse);
-    let has_new_fact = v
-        .get("has_new_fact")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let react_emoji = v
-        .get("react_emoji")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 4)
-        .map(ToOwned::to_owned);
-    let reason = v
-        .get("reason")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("no_reason")
-        .to_owned();
-    SpeakCheckOutput {
-        speak,
-        soul_id,
-        kind,
-        has_new_fact,
-        react_emoji,
-        reason,
-    }
-}
-
-/// Deterministic participation gate evaluated after the channel pause.
-/// No raising of hands: either the assistant speaks directly or stays quiet with a reason.
-#[must_use]
-pub fn should_speak_at_level(
-    level: ChannelLevel,
-    kind: Option<SpeakKind>,
-    is_quiet_hours: bool,
-    has_new_fact: bool,
-) -> (bool, &'static str) {
-    match level {
-        ChannelLevel::Called => (false, "level_called"),
-        ChannelLevel::Important => {
-            let Some(k) = kind else {
-                return (false, "no_relevant_kind");
-            };
-            if is_quiet_hours && !matches!(k, SpeakKind::Risk | SpeakKind::Deadline) {
-                return (false, "quiet_hours");
-            }
-            if !has_new_fact {
-                return (false, "no_new_fact");
-            }
-            (true, "important_speak")
-        }
-        ChannelLevel::Active => {
-            if is_quiet_hours && !matches!(kind, Some(SpeakKind::Risk | SpeakKind::Deadline)) {
-                return (false, "quiet_hours");
-            }
-            if !has_new_fact {
-                return (false, "no_new_fact");
-            }
-            (true, "active_speak")
-        }
-    }
-}
-
 /// Persisted message-level metadata (`route`, `about`, `reply_to`) keyed by `(place, message_id)`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MessageMetaMap {
@@ -1180,25 +1017,40 @@ mod tests {
     }
 
     #[test]
-    fn parse_speak_check() {
-        let sc = parse_speak_check_output(
-            r#"{"speak":true,"soul_id":"alice","kind":"risk","has_new_fact":true,"reason":"deadline tomorrow"}"#,
-            &members(),
+    fn channel_level_accepts_only_called_and_host() {
+        assert_eq!(ChannelLevel::parse("called"), Some(ChannelLevel::Called));
+        assert_eq!(ChannelLevel::parse("host"), Some(ChannelLevel::Host));
+        assert_eq!(ChannelLevel::parse("important"), None);
+        assert_eq!(ChannelLevel::parse("active"), None);
+    }
+
+    #[test]
+    fn group_weigh_header_marks_only_group_weigh_requests() {
+        let weighed = build_group_request(
+            "m",
+            &GroupQuestion {
+                assistant: "Mono",
+                group: "Shop",
+                role: GroupRole::Host,
+                instructions: "",
+                recent: &[],
+                new: &[(0, "Rina".to_owned(), "open?".to_owned())],
+                lessons: &[],
+            },
         );
-        assert!(sc.speak);
-        assert_eq!(sc.soul_id.as_deref(), Some("alice"));
-        assert_eq!(sc.kind, Some(SpeakKind::Risk));
-        assert!(should_speak_at_level(ChannelLevel::Important, sc.kind, true, true).0);
-        assert!(
-            !should_speak_at_level(
-                ChannelLevel::Important,
-                Some(SpeakKind::MissingFact),
-                true,
-                true
-            )
-            .0
+        assert_eq!(
+            weighed.extra_headers,
+            vec![(
+                GROUP_WEIGH_HEADER.to_owned(),
+                GROUP_WEIGH_HEADER_VALUE.to_owned(),
+            )]
         );
-        assert!(!should_speak_at_level(ChannelLevel::Called, Some(SpeakKind::Risk), false, true).0);
+        let director = build_director_request("m", &members(), &[], "hi", &[]);
+        assert!(director.extra_headers.is_empty());
+        let progress = build_exchange_progress_request("m", &[]);
+        assert!(progress.extra_headers.is_empty());
+        let plain = ModelRequest::text(EventId::new(1), ModelPurpose::Reason, "m", "sys", "hi");
+        assert!(plain.extra_headers.is_empty());
     }
 
     #[test]
@@ -1254,11 +1106,25 @@ mod tests {
         let read = |open: bool, from: &str, say: Option<&str>, urgent: bool| {
             let raw = serde_json::json!({ "heard": "x", "open": open, "message": 1, "from": from, "say": say, "urgent": urgent });
             let verdict = parse_group_output(&raw.to_string(), 4).expect("readable");
-            verdict.answer.map(|_| verdict.is_for_anyone)
+            verdict
+                .answer
+                .map(|_| (verdict.is_for_anyone, verdict.is_urgent))
         };
-        let (at_once, when_nobody_else_does) = (Some(false), Some(true));
+        let (at_once, when_nobody_else_does, urgent_now) = (
+            Some((false, false)),
+            Some((true, false)),
+            Some((false, true)),
+        );
         let know = Some("At six.");
         assert_eq!(read(false, "me", know, true), None, "nothing is open");
+        assert!(
+            !parse_group_output(
+                r#"{"heard":"x","open":false,"message":1,"from":"me","say":"At six.","urgent":true}"#,
+                4,
+            )
+            .expect("readable")
+            .is_urgent
+        );
         assert_eq!(
             read(true, "me", None, false),
             at_once,
@@ -1276,7 +1142,7 @@ mod tests {
         for from in ["anyone", "person"] {
             assert_eq!(
                 read(true, from, know, true),
-                at_once,
+                urgent_now,
                 "somebody is in danger"
             );
             assert_eq!(read(true, from, None, true), None, "it cannot help");

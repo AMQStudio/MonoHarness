@@ -93,7 +93,7 @@ function Channel({ chat, souls }: { chat: Conversation; souls: readonly Soul[] }
         })}
       </List>
       <List title={t.howItWorks}>
-        <Choice icon={<Clock />} title={t.channelLevel} value={chat.level ?? "called"} onPick={(level) => save({ level })} options={[{ id: "called", label: t.levelCalled, hint: t.levelCalledHint }, { id: "important", label: t.levelImportant, hint: t.levelImportantHint }, { id: "active", label: t.levelActive, hint: t.levelActiveHint }]} />
+        <Choice icon={<Clock />} title={t.channelLevel} value={chat.level ?? "called"} onPick={(level) => save({ level })} options={[{ id: "called", label: t.levelCalled, hint: t.levelCalledHint }, { id: "host", label: t.levelHost, hint: t.levelHostHint }]} />
         <Choice icon={<Signpost />} title={t.director} value={chat.director ?? ""} onPick={(id) => save({ director: id || null })} options={[{ id: "", label: t.directorDefault, hint: t.directorDefaultHint }, { id: "auto", label: t.auto, hint: t.directorAutoHint }, ...models.filter((m) => !m.retired).map((m) => ({ id: m.alias, label: m.display_name || formatModelName(m.alias) })), { id: "off", label: t.directorOff, hint: t.directorOffHint }]} />
       </List>
       <List><Cell icon={<Trash2 className="text-err!" />} title={<span className="text-err">{t.channelDelete}</span>} onClick={() => setDeleting(true)} /></List>
