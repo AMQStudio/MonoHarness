@@ -27,6 +27,8 @@
 - `monoharness embed-server` holds the memory model (EmbeddingGemma 2, about 330 MB of memory) once
   for several installations on one computer; see "Several installations on one computer" in
   `docs/install.md`.
+- A command whose output is cut short, as in `monoharness service print | head -1`, no longer ends
+  with "error: Broken pipe", at times.
 - Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
   without the right to change owners.
 - Apps that can be installed are described in the language of the screen.
@@ -35,8 +37,6 @@
 
 ### Fixed
 
-- A command whose output is cut short, as in `monoharness service print | head -1`, no longer ends
-  with "error: Broken pipe", at times.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
