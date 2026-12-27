@@ -1194,8 +1194,9 @@ pub(super) fn record_step_action<S: Store>(
                 // A read of the core that found nothing is not a refusal of a door.
                 let core_runs_it = is_core_run_read(capability_id.as_str())
                     || super::workers::is_task_capability(capability_id.as_str());
-                let refused_by_door =
-                    !core_runs_it || reason_code.as_deref() == Some("tool_loop_brake");
+                // A call with a fault in it may be put right.
+                let refused_by_door = reason_code.as_deref() != Some(crate::ports::CALL_ARGUMENTS)
+                    && (!core_runs_it || reason_code.as_deref() == Some("tool_loop_brake"));
                 let mut marker = vec![
                     ("action_id".into(), s(action_id.as_str())),
                     ("receipt_event_id".into(), u(event.id.as_u64())),

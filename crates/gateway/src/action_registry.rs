@@ -45,6 +45,28 @@ pub struct ActionEntry {
     pub secret_field: Option<SecretFieldSpec>,
 }
 
+impl ActionEntry {
+    /// The JSON Schema of the input, where it is written down whole.
+    #[must_use]
+    pub fn schema(&self) -> Value {
+        let setting = self.id.strip_prefix("config.");
+        match setting.and_then(crate::config_schema::find_setting) {
+            Some(_) if self.secret_field.is_some() => json!({}),
+            Some(setting) => {
+                let mut value = setting.kind.schema();
+                if setting.optional {
+                    value["type"] = json!([value["type"], "null"]);
+                }
+                json!({ "type": "object", "properties": { "value": value }, "required": ["value"] })
+            }
+            None if self.input_schema.is_object() => {
+                crate::arguments::schema_of(&self.input_schema)
+            }
+            None => json!({}),
+        }
+    }
+}
+
 /// One validated change queued on a proposal card (never holds plaintext secrets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingChange {
@@ -634,7 +656,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"name":"string: the person's name, or everybody","number":"string: phone number of a person","group":"string: instead of a number, the full name or id of a group; it counts for everybody who writes there, and only there","may":"string: what they may ask or do: the subjects, in the owner's words. The answers (names, days, sums) stand in the instructions or a file, never here, else they grow old. Empty: nothing any more, at once, also in a group that may ask it. null forgets the person","sees":[{"tool":"string: the tool that reads it, as in your list","with":{"path":"string: the owner's file"}}]}"#,
+        schema: r#"{"name":"string: the person's name, or everybody","number?":"string: phone number of a person","group?":"string: instead of a number, the full name or id of a group; it counts for everybody who writes there, and only there","may?":"string|null: what they may ask or do: the subjects, in the owner's words. The answers (names, days, sums) stand in the instructions or a file, never here, else they grow old. Empty: nothing any more, at once, also in a group that may ask it. null forgets the person","sees?":[{"tool":"string: the tool that reads it, as in your list","with":{"path?":"string: the owner's file"}}]}"#,
         secret: None,
     },
     DomainSpec {
@@ -1707,7 +1729,9 @@ pub async fn apply_action(
                 let mut kept = crate::concierge::persons_patch_json(&[person]);
                 kept["person"].as_array_mut()?.pop()
             });
-            allow_person(owner, input).await?;
+            let allowed = with_person_allowed(owner, input).await?;
+            let answer = owner.config_apply(&allowed).await;
+            answer.map_err(|e| e.message)?;
             let to = read_action_value(owner, id, input)?;
             let name = json!({ "name": input["name"] });
             Ok(ActionApplied {
@@ -1874,8 +1898,18 @@ async fn restore_person(owner: &GatewayOwner, input: &Value) -> Result<(), Strin
     answer.map(|_| ()).map_err(|e| e.message)
 }
 
-/// Adds or changes a person who may only do what the owner says; without `may` they are removed.
-async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String> {
+/// Why the change `id` could not be applied as `input` has it. Asked before the owner sees a card
+/// for it: only the assistant can put it right.
+pub(crate) async fn cannot_apply(owner: &GatewayOwner, id: &str, input: &Value) -> Option<String> {
+    match id {
+        "people.allow" => with_person_allowed(owner, input).await.err(),
+        _ => None,
+    }
+}
+
+/// The settings with a person added or changed who may only do what the owner says; without `may`
+/// they are removed.
+async fn with_person_allowed(owner: &GatewayOwner, input: &Value) -> Result<Value, String> {
     let name = req_str(input, "name")?.trim();
     let known = person_named(owner, input)?;
     let everybody = name.eq_ignore_ascii_case(monoharness_valve::EVERYBODY);
@@ -1951,9 +1985,7 @@ async fn allow_person(owner: &GatewayOwner, input: &Value) -> Result<(), String>
             }),
         });
     }
-    let patch = crate::concierge::persons_patch_json(&persons);
-    let answer = owner.config_apply(&patch).await;
-    answer.map(|_| ()).map_err(|e| e.message)
+    Ok(crate::concierge::persons_patch_json(&persons))
 }
 
 /// Restores exact prior values from `records`, refusing if any value was changed since apply.

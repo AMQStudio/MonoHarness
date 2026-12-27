@@ -360,6 +360,12 @@ impl Doors for ValveDoorController {
                     if let Some(place) = &place {
                         crate::concierge::fill_place(action, place);
                     }
+                    if let Err(reason) = router.fit_arguments(action) {
+                        return DoorDecision::Refuse {
+                            rule: monoharness_core::CALL_ARGUMENTS.to_owned(),
+                            reason,
+                        };
+                    }
                     router.attach_context(action, place.as_ref());
                 }
                 // An approved action is judged again without its conversation.
