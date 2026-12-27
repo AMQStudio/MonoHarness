@@ -68,6 +68,9 @@
   own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
+  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
+  behind the card.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
 - An assistant that reads the chats of an app can also open the files that were sent there, also from

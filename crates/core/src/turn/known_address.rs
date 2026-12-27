@@ -125,12 +125,15 @@ fn from_outside<S: Store>(
             }
             Ok(false)
         }
-        Some(EventDetail::PerceptMeta { channel, .. }) => Ok(channel
-            .as_ref()
-            .is_none_or(|channel| channel.as_str() != "core:background")
-            && !core.state().is_automated_actor(&event.actor)),
-        _ => Ok(false),
+        _ => Ok(is_of_a_person(core.state(), event)),
     }
+}
+
+/// Whether a person wrote `event`, not a job in the background or another program.
+pub(super) fn is_of_a_person(state: &CoreState, event: &EventRecord) -> bool {
+    matches!(&event.detail, Some(EventDetail::PerceptMeta { channel, .. })
+        if channel.as_ref().is_none_or(|channel| channel.as_str() != "core:background")
+            && !state.is_automated_actor(&event.actor))
 }
 
 fn text_of(event: &EventRecord) -> std::borrow::Cow<'_, str> {
