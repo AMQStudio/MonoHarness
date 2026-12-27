@@ -1,5 +1,5 @@
-//! Messages of connected apps that wait for an answer because the AI provider was away. People
-//! there have no button to try again, so the assistant is asked again by itself.
+//! Messages of connected apps that wait for an answer because the AI provider or the app itself was
+//! away. People there have no button to try again, so the assistant is asked again by itself.
 
 use std::path::PathBuf;
 
@@ -105,6 +105,21 @@ impl Owed {
 
     /// The turn of `soul` at `place` failed.
     pub(super) fn failed(&mut self, soul: &str, place: &PlaceId, now: Time) -> Failed {
+        self.comes_later(soul, place, now, None)
+    }
+
+    /// The answer of `soul` was ready, and the app of `place` was not connected.
+    pub(super) fn app_was_away(&mut self, soul: &str, place: &PlaceId, now: Time) {
+        self.comes_later(soul, place, now, Some(APP_WAIT_MS));
+    }
+
+    fn comes_later(
+        &mut self,
+        soul: &str,
+        place: &PlaceId,
+        now: Time,
+        after_ms: Option<u64>,
+    ) -> Failed {
         let mut found = Failed::GivenUp;
         self.questions.retain_mut(|q| {
             if q.soul != soul || q.percept.place != *place || q.again_at.is_some() {
@@ -119,7 +134,7 @@ impl Owed {
                 found = Failed::StillWaiting;
             }
             q.tries += 1;
-            q.again_at = Some(now.saturating_add_ms(*wait));
+            q.again_at = Some(now.saturating_add_ms(after_ms.unwrap_or(*wait)));
             true
         });
         if found != Failed::GivenUp {
