@@ -804,6 +804,25 @@ async fn shared_user_memory_injected_with_permissions_and_provenance() {
         "{listed}"
     );
 
+    // How far an assistant is trusted says nothing about a person.
+    let trust = monoharness_protocol::ActorFacts {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        actor_id: ActorId::new("bot-b"),
+        alpha_0: 1.0,
+        beta_0: 1.0,
+        teacher_weight: 0.0,
+        trusted_origin: true,
+        automated_peer: true,
+    };
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::ActorFacts(trust))
+        .await
+        .expect("trust in a peer");
+    let listed = owner
+        .user_memory_list(&json!({"person_id": "bot-b"}))
+        .expect("list facts about a peer");
+    assert_eq!(listed["facts"], json!([]));
+
     async fn wait_for_request(
         captured: &Arc<std::sync::Mutex<Vec<ModelRequest>>>,
         from: usize,

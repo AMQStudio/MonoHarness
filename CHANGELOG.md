@@ -17,6 +17,8 @@
   processor, the memory and operating system of the computer, and how often the model ran, to
   Microsoft. Never messages or memories. What it kept is in
   `~/.cache/Microsoft/DeveloperTools/.onnxruntime` and may be deleted.
+- What assistants share about you no longer holds unreadable bytes. They were added when two assistants
+  spoke with each other, and every answer paid for them.
 
 ### Models
 
