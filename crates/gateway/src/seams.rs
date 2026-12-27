@@ -392,7 +392,7 @@ impl Doors for ValveDoorController {
         if (self.router.as_ref()).is_some_and(|r| !r.can_be_said(action, assistant)) {
             return DoorDecision::Refuse {
                 rule: "app.not_connected".to_owned(),
-                reason: crate::waist2::NOT_SENT.to_owned(),
+                reason: crate::waist2::APP_AWAY.to_owned(),
             };
         }
         if let Some(reason) = crate::concierge::unknown_setting(action) {
