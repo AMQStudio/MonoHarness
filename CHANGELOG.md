@@ -40,6 +40,8 @@
   even the command to end the app, until it was killed.
 - On a slow computer the workspace could stay unavailable for about a minute after the start: it
   asked every program for its version before it answered. It now asks when somebody wants to know.
+- What you teach an assistant in its own chat stays when Mono changes that assistant later. Until now
+  Mono could put back an older text without noticing.
 - An answer that ended while the page was loading no longer stays at "Thinking" until the next
   reload.
 - An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in

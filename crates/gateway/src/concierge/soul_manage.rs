@@ -17,6 +17,7 @@ fn resolve_soul_epoch(owner: &GatewayOwner, soul_id: &str) -> Result<u64, String
 pub(super) async fn handle_soul_manage(
     owner: &GatewayOwner,
     payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
 ) -> (ReceiptOutcome, Option<String>, Value) {
     let args = match parse_optional_json_object(payload) {
         Ok(m) => m,
@@ -115,6 +116,14 @@ pub(super) async fn handle_soul_manage(
             let display_name = req_non_empty_str(&args, "display_name")
                 .or_else(|| req_non_empty_str(&args, "name"));
             populate_soul_mutation_params(&args, &mut update_params, display_name);
+            let new = (update_params.get("config_patch"))
+                .and_then(|patch| patch["soul"]["instructions"].as_str());
+            let old = owner.soul_record(sid).and_then(|soul| soul.instructions());
+            if let (Some(new), Some(old)) = (new, old)
+                && let Some(refused) = chats::taught_elsewhere(owner, prov, sid, &old, new).await
+            {
+                return refused;
+            }
             match owner.souls_update(&Value::Object(update_params)).await {
                 Ok(soul) => done(json!({ "ok": true, "action": "update", "soul": soul })),
                 Err(e) => refuse(
