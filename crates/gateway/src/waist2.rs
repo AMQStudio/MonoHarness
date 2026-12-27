@@ -1429,6 +1429,28 @@ impl BodyRouter {
             .clone()
     }
 
+    /// Reads the arguments of `action` the way its tool declares them. Asked before the owner is,
+    /// who can put nothing right in a call. The words of a message are no arguments.
+    pub(crate) fn fit_arguments(&self, action: &mut Action) -> Result<(), String> {
+        let id = &action.capability_id;
+        if id.as_str() == "chat.speak" {
+            return Ok(());
+        }
+        let offered = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            let mut all = st.bodies.values().flat_map(|conn| conn.capabilities());
+            all.find(|c| c.id == *id).map(|c| c.parameters.clone())
+        };
+        // What no app offers, the core runs. An app that declares nothing reads the call itself.
+        let declared = offered.unwrap_or_else(|| crate::provider::declared_parameters(id.as_str()));
+        if let Some(schema) = declared
+            && let Some(fitted) = crate::arguments::fit(&schema, action.payload.as_bytes())?
+        {
+            action.payload = monoharness_protocol::OpaquePayload::from_bytes(fitted);
+        }
+        Ok(())
+    }
+
     /// How to describe an action of `capability_id` to a person.
     #[must_use]
     pub fn capability_text(&self, capability_id: &str) -> crate::capabilities::CapabilityText {

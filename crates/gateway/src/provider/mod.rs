@@ -35,6 +35,7 @@ mod circuit;
 pub use self::circuit::*;
 mod compaction;
 mod native_tools;
+pub(crate) use self::native_tools::declared_parameters;
 use self::native_tools::*;
 mod failover;
 use self::failover::*;

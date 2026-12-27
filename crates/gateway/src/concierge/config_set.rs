@@ -54,24 +54,12 @@ fn wanted_settings(
         }
     }
     for (key, value) in &mut flattened {
-        let meant = find_setting(key).and_then(|setting| written_out(&setting.kind, value));
-        *value = meant.unwrap_or_else(|| value.clone());
+        if let Some(setting) = find_setting(key).filter(|_| !value.is_null()) {
+            // What does not fit is refused below, with the values that the setting takes.
+            let _ = crate::arguments::fit_value(&setting.kind.schema(), value, key);
+        }
     }
     Ok(flattened)
-}
-
-/// The value of a setting that the model wrote as text, such as "60000" for a number. Many small
-/// models write every value that way, also after they are told what the setting expects.
-fn written_out(kind: &SettingKind, value: &Value) -> Option<Value> {
-    let text = value.as_str()?.trim();
-    let meant: Value = serde_json::from_str(text.strip_suffix(".0").unwrap_or(text)).ok()?;
-    let is_right = match kind {
-        SettingKind::Bool => meant.is_boolean(),
-        SettingKind::Number { .. } => meant.is_number(),
-        SettingKind::List => meant.is_array(),
-        _ => false,
-    };
-    is_right.then_some(meant)
 }
 
 /// Why this call cannot work, known before the owner is asked: a setting that does not exist.
@@ -169,6 +157,17 @@ pub(super) async fn handle_config_set(
             }),
         ),
     }
+}
+
+/// Why the setting `key` cannot have `value`; `None` when it can, or is not set in this way.
+pub(super) fn not_valid(key: &str, value: &Value) -> Option<String> {
+    let setting = find_setting(key).filter(|s| !matches!(s.kind, SettingKind::Secret { .. }))?;
+    let fault = validate_setting_value(&setting, key, value).err()?;
+    Some(
+        fault["message"]
+            .as_str()
+            .map_or_else(|| fault.to_string(), ToOwned::to_owned),
+    )
 }
 
 fn validate_setting_value(desc: &SettingDescriptor, key: &str, val: &Value) -> Result<(), Value> {

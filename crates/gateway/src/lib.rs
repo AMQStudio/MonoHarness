@@ -11,6 +11,7 @@
 pub mod action_registry;
 pub mod admin;
 pub mod app_archive;
+mod arguments;
 pub mod attachments;
 pub mod capabilities;
 pub mod changes;

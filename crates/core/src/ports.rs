@@ -459,6 +459,10 @@ impl<T: Store + ?Sized> Store for Box<T> {
     }
 }
 
+/// The rule by which a call goes back to the model because its arguments do not fit the tool. Unlike
+/// after any other refusal, the model is to put it right and call again.
+pub const CALL_ARGUMENTS: &str = "call.arguments";
+
 /// Decision returned by one of the three Gateway doors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoorDecision {
