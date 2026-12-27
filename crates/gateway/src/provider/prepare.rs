@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::concierge::chats::AppMessage;
+use crate::supervisor::{PluginInfo, PluginState};
 
 /// Snapshot of the most recent reasoning wake's context budget & cache telemetry (for `/context`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,13 +337,20 @@ impl GatewayModelExecutor {
 
     /// The plugins that work for `soul_id`. The main assistant has the shared ones, every other one
     /// a set of its own, or none.
-    fn plugins_of(&self, soul_id: &str) -> Vec<crate::supervisor::PluginInfo> {
+    fn plugins_of(&self, soul_id: &str) -> Vec<(PluginInfo, Option<String>)> {
+        let own = (self.soul_supervisors).lock_unpoisoned("soul supervisors lock");
         if soul_id != crate::souls::DEFAULT_SOUL_ID {
-            let own = (self.soul_supervisors).lock_unpoisoned("soul supervisors lock");
-            return own.get(soul_id).map(|own| own.list()).unwrap_or_default();
+            let own = own.get(soul_id).map(|own| own.list()).unwrap_or_default();
+            return own.into_iter().map(|info| (info, None)).collect();
         }
+        let held: Vec<(String, PluginInfo)> = own
+            .iter()
+            .flat_map(|(soul, own)| own.list().into_iter().map(|info| (soul.clone(), info)))
+            .collect();
+        drop(own);
         let shared = (self.plugin_supervisor).read_unpoisoned("plugin supervisor lock");
-        shared.iter().flat_map(|shared| shared.list()).collect()
+        let shared = shared.iter().flat_map(|shared| shared.list()).collect();
+        as_held(shared, &held)
     }
 
     pub(crate) fn watches(&self) -> Watches {
@@ -983,12 +991,10 @@ impl GatewayModelExecutor {
             rt_snap.plugins = self
                 .plugins_of(soul_id)
                 .into_iter()
-                .map(|info| {
+                .map(|(info, held_by)| {
                     let error_summary = match info.state {
-                        crate::supervisor::PluginState::Failed => info.reason.clone(),
-                        crate::supervisor::PluginState::NeedsSetup if info.needs.is_empty() => {
-                            info.reason.clone()
-                        }
+                        PluginState::Failed => info.reason.clone(),
+                        PluginState::NeedsSetup if info.needs.is_empty() => info.reason.clone(),
                         _ => None,
                     };
                     RuntimePluginStatus {
@@ -997,6 +1003,7 @@ impl GatewayModelExecutor {
                         state: info.state.as_str().to_owned(),
                         needs: info.needs,
                         error_summary,
+                        held_by,
                     }
                 })
                 .collect();
@@ -1117,8 +1124,8 @@ impl GatewayModelExecutor {
                 soul_ids.push(soul_id.to_owned());
             }
             let running_plugins: Vec<String> = (self.plugins_of(soul_id).into_iter())
-                .filter(|p| p.state == crate::supervisor::PluginState::Running)
-                .map(|p| p.id)
+                .filter(|(info, held_by)| info.state == PluginState::Running && held_by.is_none())
+                .map(|(info, _)| info.id)
                 .take(6)
                 .collect();
             let problems: Vec<String> = soul_ids
@@ -1347,6 +1354,25 @@ impl GatewayModelExecutor {
     }
 }
 
+/// The plugins of the main assistant. One that is off there, and that another assistant has for
+/// itself, such as a linked account, has the state it has there, with that assistant's id.
+fn as_held(
+    shared: Vec<PluginInfo>,
+    held: &[(String, PluginInfo)],
+) -> Vec<(PluginInfo, Option<String>)> {
+    let holder = |info: &PluginInfo| {
+        (held.iter())
+            .filter(|_| info.state == PluginState::Stopped)
+            .find(|(_, own)| own.id == info.id && own.state != PluginState::Stopped)
+    };
+    (shared.into_iter())
+        .map(|info| match holder(&info) {
+            Some((soul, own)) => (own.clone(), Some(soul.clone())),
+            None => (info, None),
+        })
+        .collect()
+}
+
 /// Every segment the plan shows the model: transcript, recalled events,
 /// coalesced triggers, the trigger and the task's own segments.
 /// The names of the groups in `plan`, as their newest messages tell them. Instructions speak of a
@@ -1390,6 +1416,47 @@ pub(super) fn plan_segments(
 mod tests {
     use super::*;
     use crate::config::{AMONG_OTHERS, ANY_APP, GROUP, PersonAccountConfig, PersonLimits};
+
+    #[test]
+    fn an_app_that_another_assistant_has_is_not_off() {
+        let info = |id: &str, state| PluginInfo {
+            id: id.to_owned(),
+            enabled: true,
+            state,
+            reason: None,
+            pid: None,
+            body_id: None,
+            retry_at_ms: None,
+            stderr_tail: Vec::new(),
+            needs: Vec::new(),
+        };
+        let shared = vec![
+            info("whatsapp", PluginState::Stopped),
+            info("telegram", PluginState::Stopped),
+            info("workspace", PluginState::Running),
+        ];
+        let held = [
+            ("melati".to_owned(), info("whatsapp", PluginState::Running)),
+            ("melati".to_owned(), info("telegram", PluginState::Stopped)),
+            ("melati".to_owned(), info("workspace", PluginState::Failed)),
+        ];
+        let seen: Vec<_> = as_held(shared, &held)
+            .into_iter()
+            .map(|(info, holder)| (info.id, info.state, holder))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "whatsapp".to_owned(),
+                    PluginState::Running,
+                    Some("melati".to_owned())
+                ),
+                ("telegram".to_owned(), PluginState::Stopped, None),
+                ("workspace".to_owned(), PluginState::Running, None),
+            ]
+        );
+    }
 
     #[test]
     fn what_is_for_one_person_stays_out_of_a_group() {
