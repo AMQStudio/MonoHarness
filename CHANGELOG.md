@@ -30,12 +30,12 @@
 - Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
   without the right to change owners.
 - Apps that can be installed are described in the language of the screen.
+- A screen reader no longer hears "Response complete." for an answer that failed or was stopped.
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
 
 ### Fixed
 
-- A screen reader no longer hears "Response complete." for an answer that failed or was stopped.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
