@@ -1060,6 +1060,20 @@ pub(super) fn plan_pending_from_payload(data: &Value) -> Option<bool> {
     Some(pending)
 }
 
+/// Whether an earlier action of the step `thought` got the same refusal.
+fn refused_in_step<S: Store>(
+    core: &Core<S>,
+    thought: &EventRecord,
+    refusal: &str,
+) -> Result<bool, CoreError> {
+    let since = core.store().read_after_seq(Some(thought.seq), usize::MAX)?;
+    Ok(since.iter().any(|event| {
+        matches!(&event.detail, Some(EventDetail::Verdict { target_event_id, label })
+            if *target_event_id == thought.id && label == SETTLED)
+            && metadata(event).get("refusal").and_then(Value::as_str) == Some(refusal)
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_step_action<S: Store>(
     turn: &LogicalTurn,
@@ -1188,11 +1202,12 @@ pub(super) fn record_step_action<S: Store>(
                     ("outcome".into(), s("refused")),
                 ];
                 if refused_by_door && let (Some(code), Some(why)) = (reason_code, detail) {
-                    marker.push((
-                        "refusal".into(),
-                        s(&format!("{}|{code}", capability_id.as_str())),
-                    ));
-                    marker.push(("explanation".into(), s(why)));
+                    let refusal = format!("{}|{code}", capability_id.as_str());
+                    // Calls of one step were made before any answer: only a later step repeats.
+                    if !refused_in_step(core, thought, &refusal)? {
+                        marker.push(("refusal".into(), s(&refusal)));
+                        marker.push(("explanation".into(), s(why)));
+                    }
                 }
                 turn.record(core, thought, SETTLED, obj(marker), now)?;
             }
