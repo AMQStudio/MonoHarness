@@ -70,11 +70,18 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const blocked = needsModel || attachments.some((a) => a.uploading || Boolean(a.error));
   const canSend = Boolean(text.trim()) && !blocked;
 
-  // Typing works at once after a chat opens; on a touch screen that would open the keyboard.
+  // Typing works at once after a chat opens, also from a dialog that closes with it, and after the
+  // buttons of a card are gone; on a touch screen that would open the keyboard.
+  const inDialog = useStore((s) => s.quickSearchOpen || Boolean(s.assistantForm) || s.channelForm);
+  const entered = useRef<string | null>(null);
+  const isAsked = requests.length > 0;
   useEffect(() => {
+    const isEntered = !inDialog && entered.current !== place;
+    if (isEntered) entered.current = place;
     if (window.matchMedia(PHONE).matches || window.matchMedia("(pointer: coarse)").matches) return;
-    if (!document.querySelector("[role=dialog]")) input.current?.focus({ preventScroll: true });
-  }, [place]);
+    const isLost = !isAsked && document.activeElement === document.body;
+    if ((isEntered || isLost) && !document.querySelector("[role=dialog]:not([inert])")) input.current?.focus({ preventScroll: true });
+  }, [place, inDialog, isAsked]);
 
   const { config } = useConfig();
   const dictationOn = (config.web as { dictation?: unknown } | undefined)?.dictation !== false;
