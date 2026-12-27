@@ -425,7 +425,9 @@ impl BodyRouter {
             }
         }
 
-        if body_id.is_some() && percept.addressees.is_empty() {
+        let is_called = !percept.addressees.is_empty()
+            && !crate::concierge::open_groups::is_only_quoted(&percept);
+        if body_id.is_some() && !is_called {
             let weigh = self
                 .inner
                 .lock_unpoisoned("router lock")

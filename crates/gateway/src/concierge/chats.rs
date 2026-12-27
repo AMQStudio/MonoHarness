@@ -61,6 +61,19 @@ fn words_of(message: &Value, payload: &[u8]) -> String {
     words_of_thing(message).unwrap_or_else(|| crate::runtime::extract_plain_message_text(payload))
 }
 
+/// Whom a message answers, and which words: "you" is the assistant itself.
+pub(super) fn quote_of(payload: &[u8]) -> Option<(String, String)> {
+    let message: Value = serde_json::from_slice(payload).ok()?;
+    let quoted = message["quoted_text"].as_str()?.trim();
+    let from = &message["quoted_from"];
+    let whom = if from["me"].as_bool() == Some(true) {
+        "you"
+    } else {
+        from["name"].as_str().unwrap_or("somebody")
+    };
+    (!quoted.is_empty()).then(|| (whom.to_owned(), quoted.to_owned()))
+}
+
 /// One message of a person in a connected app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Heard {
@@ -71,6 +84,8 @@ pub(super) struct Heard {
     /// The phone number of a person.
     pub phone: Option<String>,
     pub text: String,
+    /// Whom it answers, and which words of theirs.
+    pub quote: Option<(String, String)>,
     pub at_ms: u64,
     /// What was sent with it, as `workspace.read` opens it.
     pub files: Vec<String>,
@@ -84,6 +99,7 @@ impl Heard {
         let place = event.place.as_str();
         let said = AppMessage::read(place, event.payload.as_bytes())?;
         let mut heard = Self::new(place, said, event.timestamp_ms.as_millis())?;
+        heard.quote = quote_of(event.payload.as_bytes());
         heard.files = (event.attachments.iter())
             .map(|file| file.handle_id.clone())
             .collect();
@@ -106,6 +122,7 @@ impl Heard {
             from: "you, sent".to_owned(),
             phone: None,
             text: crate::runtime::extract_plain_message_text(event.payload.as_bytes()),
+            quote: None,
             at_ms: event.timestamp_ms.as_millis(),
             files: Vec::new(),
         })
@@ -143,6 +160,7 @@ impl Heard {
             from,
             phone: said.phone,
             text: said.text,
+            quote: None,
             at_ms,
             files: Vec::new(),
         })
@@ -229,7 +247,7 @@ pub(crate) async fn group_named(owner: &GatewayOwner, named: &str) -> Result<Str
     }
 }
 
-/// Entries of `valve.always_answer` that name a group keep the id of the group that has the name
+/// Entries of `valve.always_answer` or `valve.guest_in` that name a group keep the id of the group that has the name
 /// now: "Board" becomes "Board (wa:group:1)". The names of people stay as they are.
 pub(crate) async fn with_group_ids(
     owner: &GatewayOwner,
@@ -680,6 +698,7 @@ mod tests {
             from: "Bu Dosen".into(),
             phone: None,
             text: "Tugas".into(),
+            quote: None,
             at_ms: 1,
             files: Vec::new(),
         };
@@ -736,6 +755,7 @@ mod tests {
             from: "Wati".into(),
             phone: None,
             text: text.into(),
+            quote: None,
             at_ms,
             files: Vec::new(),
         };

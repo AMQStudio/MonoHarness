@@ -21,18 +21,29 @@ impl GatewayOwner {
 
     async fn tell_about_lost_app(&self, lost: &LostPlugin) {
         let soul = lost.soul_id.as_deref().unwrap_or(DEFAULT_SOUL_ID);
-        let config = self.config_snapshot();
         let app = self.plugin_name(&lost.plugin_id);
+        self.tell_owner(soul, |language| {
+            crate::notices::render_lost_app(language, &app, lost.must_be_set_up)
+        })
+        .await;
+    }
+
+    /// Writes into the chat of the owner with the assistant `soul`, in the owner's language.
+    pub(crate) async fn tell_owner(&self, soul: &str, notice: impl FnOnce(&str) -> String) {
+        let text = notice(&self.config_snapshot().soul.language);
         let said = crate::runtime::SeedSessionMessage {
             role: "assistant".to_owned(),
-            text: crate::notices::render_lost_app(&config.soul.language, &app, lost.must_be_set_up),
+            text,
             timestamp_ms: self.handle().clock().now().as_millis(),
             untrusted: false,
             source: None,
         };
         let place = format!("web:{soul}");
         if let Err(err) = self.session_seed_messages(soul, &place, vec![said]).await {
-            eprintln!("the owner was not told that {app} is lost: {}", err.message);
+            eprintln!(
+                "a notice did not reach the chat of the owner: {}",
+                err.message
+            );
         }
     }
 }

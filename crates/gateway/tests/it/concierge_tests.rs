@@ -794,7 +794,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             "{mut_cap} MUST have identity_changing=true"
         );
         assert!(
-            d.parameters.is_some() || d.description.contains("JSON payload"),
+            d.parameters.is_some() || mut_cap == CAP_CONFIG_SET,
             "{mut_cap} needs its arguments"
         );
     }
@@ -2713,6 +2713,20 @@ async fn interaction_request_accepts_question_alias_choices_and_actionable_error
         "{body}"
     );
 
+    // Models also write the list as text.
+    let fields = json!([{ "key": "hours", "label": "Jam buka", "options": [{ "label": "Pagi" }] }]);
+    let (outcome, _, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({ "kind": "form", "prompt": "Kapan?", "fields": fields.to_string() }),
+            "ask with the list as text",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{body}");
+    let field = &body["interaction"]["kind"]["fields"][0];
+    assert_eq!(field["label"], "Jam buka", "{body}");
+    assert_eq!(field["options"], json!(["Pagi"]), "{body}");
+
     // Top-level `options` shorthand builds a single choice field.
     let (outcome, _, body) = h
         .run_owner_concierge_turn(
@@ -3425,7 +3439,7 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     let mut cfg = GatewayConfig::default();
     cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
-    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[1]}"#.to_owned());
+    *h.provider.classifies.lock().expect("classifies") = Some(is_open_for_it(1));
     let (named, other) = ("app:group:1", "app:group:2");
     let handle = h.owner.handle();
     let (_body, control, _) =
@@ -3487,7 +3501,7 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
         let weighed: Vec<String> = (captured.iter())
             .filter(|request| request.purpose == ModelPurpose::Classify)
             .map(flatten_prompt)
-            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .filter(|prompt| prompt.contains("You speak only when somebody is left waiting"))
             .collect();
         assert_eq!(
             weighed.len(),
@@ -3498,7 +3512,7 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     }
 
     // The owner opens the other group: its question is taken up, and not written a second time.
-    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"answer":[0]}"#.to_owned());
+    *h.provider.classifies.lock().expect("classifies") = Some(is_open_for_it(0));
     let open = json!({ "valve": { "always_answer": ["Tunas Muda", "RT 04"] } });
     h.owner.config_apply(&open).await.expect("applied");
     for _ in 0..150 {
@@ -3522,7 +3536,7 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
     let lesson = "Questions to Joko are for Joko.";
     *h.provider.classifies.lock().expect("classifies") =
-        Some(json!({ "answer": [], "lesson": lesson }).to_string());
+        Some(json!({ "open": false, "lesson": lesson }).to_string());
     let (handle, place) = (h.owner.handle(), "app:group:1");
     let (_body, control, _) =
         crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
@@ -3530,7 +3544,7 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
     let asked = || -> Vec<String> {
         let captured = h.captured.lock().expect("captured");
         (captured.iter().map(flatten_prompt))
-            .filter(|prompt| prompt.contains("Which of the new messages"))
+            .filter(|prompt| prompt.contains("You speak only when somebody is left waiting"))
             .collect()
     };
     for (id, text) in [(1, "I asked Joko, not you"), (2, "Joko, are you coming")] {
@@ -3558,9 +3572,52 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
     assert!(asked[1].contains(lesson), "{}", asked[1]);
 }
 
-/// When nothing usable comes back about who is meant, the question is not passed over in silence.
+/// The model found that message `number` waits for the assistant.
+fn is_open_for_it(number: usize) -> String {
+    json!({ "heard": "a question", "open": true, "message": number, "from": "me", "say": null, "urgent": false })
+        .to_string()
+}
+
+/// Somebody writes `message` in a group; `calls` when the app says that it is for the assistant.
+fn said_in_a_group(place: &str, message: Value, calls: bool, at: Time) -> Percept {
+    let mut payload =
+        json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Joko" });
+    if let (Some(payload), Value::Object(message)) = (payload.as_object_mut(), message) {
+        payload.extend(message);
+    }
+    let joko = ActorId::new("app:user:628111");
+    let mut percept = Percept::minimal(
+        joko.clone(),
+        PlaceId::new(place),
+        Audience::new([joko, ActorId::new("soul")]),
+        at,
+        OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+    );
+    percept.addressees = calls.then(|| ActorId::new("soul")).into_iter().collect();
+    percept
+}
+
+/// The messages of `place` in the log, each with whether it called the assistant.
+fn heard_at(events: &[EventRecord], place: &str) -> Vec<bool> {
+    (events.iter().filter(|event| event.place.as_str() == place))
+        .filter_map(|event| match &event.detail {
+            Some(EventDetail::PerceptMeta { addressees, .. }) => Some(!addressees.is_empty()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_answered_at(events: &[EventRecord], place: &str) -> bool {
+    (events.iter()).any(|event| {
+        event.place.as_str() == place
+            && matches!(&event.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.started")
+    })
+}
+
+/// While nothing usable comes back about who is meant, nobody is taken to have called: the message
+/// is kept, and answered once the model can say that it is for the assistant.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {
+async fn a_group_that_could_not_be_weighed_is_left_alone_until_it_can_be() {
     let mut cfg = GatewayConfig::default();
     cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
@@ -3569,39 +3626,148 @@ async fn a_group_that_could_not_be_weighed_is_read_by_the_assistant() {
     let (_body, control, _) =
         crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
     let tx = control.wait_connected().await;
-    let payload = json!({ "chat_kind": "group", "chat_title": "Tunas Muda", "sender_name": "Joko", "text": "rapat jam berapa" });
-    let joko = ActorId::new("app:user:628111");
-    let percept = Percept::minimal(
-        joko.clone(),
-        PlaceId::new(place),
-        Audience::new([joko, ActorId::new("soul")]),
+    let question = said_in_a_group(
+        place,
+        json!({ "text": "rapat jam berapa" }),
+        false,
         h.clock.now(),
-        OpaquePayload::from_bytes(payload.to_string().as_bytes()),
     );
-    crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept);
+    crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, 1, question);
+    let mut events = Vec::new();
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
+        events = handle.read_events().await.expect("log");
+        if !heard_at(&events, place).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(heard_at(&events, place), [false], "it is kept, for nobody");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let events = handle.read_events().await.expect("log");
+    assert!(!has_answered_at(&events, place), "no guess is made");
+
+    *h.provider.classifies.lock().expect("classifies") = Some(is_open_for_it(0));
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let events = handle.read_events().await.expect("log");
-        let called = (events.iter()).find_map(|event| match &event.detail {
-            Some(EventDetail::PerceptMeta { addressees, .. }) if event.place.as_str() == place => {
-                Some(!addressees.is_empty())
-            }
-            _ => None,
-        });
-        if let Some(called) = called {
-            assert!(called, "the assistant reads it");
-            // What it may say depends on the group, which its instructions know by name.
+        if has_answered_at(&events, place) {
+            assert_eq!(heard_at(&events, place).len(), 1, "it is not written twice");
             crate::settled_events(handle).await;
             let captured = h.captured.lock().expect("captured");
+            let prompts: Vec<String> = captured.iter().map(flatten_prompt).collect();
+            // What it may say depends on the group, which its instructions know by name.
             let named = format!("place={place} [app, group \"Tunas Muda\"]").to_lowercase();
             assert!(
-                (captured.iter().map(flatten_prompt)).any(|p| p.to_lowercase().contains(&named)),
+                prompts.iter().any(|p| p.to_lowercase().contains(&named)),
                 "the prompt names the group"
+            );
+            assert!(
+                prompts
+                    .iter()
+                    .any(|p| p.contains("called: no. This was said to a group that you serve.")),
+                "the assistant knows that nobody called it"
             );
             return;
         }
     }
-    panic!("the message never arrived");
+    panic!("the question was forgotten");
+}
+
+/// In a group of other people the assistant is a guest, also when the group is in both lists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_in_a_group_is_told_so_when_it_weighs_and_when_it_answers() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some(is_open_for_it(0));
+    let (handle, place) = (h.owner.handle(), "app:group:1");
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[place], Vec::new());
+    let tx = control.wait_connected().await;
+    let ask = |id: i64, text: &str| {
+        let question = said_in_a_group(place, json!({ "text": text }), false, h.clock.now());
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, question);
+    };
+    ask(1, "seru ya kemarin");
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !heard_at(&handle.read_events().await.expect("log"), place).is_empty() {
+            break;
+        }
+    }
+    let join = json!({ "valve": { "guest_in": ["tunas muda"], "always_answer": ["tunas muda"] } });
+    h.owner.config_apply(&join).await.expect("applied");
+    assert_eq!(
+        h.owner.config_snapshot().valve.guest_in,
+        [format!("tunas muda ({place})")],
+        "the group is kept by its id"
+    );
+
+    ask(2, "rapat jam berapa");
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if has_answered_at(&handle.read_events().await.expect("log"), place) {
+            crate::settled_events(handle).await;
+            let captured = h.captured.lock().expect("captured");
+            let prompts: Vec<String> = captured.iter().map(flatten_prompt).collect();
+            let is_told = |what: &str| prompts.iter().any(|prompt| prompt.contains(what));
+            assert!(is_told("You are a GUEST"));
+            assert!(!is_told("You are a HOST"));
+            assert!(is_told(
+                "called: no. This was said to a group of other people"
+            ));
+            return;
+        }
+    }
+    panic!("the question was not answered");
+}
+
+/// People quote the assistant also to laugh about it. Only in a group that nobody opened to it does
+/// a quote always call it, as nothing is weighed there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_of_the_assistant_is_weighed_with_what_it_quotes() {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.always_answer = vec!["Tunas Muda".to_owned()];
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    *h.provider.classifies.lock().expect("classifies") = Some(r#"{"open":false}"#.to_owned());
+    let (open, closed) = ("app:group:1", "app:group:2");
+    let handle = h.owner.handle();
+    let (_body, control, _) =
+        crate::guest_tests::spawn_mock_body_with_caps(handle, "app", &[open, closed], Vec::new());
+    let tx = control.wait_connected().await;
+    let quoting = |quoted: &str, title: &str| {
+        json!({
+            "text": "haha", "chat_title": title,
+            "quoted_text": quoted, "quoted_from": { "name": "Mono", "me": true },
+        })
+    };
+    let said = [
+        (open, quoting("Kumpul jam 6.", "Tunas Muda")),
+        (open, quoting("Hari apa?", "Tunas Muda")),
+        (closed, quoting("Kumpul jam 6.", "RT 04")),
+    ];
+    for (id, (place, message)) in (1..).zip(said) {
+        let percept = said_in_a_group(place, message, true, h.clock.now());
+        crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
+    }
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        events = handle.read_events().await.expect("log");
+        if heard_at(&events, open).len() + heard_at(&events, closed).len() == 3 {
+            break;
+        }
+    }
+    let mut called = heard_at(&events, open);
+    called.sort_unstable();
+    assert_eq!(called, [false, true], "an answer to its question is for it");
+    assert_eq!(heard_at(&events, closed), [true]);
+    let captured = h.captured.lock().expect("captured");
+    let weighed = (captured.iter().map(flatten_prompt))
+        .find(|prompt| prompt.contains("You speak only when somebody is left waiting"))
+        .expect("weighed");
+    assert!(
+        weighed.contains(r#"0. Joko: [replying to you: "Kumpul jam 6."] haha"#),
+        "{weighed}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

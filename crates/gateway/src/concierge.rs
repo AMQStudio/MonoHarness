@@ -40,7 +40,7 @@ mod config_inspect;
 mod config_set;
 mod harness_change;
 mod interaction_request;
-mod open_groups;
+pub(crate) mod open_groups;
 mod people_manage;
 pub use people_manage::persons_patch_json;
 mod peer_contact;
@@ -279,11 +279,40 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 150,
             ),
         ),
-        make_descriptor(
-            CAP_INTERACTION_REQUEST,
-            "Display a generic interactive card to the owner on the active surface without touching /settings (supports secret_input written directly to secrets.toml without entering LLM context, form, oauth_link, qr_or_code, live_status). JSON payload: {\"title\": \"...\", \"prompt\": \"...\", \"kind\": \"secret_input|form|oauth_link|qr_or_code|live_status\", ...}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "kind?": "string: form (a question with fields to fill in or choices to press), secret_input, oauth_link, qr_or_code or live_status",
+                "title?": "string",
+                "prompt?": "string: what is asked or shown, in the person's language",
+                "fields?": [{
+                    "key?": "string",
+                    "label?": "string",
+                    "description?": "string",
+                    "options?": [],
+                    "default_value?": "string",
+                }],
+                "options?": [],
+                "key?": "string: for secret_input, the name of the secret",
+                "section?": "string: for secret_input: env, top or provider",
+                "help_url?": "string",
+                "url?": "string: for oauth_link",
+                "code?": "string",
+                "qr_data?": "string",
+                "expires_in_secs?": "integer",
+                "message?": "string: for live_status",
+                "progress_pct?": "integer",
+                "can_confirm?": "bool",
+                "plugin_id?": "string",
+                "auto_start_plugin?": "string",
+                "soul_id?": "string",
+            }),
+            &[],
+            make_descriptor(
+                CAP_INTERACTION_REQUEST,
+                "Show the owner a card in this chat, so that nobody has to open the settings. What is typed into secret_input goes to secrets.toml, and you never see it.",
+                true,
+                150,
+            ),
         ),
         with_arguments(
             json!({
