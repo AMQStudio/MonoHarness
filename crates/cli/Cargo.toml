@@ -18,6 +18,7 @@ monoharness-reason = { workspace = true }
 monoharness-store = { workspace = true }
 monoharness-web = { workspace = true }
 monoharness-workspace = { path = "../../crates/workspace" }
+monoharness-script = { path = "../script" }
 monoharness-valve = { path = "../../crates/valve" }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 serde = { workspace = true }

@@ -566,6 +566,29 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         secret: None,
     },
     DomainSpec {
+        id: "plugin.publish",
+        title: "Put a new app to work",
+        title_id: "Pakai aplikasi baru",
+        area: "plugins",
+        risk: ActionRisk::Risky,
+        // The card says what the draft itself may do.
+        consequence: Some("The app that the assistant wrote starts to work."),
+        consequence_id: Some("Aplikasi yang ditulis asisten mulai bekerja."),
+        schema: r#"{"plugin_id":"string (written with system.plugin_write)"}"#,
+        secret: Some(("key", "")),
+    },
+    DomainSpec {
+        id: "plugin.restore",
+        title: "Go back to an older version",
+        title_id: "Kembali ke versi sebelumnya",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string","version?":"integer (the one before, when left out)"}"#,
+        secret: None,
+    },
+    DomainSpec {
         id: "plugin.update",
         title: "Update or restart an app",
         title_id: "Perbarui atau mulai ulang aplikasi",
@@ -904,7 +927,12 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
             })
         }
         "channel.create" | "soul.create" | "schedule.create" | "memory.keep" | "skill.create"
-        | "plugin.install" | "provider.add" => Ok(Value::Null),
+        | "plugin.install" | "plugin.publish" | "provider.add" => Ok(Value::Null),
+        "plugin.restore" => {
+            let id = req_str(input, "plugin_id")?;
+            let version = crate::concierge::plugin_write::current_version(owner, id);
+            Ok(json!(version))
+        }
         "soul.rename" => {
             let sid = req_str(input, "soul_id")?;
             Ok(current_soul_obj(owner, sid)
@@ -1561,6 +1589,20 @@ pub async fn apply_action(
                 to: json!(action),
                 result: res,
                 undo,
+            })
+        }
+        "plugin.publish" | "plugin.restore" => {
+            req_str(input, "plugin_id")?;
+            let (result, undo) = if id == "plugin.publish" {
+                crate::concierge::plugin_write::publish(owner, input, secret).await?
+            } else {
+                crate::concierge::plugin_write::restore(owner, input).await?
+            };
+            Ok(ActionApplied {
+                from,
+                to: result["version"].clone(),
+                result,
+                undo: Some(undo),
             })
         }
         "plugin.for_assistant" => {

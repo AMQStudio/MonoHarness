@@ -38,6 +38,7 @@ mod numbers;
 pub mod owner;
 pub mod percept_commands;
 pub mod plugin_context;
+mod plugin_keys;
 mod plugin_looks;
 pub mod plugins;
 pub mod prequeue;
@@ -153,6 +154,7 @@ pub use owner::{
     AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
     GatewayOwner, OwnerMode, OwnerParams, ReloadReport, UnseenTurn, write_provider_key,
 };
+pub use plugin_keys::plugin_key_names;
 pub use plugins::{
     ActivityText, AssistantScope, BuiltinExtension, CapabilityKind, ENV_BODY_STATE_DIR,
     ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, HookEvent, HookOnFailure,

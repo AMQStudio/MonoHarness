@@ -541,7 +541,7 @@ impl GatewayOwner {
             return Ok(());
         };
         let main = self.plugin_env_context_for(None)?;
-        if !(crate::readiness::probe_plugin_setup(plugin, &main).await).ready {
+        if !(self.plugin_readiness(plugin, &main).await).ready {
             let off = json!({ "plugins": { id: { "enabled": false } } });
             self.config_apply(&off).await?;
         }
@@ -572,11 +572,7 @@ impl GatewayOwner {
             self.plugin_env_context_for(Some(&from))?,
             self.plugin_env_context_for(Some(to))?,
         );
-        if self.plugin_on(to, id)
-            && crate::readiness::probe_plugin_setup(plugin, &gets)
-                .await
-                .ready
-        {
+        if self.plugin_on(to, id) && self.plugin_readiness(plugin, &gets).await.ready {
             return Err(AdminError::invalid_params(format!(
                 "assistant '{to}' has a connection of its own to '{id}': switch that off first"
             )));
@@ -786,7 +782,8 @@ impl GatewayOwner {
         }
         let env_ctx = self.plugin_env_context_for(soul_id)?;
         let step = match plugin {
-            Some(plugin) => crate::readiness::probe_plugin_setup(plugin, &env_ctx)
+            Some(plugin) => self
+                .plugin_readiness(plugin, &env_ctx)
                 .await
                 .effective_setup_steps(id)
                 .into_iter()
@@ -804,6 +801,16 @@ impl GatewayOwner {
             .ok_or_else(|| {
                 AdminError::invalid_params(format!("plugin '{id}' has nothing to connect"))
             })
+    }
+
+    /// What `plugin` says is left to set up, with its keys out of `env`.
+    pub(crate) async fn plugin_readiness(
+        &self,
+        plugin: &crate::config::PluginConfig,
+        env: &crate::plugins::PluginEnvContext,
+    ) -> crate::readiness::Readiness {
+        let all = self.effective_plugins();
+        crate::plugin_keys::readiness(self.handle.router(), plugin, &all, env, true).await
     }
 
     /// Shows the card of a setup step whose command talks to a phone or a website. `None` for a
@@ -839,7 +846,10 @@ impl GatewayOwner {
         let run = crate::interactions::SetupRun {
             command: command.clone(),
             args: step.command_args.clone(),
-            envs: crate::plugins::build_plugin_env(&plugin.id, env_ctx),
+            envs: crate::plugins::build_plugin_env(
+                &plugin.id,
+                &env_ctx.only_for(self.handle.router(), plugin),
+            ),
             starts: starts_for.map(|soul| self.starter(&plugin.id, soul)),
         };
         self.interactions()

@@ -48,7 +48,9 @@ pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;
 mod plugin_config;
 mod plugin_manage;
+pub(crate) mod plugin_write;
 mod rbac_manage;
+mod records;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
@@ -81,6 +83,8 @@ pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
 /// Read-only installable plugin catalog discovery (`official-catalog.json` + online presets).
 /// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
 pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
+/// Writes the draft of a plugin that the owner asked for.
+pub const CAP_PLUGIN_WRITE: &str = "system.plugin_write";
 /// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
 pub const CAP_INTERACTION_REQUEST: &str = "system.interaction_request";
 
@@ -118,7 +122,7 @@ pub const CAP_HARNESS_STATE: &str = "harness.state";
 pub const CAP_MEMORY_SEARCH: &str = "memory.search";
 /// Reads what people wrote in the chats of connected apps.
 pub const CAP_CHATS_READ: &str = "chats.read";
-pub use monoharness_valve::CAP_OWNER_TELL;
+pub use monoharness_valve::{CAP_OWNER_TELL, CAP_RECORDS_KEEP, CAP_RECORDS_READ};
 
 /// Whether the harness must say who called a capability and from which conversation.
 pub(crate) fn needs_provenance(capability_id: &str) -> bool {
@@ -130,7 +134,10 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_MEMORY_SEARCH
             | CAP_CHATS_READ
             | CAP_OWNER_TELL
+            | CAP_RECORDS_KEEP
+            | CAP_RECORDS_READ
             | CAP_SOUL_MANAGE
+            | CAP_PLUGIN_WRITE
     )
 }
 
@@ -275,6 +282,27 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 true,
                 150,
             ),
+        ),
+        with_arguments(
+            json!({
+                "plugin_id": "string: small letters, digits and -",
+                "code?": "string: the whole plugin.js",
+                "edits?": [{ "old": "string: stands once in the file", "new": "string" }],
+            }),
+            &[],
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    undoable: true,
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_PLUGIN_WRITE,
+                    "Give this app a new tool that it does not have yet, such as a connection to a service or shop that has no app of its own here, or change one that you wrote before. Only when the person asks for it. Read the skill plugin-creator first (skill.read), then write the draft here: it is checked at once and runs nowhere until the person applies the card of plugin.publish. With plugin_id alone it gives back the present code. When a service needs a key, that card asks for it: never ask for a key in the chat.",
+                    true,
+                    400,
+                )
+            },
         ),
         with_arguments(
             json!({
@@ -531,6 +559,39 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             make_descriptor(
                 CAP_CHATS_READ,
                 "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected; \"at\" is when each was written, and \"tomorrow\" or \"this week\" in it counts from that day. Without chat and words: the chats that have messages.",
+                false,
+                60,
+            ),
+        ),
+        with_arguments(
+            json!({
+                "what?": "string: what is kept, complete, in the owner's language: what was ordered, booked or promised, how much, for whom",
+                "thing?": "string: only for what one alone can have at a time: the doctor, room, table or number, by the name in your instructions. Everybody is told that it is taken, so never a person who writes to you",
+                "other_than?": "string[]: only after UNKNOWN_THING, the 'things' list it returned when this really is a different one",
+                "from?": "string: 2026-12-28 16:00, local time, or 2026-12-28 for a day",
+                "until?": "string: like from",
+                "id?": "integer: changes this record; what is left out stays",
+                "cancel?": "bool: with id, takes the record away",
+                "assistant?": "string: id of the assistant that keeps it, when that is not you; only for the owner",
+            }),
+            &[],
+            make_descriptor(
+                CAP_RECORDS_KEEP,
+                "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
+                false,
+                60,
+            ),
+        ),
+        with_arguments(
+            json!({
+                "words?": "string: one to three words to look for",
+                "from?": "string: 2026-12-28 16:00, local time, or 2026-12-28 for a day",
+                "until?": "string: like from",
+            }),
+            &[],
+            make_descriptor(
+                CAP_RECORDS_READ,
+                "Look at what was kept while people were served: orders, appointments, and what they wanted passed on, such as complaints. For somebody who writes to you: what is kept for them, and what is taken and when. For the owner: all of it, with who, by all assistants you look after.",
                 false,
                 60,
             ),
@@ -794,11 +855,14 @@ async fn execute_concierge_action_with_provenance(
         CAP_MEMORY_SEARCH => handle_memory_search(owner, payload, prov).await,
         CAP_CHATS_READ => chats::handle_chats_read(owner, payload, prov).await,
         CAP_OWNER_TELL => chats::handle_owner_tell(owner, payload, prov).await,
+        CAP_RECORDS_KEEP => records::handle_records_keep(owner, payload, prov).await,
+        CAP_RECORDS_READ => records::handle_records_read(owner, payload, prov).await,
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
         CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
+        CAP_PLUGIN_WRITE => plugin_write::handle_plugin_write(owner, payload, prov).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,

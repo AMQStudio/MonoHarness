@@ -62,6 +62,7 @@ impl CapabilityText {
             "skill.read"
                 | "memory.search"
                 | "chats.read"
+                | "records.read"
                 | "receipt.read"
                 | "tool.describe"
                 | "task.start"
@@ -81,7 +82,9 @@ impl CapabilityText {
             ),
             subject: manifest.subject.or_else(|| match id {
                 "task.start" => Some("title".to_owned()),
-                "system.plugin_manage" | "system.plugin_config" => Some("plugin_id".to_owned()),
+                "system.plugin_manage" | "system.plugin_config" | "system.plugin_write" => {
+                    Some("plugin_id".to_owned())
+                }
                 _ => None,
             }),
             activity: if manifest.activity.is_empty() {
@@ -309,6 +312,13 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Memberi tahu pemilik",
             "Pemilik diberi tahu",
         ],
+        "records.keep" => ["Noting it down", "Noted it down", "Mencatat", "Dicatat"],
+        "records.read" => [
+            "Looking at the records",
+            "Looked at the records",
+            "Melihat catatan",
+            "Catatan dilihat",
+        ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",
             "Changed settings",
@@ -320,6 +330,12 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Looked at the connected apps",
             "Mengecek aplikasi yang tersambung",
             "Mengecek aplikasi yang tersambung",
+        ],
+        "system.plugin_write" => [
+            "Writing the app {subject}",
+            "Wrote the app {subject}",
+            "Menulis aplikasi {subject}",
+            "Aplikasi {subject} ditulis",
         ],
         "system.people_manage" => [
             "Managing people",

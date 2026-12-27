@@ -9,6 +9,9 @@
   types and helpers (`SpeakKind`, `SpeakCheckOutput`, `build_speak_check_request`,
   `parse_speak_check_output`, `should_speak_at_level`) are removed; internal channels share the
   group weigher (`build_group_request`, `parse_group_output`).
+- A plugin starts only with the keys of `secrets.toml` that it names: a secret setting, an argument such
+  as `--token-env NAME`, or what its `status --json` says is missing. The official plugins name theirs.
+  A plugin of your own that reads a key without naming it has to name it.
 
 - `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
   `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
@@ -49,6 +52,13 @@
   provider dialects so relays can match the format version without parsing prompts. Non-weighing
   requests omit this header.
 
+### Plugins
+
+- Ask an assistant for a connection or a tool that does not exist yet, and it writes a plugin for it.
+  A card shows what the plugin may do and asks for its key before anything runs. You can have it
+  changed in the chat, and go back to an older version.
+- The skills that ship with MonoHarness are offered to the assistant without being installed first.
+
 ### Models
 
 - A question card whose fields a model writes as text is shown. It was refused again and again, and
@@ -64,6 +74,10 @@
   is read without loading it all and without writing to the disk.
 - Under a question that an assistant passes on to you from a customer, a button opens the chat with that
   customer.
+- An assistant that answers other people keeps records of them: orders, appointments, promises and
+  what it passed on to you. It knows them in every chat and after a restart, and two people cannot get the same hour
+  even when they write the same doctor or room in two ways (an unknown name is checked against names already in use first).
+  Each person sees only their own; you see all of them, and correct or cancel them, by asking.
 - `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
   version looks and moves exactly like MonoHarness without copying anything.
 - On a narrow phone, or with the page made much larger, a setting keeps its words whole. Before, a
