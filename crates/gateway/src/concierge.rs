@@ -660,6 +660,16 @@ fn parse_concierge_args(payload: &[u8]) -> Result<Map<String, Value>, ConciergeO
     })
 }
 
+/// A list or an object that the model wrote out as text inside its call, as many small models do
+/// with arguments that have parts; anything else as it is. Only for arguments that are never words.
+fn as_meant(value: Value) -> Value {
+    let written = value.as_str().map(serde_json::from_str::<Value>);
+    match written {
+        Some(Ok(meant)) if meant.is_array() || meant.is_object() => meant,
+        _ => value,
+    }
+}
+
 fn extract_action_str(args: &Map<String, Value>) -> Option<&str> {
     args.get("action")
         .or_else(|| args.get("op"))
