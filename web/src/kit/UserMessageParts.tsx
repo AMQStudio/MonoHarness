@@ -1,6 +1,6 @@
 import { type TextMessagePartProps } from "@assistant-ui/react";
 import { Download } from "lucide-react";
-import { useEffect, useRef, useState, type FC } from "react";
+import { useEffect, useMemo, useRef, useState, type FC } from "react";
 import { type AttachmentInfo } from "../api/types";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button, buttonVariants } from "./ui/button";
@@ -10,9 +10,33 @@ import { LinkedText } from "./LinkedText";
 import { useT } from "./useT";
 import { classifyAttachmentMeta, AttachmentTypeBadge } from "./AttachmentTypeBadge";
 
-export const UserText: FC<TextMessagePartProps> = ({ text }) => (
-  <span className="whitespace-pre-wrap break-words"><LinkedText text={extractAttachmentMarkers(text).text} /></span>
-);
+const LONG = { lines: 20, letters: 1600 };
+const SHOWN = { lines: 8, letters: 600 };
+
+/** The beginning of a text that would fill several screens; `null` for a shorter one. */
+export function beginningOf(text: string): string | null {
+  const lines = text.split("\n");
+  if (lines.length <= LONG.lines && text.length <= LONG.letters) return null;
+  return `${lines.slice(0, SHOWN.lines).join("\n").slice(0, SHOWN.letters).trimEnd()}…`;
+}
+
+/** What the person wrote. Of a long text, such as a pasted table, only the beginning until a press. */
+export const UserText: FC<TextMessagePartProps> = ({ text }) => {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  const whole = extractAttachmentMarkers(text).text;
+  const beginning = useMemo(() => beginningOf(whole), [whole]);
+  return (
+    <>
+      <span className="whitespace-pre-wrap break-words"><LinkedText text={all ? whole : beginning ?? whole} /></span>
+      {beginning === null ? null : (
+        <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="mt-1.5 block min-h-6 max-md:min-h-11 rounded-md text-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current">
+          {all ? t.showLess : t.showAll}
+        </button>
+      )}
+    </>
+  );
+};
 
 export function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () => void; onSend: (text: string) => void }) {
   const t = useT();

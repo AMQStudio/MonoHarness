@@ -283,3 +283,22 @@ describe("a request", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Message Mono…");
   });
 });
+
+describe("a long message of the person", () => {
+  const rows = Array.from({ length: 300 }, (_, i) => `row ${i}`).join("\n");
+  const showMessage = (text: string) => renderWithStore(<Chat />, chatStoreState([{ id: "u1", role: "user", text }, asstMsg("a1", [ev.speech("1", "Done.")])]));
+
+  it("shows its beginning, and all of it at a press", () => {
+    showMessage(rows);
+    expect(screen.queryByText(/row 299/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(screen.getByText(/row 299/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText(/row 299/)).toBeNull();
+  });
+
+  it("leaves a message of a few lines as it is", () => {
+    showMessage("one\ntwo\nthree");
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+});
