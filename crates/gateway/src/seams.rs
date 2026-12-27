@@ -392,7 +392,7 @@ impl Doors for ValveDoorController {
         if (self.router.as_ref()).is_some_and(|r| !r.can_be_said(action, assistant)) {
             return DoorDecision::Refuse {
                 rule: "app.not_connected".to_owned(),
-                reason: crate::waist2::NOT_SENT.to_owned(),
+                reason: crate::waist2::APP_AWAY.to_owned(),
             };
         }
         if let Some(reason) = crate::concierge::unknown_setting(action) {
@@ -606,7 +606,7 @@ impl DoorController for ValveDoorController {
         next.rbac = config.rbac.clone();
         next.answer_everyone = config.valve.answer_everyone;
         next.never_answer.clone_from(&config.valve.never_answer);
-        next.always_answer.clone_from(&config.valve.always_answer);
+        next.always_answer = config.valve.answered();
         self.valve.set_config(next);
         // `[[person]]` edits take effect on the next message: registered people and the owner
         // come from the configuration, so guests are everyone else.

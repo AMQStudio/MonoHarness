@@ -375,6 +375,9 @@ pub struct EventTranscriptMeta {
 pub struct RenderExtras {
     /// Decoded UTF-8 payloads for `VisibleScope`-authorized `EventId`s in `plan`.
     pub event_payloads: BTreeMap<EventId, String>,
+    /// Messages in a group that called nobody, and whether the assistant serves that group
+    /// (`UNCALLED_MEMBER`).
+    pub uncalled: BTreeMap<EventId, bool>,
     /// Optional structured metadata for `Action`/`Receipt`/`Verdict` events in `plan`.
     pub event_meta: BTreeMap<EventId, EventTranscriptMeta>,
     /// Optional explicit credence `[0.0, 1.0]` for recalled items.
@@ -513,6 +516,10 @@ impl RenderExtras {
                     let text = if matches!(rec.kind, monoharness_core::EventKind::Percept) {
                         let message = serde_json::from_str(&raw).unwrap_or_default();
                         let words = self.words_of_app_message(&message, &app_messages);
+                        if let Some(role) = message[monoharness_protocol::UNCALLED_MEMBER].as_str()
+                        {
+                            self.uncalled.insert(eid, role == "host");
+                        }
                         if let Some(id) = message["message_id"].as_str() {
                             app_messages.insert(id.to_owned(), eid);
                         }
@@ -927,8 +934,14 @@ private: say nothing about the owner's life, other people, other chats, how you 
 speech: their language and tone, as short as people write in a messenger, at most one question. No headings, no tables, no names of files, tools or programs. Do not say \"the owner\" to them: use the name your instructions give, else say \"we\".
 ";
 
+/// Why the assistant reads a message of a group that did not call it, in a group that it serves.
+const NOBODY_CALLED_THE_HOST: &str = "called: no. This was said to a group that you serve. When it asks for something your instructions are about, answer, also when you can only say that you do not know and will ask. When they talk with each other, or you cannot tell what is meant, it was not for you: answer only NO_REPLY and ask nothing.\n";
+
+/// The same in a group where the assistant only joins in.
+const NOBODY_CALLED_THE_GUEST: &str = "called: no. This was said to a group of other people, where you only join in, and it is a guess that you have the answer. Give the answer when you have it. When you do not have it, they talk with each other, or you cannot tell what is meant, it was not for you: answer only NO_REPLY and ask nothing.\n";
+
 /// How the assistant that has a messaging app changes who is answered there.
-const WHOM_TO_ANSWER: &str = "This is a setting that the app keeps to, and only the setting counts: a note, a file or a promise changes nothing. When the owner says where or whom you may answer, or may not, call system_config_set in the same turn, before you say that it is so, with the whole list: {\"valve.always_answer\": [\"<full name of the group as chats_read gives it, or a phone number>\"]}. Answer only in one group means that this group alone is in the list and valve.answer_everyone is false. Whom you must leave alone goes into valve.never_answer. When the owner wrote there and got no answer, they wrote from a number that is not known as theirs: their group has to be in the list too. The list is all it takes: every message there then comes to you and you choose each time whether it needs an answer, so make no schedule that watches the same chat.";
+const WHOM_TO_ANSWER: &str = "This is a setting that the app keeps to, and only the setting counts: a note, a file or a promise changes nothing. When the owner says where or whom you may answer, or may not, call system_config_set in the same turn, before you say that it is so, with the whole list: {\"valve.always_answer\": [\"<full name of the group as chats_read gives it, or a phone number>\"]}. Answer only in one group means that this group alone is in the list and valve.answer_everyone is false. In a group in that list you serve: what is asked there about your instructions is yours. A group of other people where the owner only wants you to join in, such as a class or friends (\"join in there, answer when you know it\"), goes into {\"valve.guest_in\": [\"<full name of the group>\"]} instead: there you answer only what you know, and only when nobody else does. When their words can mean both, take valve.guest_in. Where you may only read along and never write, and whom you must leave alone, goes into valve.never_answer. Then say in one sentence what you are there. When the owner wrote there and got no answer, they wrote from a number that is not known as theirs: their group has to be in the list too. The list is all it takes: every message there then comes to you and you choose each time whether it needs an answer, so make no schedule that watches the same chat.";
 
 /// Told to the assistant in its owner's chat while it answers everybody.
 const WHAT_OTHERS_KNOW: &str = "others: in the connected apps you also answer people the owner does not name, such as customers. There you see only your own instructions and your records of that person: no files, no memory, nothing from this chat. So whatever they may be told (what others call the owner, prices, area, hours, what is sold out, what must not be promised) goes into your instructions at once: harness_change with soul.character, the whole text, at every change. Ask the owner for what is missing there, one question at a time over the days: every kind of work or goods with its price, how much fits into a day, who else is no customer (family, staff, suppliers). What somebody asked and you could not answer, ask the owner about, and put the answer there, so that it is asked only once. Everybody who writes is served with them, so never anything private and nothing about one customer: what a customer ordered, booked or was promised you keep there with records_keep; look at it with records_read when the owner asks who comes or what is open, correct or cancel it there when they say so, and keep there what blocks a thing for everybody, such as a day off or an hour taken by phone (thing, from, until). When the owner says what one person may do (wife, staff, a pupil), harness_change with people.allow is what makes it so: name, number, what they may ask, and under sees the files they need for it, such as the stock; a note about it does nothing. With group instead of a number it counts for everybody who writes in that group and only there, so the group of the board can see the books that no other group sees. With the name everybody it counts for all who write. When somebody is no longer on the board, in the team or in the family, first, in the same turn and before any other change, a harness_change of its own with people.allow for that person: name, number and may empty. It holds at once, also in the group; new instructions wait for a button and do not take it away. Ask for the number if you do not have it, and tell the owner to take the person out of the group, whose members read every answer there.";
@@ -2258,6 +2271,15 @@ fn render_trigger(sections: &ContextSections, extras: &RenderExtras) -> String {
             out.push_str(&render_segment(seg, extras, None));
             out.push('\n');
         }
+        let mut triggers = (sections.coalesced_triggers.iter()).chain(sections.trigger.iter());
+        let serves = triggers.try_fold(false, |serves, seg| {
+            Some(serves | extras.uncalled.get(&seg.event_id?)?)
+        });
+        out.push_str(match serves {
+            Some(true) => NOBODY_CALLED_THE_HOST,
+            Some(false) => NOBODY_CALLED_THE_GUEST,
+            None => "",
+        });
     }
     out.push_str("[/TRIGGER]");
     out

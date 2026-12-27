@@ -17,6 +17,7 @@ mod workers;
 pub(crate) use context_emit::is_core_run_read;
 pub(crate) use context_emit::refresh_waiting_plan;
 pub use context_emit::{core_tool_flags, door_refusal_detail};
+pub(crate) use logical::newest_words;
 pub use logical::{UNREAD_MESSAGE, build_fallback_task_report};
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub use restart::{has_unfinished_work, recorded_percept};

@@ -10,6 +10,7 @@ pub(super) struct RawValve {
     answer_everyone: Option<bool>,
     never_answer: Option<Vec<String>>,
     always_answer: Option<Vec<String>>,
+    guest_in: Option<Vec<String>>,
     cedar_abac: Option<bool>,
     line2_scope: Option<bool>,
     taint_blocking: Option<bool>,
@@ -73,6 +74,7 @@ pub(super) fn validate_valve(
     valve.answer_everyone = raw.answer_everyone.unwrap_or(valve.answer_everyone);
     valve.never_answer = raw.never_answer.unwrap_or_default();
     valve.always_answer = raw.always_answer.unwrap_or_default();
+    valve.guest_in = raw.guest_in.unwrap_or_default();
     valve.cedar_abac = raw.cedar_abac.unwrap_or(valve.cedar_abac);
     valve.line2_scope = raw.line2_scope.unwrap_or(valve.line2_scope);
     valve.taint_blocking = raw.taint_blocking.unwrap_or(valve.taint_blocking);

@@ -80,7 +80,20 @@ By default an assistant answers the owner and the people the owner added; messag
 |---|---|
 | `answer_everyone` | Everybody who writes is answered, for a shop or an organisation. |
 | `never_answer` | People and groups that are never answered, whatever else is set. |
-| `always_answer` | People and groups that are answered although `answer_everyone` is off. In a group named here nobody has to call the assistant: a small request to the model weighs which messages it answers, less often the busier the group is. In doubt it waits 30 seconds and looks again. What people there say it should leave alone is kept in `group_lessons.json` in the data folder; delete the file to forget it. |
+| `always_answer` | People and groups that are answered although `answer_everyone` is off. The assistant serves a group named here: a question on what its instructions are about is its own, and nobody has to call it. |
+| `guest_in` | Groups of other people where the assistant joins in without being called, such as a class. It answers only what it knows, after 30 seconds in which nobody else did. In doubt it is silent. A group in both lists counts as one of these. |
+
+In the groups of the last two lists a small request to the model reads what nobody addressed to the assistant, less often the busier the group is. It answers one question: who is left waiting if the assistant stays silent, and for whom?
+
+| What is open | What the assistant does |
+|---|---|
+| Nothing: news, thanks, jokes, small talk | It is silent. |
+| Something for the assistant, by its name, by what it said before, or because it serves the group | It answers, also when it can only say that it does not know. |
+| Something that anybody could answer, and it knows the answer | It waits 30 seconds, looks again and answers if nobody did. |
+| Something for a certain person, or it does not know the answer | It is silent. |
+| Somebody can be harmed within minutes, and it knows what to do | It answers at once. |
+
+A quote of the assistant is read like this too, unless it answers a question of the assistant. While the model cannot say who is meant, the assistant stays silent there and asks again for ten minutes; after that it tells you once in your chat. What people there say it should leave alone is kept in `group_lessons.json` in the data folder; delete the file to forget it.
 
 An entry is a phone number, the name somebody writes under, or the full name of a group. A number matches however it is written: `0812…`, `62812…` and `+62 812…` are the same one. A longer number with the same end is somebody else. A number is safer than a name, which anybody can take.
 
