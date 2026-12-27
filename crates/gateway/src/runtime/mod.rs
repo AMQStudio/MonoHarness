@@ -1021,25 +1021,23 @@ fn process_one(
             );
         }
     }
-    // Shared-user-memory promotion: structured belief/fact events about a
-    // person are copied (with provenance) into the shared store when this
-    // soul's registry config allows writes. Private soul memory (raw
-    // history, promises, personality) never promotes.
+    // Shared-user-memory promotion: belief events are copied (with provenance) into the
+    // shared store when this soul's registry config allows writes. Private soul memory (raw
+    // history, promises, personality) never promotes, nor how much an actor is trusted
+    // (`ActorFacts`), which is numbers and no words.
     if let Some(um) = &ctx.user_memory {
         let has_candidates = new_events
             .iter()
-            .any(|e| matches!(e.kind, EventKind::BeliefChanged | EventKind::ActorFacts));
+            .any(|e| e.kind == EventKind::BeliefChanged);
         if has_candidates {
             let soul_str = core.state().soul_actor_id.as_str().to_owned();
             let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
             let (_cats, write) = reg.user_memory_access(&soul_str);
             if write {
                 for e in &new_events {
-                    let category = match e.kind {
-                        EventKind::BeliefChanged => "preference",
-                        EventKind::ActorFacts => "fact",
-                        _ => continue,
-                    };
+                    if e.kind != EventKind::BeliefChanged {
+                        continue;
+                    }
                     let text: String = String::from_utf8_lossy(e.payload.as_bytes())
                         .chars()
                         .take(500)
@@ -1050,7 +1048,7 @@ fn process_one(
                     }
                     let fact = crate::user_memory::UserFact {
                         person_id: e.actor.as_str().to_owned(),
-                        category: category.to_owned(),
+                        category: "preference".to_owned(),
                         key: None,
                         text: text.clone(),
                         origin_soul_id: soul_str.clone(),
