@@ -234,11 +234,12 @@ const Conversation = memo(function Conversation({
   const messages = useMemo(() => withoutSilentRuns(loaded), [loaded]);
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, displayPlace));
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-  // One live region: what the turn does now, a request, then the answer. Never the seconds.
+  // One live region: what the turn does now, a request, then the answer, or takeover state changes. Never the seconds.
   const locale = useStore((s) => s.resolvedLocale);
+  const takeoverAnnouncement = useStore((s) => (s.takeoverAnnouncement?.place === displayPlace ? s.takeoverAnnouncement.text : ""));
   const status = lastAssistant ? statusOf(lastAssistant, locale, t) : null;
   const answer = lastAssistant?.status === "completed" ? lastAssistant.text.trim().slice(0, 600) : "";
-  const announcement = status ? sentenceText(status.sentence) : answer ? `${t.responseComplete} ${answer}` : "";
+  const announcement = takeoverAnnouncement || (status ? sentenceText(status.sentence) : answer ? `${t.responseComplete} ${answer}` : "");
   const sendMessage = useStore((s) => s.sendMessage);
   const regenerate = useStore((s) => s.regenerate);
   const activeSoulId = useStore((s) => s.activeSoulId);

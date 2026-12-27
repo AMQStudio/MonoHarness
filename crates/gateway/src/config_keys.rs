@@ -67,6 +67,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "valve.quiet_hours_start",
     "valve.quiet_hours_end",
     "valve.proactive_cap",
+    "valve.owner_takeover_minutes",
     "embed.backend",
     "embed.model_ver",
     "embed.dim_d",

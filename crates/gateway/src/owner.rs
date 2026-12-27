@@ -985,6 +985,111 @@ impl GatewayOwner {
         }
     }
 
+    /// Reads the live owner-takeover status for `place` under `soul_id`.
+    pub async fn takeover_status(
+        &self,
+        soul_id: Option<&str>,
+        place: &str,
+    ) -> Result<crate::runtime::TakeoverSnapshot, AdminError> {
+        self.handle
+            .takeover_status(soul_id, place)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Explicitly activates or extends owner takeover on `place` for `soul_id`.
+    pub async fn takeover_start(
+        &self,
+        soul_id: &str,
+        place: &str,
+        duration_minutes: Option<u32>,
+    ) -> Result<crate::runtime::TakeoverSnapshot, AdminError> {
+        self.handle
+            .takeover_start(
+                soul_id,
+                place,
+                duration_minutes,
+                monoharness_valve::TakeoverSource::Explicit,
+            )
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Clears owner takeover immediately on `place` for `soul_id`, triggering catch-up reading
+    /// when unanswered messages arrived during takeover.
+    pub async fn takeover_return(
+        &self,
+        soul_id: &str,
+        place: &str,
+    ) -> Result<(crate::runtime::TakeoverSnapshot, bool), AdminError> {
+        self.handle
+            .takeover_return(soul_id, place)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Sends an owner reply directly to a connected-app chat over Waist-2 `chat.speak`, records
+    /// the message (`from_me: true`, `source: "webui_takeover"`), stops any active assistant turn,
+    /// and starts/resets the takeover timer.
+    ///
+    /// Returns `Ok((message_event_id, timestamp_ms, takeover_snapshot))`.
+    pub async fn owner_reply_to_place(
+        &self,
+        soul_id: &str,
+        place: &str,
+        text: &str,
+    ) -> Result<(u64, u64, crate::runtime::TakeoverSnapshot), AdminError> {
+        let place_id = PlaceId::new(place);
+        let audience = self
+            .handle
+            .place_tail_for_soul(
+                Some(soul_id),
+                place_id.clone(),
+                &[monoharness_core::EventKind::Percept],
+                None,
+                5,
+            )
+            .await
+            .ok()
+            .and_then(|tail| {
+                tail.into_iter()
+                    .rev()
+                    .find(|e| !e.audience.is_empty())
+                    .map(|e| e.audience)
+            })
+            .unwrap_or_else(|| Audience::new([self.owner_actor.clone()]));
+        match self
+            .handle
+            .router()
+            .send_chat_speak_to_place(&place_id, text, audience, Some(soul_id))
+            .await
+        {
+            Ok(Some(receipt)) if receipt.outcome == monoharness_protocol::ReceiptOutcome::Done => {}
+            Ok(Some(receipt)) => {
+                let detail = receipt
+                    .detail
+                    .unwrap_or_else(|| format!("{:?}", receipt.outcome));
+                return Err(AdminError::new(-32005, format!("send_failed: {detail}")));
+            }
+            Ok(None) => {
+                return Err(AdminError::new(
+                    ERR_CAPABILITY_UNAVAILABLE,
+                    "app_not_connected",
+                ));
+            }
+            Err(err) => {
+                return Err(AdminError::new(-32005, format!("send_failed: {err}")));
+            }
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        let (event_id, takeover) = self
+            .handle
+            .record_owner_reply(soul_id, place, self.owner_actor.clone(), text, now_ms)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok((event_id, now_ms, takeover))
+    }
+
     /// Synchronously registers an in-process NDJSON Waist-2 body whose
     /// `BodyDiscoverResult` is already known (the gateway-end loops and the
     /// `Input::BodyState(Ready)` enqueue happen before this returns, so

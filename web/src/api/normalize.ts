@@ -5,8 +5,8 @@ import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type { AppNative, Asked, Proposal, Route,
   AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
-  TurnStatus, UiMessage,
+  PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TakeoverHolder, TakeoverSource, TakeoverState,
+  TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption, TurnStatus, UiMessage,
 } from "./types";
 
 export function normSoul(r: Raw): Soul {
@@ -58,12 +58,34 @@ export function normJob(r: Raw): Job {
   };
 }
 
+export function normTakeover(r: Raw, fallbackPlace = ""): TakeoverState {
+  const active = Boolean(r.active);
+  const holder: TakeoverHolder = r.holder === "owner" || (r.holder !== "assistant" && active) ? "owner" : "assistant";
+  const expiresAt = typeof r.expires_at_ms === "number" && Number.isFinite(r.expires_at_ms) ? r.expires_at_ms : null;
+  const startedAt = typeof r.started_at_ms === "number" && Number.isFinite(r.started_at_ms) ? r.started_at_ms : null;
+  const remaining = typeof r.remaining_seconds === "number" && Number.isFinite(r.remaining_seconds) ? Math.max(0, Math.round(r.remaining_seconds)) : 0;
+  const duration = typeof r.duration_minutes === "number" && Number.isFinite(r.duration_minutes) && r.duration_minutes > 0 ? Math.round(r.duration_minutes) : 15;
+  const source: TakeoverSource = r.source === "explicit" || r.source === "owner_reply" ? r.source : null;
+  return {
+    place: str(r.place, fallbackPlace),
+    active,
+    holder,
+    expires_at_ms: expiresAt,
+    remaining_seconds: remaining,
+    duration_minutes: duration,
+    can_reply: r.can_reply === undefined ? true : Boolean(r.can_reply),
+    started_at_ms: startedAt,
+    source,
+  };
+}
+
 export function normConversation(r: Raw): Conversation {
   const last = rec(r.last_message);
   const ids = (v: unknown) => arr<unknown>(v).map((id) => str(id));
   const members = ids(r.members);
+  const place = str(r.place);
   return {
-    place: str(r.place),
+    place,
     kind: (["contact", "channel", "pair", "app"] as const).find((k) => k === r.kind) ?? "other",
     title: str(r.title),
     members,
@@ -76,6 +98,7 @@ export function normConversation(r: Raw): Conversation {
     ...(r.director ? { director: str(r.director) } : {}),
     ...(r.folder ? { folder: str(r.folder) } : {}),
     ...(r.plugin ? { plugin: str(r.plugin) } : {}),
+    ...(r.takeover && typeof r.takeover === "object" ? { takeover: normTakeover(rec(r.takeover), place) } : {}),
   };
 }
 

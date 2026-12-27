@@ -32,6 +32,8 @@ const SHOWN: &[&str] = &[
     "seen_once",
     "mentions",
     "history",
+    "from_me",
+    "source",
 ];
 
 /// What people and the assistant did to messages of one chat, by the app's own message ids.

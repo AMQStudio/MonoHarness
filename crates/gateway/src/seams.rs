@@ -173,6 +173,49 @@ pub trait DoorController: Doors + Send {
     fn has_live_approval_manager(&self) -> bool {
         false
     }
+
+    /// Configured owner takeover duration in minutes.
+    fn takeover_duration_minutes(&self) -> u32 {
+        monoharness_valve::DEFAULT_OWNER_TAKEOVER_MINUTES
+    }
+
+    /// Activates or extends owner takeover on `place`.
+    fn set_takeover(
+        &mut self,
+        _place: PlaceId,
+        _now: Time,
+        _duration_minutes: Option<u32>,
+        _source: monoharness_valve::TakeoverSource,
+    ) -> Option<monoharness_valve::PlaceTakeover> {
+        None
+    }
+
+    /// Clears owner takeover on `place`, returning the prior active entry if any.
+    fn clear_takeover(&mut self, _place: &PlaceId) -> Option<monoharness_valve::PlaceTakeover> {
+        None
+    }
+
+    /// Returns the active takeover entry for `place` at `now`, if unexpired.
+    fn takeover_for(
+        &self,
+        _place: &PlaceId,
+        _now: Time,
+    ) -> Option<monoharness_valve::PlaceTakeover> {
+        None
+    }
+
+    /// Earliest expiry timestamp across active takeovers.
+    fn next_takeover_expiry(&self) -> Option<Time> {
+        None
+    }
+
+    /// Removes and returns all takeovers whose expiry timestamp is `<= now`.
+    fn drain_expired_takeovers(
+        &mut self,
+        _now: Time,
+    ) -> Vec<(PlaceId, monoharness_valve::PlaceTakeover)> {
+        Vec::new()
+    }
 }
 
 impl DoorController for NoopDoors {}
@@ -584,6 +627,36 @@ impl DoorController for ValveDoorController {
     fn has_live_approval_manager(&self) -> bool {
         true
     }
+    fn takeover_duration_minutes(&self) -> u32 {
+        self.valve.takeover_duration_minutes()
+    }
+    fn set_takeover(
+        &mut self,
+        place: PlaceId,
+        now: Time,
+        duration_minutes: Option<u32>,
+        source: monoharness_valve::TakeoverSource,
+    ) -> Option<monoharness_valve::PlaceTakeover> {
+        Some(
+            self.valve
+                .set_takeover(place, now, duration_minutes, source),
+        )
+    }
+    fn clear_takeover(&mut self, place: &PlaceId) -> Option<monoharness_valve::PlaceTakeover> {
+        self.valve.clear_takeover(place)
+    }
+    fn takeover_for(&self, place: &PlaceId, now: Time) -> Option<monoharness_valve::PlaceTakeover> {
+        self.valve.takeover_for(place, now)
+    }
+    fn next_takeover_expiry(&self) -> Option<Time> {
+        self.valve.next_takeover_expiry()
+    }
+    fn drain_expired_takeovers(
+        &mut self,
+        now: Time,
+    ) -> Vec<(PlaceId, monoharness_valve::PlaceTakeover)> {
+        self.valve.drain_expired_takeovers(now)
+    }
     fn reload_valve(&mut self, config: crate::config::PolicySections<'_>) -> bool {
         use monoharness_valve::ValveMode;
         let mut next = self.valve.config().clone();
@@ -607,6 +680,7 @@ impl DoorController for ValveDoorController {
         next.answer_everyone = config.valve.answer_everyone;
         next.never_answer.clone_from(&config.valve.never_answer);
         next.always_answer = config.valve.answered();
+        next.owner_takeover_minutes = config.valve.owner_takeover_minutes;
         self.valve.set_config(next);
         // `[[person]]` edits take effect on the next message: registered people and the owner
         // come from the configuration, so guests are everyone else.
@@ -695,6 +769,10 @@ impl DoorController for ValveDoorController {
         self.denial_receipts.clear();
         self.pending_events.clear();
         self.valve.replay_from_events(events);
+        let replay_now = self.valve.snapshot().t_now;
+        if replay_now.as_millis() > 0 {
+            self.valve.prune_expired_takeovers(replay_now);
+        }
         for said in events.iter().filter(|e| e.kind == EventKind::Percept) {
             let said = crate::runtime::extract_plain_message_text(said.payload.as_bytes());
             self.written_numbers.note(&said);

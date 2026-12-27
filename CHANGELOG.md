@@ -19,6 +19,12 @@
 - `workspace.run` tells the assistant which programs there are (node, python3, …) without their
   versions; `workspace.env_info` has the versions, and `unknown` for a program that does not say.
 
+- Connected-app owner takeover defaults to **15 minutes** instead of the previous hardcoded 1 hour,
+  controlled by `valve.owner_takeover_minutes` (`1..=1440`, live reloadable via config and concierge).
+  The web API adds `/api/sessions/{place}/takeover`, `/return`, and `/owner-reply`, projects
+  `takeover` on connected-app conversations, emits SSE `takeover.changed` events, and sends a
+  catch-up turn when takeover ends with unanswered messages.
+
 ### Privacy
 
 - MonoHarness sends no usage data anymore. The library that runs the memory model (ONNX Runtime)

@@ -43,8 +43,25 @@ pub const ONLY_RECORDED: &str = "only_recorded";
 /// Inbound refusal reason while the owner talks in a chat of a connected app.
 pub const OWNER_IS_TALKING: &str = "owner_is_talking";
 
-/// How long the assistant leaves a chat to the owner after a message of the owner there.
-const OWNER_TALKS_MS: u64 = 60 * 60 * 1000;
+/// Door verdict rule name recording explicit takeover and return transitions.
+pub const TAKEOVER_RULE: &str = "valve.takeover";
+
+/// Who activated an owner takeover window on a connected-app chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverSource {
+    Explicit,
+    OwnerReply,
+}
+
+/// Active per-conversation owner takeover window tracked inside [`Valve`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaceTakeover {
+    pub started_at: Time,
+    pub expires_at: Time,
+    pub duration_minutes: u32,
+    pub source: TakeoverSource,
+}
 
 /// What the plugin of a connected app says about a message besides its words.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,11 +75,15 @@ pub struct AppMarks {
 impl AppMarks {
     #[must_use]
     pub fn of(percept: &Percept) -> Self {
-        if percept.place.as_str().starts_with("web:") {
+        Self::of_place_payload(percept.place.as_str(), percept.payload.as_bytes())
+    }
+
+    #[must_use]
+    pub fn of_place_payload(place: &str, payload: &[u8]) -> Self {
+        if place.starts_with("web:") {
             return Self::default();
         }
-        let message: serde_json::Value =
-            serde_json::from_slice(percept.payload.as_bytes()).unwrap_or_default();
+        let message: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
         let is = |mark: &str| message[mark].as_bool() == Some(true);
         Self {
             history: is("history"),
@@ -179,7 +200,8 @@ pub struct Valve {
     pending_digest_holds: Vec<HeldDigestSchedule>,
     context_turn_taint: Option<Taint>,
     /// When the owner last wrote in a chat of a connected app.
-    owner_wrote: std::collections::BTreeMap<PlaceId, Time>,
+    /// Active owner takeover windows on connected-app chats.
+    takeovers: std::collections::BTreeMap<PlaceId, PlaceTakeover>,
     audit_log: ValveAuditLog,
 }
 
@@ -195,7 +217,7 @@ impl Valve {
             proactive_tracker: ProactiveCapTracker::default(),
             pending_digest_holds: Vec::new(),
             context_turn_taint: None,
-            owner_wrote: std::collections::BTreeMap::new(),
+            takeovers: std::collections::BTreeMap::new(),
             audit_log: ValveAuditLog::new(),
         }
     }
@@ -424,7 +446,167 @@ impl Valve {
         self.sync_event_audiences(events);
         self.snapshot
             .replay_guests_from_events(events, &ActorId::new("soul"));
+        self.takeovers.clear();
+        let default_minutes = self.takeover_duration_minutes();
+        for ev in events {
+            match (&ev.kind, &ev.detail) {
+                (
+                    monoharness_core::EventKind::DoorVerdict,
+                    Some(monoharness_core::EventDetail::DoorVerdict { rule, .. }),
+                ) if rule == TAKEOVER_RULE => {
+                    let Ok(body) =
+                        serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                    else {
+                        continue;
+                    };
+                    match body.get("action").and_then(serde_json::Value::as_str) {
+                        Some("return") | Some("expired") => {
+                            self.takeovers.remove(&ev.place);
+                        }
+                        Some("takeover") => {
+                            let duration_minutes = body
+                                .get("duration_minutes")
+                                .and_then(serde_json::Value::as_u64)
+                                .and_then(|v| u32::try_from(v).ok())
+                                .unwrap_or(default_minutes)
+                                .clamp(1, 1440);
+                            let started_at_ms = body
+                                .get("started_at_ms")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or_else(|| ev.timestamp_ms.as_millis());
+                            let expires_at_ms = body
+                                .get("expires_at_ms")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or_else(|| {
+                                    ev.timestamp_ms
+                                        .as_millis()
+                                        .saturating_add(u64::from(duration_minutes) * 60_000)
+                                });
+                            let source =
+                                match body.get("source").and_then(serde_json::Value::as_str) {
+                                    Some("explicit") => TakeoverSource::Explicit,
+                                    _ => TakeoverSource::OwnerReply,
+                                };
+                            self.takeovers.insert(
+                                ev.place.clone(),
+                                PlaceTakeover {
+                                    started_at: Time::from_millis(started_at_ms),
+                                    expires_at: Time::from_millis(expires_at_ms),
+                                    duration_minutes,
+                                    source,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                (monoharness_core::EventKind::Percept, _)
+                    if AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
+                        .is_owner_talking() =>
+                {
+                    self.set_takeover(
+                        ev.place.clone(),
+                        ev.timestamp_ms,
+                        None,
+                        TakeoverSource::OwnerReply,
+                    );
+                }
+                _ => {}
+            }
+        }
         self.snapshot.state_epoch
+    }
+
+    /// Configured owner takeover duration in minutes (`1..=1440`).
+    #[must_use]
+    pub fn takeover_duration_minutes(&self) -> u32 {
+        self.config.owner_takeover_minutes.clamp(1, 1440)
+    }
+
+    /// Activates or extends owner takeover on `place` starting at `now`.
+    pub fn set_takeover(
+        &mut self,
+        place: PlaceId,
+        now: Time,
+        duration_minutes: Option<u32>,
+        source: TakeoverSource,
+    ) -> PlaceTakeover {
+        let dur = duration_minutes
+            .unwrap_or_else(|| self.takeover_duration_minutes())
+            .clamp(1, 1440);
+        let existing_active = self
+            .takeovers
+            .get(&place)
+            .filter(|t| now.as_millis() < t.expires_at.as_millis())
+            .cloned();
+        let (started_at, merged_source, merged_dur) = match existing_active {
+            Some(prev) => {
+                let merged_source = if prev.source == TakeoverSource::Explicit
+                    || source == TakeoverSource::Explicit
+                {
+                    TakeoverSource::Explicit
+                } else {
+                    TakeoverSource::OwnerReply
+                };
+                let merged_dur = if duration_minutes.is_some() {
+                    dur
+                } else {
+                    prev.duration_minutes.max(dur)
+                };
+                (prev.started_at, merged_source, merged_dur)
+            }
+            None => (now, source, dur),
+        };
+        let entry = PlaceTakeover {
+            started_at,
+            expires_at: now.saturating_add_ms(u64::from(merged_dur) * 60_000),
+            duration_minutes: merged_dur,
+            source: merged_source,
+        };
+        self.takeovers.insert(place, entry.clone());
+        entry
+    }
+
+    /// Clears takeover immediately on `place`, returning the prior active entry if any.
+    pub fn clear_takeover(&mut self, place: &PlaceId) -> Option<PlaceTakeover> {
+        self.takeovers.remove(place)
+    }
+
+    /// Returns the active takeover entry for `place` at `now`, if unexpired.
+    #[must_use]
+    pub fn takeover_for(&self, place: &PlaceId, now: Time) -> Option<PlaceTakeover> {
+        self.takeovers
+            .get(place)
+            .filter(|t| now.as_millis() < t.expires_at.as_millis())
+            .cloned()
+    }
+
+    /// Earliest expiry timestamp across all tracked takeovers.
+    #[must_use]
+    pub fn next_takeover_expiry(&self) -> Option<Time> {
+        self.takeovers.values().map(|t| t.expires_at).min()
+    }
+
+    /// Removes and returns all takeovers whose expiry timestamp is `<= now`.
+    pub fn drain_expired_takeovers(&mut self, now: Time) -> Vec<(PlaceId, PlaceTakeover)> {
+        let now_ms = now.as_millis();
+        let expired_places: Vec<PlaceId> = self
+            .takeovers
+            .iter()
+            .filter(|(_, t)| now_ms >= t.expires_at.as_millis())
+            .map(|(p, _)| p.clone())
+            .collect();
+        expired_places
+            .into_iter()
+            .filter_map(|p| self.takeovers.remove(&p).map(|t| (p, t)))
+            .collect()
+    }
+
+    /// Drops takeovers that already expired before `now` (used after startup replay).
+    pub fn prune_expired_takeovers(&mut self, now: Time) {
+        let now_ms = now.as_millis();
+        self.takeovers
+            .retain(|_, t| now_ms < t.expires_at.as_millis());
     }
 
     /// Synchronizes `item_audiences` (and scrubs `HardForget` targets) from a slice of events.
@@ -710,19 +892,24 @@ impl Valve {
     }
 
     /// Why nobody answers this message of a connected app, in every mode: it is old, the owner
-    /// wrote it, or the owner is talking there. Who calls the assistant by name gets an answer.
+    /// wrote it, or the owner holds the chat. Implicit replies still let named calls through;
+    /// explicit takeovers hold all inbound replies until return or expiry.
     fn left_to_the_owner(&mut self, percept: &Percept) -> Option<&'static str> {
         let marks = AppMarks::of(percept);
         if marks.is_owner_talking() {
-            self.owner_wrote
-                .insert(percept.place.clone(), self.snapshot.t_now);
+            self.set_takeover(
+                percept.place.clone(),
+                self.snapshot.t_now,
+                None,
+                TakeoverSource::OwnerReply,
+            );
         }
         if marks.from_me || marks.history {
             return Some(ONLY_RECORDED);
         }
-        let wrote = self.owner_wrote.get(&percept.place)?;
-        let since = (self.snapshot.t_now.as_millis()).saturating_sub(wrote.as_millis());
-        (since < OWNER_TALKS_MS && percept.named.is_empty()).then_some(OWNER_IS_TALKING)
+        let active = self.takeover_for(&percept.place, self.snapshot.t_now)?;
+        (active.source == TakeoverSource::Explicit || percept.named.is_empty())
+            .then_some(OWNER_IS_TALKING)
     }
 
     fn judge_inbound(

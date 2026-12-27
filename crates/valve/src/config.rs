@@ -10,8 +10,16 @@ use crate::quiet_hours::{DIGEST_HOURS_LOCAL, PROACTIVE_DAILY_CAP, QuietWindow};
 use crate::rbac::RbacConfig;
 use crate::roles::{PHYSICAL_PRESENCE_TTL_S, PHYSICAL_ROOM_RADIUS_M, ROOM_PRESENCE_TTL_S};
 
+/// Default duration (minutes) the assistant leaves a connected-app chat to the owner after the
+/// owner replies or explicitly takes over.
+pub const DEFAULT_OWNER_TAKEOVER_MINUTES: u32 = 15;
+
 const fn default_true() -> bool {
     true
+}
+
+const fn default_owner_takeover_minutes() -> u32 {
+    DEFAULT_OWNER_TAKEOVER_MINUTES
 }
 
 /// Default consecutive automated-turn brake threshold per place (`C-14`).
@@ -133,6 +141,9 @@ pub struct ValveConfig {
     /// `never_answer` comes first.
     #[serde(default)]
     pub always_answer: Vec<String>,
+    /// Minutes the assistant steps back when the owner replies or takes over a connected-app chat.
+    #[serde(default = "default_owner_takeover_minutes")]
+    pub owner_takeover_minutes: u32,
 }
 
 impl Default for ValveConfig {
@@ -170,6 +181,7 @@ impl Default for ValveConfig {
             answer_everyone: false,
             never_answer: Vec::new(),
             always_answer: Vec::new(),
+            owner_takeover_minutes: DEFAULT_OWNER_TAKEOVER_MINUTES,
         }
     }
 }

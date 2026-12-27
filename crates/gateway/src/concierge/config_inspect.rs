@@ -388,6 +388,7 @@ pub(super) async fn handle_status_diagnose(
             "always_answer": cfg.valve.always_answer,
             "guest_in": cfg.valve.guest_in,
             "max_chain_wakes": cfg.valve.max_chain_wakes,
+            "owner_takeover_minutes": cfg.valve.owner_takeover_minutes,
             "quiet_hours_enabled": cfg.valve.quiet_hours,
             "quiet_hours_start": cfg.valve.quiet_hours_start,
             "quiet_hours_end": cfg.valve.quiet_hours_end,

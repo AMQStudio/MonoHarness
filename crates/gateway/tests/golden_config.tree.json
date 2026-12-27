@@ -37,7 +37,8 @@
     "quiet_hours": true,
     "quiet_hours_start": "22:30",
     "quiet_hours_end": "6",
-    "proactive_cap": true
+    "proactive_cap": true,
+    "owner_takeover_minutes": 15
   },
   "embed": {
     "backend": "embeddinggemma2_http",

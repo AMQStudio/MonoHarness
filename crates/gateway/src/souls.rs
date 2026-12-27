@@ -371,6 +371,9 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             ("max_chain_wakes", Value::Number(n)) => {
                 n.as_u64().is_some_and(|v| (1..=1_000).contains(&v))
             }
+            ("owner_takeover_minutes", Value::Number(n)) => {
+                n.as_u64().is_some_and(|v| (1..=1_440).contains(&v))
+            }
             (
                 "answer_everyone" | "cedar_abac" | "line2_scope" | "taint_blocking"
                 | "pending_approval" | "budget_guard" | "chain_brake" | "quiet_hours"

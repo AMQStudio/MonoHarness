@@ -61,6 +61,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
   const locale = useStore((s) => s.resolvedLocale);
   const active = useStore((s) => !phone && s.activePlace === chat.place && !s.scheduledPage);
   const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
+  const takenOver = useStore((s) => chat.kind === "app" && Boolean(s.takeoverByPlace[chat.place]?.active ?? chat.takeover?.active));
   const unread = useStore((s) => (active ? 0 : s.unreadPlaces[chat.place] ?? 0));
   const promise = useStore((s) => !active && Boolean(s.promiseAlertsByPlace[chat.place]));
   const draft = useStore((s) => (active ? "" : s.drafts[chat.place]?.trim() ?? ""));
@@ -128,9 +129,10 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
             {last ? <time className={cn("shrink-0 text-xs", coloured ? "text-white/85" : "text-mutedfg")}>{shortWhen(last.timestamp_ms, locale)}</time> : null}
           </span>
           <span className="flex min-h-5 items-center gap-2">
-            <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/85" : waiting ? "font-medium text-warn" : "text-mutedfg")}>
+            <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/85" : waiting || takenOver ? "font-medium text-warn" : "text-mutedfg")}>
               {waiting ? <span data-testid="chat-state-waiting">{t.waitingForYou}</span>
                 : working ? <span data-testid="chat-state-working">{t.chatWorking}…</span>
+                : takenOver ? <span data-testid="chat-state-takeover" className="inline-flex items-center gap-1.5"><span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />{t.takeoverYouAnswering}</span>
                 : troubled ? <span className={coloured ? "" : "text-err"}>{t.cannotAnswer}</span>
                 : draft ? <><span className="text-err">{t.draft}: </span>{draft}</>
                 : last ? <>{speaker ? `${speaker}: ` : ""}{lastLine(chat, t)}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}

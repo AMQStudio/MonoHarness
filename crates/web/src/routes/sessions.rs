@@ -271,6 +271,17 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
 
     let plugins = s.owner.body_to_plugin_map();
     let channels_all = s.owner.channels_list();
+    let mut takeovers: BTreeMap<String, Value> = BTreeMap::new();
+    for (sid, m) in &summaries_by_soul {
+        for place in m.keys() {
+            if monoharness_gateway::concierge::chats::is_connected_app(place)
+                && !takeovers.contains_key(place)
+                && let Ok(t) = s.owner.takeover_status(Some(sid), place).await
+            {
+                takeovers.insert(place.clone(), json!(t));
+            }
+        }
+    }
     let meta = session_meta(&s);
 
     // A chat that several assistants know belongs to the one that has its app now, or else to the one
@@ -375,6 +386,9 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     let running = router.body_at(Some(sid), &at);
                     let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
                     row["plugin"] = json!(running.or_else(|| router.plugin_of_app(&at)));
+                    if let Some(takeover) = takeovers.get(place) {
+                        row["takeover"] = takeover.clone();
+                    }
                 }
                 other.push(row);
             }
@@ -932,21 +946,29 @@ pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<St
     let chats = s.chats.lock().await.chats(&s.owner, &soul_id).await;
     let st = chats.get(&place);
     let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
-    let meta = session_meta(&s);
-    if meta.is_hidden(&place) {
-        return err_json(StatusCode::NOT_FOUND, "session_not_found");
-    }
     let sched_cnt = active_schedule_count_for(&schedules, &place, &soul_id);
-    ok_json(session_obj(
-        &meta,
-        &place,
-        &soul_id,
-        st.map_or(0, |x| x.last_activity_ms),
-        sched_cnt,
-        st.is_some_and(|x| x.has_promise_alert(&meta, &place)),
-        st.map_or(0, |x| x.unread(&meta, &place)),
-        st.and_then(|x| x.last_message.clone()),
-    ))
+    let mut obj = {
+        let meta = session_meta(&s);
+        if meta.is_hidden(&place) {
+            return err_json(StatusCode::NOT_FOUND, "session_not_found");
+        }
+        session_obj(
+            &meta,
+            &place,
+            &soul_id,
+            st.map_or(0, |x| x.last_activity_ms),
+            sched_cnt,
+            st.is_some_and(|x| x.has_promise_alert(&meta, &place)),
+            st.map_or(0, |x| x.unread(&meta, &place)),
+            st.and_then(|x| x.last_message.clone()),
+        )
+    };
+    if monoharness_gateway::concierge::chats::is_connected_app(&place)
+        && let Ok(takeover) = s.owner.takeover_status(Some(&soul_id), &place).await
+    {
+        obj["takeover"] = json!(takeover);
+    }
+    ok_json(obj)
 }
 
 pub async fn sessions_create_handler(

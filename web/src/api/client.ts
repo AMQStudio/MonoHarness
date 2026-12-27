@@ -1,17 +1,17 @@
 import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
+  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockGetTakeover, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
   mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockRoles, mockProviders, mockAbilities, mockUsage,
-  mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
+  mockConversations, mockJobs, mockReturnToAssistant, mockSendOwnerReply, mockTakeoverChat, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type { Change,
   Proposal, TaskChanges,
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
+  GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, OwnerReplyResponse, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
-  MessagePage, ParkReason, FoundMessage, Interaction, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
+  MessagePage, ParkReason, FoundMessage, Interaction, RoleRule, Soul, SoulBody, StatusResponse, TakeoverReturnResponse, TakeoverState, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -21,7 +21,7 @@ import {
 import { onPageSleep, turnToListen } from "../lib/pageSleep";
 import {
   normAliasModel, normApproval, normAttachment, normMessage,
-  normJob, normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normConversation, normSoul,
+  normJob, normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normConversation, normSoul, normTakeover,
   parseEnvelope, TURN_STATUSES,
   normProposal,
 } from "./normalize";
@@ -439,6 +439,33 @@ export const api = {
   async cancelChat(place: string): Promise<void> {
     if (isMockApi()) return;
     await request(`/api/sessions/${encodeURIComponent(place)}/cancel`, post({})).catch(() => undefined);
+  },
+
+  async getTakeover(place: string): Promise<TakeoverState> {
+    if (isMockApi()) return mockGetTakeover(place);
+    return normTakeover(rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/takeover`)), place);
+  },
+  async takeoverChat(place: string, durationMinutes?: number): Promise<TakeoverState> {
+    if (isMockApi()) return mockTakeoverChat(place, durationMinutes);
+    const body = durationMinutes == null ? {} : { duration_minutes: durationMinutes };
+    return normTakeover(rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/takeover`, post(body))), place);
+  },
+  async returnToAssistant(place: string): Promise<TakeoverReturnResponse> {
+    if (isMockApi()) return mockReturnToAssistant(place);
+    const r = rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/return`, post({})));
+    return { ...normTakeover(r, place), catchup_triggered: Boolean(r.catchup_triggered) };
+  },
+  async sendOwnerReply(place: string, text: string): Promise<OwnerReplyResponse> {
+    if (isMockApi()) return mockSendOwnerReply(place, text);
+    const r = rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/owner-reply`, post({ text })));
+    const takeover = normTakeover(rec(r.takeover), place);
+    return {
+      place: str(r.place, place),
+      message_id: str(r.message_id, `owner-${Date.now()}`),
+      text: str(r.text, text),
+      timestamp_ms: typeof r.timestamp_ms === "number" && Number.isFinite(r.timestamp_ms) ? r.timestamp_ms : Date.now(),
+      takeover,
+    };
   },
   /** Records the user's A/B answer preference (learning signal shared
    * with the control plane's telemetry). Throws on persistence failure
