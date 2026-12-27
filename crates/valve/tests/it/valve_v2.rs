@@ -988,6 +988,36 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert!(matches!(judged(Some("another")), DoorDecision::Hold { .. }));
     assert_eq!(judged(Some("opens")), DoorDecision::Allow);
 
+    // An assistant that was given work by the owner's assistant saves it after a look at its own
+    // files. What cannot be undone, and work that others started, stays shut.
+    let saves = |undoable: bool, started: Option<&str>| {
+        let mut with_files = snap.clone();
+        with_files.turn_taint = Taint::Untrusted;
+        let mut write = with_files.capabilities[&CapabilityId::new("fs.delete")].clone();
+        write.id = CapabilityId::new("fs.write");
+        write.flags.irreversible = !undoable;
+        write.flags.undoable = undoable;
+        with_files.register_capability(write);
+        let mut valve =
+            Valve::with_default_policies(ValveConfig::default(), with_files).expect("v");
+        if let Some(id) = started {
+            valve.observe_trusted_start(&ActionId::new(id));
+        }
+        valve.action(&mut make_action(
+            "saves",
+            "fs.write",
+            "room:main",
+            ("person:alice", &["person:alice"]),
+            Taint::Untrusted,
+            br#"{"path":"stock.csv"}"#,
+            now,
+        ))
+    };
+    assert_eq!(saves(true, Some("saves")), DoorDecision::Allow);
+    assert_ne!(saves(true, None), DoorDecision::Allow);
+    assert_ne!(saves(true, Some("another")), DoorDecision::Allow);
+    assert_ne!(saves(false, Some("saves")), DoorDecision::Allow);
+
     // Owner ApprovalGrant(H_act) unlocks the held R_2 action cleanly
     valve.approve_action_signed(&r2_delete, false, ActorId::new("owner:muqsith"));
     assert_eq!(valve.action(&mut r2_delete), DoorDecision::Allow);

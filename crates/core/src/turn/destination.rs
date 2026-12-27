@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use monoharness_protocol::{Action, ActorId, Audience, PlaceId};
+use monoharness_protocol::{Action, ActorId, Audience, PlaceId, Taint};
 
 use crate::event::{EventKind, EventRecord};
 use crate::ports::{DoorDecision, Doors, Store};
@@ -21,6 +21,9 @@ pub(super) fn ask_action_door<S: Store>(
     source: &EventRecord,
     doors: &mut dyn Doors,
 ) -> Result<DoorDecision, CoreError> {
+    if trusted_words_started(core, source)? {
+        doors.observe_trusted_start(&action.action_id);
+    }
     let home = conversation_of(core, source)?;
     doors.observe_conversation(&action.action_id, home.as_ref());
     if let Some(home) = &home
@@ -44,6 +47,20 @@ pub(super) fn ask_action_door<S: Store>(
         }
     }
     Ok(doors.action(action))
+}
+
+/// Whether the turn of `event` was started by trusted words, and only such words joined it.
+fn trusted_words_started<S: Store>(core: &Core<S>, event: &EventRecord) -> Result<bool, CoreError> {
+    let Some(turn) = super::logical::for_event(core, event)? else {
+        return Ok(false);
+    };
+    let progress = turn.read(core)?;
+    for id in progress.messages.iter().chain(&progress.pending_input) {
+        if (core.store().get(*id)?).is_none_or(|joined| joined.taint != Taint::Trusted) {
+            return Ok(false);
+        }
+    }
+    Ok(turn.root.kind == EventKind::Percept && turn.root.taint == Taint::Trusted)
 }
 
 /// Place of the message that started the chain `event` belongs to. An event in between may carry
