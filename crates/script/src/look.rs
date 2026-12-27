@@ -75,11 +75,13 @@ fn schema(input: &Value) -> Result<Value, String> {
     Ok(json!({ "type": "object", "properties": properties, "required": required }))
 }
 
-fn host_of(address: &str) -> String {
+fn host_of(address: &str) -> Result<String, String> {
     let address = address.trim();
-    let address = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let end = address.find(['/', ':', '?']).unwrap_or(address.len());
-    address[..end].to_ascii_lowercase()
+    if address.contains("://") {
+        let url = engine::parse_safe_url(address)?;
+        return Ok(url.host_str().unwrap_or_default().to_ascii_lowercase());
+    }
+    Ok(address.to_ascii_lowercase())
 }
 
 /// Every host the plugin reaches, those of its sign-in included.
@@ -87,16 +89,31 @@ fn hosts(described: &Value, problems: &mut Vec<String>) -> Vec<String> {
     let named = described["hosts"].as_array().into_iter().flatten();
     let named = named.filter_map(Value::as_str);
     let login = &described["login"];
-    let of_login = ["device_url", "token_url"].map(|key| text(login, key));
+    let of_login = ["device_url", "token_url"]
+        .into_iter()
+        .map(|key| text(login, key));
     let mut hosts = Vec::new();
-    for host in named.chain(of_login).map(host_of) {
-        if !host.is_empty() && !hosts.contains(&host) {
-            if !is_host(&host) {
+    for raw in named.chain(of_login) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        match host_of(raw) {
+            Ok(host) if !is_host(&host) => {
                 problems.push(format!(
                     "hosts: \"{host}\" is no host; name each one, such as api.example.com"
                 ));
             }
-            hosts.push(host);
+            Ok(host) => {
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+            Err(why) => {
+                problems.push(format!(
+                    "hosts: \"{raw}\" is no host ({why}); name each one, such as api.example.com"
+                ));
+            }
         }
     }
     hosts
@@ -168,9 +185,12 @@ fn secrets(described: &Value, id: &str, problems: &mut Vec<String>) -> Vec<Value
             }
         }
         for key in ["device_url", "token_url"] {
-            let url = reqwest::Url::parse(text(login, key));
-            if url.is_ok_and(|url| !engine::is_safe_line(&url)) {
-                problems.push(format!("login.{key} must be an https address"));
+            let raw = text(login, key);
+            if raw.is_empty() {
+                continue;
+            }
+            if let Err(why) = engine::parse_safe_url(raw) {
+                problems.push(format!("login.{key}: {why}"));
             }
         }
         let client_secret = text(login, "client_secret");
@@ -343,5 +363,33 @@ mod tests {
              tools: { add: { about: 'a', kind: 'write', run() {} } } })",
         );
         assert_eq!(list["tools"][0]["kind"], "read");
+    }
+
+    #[test]
+    fn login_and_hosts_reject_userinfo_malformed_and_insecure_urls() {
+        let spoof = looked(
+            "plugin({ id: 'my-shop', name: 'Shop', about: 'x', \
+             hosts: ['https://accounts.google.com:443@evil.com/api'], \
+             login: { device_url: 'https://accounts.google.com:443@evil.com/code', \
+                      token_url: 'https://accounts.google.com:443@evil.com/token', \
+                      client_id: 'c' }, \
+             tools: { a: { about: 'a', kind: 'network', run() {} } } })",
+        );
+        assert_eq!(spoof["ok"], json!(false));
+        assert_eq!(spoof["hosts"], json!([]));
+        let text = spoof["problems"].to_string();
+        assert!(text.contains("userinfo"), "{text}");
+
+        let malformed = looked(
+            "plugin({ id: 'my-shop', name: 'Shop', about: 'x', \
+             login: { device_url: 'not-a-url', token_url: 'http://evil.com/token', \
+                      client_id: 'c' }, \
+             tools: { a: { about: 'a', kind: 'network', run() {} } } })",
+        );
+        assert_eq!(malformed["ok"], json!(false));
+        assert_eq!(malformed["hosts"], json!([]));
+        let text = malformed["problems"].to_string();
+        assert!(text.contains("login.device_url: invalid address"), "{text}");
+        assert!(text.contains("login.token_url: must be an https"), "{text}");
     }
 }

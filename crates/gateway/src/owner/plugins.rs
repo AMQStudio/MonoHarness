@@ -909,6 +909,12 @@ impl GatewayOwner {
                 valve.always_answer.join(", ")
             ));
         }
+        if !valve.guest_in.is_empty() {
+            text.push_str(&format!(
+                " Groups where you join in as a guest, and only with what you know: {}.",
+                valve.guest_in.join(", ")
+            ));
+        }
         let open: Vec<String> = (config.persons.iter())
             .filter(|person| {
                 person

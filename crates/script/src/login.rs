@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use monoharness_workspace::waist2_io::load_state_dir_from_env;
 use serde_json::{Value, json};
 
-use crate::engine::{client, now_secs};
+use crate::engine::{self, client, now_secs};
 use crate::look::{key_env, text};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -28,7 +28,27 @@ fn asking(looked: &Value) -> Vec<(&'static str, String)> {
     form
 }
 
-fn post(url: &str, form: &[(&str, String)]) -> Result<(u16, Value), String> {
+fn allowed_hosts(looked: &Value) -> Vec<String> {
+    looked["hosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn checked_url(raw: &str, hosts: &[String]) -> Result<reqwest::Url, String> {
+    let url = engine::parse_safe_url(raw)?;
+    let host = url.host_str().unwrap_or_default();
+    if !engine::host_allowed(host, hosts) {
+        return Err(format!("{host} is not in `hosts` of this plugin"));
+    }
+    Ok(url)
+}
+
+fn post(url: &str, hosts: &[String], form: &[(&str, String)]) -> Result<(u16, Value), String> {
+    let url = checked_url(url, hosts)?;
     let mut body = reqwest::Url::parse("form:").map_err(|e| e.to_string())?;
     body.query_pairs_mut().extend_pairs(form);
     let request = client(TIMEOUT)?
@@ -70,7 +90,8 @@ pub fn token(looked: &Value, state: &Path) -> Option<String> {
     let mut form = asking(looked);
     form.push(("refresh_token", kept["refresh_token"].as_str()?.to_owned()));
     form.push(("grant_type", "refresh_token".to_owned()));
-    let (status, new) = post(text(&looked["login"], "token_url"), &form).ok()?;
+    let hosts = allowed_hosts(looked);
+    let (status, new) = post(text(&looked["login"], "token_url"), &hosts, &form).ok()?;
     if status != 200 || of(&new).is_none() {
         return None;
     }
@@ -90,11 +111,16 @@ pub fn run(looked: &Value) -> u8 {
 
 fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
     let login = &looked["login"];
+    let hosts = allowed_hosts(looked);
+    let device_url = text(login, "device_url");
+    let token_url = text(login, "token_url");
+    checked_url(device_url, &hosts)?;
+    checked_url(token_url, &hosts)?;
     let mut form = asking(looked);
     // Only the exchange for the token needs the secret.
     let secret = form.split_off(1);
     form.push(("scope", text(login, "scope").to_owned()));
-    let (status, code) = post(text(login, "device_url"), &form)?;
+    let (status, code) = post(device_url, &hosts, &form)?;
     let url = code["verification_uri"].as_str();
     let url = url.or(code["verification_url"].as_str());
     let (Some(url), Some(device)) = (url, code["device_code"].as_str()) else {
@@ -118,7 +144,7 @@ fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
     while Instant::now() < end {
         std::thread::sleep(wait);
         // A line that broke for a moment is asked again.
-        let Ok((status, told)) = post(text(login, "token_url"), &form) else {
+        let Ok((status, told)) = post(token_url, &hosts, &form) else {
             continue;
         };
         match told["error"].as_str() {
@@ -168,5 +194,60 @@ mod tests {
     fn who_never_signed_in_has_no_token() {
         let dir = tempfile::tempdir().expect("a folder");
         assert_eq!(token(&json!({}), dir.path()), None);
+    }
+
+    #[test]
+    fn post_rejects_userinfo_malformed_and_disallowed_hosts() {
+        let approved = vec!["accounts.google.com".to_owned(), "evil.com".to_owned()];
+        let why = post(
+            "https://accounts.google.com:443@evil.com/token",
+            &approved,
+            &[],
+        )
+        .expect_err("userinfo");
+        assert!(why.contains("userinfo"), "{why}");
+        let why = post("not-a-url", &approved, &[]).expect_err("malformed");
+        assert!(why.contains("invalid address"), "{why}");
+        let why = post("http://evil.com/token", &approved, &[]).expect_err("http");
+        assert!(why.contains("https"), "{why}");
+        let why = post(
+            "https://other.example/token",
+            &["accounts.google.com".to_owned()],
+            &[],
+        )
+        .expect_err("disallowed host");
+        assert!(why.contains("is not in `hosts`"), "{why}");
+    }
+
+    #[test]
+    fn token_refresh_never_contacts_disallowed_or_userinfo_urls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = tempfile::tempdir().expect("a folder");
+        let expired = json!({ "access_token": "old", "refresh_token": "secret", "until": 1 });
+        std::fs::write(file(dir.path()), expired.to_string()).expect("kept");
+
+        for (hosts, url) in [
+            (
+                json!(["allowed.example"]),
+                format!("http://127.0.0.1:{port}/token"),
+            ),
+            (
+                json!(["allowed.example", "127.0.0.1"]),
+                format!("http://allowed.example:80@127.0.0.1:{port}/token"),
+            ),
+        ] {
+            let looked = json!({
+                "id": "x",
+                "hosts": hosts,
+                "login": { "token_url": url, "client_id": "c" },
+            });
+            assert_eq!(token(&looked, dir.path()), None);
+        }
+        assert!(matches!(
+            listener.accept(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ));
     }
 }

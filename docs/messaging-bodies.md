@@ -230,5 +230,5 @@ source "$HOME/.cargo/env"
 - [ ] **`[[person]]` Owner Binding & RBAC**: Owner accounts across WhatsApp/Telegram map to `actor_id = "owner"` (`owner = true`, `roles = ["owner"]`) and `[roles]` / `[places]` are configured in `monoharness.toml`.
 - [ ] **Self-Managed Plugin Configs & Secret Isolation**: Platform tokens and API keys live only in `secrets.toml` / env vars, while plugin UX settings live in `plugins/<id>.toml` via `MONOHARNESS_PLUGIN_CONFIG`.
 - [ ] **Self-Echo Suppression**: Outbound `pid`s are recorded and ignored on inbound echo webhooks.
-- [ ] **Crash Recovery & Idempotency**: `MONOHARNESS_PLUGIN_STATE_DIR` (and `MONOHARNESS_BODY_STATE_DIR`) persists `idempotency_key` results and `state/query` answers within `5000 ms` after `SIGKILL`.
+- [ ] **Crash Recovery & Idempotency**: `MONOHARNESS_PLUGIN_STATE_DIR` (and `MONOHARNESS_BODY_STATE_DIR`) persists `idempotency_key` results and `state/query` answers within `5000 ms` after `SIGKILL`. An action is noted there before it is begun: `unknown` means that it never was, and an answer is then given again.
 - [ ] **Media > `256 KiB`**: Large attachments transfer via `blob/put` / `blob/get` with SHA-256 verification instead of oversized inline payloads.

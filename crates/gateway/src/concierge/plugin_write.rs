@@ -14,6 +14,7 @@ const SERVE: &str = "__builtin-script";
 const FILE: &str = "plugin.js";
 /// A plugin file is written by hand, not generated.
 const MOST_CODE: usize = 256 * 1024;
+const INVALID_PLUGIN_ID: &str = "plugin_id: small letters, digits and -, such as my-shop";
 
 fn draft_dir(owner: &GatewayOwner, id: &str) -> PathBuf {
     owner.data_dir().join("plugin_drafts").join(id)
@@ -40,6 +41,9 @@ fn versions(owner: &GatewayOwner, id: &str) -> Vec<u32> {
 
 /// The version at work; `None` for an app that no assistant wrote.
 pub(crate) fn current_version(owner: &GatewayOwner, id: &str) -> Option<u32> {
+    if !is_plugin_id(id) {
+        return None;
+    }
     let text = std::fs::read_to_string(home(owner, id).join("version")).ok()?;
     text.trim().parse().ok()
 }
@@ -94,6 +98,9 @@ pub(crate) struct DraftCard {
 }
 
 pub(crate) async fn card_of_draft(owner: &GatewayOwner, id: &str) -> Result<DraftCard, String> {
+    if !is_plugin_id(id) {
+        return Err(INVALID_PLUGIN_ID.to_owned());
+    }
     let mark = draft_mark(owner, id).ok_or("there is no draft: write one first")?;
     let looked = look(&draft_dir(owner, id), id).await;
     if looked["ok"] != json!(true) {
@@ -172,6 +179,9 @@ pub(crate) async fn publish(
     secret: Option<&str>,
 ) -> Result<(Value, UndoRecord), String> {
     let id = input["plugin_id"].as_str().unwrap_or_default();
+    if !is_plugin_id(id) {
+        return Err(INVALID_PLUGIN_ID.to_owned());
+    }
     let draft = fs::read(draft_dir(owner, id).join(FILE)).await;
     let code = draft.map_err(|e| e.to_string())?;
     if input["draft"].as_str() != Some(&mark_of(&code)) {
@@ -248,6 +258,9 @@ pub(crate) async fn restore(
     input: &Value,
 ) -> Result<(Value, UndoRecord), String> {
     let id = input["plugin_id"].as_str().unwrap_or_default();
+    if !is_plugin_id(id) {
+        return Err(INVALID_PLUGIN_ID.to_owned());
+    }
     let now =
         current_version(owner, id).ok_or("no assistant wrote this app: it has no versions")?;
     let all = versions(owner, id);
@@ -315,7 +328,7 @@ pub(super) async fn handle_plugin_write(
         Err(refusal) => return refusal,
     };
     let Some(id) = extract_plugin_id_arg(&args).filter(|id| is_plugin_id(id)) else {
-        return invalid_params("plugin_id: small letters, digits and -, such as my-shop");
+        return invalid_params(INVALID_PLUGIN_ID);
     };
     let is_known = owner.effective_plugins().iter().any(|p| p.id == id);
     if current_version(owner, id).is_none() && (is_known || owner.is_in_catalog(id).await) {
@@ -390,5 +403,106 @@ mod tests {
         assert_eq!(edited(code(), &edit("b")).as_deref(), Ok("a x a"));
         assert_eq!(edited(code(), &edit("a")).as_deref(), Err(&"a".to_owned()));
         assert_eq!(edited(code(), &edit("c")).as_deref(), Err(&"c".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn traversal_plugin_ids_are_rejected_at_every_entry_point() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let escape = dir.path().join("escape");
+        std::fs::create_dir_all(data_dir.join("plugin_drafts")).expect("drafts dir");
+        std::fs::create_dir_all(data_dir.join("plugins")).expect("plugins dir");
+        std::fs::create_dir_all(&escape).expect("escape dir");
+        std::fs::write(escape.join(FILE), "plugin({})").expect("escape plugin");
+        std::fs::write(escape.join("version"), "1").expect("escape version");
+
+        let cfg_path = dir.path().join("monoharness.toml");
+        let secrets_path = dir.path().join("secrets.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "version = 1\ndata_dir = {:?}\n",
+                data_dir.display().to_string()
+            ),
+        )
+        .expect("config");
+        std::fs::write(&secrets_path, "").expect("secrets");
+        let cfg = crate::config::load_config_file(&cfg_path, &secrets_path).expect("load config");
+        let secrets = monoharness_reason::ProviderSecrets::default();
+        let rt = crate::runtime::GatewayRuntime::start(
+            cfg.clone(),
+            &secrets,
+            || Ok(monoharness_core::MemStore::new()),
+            monoharness_core::CoreConfig::default(),
+            monoharness_core::NoopDoors,
+            crate::runtime::GatewayOptions {
+                clock: std::sync::Arc::new(crate::clock::SystemClock::new()),
+                provider: Some(std::sync::Arc::new(
+                    monoharness_reason::ScriptedModelProvider::new(),
+                )),
+                diagnostics: crate::DiagnosticSink::new(&secrets),
+                cues: crate::CueRecorder::new(),
+                seams: crate::GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
+            },
+        )
+        .await
+        .expect("start gateway");
+        let handle = rt.handle();
+        let runlog = crate::runlog::RunLog::new(
+            std::sync::Arc::clone(handle.clock()),
+            handle.diagnostics().clone(),
+            None,
+        );
+        let supervisor = crate::supervisor::PluginSupervisor::new(
+            handle.clone(),
+            crate::plugins::PluginEnvContext {
+                config_dir: None,
+                data_dir: Some(data_dir.clone()),
+                rbac_enabled: false,
+                plugin_env: Default::default(),
+            },
+            std::sync::Arc::new(crate::clock::SystemClock::new()),
+            runlog.clone(),
+            crate::supervisor::RestartPolicy::default(),
+            cfg.effective_plugins(),
+        );
+        let owner = GatewayOwner::new(crate::owner::OwnerParams {
+            handle,
+            supervisor,
+            runlog,
+            mode: crate::OwnerMode::Serve,
+            config: cfg,
+            config_path: cfg_path,
+            secrets_path,
+            data_dir,
+            owner_actor: ActorId::new("per_owner"),
+        });
+
+        for bad in ["../escape", "../../etc", "/abs", "a/b", ""] {
+            assert_eq!(current_version(&owner, bad), None, "{bad}");
+            assert_eq!(
+                card_of_draft(&owner, bad).await.err().as_deref(),
+                Some(INVALID_PLUGIN_ID),
+                "{bad}"
+            );
+            assert_eq!(
+                publish(&owner, &json!({ "plugin_id": bad }), None)
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(INVALID_PLUGIN_ID),
+                "{bad}"
+            );
+            assert_eq!(
+                restore(&owner, &json!({ "plugin_id": bad, "version": 1 }))
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(INVALID_PLUGIN_ID),
+                "{bad}"
+            );
+        }
     }
 }

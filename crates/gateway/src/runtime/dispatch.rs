@@ -45,7 +45,8 @@ pub(super) fn app_was_away(event: &EventRecord, new_events: &[EventRecord]) -> b
 }
 
 /// The app went away while the answer was on its way, after its question counted as answered:
-/// that question waits again.
+/// that question waits again. The messages that came before it in the same turn are part of the
+/// conversation, with the answers they got.
 pub(super) fn owe_what_was_not_sent(
     core: &SoulCore,
     ctx: &mut OwnerTaskContext,
@@ -55,8 +56,10 @@ pub(super) fn owe_what_was_not_sent(
     let soul_id = core.state().soul_actor_id.as_str();
     for event in new_events.iter().filter(|ev| app_was_away(ev, new_events)) {
         let asked = turn_marker(event, "turn.failed")
-            .and_then(|data| data["root_event_id"].as_u64())
-            .and_then(|id| core.store().get(EventId::new(id)).ok()?)
+            .and_then(|data| {
+                core.newest_message_of_turn(data["turn_id"].as_str()?)
+                    .ok()?
+            })
             .filter(|asked| asked.kind == EventKind::Percept)
             .map(|asked| monoharness_core::recorded_percept(&asked));
         if let Some(asked) = asked.filter(super::asks_for_an_answer)

@@ -64,6 +64,15 @@ impl PluginLooks {
         }
     }
 
+    /// Keys already claimed via `status --json` by any plugin other than `plugin_id`.
+    pub fn keys_claimed_by_others(&self, plugin_id: &str) -> BTreeSet<String> {
+        self.by_plugin
+            .iter()
+            .filter(|(id, _)| id.as_str() != plugin_id)
+            .flat_map(|(_, look)| look.keys.iter().cloned())
+            .collect()
+    }
+
     /// Keeps the names of keys that a plugin asked for, besides those it asked for before.
     pub fn remember_keys(&mut self, plugin_id: &str, names: BTreeSet<String>) {
         let mut look = self.of(plugin_id).cloned().unwrap_or_default();

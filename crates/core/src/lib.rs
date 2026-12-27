@@ -211,6 +211,9 @@ pub const OUTCOME_LOST_IN_RESTART: &str = "interrupted_by_restart";
 pub struct OpenAction {
     pub action_id: ActionId,
     pub capability_id: CapabilityId,
+    /// Where it was running; empty for one that is held.
+    #[serde(default)]
+    pub places: Vec<PlaceId>,
 }
 
 /// Work the previous process left unfinished, found by [`Core::open`] and continued by
@@ -612,6 +615,11 @@ impl<S: Store> Core<S> {
     pub fn open_turns(&self) -> Vec<EventId> {
         let turns = self.state.turns.values();
         turns.filter(|t| t.open).map(|t| t.started).collect()
+    }
+
+    /// The newest message of a person that turn `turn_id` answers.
+    pub fn newest_message_of_turn(&self, turn_id: &str) -> Result<Option<EventRecord>, CoreError> {
+        turn::newest_words(self, turn_id)
     }
 
     /// Report of turn `turn_id`, or `None` while it is still open.
