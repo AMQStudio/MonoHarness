@@ -35,8 +35,6 @@
 
 ### Fixed
 
-- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
-  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
@@ -48,6 +46,8 @@
   a chat go to the model as its own calls with their results. They were shown as words of the
   person, so after some calls a model only announced the next one ("I will delete it") and stopped
   there.
+- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
+  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
