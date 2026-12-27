@@ -1260,6 +1260,16 @@ async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
 /// has no link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_app_is_linked_for_one_assistant_only() {
+    app_is_linked_for_mia(false).await;
+}
+
+/// The same when the app was given to the assistant first, and the link names nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_app_is_linked_for_the_assistant_that_was_given_it() {
+    app_is_linked_for_mia(true).await;
+}
+
+async fn app_is_linked_for_mia(given_first: bool) {
     let dir = test_dir();
     let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
     let mut plugin = scoped_plugin("scoped", "per_assistant");
@@ -1283,11 +1293,18 @@ async fn an_app_is_linked_for_one_assistant_only() {
     let on = |soul: &str| owner.plugin_on(soul, "scoped");
     assert!(on("soul") && !on("mia"));
 
-    let ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" }).to_string();
+    let mut ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" });
+    if given_first {
+        owner
+            .plugin_set_enabled_soul("scoped", true, Some("mia"))
+            .await
+            .expect("given");
+        ask["soul_id"].take();
+    }
     let (_, _, answer) = monoharness_gateway::execute_concierge_action(
         &owner,
         "system.plugin_manage",
-        ask.as_bytes(),
+        ask.to_string().as_bytes(),
     )
     .await;
     assert_eq!(answer["ok"], true, "{answer}");
