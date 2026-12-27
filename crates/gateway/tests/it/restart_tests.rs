@@ -308,9 +308,12 @@ async fn restart_repeats_interrupted_channel_model_call_once_and_not_when_answer
         fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
             let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n == 0 {
-                self.entered.notify_waiters();
+                self.entered.notify_one();
                 let rt = tokio::runtime::Handle::current();
-                rt.block_on(self.gate.notified());
+                // A test that failed before it opened the gate must end, not wait here.
+                let _ = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(20), self.gate.notified()).await
+                });
             }
             let _ = request;
             ScriptedModelProvider::from_replies([ScriptedReply::text(
@@ -351,7 +354,7 @@ async fn restart_repeats_interrupted_channel_model_call_once_and_not_when_answer
     // Snapshot while the channel model call is interrupted mid-flight.
     let interrupted = test_dir();
     copy_dir(dir.path(), interrupted.path());
-    gate.notify_waiters();
+    gate.notify_one();
     rt.shutdown().await;
 
     // 1. Interrupted channel turn repeats its model call ONCE after restart.
