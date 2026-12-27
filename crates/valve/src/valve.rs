@@ -1149,11 +1149,13 @@ impl Valve {
         // The owner can be asked in every mode. Without "require approval" only for what always
         // needs a decision: steps that must be approved, and steps after words from outside.
         let asks_every_time = self.config.is_rule_active(ValveRuleToggle::PendingApproval);
-        let can_ask = asks_every_time || (self.config.mode != ValveMode::Off && roles.is_owner);
+        let is_owners_work =
+            roles.is_owner || self.snapshot.trusted_start.as_ref() == Some(&action.action_id);
+        let can_ask = asks_every_time || (self.config.mode != ValveMode::Off && is_owners_work);
         // The owner may send something said here to another conversation, after seeing where it
         // goes and what it says. Nobody else can.
         let owner_decides_cross_audience =
-            unauthorized_cross_audience && elsewhere.is_some() && roles.is_owner && can_ask;
+            unauthorized_cross_audience && elsewhere.is_some() && is_owners_work && can_ask;
 
         // Going where a person or a result pointed is reading. Nothing leaves with the address.
         let reads = flags.kind == Some(CapabilityKind::Network)
@@ -1173,9 +1175,7 @@ impl Valve {
         };
         // Work that the owner's assistant passed on is still the owner's: the one that does it may
         // save it after a look at its own files. Only what can be undone goes by this.
-        let passed_on = flags.undoable
-            && !flags.identity_changing
-            && self.snapshot.trusted_start.as_ref() == Some(&action.action_id);
+        let passed_on = flags.undoable && !flags.identity_changing && is_owners_work;
         let tier = classify_action_risk(
             flags,
             roles.is_owner || passed_on,
@@ -1342,6 +1342,9 @@ impl Valve {
         if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
             if can_ask {
+                if let Some(refused) = self.before_unread_words(action) {
+                    return refused;
+                }
                 self.snapshot
                     .pending_approvals
                     .retain(|_, p| self.snapshot.t_now <= p.expires_at_ms);
@@ -1399,6 +1402,8 @@ impl Valve {
         {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);
+            } else if let Some(refused) = self.before_unread_words(action) {
+                return refused;
             } else {
                 self.snapshot
                     .pending_approvals
@@ -1524,6 +1529,22 @@ impl Valve {
         }
 
         (DoorDecision::Allow, None, "valve.action.allow".to_owned())
+    }
+
+    /// The refusal of a step that was chosen before the last words in its turn were read. To ask
+    /// about it helps nobody: these words may call it off, and would wait behind the question.
+    fn before_unread_words(
+        &self,
+        action: &Action,
+    ) -> Option<(DoorDecision, Option<ValveReasonTag>, String)> {
+        let rule = monoharness_core::UNREAD_MESSAGE.to_owned();
+        (self.snapshot.unread_message.as_ref() == Some(&action.action_id)).then(|| {
+            let decision = DoorDecision::Refuse {
+                rule: rule.clone(),
+                reason: "unread_message".to_owned(),
+            };
+            (decision, Some(ValveReasonTag::PendingApproval), rule)
+        })
     }
 
     fn judge_memory_write(
@@ -1725,6 +1746,10 @@ impl Doors for Valve {
 
     fn observe_trusted_start(&mut self, action_id: &ActionId) {
         self.snapshot.trusted_start = Some(action_id.clone());
+    }
+
+    fn observe_unread_message(&mut self, action_id: &ActionId) {
+        self.snapshot.unread_message = Some(action_id.clone());
     }
 
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {

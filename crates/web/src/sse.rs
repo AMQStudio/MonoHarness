@@ -1344,6 +1344,10 @@ pub fn messages_from_events_for_soul(
         if is_joined {
             msg["joined"] = json!(true);
         }
+        // What the assistant passes on for somebody leads back to the chat it comes from.
+        if let Some(chat) = (ev["origin_actor"].as_str()).and_then(|a| a.strip_prefix("import:")) {
+            msg["asked_in"] = json!(chat);
+        }
         if !attachments.is_empty() {
             msg["attachments"] = Value::Array(attachments);
         }
@@ -1453,6 +1457,20 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["role"], "user");
         assert_eq!(msgs[0]["text"], "question");
+    }
+
+    #[test]
+    fn a_question_that_was_passed_on_names_the_chat_it_comes_from() {
+        let told = |from: &str| {
+            json!({"id": 1, "place": "web:soul", "kind": "action", "origin_actor": from, "payload": "Is it halal?",
+                "detail": {"detail_kind": "action", "capability_id": "chat.speak"}})
+        };
+        let asked_in = |from| {
+            let said = messages_from_events(&[told(from)], "web:soul", "per_owner");
+            said[0]["asked_in"].clone()
+        };
+        assert_eq!(asked_in("import:wa:dm:1"), "wa:dm:1");
+        assert_eq!(asked_in("soul"), Value::Null);
     }
 
     #[test]

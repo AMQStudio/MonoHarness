@@ -99,7 +99,7 @@ pub use r#loop::{
 };
 pub use mem_store::MemStore;
 pub use ports::{
-    ContextPlan, DoorDecision, Doors, HardForgetReport, ModelPurpose, NoopDoors,
+    CALL_ARGUMENTS, ContextPlan, DoorDecision, Doors, HardForgetReport, ModelPurpose, NoopDoors,
     SnapshotCheckpoint, Store, StoreError,
 };
 pub use recall::{
@@ -120,9 +120,11 @@ pub use state::{
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
     ToolErrorStreak, TurnCause, WakeSnapshotRecord,
 };
+pub use turn::recorded_percept;
 pub use turn::{
-    TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
-    ensure_night_sleep_monitor, has_unfinished_work, ingest_task_report_lessons,
+    TurnExitReason, UNREAD_MESSAGE, build_fallback_task_report, core_tool_flags,
+    door_refusal_detail, ensure_night_sleep_monitor, has_unfinished_work,
+    ingest_task_report_lessons,
 };
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,

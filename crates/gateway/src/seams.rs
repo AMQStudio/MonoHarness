@@ -209,6 +209,10 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn observe_trusted_start(&mut self, action_id: &ActionId) {
         self.0.observe_trusted_start(action_id);
     }
+
+    fn observe_unread_message(&mut self, action_id: &ActionId) {
+        self.0.observe_unread_message(action_id);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -345,6 +349,10 @@ impl Doors for ValveDoorController {
         self.valve.observe_trusted_start(action_id);
     }
 
+    fn observe_unread_message(&mut self, action_id: &ActionId) {
+        self.valve.observe_unread_message(action_id);
+    }
+
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {
         self.valve.context(plan)
     }
@@ -359,6 +367,12 @@ impl Doors for ValveDoorController {
                 Some((id, place)) if id == action.action_id => {
                     if let Some(place) = &place {
                         crate::concierge::fill_place(action, place);
+                    }
+                    if let Err(reason) = router.fit_arguments(action) {
+                        return DoorDecision::Refuse {
+                            rule: monoharness_core::CALL_ARGUMENTS.to_owned(),
+                            reason,
+                        };
                     }
                     router.attach_context(action, place.as_ref());
                 }

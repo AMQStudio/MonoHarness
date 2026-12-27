@@ -1623,6 +1623,10 @@ pub(super) fn record_act_refused<S: Store>(
 /// plain-language reason, and what to do instead of retrying.
 #[must_use]
 pub fn door_refusal_detail(rule: &str, reason: &str) -> String {
+    if rule == super::logical::UNREAD_MESSAGE {
+        return "Not done, and nobody was asked: somebody wrote while you made this call, and you read those words only now. Go by them first. Make the call again only if it still fits what they say."
+            .to_owned();
+    }
     let why = match reason {
         "taint_blocked" => {
             "this turn contains content from outside the owner (other people, web, files or plugin output), so privileged actions are restricted"
@@ -1630,6 +1634,9 @@ pub fn door_refusal_detail(rule: &str, reason: &str) -> String {
         }
         other => other.replace('_', " "),
     };
+    if rule == crate::ports::CALL_ARGUMENTS {
+        return format!("Nothing was done: {reason}. Put that right and call again.");
+    }
     format!(
         "Refused by rule {rule}: {why}. Do not retry the same action. Explain this to the user, or ask them for approval."
     )

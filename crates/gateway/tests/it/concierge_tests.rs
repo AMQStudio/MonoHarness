@@ -761,10 +761,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             !d.flags.gateway_internal,
             "{ro} must not be gateway_internal"
         );
-        assert!(
-            d.description.contains("JSON payload"),
-            "{ro} needs compact JSON hint"
-        );
+        assert!(d.parameters.is_some(), "{ro} needs its arguments");
     }
     for mut_cap in [
         CAP_CONFIG_SET,
@@ -782,8 +779,8 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             "{mut_cap} MUST have identity_changing=true"
         );
         assert!(
-            d.description.contains("JSON payload"),
-            "{mut_cap} needs compact JSON hint"
+            d.parameters.is_some() || d.description.contains("JSON payload"),
+            "{mut_cap} needs its arguments"
         );
     }
 
@@ -2792,7 +2789,7 @@ async fn self_receipt_does_not_taint() {
 
     // Content read from outside (a skill file) still taints.
     let _ = h
-        .run_owner_concierge_turn(CAP_SKILL_READ, &json!({ "name": "nope" }), "read a skill")
+        .run_owner_concierge_turn(CAP_SKILL_READ, &json!({ "slug": "nope" }), "read a skill")
         .await;
     let events = h.owner.handle().read_events().await.expect("events");
     let outside = receipts_for(&events, CAP_SKILL_READ);
@@ -2846,6 +2843,49 @@ async fn owner_creates_soul_after_inspect() {
             Some(EventDetail::DoorVerdict { verdict, .. }) if verdict.contains("taint_blocked"))),
         "no taint verdict expected"
     );
+    h.shutdown().await;
+}
+
+/// The owner said yes to calls that then failed at once, and the model heard nothing it could use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_is_read_the_way_its_tool_declares_it_before_anybody_is_asked() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    for (tool, call, said) in [
+        (
+            "system.plugin_manage",
+            json!({ "action": "move" }),
+            "'action' is \"move\"",
+        ),
+        (
+            "system.plugin_config",
+            json!({ "action": "set", "plugin_id": "whatsapp" }),
+            "'patch' is missing",
+        ),
+        (
+            "system.schedule_manage",
+            json!({ "action": "create", "prompt": "Ask", "delay_secs": "soon" }),
+            "'delay_secs' is the text \"soon\"",
+        ),
+        (
+            "receipt.read",
+            json!({ "query": "people" }),
+            "'hash' is missing",
+        ),
+    ] {
+        let (outcome, _, res) = h.run_owner_concierge_turn(tool, &call, "do it").await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{tool}: {res}");
+        assert!(res.to_string().replace("\\", "").contains(said), "{res}");
+        assert!(res.to_string().contains("call again"), "{res}");
+    }
+    assert!(h.owner.approvals_pending().await.expect("list").is_empty());
+
+    let remind = json!({
+        "action": "Create", "prompt": "Ask", "delay_secs": "240.0", "place": "web:soul",
+    });
+    let (outcome, _, res) = h
+        .run_owner_concierge_turn_approved("system.schedule_manage", &remind, "remind me")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
     h.shutdown().await;
 }
 
@@ -3132,11 +3172,16 @@ async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first(
             break;
         }
     }
-    let wanted = (
-        "web:soul".to_owned(),
-        "[Scheduled: News] Look for news".to_owned(),
+    let [(place, told)] = &fired[..] else {
+        panic!("{fired:?}")
+    };
+    assert_eq!(place, "web:soul");
+    // It ran every ten minutes and reported each time that there is nothing.
+    let asked = "[Scheduled: News] Look for news\n\n";
+    assert!(
+        told.starts_with(asked) && told.contains("NO_REPLY"),
+        "{told}"
     );
-    assert_eq!(fired, [wanted]);
 }
 
 /// A watch, and what runs all the time, wait for the end of the quiet time and then come once. A
@@ -3202,6 +3247,87 @@ async fn only_what_somebody_gave_a_time_starts_in_the_quiet_time() {
     wait_for("Watch").await;
     wait_for("Always").await;
     assert_eq!((started("Watch").await, started("Always").await), (1, 1));
+    h.shutdown().await;
+}
+
+/// The assistant saw only the name of a file that was sent before its app was connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_from_before_the_app_was_connected_can_be_opened() {
+    let dir = test_dir("concierge-old-");
+    let cfg = GatewayConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..GatewayConfig::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let router = h.owner.handle().router().clone();
+    let (gateway, app) = tokio::io::duplex(64 * 1024);
+    let (read, write) = tokio::io::split(app);
+    let (ask, mut asked) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let (answer, mut answers) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    // An app that has the file, and like a tool asks for it by the name that the assistant read.
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let (mut lines, mut write) = (tokio::io::BufReader::new(read).lines(), write);
+        loop {
+            let frame = tokio::select! {
+                Some(frame) = asked.recv() => frame,
+                Ok(Some(line)) = lines.next_line() => {
+                    let got: Value = serde_json::from_str(&line).expect("json");
+                    let result = match got["method"].as_str() {
+                        None => {
+                            let _ = answer.send(got);
+                            continue;
+                        }
+                        Some("body/discover") => json!({
+                            "body_id": "body-wa", "protocol_version": { "major": 1, "minor": 0 },
+                            "capabilities": [], "places": ["wa:system"],
+                        }),
+                        _ => json!({ "asked": got["params"]["blob_ref"] }),
+                    };
+                    json!({ "jsonrpc": "2.0", "id": got["id"], "result": result })
+                }
+                else => break,
+            };
+            let _ = write.write_all(format!("{frame}\n").as_bytes()).await;
+        }
+    });
+    let (read, write) = tokio::io::split(gateway);
+    let connected = h.owner.handle().connect_ndjson_body(read, write, None);
+    connected.await.expect("connect");
+
+    let place = "wa:group:1@g.us";
+    let archive = router.archive().expect("archive");
+    for (id, kind) in [("m1", "media"), ("m2", "text")] {
+        let old = json!({
+            "type": kind, "kind": "document", "chat_kind": "group", "message_id": id,
+            "sender_name": "Joko", "text": format!("minutes-{id}.pdf"),
+        });
+        let at = Time::from_millis(500);
+        (archive.keep_message("soul", place, old.to_string().as_bytes(), at)).expect("kept");
+    }
+    let (outcome, _, res) = h
+        .run_owner_concierge_turn("chats.read", &json!({ "chat": place }), "read it")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    let told = res["messages"].as_array().expect("messages");
+    let files: Vec<_> = told.iter().filter_map(|m| m["files"].as_array()).collect();
+    assert_eq!(files.len(), 1, "only one of them has a file: {res}");
+
+    let mut open = async |name: &Value| {
+        let params = json!({ "headers": { "idempotency_key": "k" }, "blob_ref": name });
+        let get = json!({ "jsonrpc": "2.0", "id": 7, "method": "blob/get", "params": params });
+        ask.send(get).expect("ask");
+        let got = tokio::time::timeout(Duration::from_secs(5), answers.recv()).await;
+        got.expect("in time").expect("an answer")
+    };
+    let got = open(&files[0][0]["blob_ref"]).await;
+    let of = got["result"]["asked"].as_str().unwrap_or_default();
+    assert!(of.starts_with("message:") && of.contains("\"m1\""), "{got}");
+    let got = open(&json!("old:0")).await;
+    assert!(
+        got["error"].is_object(),
+        "a name that nobody was given: {got}"
+    );
     h.shutdown().await;
 }
 

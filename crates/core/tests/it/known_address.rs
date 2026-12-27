@@ -1,7 +1,10 @@
-//! What the core reports to the action door about an action: that it goes only to known addresses,
-//! and that trusted words started its work.
+//! What the core tells the action door about a call before the door judges it: that a network action
+//! goes only to known addresses, that trusted words started its work, and that somebody wrote since
+//! the model was asked.
 
-use monoharness_core::{Core, CoreError, DoorDecision, Doors, Effect, Input, MemStore};
+use monoharness_core::{
+    Core, CoreError, DoorDecision, Doors, Effect, Input, MemStore, UNREAD_MESSAGE,
+};
 use monoharness_protocol::{
     Action, ActionId, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION, CapabilityKind,
     EventId, Percept, Taint,
@@ -16,6 +19,7 @@ use crate::logical_turn::{
 struct Noting {
     known: Vec<ActionId>,
     trusted: Vec<ActionId>,
+    unread: Option<ActionId>,
 }
 
 impl Doors for Noting {
@@ -25,8 +29,17 @@ impl Doors for Noting {
     fn context(&mut self, _plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
         DoorDecision::Allow
     }
-    fn action(&mut self, _action: &mut Action) -> DoorDecision {
+    fn action(&mut self, action: &mut Action) -> DoorDecision {
+        if self.unread.as_ref() == Some(&action.action_id) {
+            return DoorDecision::Refuse {
+                rule: UNREAD_MESSAGE.to_owned(),
+                reason: "unread_message".to_owned(),
+            };
+        }
         DoorDecision::Allow
+    }
+    fn observe_unread_message(&mut self, action_id: &ActionId) {
+        self.unread = Some(action_id.clone());
     }
     fn observe_known_address(&mut self, action_id: &ActionId) {
         self.known.push(action_id.clone());
@@ -198,5 +211,55 @@ fn work_that_trusted_words_started_is_known_after_a_result() -> Result<(), CoreE
         web.call(request, "workspace.run", r#"{"save":1}"#, "ok")?;
         assert_eq!(web.doors.trusted.len(), if trusted { 2 } else { 0 });
     }
+    Ok(())
+}
+
+/// "Stop" that arrives while the model chooses a step must be read before anybody is asked about
+/// that step.
+#[test]
+fn a_call_made_before_a_message_was_read_goes_back_to_the_model() -> Result<(), CoreError> {
+    let mut web = Web::new()?;
+    let mut request = web.owner_says("tell everybody that we are closed tomorrow")?;
+    for words in ["stop, do not send it", "really, do not"] {
+        let percept = user_percept(words, None, web.now + 10);
+        web.step(Input::Percept(Box::new(percept)))?;
+        let effects = web.step(Input::ModelResult {
+            request_id: request,
+            acts: vec![act("workspace.run", b"{}", &[request])],
+        })?;
+        assert!(dispatches(&effects).is_empty());
+        let plan = effects.iter().find_map(|effect| match effect {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        });
+        let plan = plan.expect("the turn goes on by itself, also the second time");
+        request = plan.trigger_event_id.expect("request");
+    }
+    let sent = dispatches(&web.step(Input::ModelResult {
+        request_id: request,
+        acts: vec![act("workspace.run", b"{}", &[request])],
+    })?);
+    assert_eq!(sent.len(), 1, "every message was read");
+    Ok(())
+}
+
+/// The same words must not wait behind a question that was on its way.
+#[test]
+fn a_question_made_before_a_message_was_read_takes_it_as_the_answer() -> Result<(), CoreError> {
+    let mut web = Web::new()?;
+    let request = web.owner_says("make an assistant for my shop")?;
+    let sent = dispatches(&web.step(Input::ModelResult {
+        request_id: request,
+        acts: vec![act("workspace.run", b"{}", &[request])],
+    })?);
+    let percept = user_percept("forget it", None, web.now + 10);
+    web.step(Input::Percept(Box::new(percept)))?;
+    let asked = r#"{"status":"awaiting_user_interaction","interaction_id":"ix-1","interaction":{"title":"Shop","prompt":"When is it open?","kind":{"kind":"form"}}}"#;
+    let effects = web.step(Input::Receipt(done_receipt(
+        &sent[0],
+        Some(asked),
+        web.now + 10,
+    )))?;
+    assert!(wake_request(&effects).is_some(), "the turn goes on");
     Ok(())
 }

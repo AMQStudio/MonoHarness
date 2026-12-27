@@ -176,6 +176,10 @@ impl UserMemoryStore {
             let Ok(fact) = serde_json::from_slice::<UserFact>(ev.payload.as_bytes()) else {
                 continue;
             };
+            // Up to v0.1.0-rc.3 how much an assistant is trusted was kept here too, as bytes.
+            if fact.text.contains('\0') {
+                continue;
+            }
             if let Some(p) = persons
                 && !p.iter().any(|id| id == &fact.person_id)
             {

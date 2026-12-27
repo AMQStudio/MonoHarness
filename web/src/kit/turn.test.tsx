@@ -54,6 +54,14 @@ describe("a turn", () => {
     expect(screen.getByTestId("turn-step")).toHaveTextContent("see [internal service] now");
   });
 
+  it("leads from a passed-on question to the chat it was asked in", () => {
+    const selectSession = vi.fn(async () => undefined);
+    const asked = { id: "a1", role: "assistant" as const, text: "**Ani**\n\nIs it halal?", asked_in: "wa:dm:1" };
+    show(asked, { selectSession, conversations: [{ place: "wa:dm:1", title: "Ani" }] as never });
+    fireEvent.click(screen.getByRole("button", { name: "Open the chat with Ani" }));
+    expect(selectSession).toHaveBeenCalledWith("wa:dm:1");
+  });
+
   it("has one status line while it works, which opens to the live reasoning, and tools under it only when done", async () => {
     show(asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "Compare both plans" })], { status: "running" }));
     expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Thinking/);
@@ -68,6 +76,15 @@ describe("a turn", () => {
   it("speaks through one polite live region, without the seconds", () => {
     show(asstMsg("a1", [ev.tool("1", "x", "running", { action: RUN })], { status: "running" }));
     expect(screen.getByTestId("assistant-live-region")).toHaveTextContent(/^Running npm test$/);
+  });
+
+  it.each([
+    ["completed", {}, /^Response complete\. Half$/],
+    ["failed", { error: "x" }, /^$/],
+    ["interrupted", {}, /^$/],
+  ] as const)("calls an answer that %s complete only when it is", (status, extra, spoken) => {
+    show(asstMsg("a1", [ev.speech("1", "Half")], { status, extra }));
+    expect(screen.getByTestId("assistant-live-region")).toHaveTextContent(spoken);
   });
 
   it("lists changed files when it is over", () => {
@@ -272,5 +289,24 @@ describe("a request", () => {
     show(waiting, { approvals: [request({ chat: undefined, places: ["cap:x"] })] });
     expect(screen.getByTestId("approval-request")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Message Mono…");
+  });
+});
+
+describe("a long message of the person", () => {
+  const rows = Array.from({ length: 300 }, (_, i) => `row ${i}`).join("\n");
+  const showMessage = (text: string) => renderWithStore(<Chat />, chatStoreState([{ id: "u1", role: "user", text }, asstMsg("a1", [ev.speech("1", "Done.")])]));
+
+  it("shows its beginning, and all of it at a press", () => {
+    showMessage(rows);
+    expect(screen.queryByText(/row 299/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(screen.getByText(/row 299/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText(/row 299/)).toBeNull();
+  });
+
+  it("leaves a message of a few lines as it is", () => {
+    showMessage("one\ntwo\nthree");
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
   });
 });

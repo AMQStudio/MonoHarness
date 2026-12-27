@@ -160,8 +160,10 @@ pub(crate) enum MockBodyBehavior {
     ImmediateDone,
     CrashMidAction,
     HangPastTimeout,
-    /// A tool, not a channel, whose every action fails with this error.
+    /// Every action fails with this error. Only `chat.speak` makes it a channel.
     Fail(&'static str),
+    /// It is done, says a receipt that names another action.
+    WrongReceipt,
 }
 
 /// Spawns an in-memory Waist-2 NDJSON body over `tokio::io::duplex` implementing real JSON-RPC 2.0
@@ -227,7 +229,8 @@ pub(crate) fn spawn_ndjson_mock_body(
                                     description: format!("Capability on {bid}"),
                                     places: vec![pid.clone()],
                                     flags: CapabilityFlags {
-                                        communicative: !matches!(behavior, MockBodyBehavior::Fail(_)),
+                                        communicative: cid.as_str() == "chat.speak"
+                                            || !matches!(behavior, MockBodyBehavior::Fail(_)),
                                         identity_changing: false,
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
@@ -254,13 +257,16 @@ pub(crate) fn spawn_ndjson_mock_body(
                             let params: ActionExecuteParams = serde_json::from_value(req.params).expect("exec params");
                             executed.push(params.clone());
                             match behavior {
-                                MockBodyBehavior::ImmediateDone | MockBodyBehavior::Fail(_) => {
+                                MockBodyBehavior::ImmediateDone | MockBodyBehavior::Fail(_) | MockBodyBehavior::WrongReceipt => {
                                     let (outcome, detail) = match behavior {
                                         MockBodyBehavior::Fail(error) => (ReceiptOutcome::Failed, error),
                                         _ => (ReceiptOutcome::Done, "completed"),
                                     };
                                     let receipt = Receipt {
-                                        action_id: params.action_id.clone(),
+                                        action_id: match behavior {
+                                            MockBodyBehavior::WrongReceipt => "act-0".into(),
+                                            _ => params.action_id.clone(),
+                                        },
                                         capability_id: params.capability_id.clone(),
                                         outcome,
                                         reason_code: None,

@@ -31,6 +31,11 @@ pub(super) fn ask_action_door<S: Store>(
     {
         doors.observe_known_address(&action.action_id);
     }
+    if let Some(turn) = &action.correlation_id
+        && super::logical::unread_words(core, turn.as_str())?.is_some()
+    {
+        doors.observe_unread_message(&action.action_id);
+    }
     if is_communicative_capability(core.state(), &action.capability_id) {
         let fallback = [source.place.clone()];
         let places = if action.places.is_empty() {

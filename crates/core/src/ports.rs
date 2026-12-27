@@ -459,6 +459,10 @@ impl<T: Store + ?Sized> Store for Box<T> {
     }
 }
 
+/// The rule by which a call goes back to the model because its arguments do not fit the tool. Unlike
+/// after any other refusal, the model is to put it right and call again.
+pub const CALL_ARGUMENTS: &str = "call.arguments";
+
 /// Decision returned by one of the three Gateway doors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoorDecision {
@@ -487,6 +491,10 @@ pub trait Doors {
 
     /// Step 7: outbound action inspection before dispatch.
     fn action(&mut self, action: &mut Action) -> DoorDecision;
+
+    /// Tells the action door, right before it judges `action_id`, that somebody wrote in its turn
+    /// after the model was asked, so the model has not read those words yet. Default: ignored.
+    fn observe_unread_message(&mut self, _action_id: &ActionId) {}
 
     /// Tells the action door, right before it judges `action_id`, that the message leaves the
     /// conversation it came from: `readers` are the people known to read the destination, `None`

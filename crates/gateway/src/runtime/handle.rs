@@ -320,6 +320,8 @@ pub(crate) enum ControlCommand {
     /// Markers that started the turns of a live soul which have not ended.
     OpenTurns {
         soul_id: String,
+        /// Opens an assistant that is closed; otherwise it counts as one without a turn.
+        opens: bool,
         reply: oneshot::Sender<Vec<EventId>>,
     },
     /// Report of one turn of `soul_id`, or `None` while it is still open.
@@ -780,11 +782,17 @@ impl GatewayHandle {
     }
 
     /// Markers that started the turns of `soul_id` which have not ended.
-    pub(crate) async fn open_turns(&self, soul_id: &str) -> Result<Vec<EventId>, GatewayError> {
+    /// With `opens` also those of an assistant that is closed, as all are just after a start.
+    pub(crate) async fn open_turns(
+        &self,
+        soul_id: &str,
+        opens: bool,
+    ) -> Result<Vec<EventId>, GatewayError> {
         let (reply, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::OpenTurns {
                 soul_id: soul_id.to_owned(),
+                opens,
                 reply,
             })
             .await

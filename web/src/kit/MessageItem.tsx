@@ -81,6 +81,15 @@ function LinkedLine({ text, linked }: { text: string; linked: { place: string; t
   );
 }
 
+/** Leads to the chat of a connected app in which somebody asked this. */
+function AskedIn({ place }: { place: string }) {
+  const t = useT();
+  const chat = useStore((s) => s.conversations.find((c) => c.place === place));
+  const selectSession = useStore((s) => s.selectSession);
+  if (!chat) return null;
+  return <Button variant="outline" size="xs" className="mt-1.5" onClick={() => void selectSession(place)}>{t.openChatWith.replace("{name}", chat.title)}</Button>;
+}
+
 /** What an assistant said. Where several can speak, its face and name say who it was. */
 function Spoken({ id, by, children }: { id: string; by?: string; children: ReactNode }) {
   const chat = useStore((s) => chatAt(s, s.activePlace));
@@ -146,7 +155,7 @@ const OneMessage: FC = memo(function OneMessage() {
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
-        <div className="relative max-w-[85%] sm:max-w-[76%]">
+        <div className={cn("relative max-w-[85%] sm:max-w-[76%]", editing && "w-full")}>
           {atts.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
               {atts.map((a) => (
@@ -215,6 +224,7 @@ const OneMessage: FC = memo(function OneMessage() {
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
         </div>
       ) : null}
+      {raw?.asked_in ? <AskedIn place={raw.asked_in} /> : null}
       {raw?.status === "interrupted" ? (
         <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-mutedfg" data-testid="turn-stopped">
           {hasChanges(raw.parts ?? []) ? t.stoppedKept : t.stoppedClean}

@@ -96,6 +96,7 @@ export const en = {
   colour: "Colour",
   moveToChannel: "Move to a channel",
   movedToChannel: "Moved to {name}",
+  openChatWith: "Open the chat with {name}",
   links: "Links",
   linksHint: "One account, answered by one assistant.",
   abilities: "Abilities",

@@ -6,7 +6,12 @@ use monoharness_reason::NativeToolDef;
 /// Explicit JSON Schema for built-in tools whose payload shape the generic
 /// `{payload: string}` schema does not describe well enough for the model.
 pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Value {
-    match capability_id {
+    declared_parameters(capability_id).unwrap_or_else(monoharness_reason::native_tool_parameters)
+}
+
+/// The arguments of a built-in tool, where they are written down here.
+pub(crate) fn declared_parameters(capability_id: &str) -> Option<serde_json::Value> {
+    Some(match capability_id {
         "system.interaction_request" => serde_json::json!({
             "type": "object",
             "additionalProperties": true,
@@ -48,7 +53,7 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
             "type": "object",
             "additionalProperties": true,
             "properties": {
-                "hash": { "type": "string", "description": "Artifact hash id from a spilled tool result." },
+                "hash": { "type": "string", "description": "The id that stands in a shortened result as [artifact:blake3:<id> …]. For everything else use the tool that has it." },
                 "offset_bytes": { "type": "integer", "minimum": 0, "description": "Byte offset to start reading from (cat-style)." },
                 "limit_bytes": { "type": "integer", "minimum": 1, "description": "Maximum bytes to return." },
                 "offset_line": { "type": "integer", "minimum": 1, "description": "1-based line offset to start reading from." },
@@ -99,8 +104,8 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
             },
             "required": []
         }),
-        _ => monoharness_reason::native_tool_parameters(),
-    }
+        _ => return None,
+    })
 }
 
 pub(super) fn native_tool_description_for(capability_id: &str, fallback: &str) -> String {
@@ -121,6 +126,10 @@ fn tool_parameters(desc: &CapabilityDescriptor, addressed: bool) -> serde_json::
             let mut own = own.clone();
             if !own["properties"].is_object() {
                 own["properties"] = serde_json::json!({});
+            }
+            // Providers refuse rules at the top; the door holds a call to them.
+            if let Some(own) = own.as_object_mut() {
+                own.retain(|key, _| !["allOf", "anyOf", "oneOf", "not"].contains(&key.as_str()));
             }
             own
         }

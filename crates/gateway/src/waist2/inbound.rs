@@ -93,7 +93,7 @@ impl BodyRouter {
             "action/receipt" => self.handle_action_receipt(rpc_id.clone(), params).await,
             "body/heartbeat" => self.handle_body_heartbeat(rpc_id.clone(), params),
             "blob/put" => self.handle_blob_put(rpc_id.clone(), params),
-            "blob/get" => self.handle_blob_get(rpc_id.clone(), params),
+            "blob/get" => self.handle_blob_get(rpc_id.clone(), params, outbound_tx),
             "approval/resolve" => {
                 self.handle_approval_resolve(rpc_id.clone(), params, body_id)
                     .await
@@ -660,7 +660,42 @@ impl BodyRouter {
         }
     }
 
-    fn handle_blob_get(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {
+    /// `None` when the answer is sent later: a file of an old message comes from the person's phone.
+    fn handle_blob_get(
+        &self,
+        rpc_id: Option<RpcId>,
+        params: Value,
+        outbound_tx: &mpsc::Sender<String>,
+    ) -> Option<String> {
+        let old = params["blob_ref"].as_str().and_then(|name| {
+            let st = self.inner.lock_unpoisoned("router lock");
+            st.old_files.get(name).cloned()
+        });
+        if let Some([soul, place, id]) = old {
+            let (router, outbound) = (self.clone(), outbound_tx.clone());
+            tokio::spawn(async move {
+                let got = match router.old_file(&soul, &place, &id) {
+                    Ok((body, file)) => {
+                        (router.get_body_blob(&body, &file).await).map_err(|e| e.to_string())
+                    }
+                    Err(code) => Err(code.to_owned()),
+                };
+                let reply = match got {
+                    Ok(file) => ok_response(rpc_id, file),
+                    Err(why) => serialize_err_response(
+                        rpc_id,
+                        RPC_INVALID_PARAMS,
+                        &format!(
+                            "the app cannot give this file any more ({why}); the owner can open it there"
+                        ),
+                    ),
+                };
+                if let Some(line) = reply {
+                    let _ = outbound.send(line).await;
+                }
+            });
+            return None;
+        }
         let Some(att_seam) = &self.seams.attachments else {
             return serialize_err_response(
                 rpc_id,
