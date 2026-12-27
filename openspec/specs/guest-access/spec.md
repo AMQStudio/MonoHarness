@@ -36,6 +36,18 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **THEN** the gateway weighs what was written together in one classify request, with the instructions of the assistant and the recent messages
 - **AND** only a message that the answer names is addressed to the assistant; the others are recorded, and so are all of them when the request fails
 - **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
+- **AND** the request says which message each message quotes, and the assistant is told that nobody called it
+
+#### Scenario: A quote of the assistant in a named group
+- **WHEN** somebody quotes the assistant in a group that `always_answer` names, without calling it otherwise
+- **THEN** the message is weighed like one that calls nobody
+- **AND** a quote of a question that the assistant asked still calls it, and so does every quote in a group that is not named
+
+#### Scenario: Nothing can be weighed
+- **WHEN** the request fails, takes longer than 45 seconds or its answer cannot be read
+- **THEN** the messages are recorded without an addressee and nothing is answered
+- **AND** they are weighed again after a rest of 5 seconds that doubles up to 2 minutes, together with what was written since, and are recorded once only
+- **AND** after 10 minutes a message is given up, and the owner reads once in their chat with the assistant that group chats cannot be followed, until a group is weighed again
 
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.
