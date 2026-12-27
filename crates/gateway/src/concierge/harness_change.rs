@@ -54,6 +54,19 @@ pub(super) fn is_owner_trusted(
     Ok(())
 }
 
+/// Whether what the assistant finds in its own chats goes to the owner, or to the assistant that
+/// works for the owner on this.
+pub(super) fn may_look_in_chats(
+    owner: &GatewayOwner,
+    capability: &str,
+    prov: Option<&ActionProvenance>,
+) -> Result<(), String> {
+    if prov.is_some_and(|p| p.is_handed_for_owner) {
+        return Ok(());
+    }
+    is_owner_trusted(owner, capability, prov)
+}
+
 /// Finds messages in the chats of the assistant that asks. Only for the owner: another person in a
 /// channel must not learn what was said elsewhere.
 pub(super) async fn handle_memory_search(
@@ -68,7 +81,7 @@ pub(super) async fn handle_memory_search(
     let Some(words) = words_to_find(&args) else {
         return invalid_params("memory.search requires 'words'");
     };
-    if let Err(why) = is_owner_trusted(owner, super::CAP_MEMORY_SEARCH, prov) {
+    if let Err(why) = may_look_in_chats(owner, super::CAP_MEMORY_SEARCH, prov) {
         return refuse("FORBIDDEN", json!({ "code": "FORBIDDEN", "message": why }));
     }
     let asker = prov.map_or(crate::souls::DEFAULT_SOUL_ID, |p| p.soul_id.as_str());

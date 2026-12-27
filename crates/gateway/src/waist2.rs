@@ -546,6 +546,8 @@ pub(crate) struct ActionProvenance {
     pub place: String,
     pub turn_id: Option<String>,
     pub from_person_turn: bool,
+    /// Another assistant started the turn and passes on what the owner wants.
+    pub is_handed_for_owner: bool,
 }
 
 #[derive(Default)]
