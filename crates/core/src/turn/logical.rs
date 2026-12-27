@@ -22,6 +22,8 @@ use super::context_emit::{
 
 pub(super) const STARTED: &str = "turn.started";
 pub(super) const SPEECH: &str = "turn.speech";
+/// The rule that refuses to ask the owner while words written in the turn are not read yet.
+pub const UNREAD_MESSAGE: &str = "valve.approval.unread_message";
 pub(super) const WAIT_APPROVAL: &str = "turn.waiting_approval";
 pub(super) const WAIT_BACKGROUND: &str = "turn.waiting_background";
 pub(super) const BACKGROUND_COMPLETED: &str = "turn.background_completed";
@@ -454,6 +456,23 @@ impl LogicalTurn {
         requested_id(&self.root).is_none()
     }
 
+    /// Takes `message` as the answer to the open question, and goes on.
+    pub(super) fn answer_question<S: Store>(
+        &self,
+        core: &mut Core<S>,
+        question_id: &str,
+        message: &EventRecord,
+        now: Time,
+        doors: &mut dyn Doors,
+    ) -> Result<Vec<Effect>, CoreError> {
+        let answer = obj(vec![
+            ("question_id".into(), s(question_id)),
+            ("answer_event_id".into(), u(message.id.as_u64())),
+        ]);
+        let marker = self.record(core, message, QUESTION_RESOLVED, answer, now)?;
+        self.wake(core, &marker, now, doors)
+    }
+
     /// Adds `message` to the turn. It is shown in the next step, which starts at once when the
     /// turn only waits for a background job.
     pub(super) fn join<S: Store>(
@@ -610,6 +629,24 @@ pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
 /// True when most words of `text` stand in one thing the turn has said before.
+/// The last message of a person in the turn that arrived after the model was asked.
+pub(super) fn unread_words<S: Store>(
+    core: &Core<S>,
+    turn: &str,
+) -> Result<Option<EventRecord>, CoreError> {
+    let Some(entry) = core.state().turns.get(turn) else {
+        return Ok(None);
+    };
+    for id in entry.progress.pending_input.iter().rev() {
+        let event = (core.store().get(*id)?)
+            .filter(|event| super::known_address::is_of_a_person(core.state(), event));
+        if event.is_some() {
+            return Ok(event);
+        }
+    }
+    Ok(None)
+}
+
 fn says_again(said: &BTreeSet<String>, text: &str) -> bool {
     fn words(text: &str) -> BTreeSet<String> {
         text.split(|c: char| !c.is_alphanumeric())
@@ -1201,6 +1238,9 @@ pub(super) fn record_step_action<S: Store>(
                     ("receipt_event_id".into(), u(event.id.as_u64())),
                     ("outcome".into(), s("refused")),
                 ];
+                // Somebody wrote meanwhile: the model reads that first and may call again.
+                let refused_by_door =
+                    refused_by_door && reason_code.as_deref() != Some(UNREAD_MESSAGE);
                 if refused_by_door && let (Some(code), Some(why)) = (reason_code, detail) {
                     let refusal = format!("{}|{code}", capability_id.as_str());
                     // Calls of one step were made before any answer: only a later step repeats.
@@ -1423,7 +1463,11 @@ pub(super) fn settle<S: Store>(
             ]),
             now,
         )?;
-        return Ok(Vec::new());
+        // What was written while the question was on its way would wait behind it.
+        return match unread_words(core, &turn.id)? {
+            Some(words) => turn.answer_question(core, interaction_id, &words, now, doors),
+            None => Ok(Vec::new()),
+        };
     }
     let job = receipt
         .detail
