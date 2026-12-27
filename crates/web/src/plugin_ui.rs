@@ -19,7 +19,6 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use monoharness_gateway::BodyTransportConfig;
-use monoharness_gateway::app_archive::Archived;
 use monoharness_gateway::marketplace::plugin_install_root;
 use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
@@ -855,29 +854,11 @@ pub async fn chat_file_handler(
     let named = |key: &str| asked.get(key).map(String::as_str).unwrap_or_default();
     let (place, id) = (named("place"), named("message_id"));
     let router = state.owner.handle().router();
-    let soul = named("soul_id");
-    let Some(message) = router
-        .archive()
-        .and_then(|old| old.message(soul, place, id))
-    else {
-        return err_json(StatusCode::NOT_FOUND, "message_not_found");
+    let (body, file) = match router.old_file(named("soul_id"), place, id) {
+        Ok(found) => found,
+        Err(code) if code == "message_not_found" => return err_json(StatusCode::NOT_FOUND, code),
+        Err(code) => return err_json(StatusCode::SERVICE_UNAVAILABLE, code),
     };
-    let holder = Some(soul).filter(|soul| !soul.is_empty());
-    // Only the account that got the message can fetch what belongs to it.
-    let at = PlaceId::new(place);
-    let body = router.body_at(holder, &at);
-    let Some(body) = body.filter(|_| router.has_app_at(holder, &at)) else {
-        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
-    };
-    let read = |old: &Archived| -> Value { serde_json::from_str(&old.payload).unwrap_or_default() };
-    let next = (router.archive()).and_then(|old| old.next(&message));
-    let next = next.map(|next| {
-        let said = read(&next);
-        json!({ "id": said["message_id"], "from_me": said["from_me"] == true, "at_ms": next.at_ms })
-    });
-    let said = read(&message);
-    let file = json!({ "place": place, "id": id, "from_me": said["from_me"] == true, "phone": said["sender_phone"], "next": next });
-    let file = format!("message:{file}");
     let mut answer = blob_response(&state, &body, &file, &headers).await;
     if answer.status().is_success() {
         // It never changes, and the phone should not be asked for it again.
