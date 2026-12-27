@@ -5,6 +5,7 @@
 
 use crate::fixtures::{mock_config, runtime_options};
 use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle::BodyControl, spawn_ndjson_mock_body};
+use crate::multi_body_tests::{connect_duplex_body, send_percept_req};
 use std::sync::Arc;
 
 use monoharness_core::{
@@ -754,6 +755,20 @@ async fn spoofed_addressee_refused_and_place_binding_routes() {
         before, after,
         "spoofed percept must not land on default soul"
     );
+    // An app that hands one over is not asked for it again: the ones behind it would wait forever.
+    let (_, mut app) = connect_duplex_body(&rt.handle(), "wa-body", Vec::new(), "wa.send").await;
+    let spoof = chat_percept(
+        "wa:dm:1",
+        "per_alice",
+        &["per_alice", "bot-a"],
+        "bot-a",
+        "spoof-payload",
+        1_003_500,
+    );
+    send_percept_req(&app.outbound_tx, 10, spoof);
+    let answer = app.responses_rx.recv().await.expect("answer");
+    let error = answer.error.expect("refused");
+    assert_ne!(error.code, -32099, "{error:?}");
     // Same addressee at the bound place routes to bot-a.
     let legit = chat_percept(
         "ext:dm:9",
