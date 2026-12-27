@@ -20,6 +20,15 @@
 - What assistants share about you no longer holds unreadable bytes. They were added when two assistants
   spoke with each other, and every answer paid for them.
 
+### Groups
+
+- In a group that an assistant may answer, it stays silent while the model cannot say who is meant.
+  Before, it took the last message for its own then, and broke into what people told each other. It asks
+  the model again for ten minutes, and tells you in your chat when it cannot follow a group.
+- Somebody who quotes an assistant there, to laugh about it or to show it to others, no longer calls
+  it. An answer to a question of the assistant still does.
+- An assistant knows when nobody called it. When it cannot tell what is meant, it asks nothing.
+
 ### Models
 
 - When a model sends an empty answer or half a call, the assistant asks it again before it gives up, as

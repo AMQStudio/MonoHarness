@@ -375,6 +375,8 @@ pub struct EventTranscriptMeta {
 pub struct RenderExtras {
     /// Decoded UTF-8 payloads for `VisibleScope`-authorized `EventId`s in `plan`.
     pub event_payloads: BTreeMap<EventId, String>,
+    /// Messages in a group that called nobody (`UNCALLED_MEMBER`).
+    pub uncalled: BTreeSet<EventId>,
     /// Optional structured metadata for `Action`/`Receipt`/`Verdict` events in `plan`.
     pub event_meta: BTreeMap<EventId, EventTranscriptMeta>,
     /// Optional explicit credence `[0.0, 1.0]` for recalled items.
@@ -513,6 +515,9 @@ impl RenderExtras {
                     let text = if matches!(rec.kind, monoharness_core::EventKind::Percept) {
                         let message = serde_json::from_str(&raw).unwrap_or_default();
                         let words = self.words_of_app_message(&message, &app_messages);
+                        if message[monoharness_protocol::UNCALLED_MEMBER] == true {
+                            self.uncalled.insert(eid);
+                        }
                         if let Some(id) = message["message_id"].as_str() {
                             app_messages.insert(id.to_owned(), eid);
                         }
@@ -925,6 +930,9 @@ silence: every word of your answer is sent to them as it stands. When no answer 
 private: say nothing about the owner's life, other people, other chats, how you work or how you are set up. Asked whether you are a person, say you are an assistant.
 speech: their language and tone, as short as people write in a messenger, at most one question. No headings, no tables, no names of files, tools or programs. Do not say \"the owner\" to them: use the name your instructions give, else say \"we\".
 ";
+
+/// Why the assistant reads a message of a group that did not call it.
+const NOBODY_CALLED: &str = "called: no. This was said to the group, and it is only a guess that you have the answer to it. Give the answer when you have it. When they talk with each other, or you cannot tell what is meant, it was not for you: answer only NO_REPLY and ask nothing.\n";
 
 /// How the assistant that has a messaging app changes who is answered there.
 const WHOM_TO_ANSWER: &str = "This is a setting that the app keeps to, and only the setting counts: a note, a file or a promise changes nothing. When the owner says where or whom you may answer, or may not, call system_config_set in the same turn, before you say that it is so, with the whole list: {\"valve.always_answer\": [\"<full name of the group as chats_read gives it, or a phone number>\"]}. Answer only in one group means that this group alone is in the list and valve.answer_everyone is false. Whom you must leave alone goes into valve.never_answer. When the owner wrote there and got no answer, they wrote from a number that is not known as theirs: their group has to be in the list too. The list is all it takes: every message there then comes to you and you choose each time whether it needs an answer, so make no schedule that watches the same chat.";
@@ -2256,6 +2264,10 @@ fn render_trigger(sections: &ContextSections, extras: &RenderExtras) -> String {
         {
             out.push_str(&render_segment(seg, extras, None));
             out.push('\n');
+        }
+        let mut triggers = (sections.coalesced_triggers.iter()).chain(sections.trigger.iter());
+        if triggers.all(|seg| seg.event_id.is_some_and(|id| extras.uncalled.contains(&id))) {
+            out.push_str(NOBODY_CALLED);
         }
     }
     out.push_str("[/TRIGGER]");
