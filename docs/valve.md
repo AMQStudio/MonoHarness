@@ -61,7 +61,7 @@ The tier comes only from the flags a capability declares, never from its name. A
   - `APPROVAL_TTL_CHAT_S = 86400` (a day) for chat/standard places. When a request runs out, the turn gets the refusal `approval_expired` and goes on.
   - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for physical actions: the capability declares a `sensed_effect`, or its place is an embodied one.
   - Approval consumption requires matching `action_id`, matching `h_act`, matching `state_epoch`, and `now <= expires_at_ms`; any mutation, epoch drift, replay, or expiry returns `ValveReasonTag::StaleOrMismatchedApproval` (`valve_v2::loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused`).
-  - Oversight caps: at most `MAX_PENDING_QUEUE = 10` requests wait at once, and at most `MAX_PROMPTS_PER_HOUR = 6` that nobody answered are shown in an hour. Of these, turns that somebody else began, such as a customer who writes, get `MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2`, so nobody can flood the owner with cards. A request that was answered does not count, and the counts start anew when the owner writes.
+  - Oversight caps: at most `MAX_PENDING_QUEUE = 10` requests wait at once, and at most `MAX_PROMPTS_PER_HOUR = 6` that nobody answered are shown in an hour. Of these, turns that somebody else began, such as a customer who writes, get `MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2`, so nobody can flood the owner with cards. A request that was answered does not count, and the counts start anew when the owner writes. The same request (`H_act`) is shown again only after `DEDUP_COOLDOWN_S = 600`, or once the owner has written again.
 
 ### Refused before anybody is asked
 Some calls cannot work or are plainly wrong. The gateway refuses them before a card appears, and the assistant reads why:
