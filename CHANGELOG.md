@@ -33,6 +33,11 @@
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
 
+### Plugins
+
+- An app that answers with the result of another step no longer leaves the assistant at work forever:
+  the step ends as unknown, and the assistant says so.
+
 ### Fixed
 
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
