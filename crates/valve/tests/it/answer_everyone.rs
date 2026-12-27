@@ -521,7 +521,13 @@ fn a_stranger_gets_talk_and_a_word_to_the_owner_but_no_other_tool() {
         };
         v.action(&mut action) == DoorDecision::Allow
     };
-    for capability in ["chat.speak", "chat.react", "owner.tell"] {
+    for capability in [
+        "chat.speak",
+        "chat.react",
+        "owner.tell",
+        "records.keep",
+        "records.read",
+    ] {
         assert!(may(WA, capability), "{capability}");
     }
     for capability in ["workspace.list_dir", "workspace.run", "web.search"] {

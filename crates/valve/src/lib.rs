@@ -44,8 +44,9 @@ pub use quiet_hours::{
     evaluate_proactive_notification, evaluate_recipient_local_time, next_digest_slot_ms,
 };
 pub use rbac::{
-    ApprovalMode, CAP_OWNER_TELL, PERMISSION_AGENT_CONVERSE, PlaceAccessRule, RbacConfig,
-    RbacDecision, RoleDefinition, RoleTier, agent_converse_permitted, matches_pattern,
+    ApprovalMode, CAP_OWNER_TELL, CAP_RECORDS_KEEP, CAP_RECORDS_READ, PERMISSION_AGENT_CONVERSE,
+    PlaceAccessRule, RbacConfig, RbacDecision, RoleDefinition, RoleTier, agent_converse_permitted,
+    matches_pattern,
 };
 pub use reason_tags::{
     ValveGuideEntry, ValveReasonTag, build_valve_self_snapshot, valve_guide_entry,
