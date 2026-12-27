@@ -1,10 +1,13 @@
 use crate::fixtures::{runtime_options, start_runtime, start_test_gateway, test_gateway_config};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use monoharness_core::{EventDetail, EventKind, NoopDoors};
+use monoharness_core::{
+    ContextPlan, CoreConfig, DoorDecision, Doors, EventDetail, EventKind, MemStore, NoopDoors,
+};
 use monoharness_gateway::{
-    BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle, GatewayOptions, LogLevel,
-    VirtualClock,
+    BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle, GatewayOptions,
+    GatewayRuntime, LogLevel, VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
@@ -51,9 +54,9 @@ fn make_action(action_id: &str, cap_id: &str, place: &str, ts_ms: u64) -> Action
     }
 }
 
-struct MockBodyEndpoint {
-    outbound_tx: mpsc::UnboundedSender<String>,
-    responses_rx: mpsc::UnboundedReceiver<Waist2Response<Value>>,
+pub(crate) struct MockBodyEndpoint {
+    pub(crate) outbound_tx: mpsc::UnboundedSender<String>,
+    pub(crate) responses_rx: mpsc::UnboundedReceiver<Waist2Response<Value>>,
     executed_rx: mpsc::UnboundedReceiver<ActionExecuteParams>,
     shutdown_tx: mpsc::UnboundedSender<()>,
     task: tokio::task::JoinHandle<()>,
@@ -201,7 +204,7 @@ where
     }
 }
 
-async fn connect_duplex_body(
+pub(crate) async fn connect_duplex_body(
     handle: &GatewayHandle,
     body_id: &str,
     initial_places: Vec<PlaceId>,
@@ -219,7 +222,7 @@ async fn connect_duplex_body(
     (connected_id, endpoint)
 }
 
-fn send_percept_req(tx: &mpsc::UnboundedSender<String>, rpc_id: i64, percept: Percept) {
+pub(crate) fn send_percept_req(tx: &mpsc::UnboundedSender<String>, rpc_id: i64, percept: Percept) {
     let req = Waist2Request::new(
         Some(RpcId::Int(rpc_id)),
         Waist2Method::PerceptEmit,
@@ -704,10 +707,11 @@ async fn shared_place_allows_global_and_per_soul_plugin_instances() {
     .await
     .expect("soul resp timeout")
     .expect("soul resp");
+    // The assistant itself was never made here, so its message goes no further.
+    let refusal = resp_soul.error.expect("no assistant").message;
     assert!(
-        resp_soul.error.is_none(),
-        "per-soul instance sharing the place must not be rejected: {:?}",
-        resp_soul.error
+        refusal.contains("soul not found"),
+        "per-soul instance sharing the place must not be rejected: {refusal}"
     );
 
     send_percept_req(
@@ -884,4 +888,127 @@ async fn background_completion_correlation_survives_restart() {
     rt2.shutdown().await;
     let _ = ep_global2.shutdown_tx.send(());
     let _ = ep_global2.task.await;
+}
+
+/// Keeps every message at the door until it is opened.
+struct ClosedDoor(Arc<AtomicBool>);
+
+impl Doors for ClosedDoor {
+    fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+        while !self.0.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        DoorDecision::Allow
+    }
+
+    fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn action(&mut self, _action: &mut Action) -> DoorDecision {
+        DoorDecision::Allow
+    }
+}
+
+/// An app forgets a message that was accepted: after a crash nobody would have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_accepted_once_it_is_kept() {
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let is_open = Arc::new(AtomicBool::new(false));
+    let rt = start_runtime(
+        test_gateway_config(),
+        &secrets,
+        DoorsAdapter(ClosedDoor(is_open.clone())),
+        runtime_options(
+            &secrets,
+            clock,
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
+    )
+    .await;
+    let (_, mut app) = connect_duplex_body(&rt.handle(), "wa-body", Vec::new(), "wa.send").await;
+    let said = make_percept("per_alice", "wa:dm:1", 1_000_010, b"hi");
+    send_percept_req(&app.outbound_tx, 10, said);
+
+    let early = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        app.responses_rx.recv(),
+    )
+    .await;
+    is_open.store(true, Ordering::SeqCst);
+    assert!(early.is_err(), "accepted before it was kept: {early:?}");
+    let answer = app.responses_rx.recv().await.expect("answer");
+    assert!(answer.error.is_none(), "{answer:?}");
+    rt.shutdown().await;
+}
+
+/// Lets nobody in.
+struct ShutDoor;
+
+impl Doors for ShutDoor {
+    fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+        DoorDecision::Refuse {
+            rule: "test".to_owned(),
+            reason: "shut".to_owned(),
+        }
+    }
+
+    fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn action(&mut self, _action: &mut Action) -> DoorDecision {
+        DoorDecision::Allow
+    }
+}
+
+/// The app hands a message over again only when the log has nothing of it.
+#[tokio::test]
+async fn a_message_is_asked_for_again_only_while_the_log_lacks_it() {
+    for (full_for, is_again) in [
+        (EventKind::Percept, true),
+        // The message is in the log by then: once more would write it twice.
+        (EventKind::Withheld, false),
+    ] {
+        let secrets = ProviderSecrets::default();
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+        let rt = GatewayRuntime::start(
+            test_gateway_config(),
+            &secrets,
+            move || {
+                let mut store = MemStore::new();
+                store.fail_next_append_for_kind(full_for, "disk full");
+                Ok(store)
+            },
+            CoreConfig::default(),
+            DoorsAdapter(ShutDoor),
+            runtime_options(
+                &secrets,
+                clock,
+                Some(Arc::new(ScriptedModelProvider::new())),
+            ),
+        )
+        .await
+        .expect("start gateway");
+        let (_, mut app) =
+            connect_duplex_body(&rt.handle(), "wa-body", Vec::new(), "wa.send").await;
+        let said = make_percept("per_alice", "wa:dm:1", 1_000_010, b"hi");
+
+        send_percept_req(&app.outbound_tx, 10, said.clone());
+        let answer = app.responses_rx.recv().await.expect("answer");
+        let error = answer
+            .error
+            .unwrap_or_else(|| panic!("{full_for:?}: accepted"));
+        assert_eq!(error.code == -32099, is_again, "{full_for:?}: {error:?}");
+        if is_again {
+            send_percept_req(&app.outbound_tx, 11, said);
+            let answer = app.responses_rx.recv().await.expect("answer");
+            assert!(answer.error.is_none(), "{answer:?}");
+        }
+        let events = rt.handle().read_events().await.expect("events");
+        let kept = events.iter().filter(|e| e.kind == EventKind::Percept);
+        assert_eq!(kept.count(), 1, "{full_for:?}");
+        rt.shutdown().await;
+    }
 }
