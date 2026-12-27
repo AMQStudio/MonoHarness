@@ -53,6 +53,8 @@
 - A page that is loaded while an answer is written shows the answer from its first word.
 - Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
   next answers hidden: those that wait for the same turn are answered in it, and shown there.
+- A message sent right after Mono was started again no longer leaves the chat "working" for ever when the
+  crash had interrupted a task there.
 - Several things asked for at once, such as nine new assistants, no longer end without an answer when
   a limit stops two of them: the assistant hears of the limit first and says what was done and what
   was not.
