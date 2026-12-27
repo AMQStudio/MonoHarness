@@ -481,6 +481,29 @@ describe("an answer that ends while the page loads", () => {
   });
 });
 
+describe("a page that is loaded while an answer is written", () => {
+  it("shows the answer from its first word", async () => {
+    // The history holds the finished parts; the server sends the unfinished one from the start only.
+    const running = { turn_id: "t-load", soul_id: "soul", place: "web:test-place", started_at_ms: 1, status: "running" };
+    const note = { id: "speech:a1", seq: 2, step: 1, status: "done", t0: 0, kind: "speech", role: "opening", text: "I will look." };
+    const stored = { id: "e2", role: "assistant", text: note.text, turn_id: "t-load", pending: true, status: "running", parts: [note] } as unknown as UiMessage;
+    streamTurnImpl = (_, after) => eventsOf(frames("t-load", [
+      ...(after ? [] : [ev.status("running"), ev.speech("a1", note.text, "opening"), ev.delta("Once upon")]),
+      ev.delta(" a time"),
+    ]));
+    let connection: (lost: boolean) => void = () => undefined;
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    Object.assign(getMonoApiClient(), { listMessages: async () => ({ messages: [stored] }), getActiveTurns: async () => [], subscribeEvents: (_cb: unknown, lost: typeof connection) => { connection = lost; return () => undefined; } });
+    await useStore.getState().init().catch(() => undefined);
+    Object.assign(getMonoApiClient(), { getActiveTurns: async () => [running] });
+    useStore.setState({ activePlace: "web:test-place", messages: [stored], messagesByPlace: {} });
+    connection(false);
+    await vi.waitFor(() => expect(useStore.getState().messages.at(-1)?.preview_text).toContain("a time"));
+    expect(useStore.getState().messages).toMatchObject([{ text: "I will look.", preview_text: "Once upon a time" }]);
+  });
+});
+
 describe("history that arrives while an answer is written", () => {
   it("keeps the person's message beside the answer of the same turn", async () => {
     installFakeClient();
