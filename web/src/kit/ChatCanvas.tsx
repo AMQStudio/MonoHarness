@@ -238,7 +238,7 @@ const Conversation = memo(function Conversation({
   const locale = useStore((s) => s.resolvedLocale);
   const status = lastAssistant ? statusOf(lastAssistant, locale, t) : null;
   const answer = lastAssistant?.status === "completed" ? lastAssistant.text.trim().slice(0, 600) : "";
-  const announcement = status ? sentenceText(status.sentence) : lastAssistant?.text ? `${t.responseComplete} ${answer}` : "";
+  const announcement = status ? sentenceText(status.sentence) : answer ? `${t.responseComplete} ${answer}` : "";
   const sendMessage = useStore((s) => s.sendMessage);
   const regenerate = useStore((s) => s.regenerate);
   const activeSoulId = useStore((s) => s.activeSoulId);
