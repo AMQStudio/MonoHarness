@@ -397,6 +397,10 @@ pub struct ValveSectionConfig {
     /// While not everyone is answered: people and groups that are answered nevertheless. Phone numbers, the names they write under, or the full name of a group.
     #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
     pub always_answer: Vec<String>,
+    /// # Guest In
+    /// Groups of other people where the assistant joins in without being called: it answers what it knows when nobody else does, and stays silent otherwise. The full names of the groups.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-apply" = "live"))]
+    pub guest_in: Vec<String>,
     /// # Cedar Access Rules
     /// Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
@@ -455,6 +459,13 @@ impl ValveSectionConfig {
         }
     }
 
+    /// Everybody who is answered although the owner did not add them, also where the assistant is
+    /// only a guest.
+    #[must_use]
+    pub fn answered(&self) -> Vec<String> {
+        [self.always_answer.as_slice(), &self.guest_in].concat()
+    }
+
     /// The quiet time as set, with the usual one for what is not.
     #[must_use]
     pub fn quiet_window(&self) -> monoharness_valve::QuietWindow {
@@ -505,6 +516,7 @@ impl Default for ValveSectionConfig {
             answer_everyone: false,
             never_answer: Vec::new(),
             always_answer: Vec::new(),
+            guest_in: Vec::new(),
             cedar_abac: toggles.cedar_abac,
             line2_scope: toggles.line2_scope,
             taint_blocking: toggles.taint_blocking,
