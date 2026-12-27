@@ -22,6 +22,8 @@
 
 ### Models
 
+- A question card whose fields a model writes as text is shown. It was refused again and again, and
+  the setup of an assistant stopped there.
 - When a model sends an empty answer or half a call, the assistant asks it again before it gives up, as
   it does when the connection breaks.
 
