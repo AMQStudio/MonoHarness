@@ -58,7 +58,10 @@ export function Section({ title, hint, action, children, testId }: { title: stri
   );
 }
 
-/** One setting or one thing in a list. The control moves below the text on phones when `stack` is set. */
+/**
+ * One setting or one thing in a list. The control moves below the text on phones when `stack` is
+ * set, and wherever too little room is left for the text.
+ */
 export function SettingRow({ icon, label, hint, error, stack, children, testId }: {
   icon?: ReactNode;
   label: ReactNode;
@@ -69,9 +72,9 @@ export function SettingRow({ icon, label, hint, error, stack, children, testId }
   testId?: string;
 }) {
   return (
-    <div data-testid={testId} className={cn("flex min-h-13 gap-x-4 gap-y-2.5 py-2.5", stack ? "flex-col md:flex-row md:items-center" : "items-center")}>
+    <div data-testid={testId} className={cn("flex min-h-13 gap-x-4 gap-y-2.5 py-2.5", stack ? "flex-col md:flex-row md:items-center" : "flex-wrap items-center")}>
       {icon ? <span className="flex size-7 shrink-0 items-center justify-center">{icon}</span> : null}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-16 flex-1">
         <div className="break-words text-fg">{label}</div>
         {error ? <p role="alert" className="mt-0.5 text-xs leading-[18px] break-words text-err">{error}</p> : null}
         {hint ? <div className="mt-0.5 text-xs leading-[18px] break-words text-mutedfg">{hint}</div> : null}

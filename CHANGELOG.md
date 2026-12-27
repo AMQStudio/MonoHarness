@@ -35,6 +35,8 @@
   customer.
 - `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
   version looks and moves exactly like MonoHarness without copying anything.
+- On a narrow phone, or with the page made much larger, a setting keeps its words whole. Before, a
+  name could stand one letter below the other, and the choices of the theme were cut off.
 - `monoharness embed-server` holds the memory model (EmbeddingGemma 2, about 330 MB of memory) once
   for several installations on one computer; see "Several installations on one computer" in
   `docs/install.md`.
