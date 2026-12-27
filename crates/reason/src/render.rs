@@ -297,6 +297,9 @@ pub struct RuntimePluginStatus {
     /// Optional short non-secret failure/status summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_summary: Option<String>,
+    /// The other assistant that has this plugin for itself; the state is the one it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
 }
 
 /// Compact per-wake RBAC-scoped runtime telemetry rendered in dynamic `[RUNTIME]`.
@@ -2037,6 +2040,10 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     if id.is_empty() || state.is_empty() {
                         return None;
                     }
+                    let state = match p.held_by.as_deref().map(sanitize_single_line) {
+                        Some(holder) => format!("{state} for assistant {holder}"),
+                        None => state,
+                    };
                     let needs: Vec<String> = p
                         .needs
                         .iter()
