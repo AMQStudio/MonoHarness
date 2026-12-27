@@ -66,7 +66,7 @@ async fn install_from_catalog(
 async fn setup_left(owner: &GatewayOwner, pid: &str) -> crate::readiness::Readiness {
     let env_ctx = owner.plugin_env_context();
     match owner.effective_plugins().into_iter().find(|p| p.id == pid) {
-        Some(plugin) => crate::readiness::probe_plugin_setup(&plugin, &env_ctx).await,
+        Some(plugin) => owner.plugin_readiness(&plugin, &env_ctx).await,
         None => crate::readiness::Readiness::ok(),
     }
 }
@@ -91,7 +91,7 @@ pub(super) async fn handle_plugin_manage(
             let env_ctx = owner.plugin_env_context();
             let mut rows = Vec::new();
             for p in &configured {
-                let r = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
+                let r = owner.plugin_readiness(p, &env_ctx).await;
                 let steps = r.effective_setup_steps(&p.id);
                 let mut status_row =
                     build_plugin_status_row(owner, &p.id, p.kind.as_str(), named).await;
@@ -264,7 +264,7 @@ pub(super) async fn handle_plugin_manage(
                 Ok(env) => env,
                 Err(err) => return failed("PLUGIN_SETUP_FAILED", err.message),
             };
-            let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
+            let readiness = owner.plugin_readiness(p, &env_ctx).await;
             let steps = readiness.effective_setup_steps(pid);
             let requested_step = args
                 .get("step_id")

@@ -485,6 +485,9 @@ if "--exit-code" in sys.argv:
     fs::write(&mock_bin, script_src).expect("write mock-pair-bin");
     fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755))
         .expect("chmod +x mock-pair-bin");
+    let settings =
+        r#"{ "config_schema": [{ "key": "PAIR_TEST_SECRET", "label": "Key", "type": "secret" }] }"#;
+    fs::write(tmp.path().join("plugin-metadata.json"), settings).expect("write settings");
 
     // Install the mock plugin into monoharness.toml and add a [env] secret.
     let install = Command::new(monoharness_bin())

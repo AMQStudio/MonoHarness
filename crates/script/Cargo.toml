@@ -1,0 +1,24 @@
+[package]
+name = "monoharness-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs plugins that an assistant wrote: one JavaScript file each, without files or programs"
+
+[lib]
+name = "monoharness_script"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.23"
+monoharness-workspace = { path = "../workspace" }
+reqwest = { version = "0.13", features = ["blocking"] }
+rquickjs = "0.15"
+serde_json = { workspace = true }
+sha2 = "0.11"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

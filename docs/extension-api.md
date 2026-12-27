@@ -228,6 +228,35 @@ Guardrails allowed the action, also when the owner approved it on a card. The pl
 - An unknown hook event or an invalid manifest keeps the plugin from starting; the plugin list shows
   the reason.
 
+## Keys
+
+Keys stand under `[env]` in `secrets.toml`. A plugin starts with the ones that it names, and with no
+others:
+
+- a secret setting: `{ "key": "SHOP_KEY", "type": "secret" }` in the `config_schema` of its
+  `plugin-metadata.json` or its `body/discover`,
+- an argument: `--token-env SHOP_KEY` (any argument that ends in `-env`),
+- its `status --json`: `"needs": ["secret:SHOP_KEY"]`, or a setup step with `secret_env`. A key that
+  another plugin names as its own is not handed over this way.
+
+## Plugins that an assistant writes
+
+The owner asks in the chat for something that no tool can do yet, and the assistant writes one file,
+`plugin.js`. The built-in skill `plugin-creator` describes the file; `crates/script` runs it.
+
+- `system.plugin_write` keeps the file as a draft and checks it. A draft runs nowhere. Only a message
+  of the owner starts it, not a schedule, a guest or another assistant.
+- `plugin.publish` in `harness.change` shows a card: what the plugin may do, in words that the program
+  writes from the file, and a field for its key. The key never passes the model. The card puts to work
+  only the draft that it showed.
+- Each published version stays in `<data>/plugins/<id>/versions`. `plugin.restore` goes back to one.
+  A plugin that somebody else wrote cannot be rewritten.
+- The file has no access to files, programs or other plugins. It reaches only the hosts that it names,
+  over https (http only on this computer), without following redirects. A call has 25 seconds and
+  64 MB. What it keeps with `mono.set` is at most 1 MB.
+- A service with a sign-in by code (OAuth 2.0 device flow) shows the code on a card. The token is kept
+  in the folder of the plugin, readable only by the user of this computer, and is renewed by itself.
+
 ## Capability Risk
 
 Guardrails judge a capability only by what it declares, never by its name:

@@ -200,6 +200,8 @@ pub(crate) fn turn_cause_and_place_for_request<S: Store>(
 #[derive(Debug, Clone)]
 pub struct ActionTurn {
     pub id: String,
+    /// The message that started it.
+    pub root: EventId,
     pub cause: TurnCause,
     pub place: monoharness_protocol::PlaceId,
     /// Who reads the chat the turn answers in.
@@ -222,6 +224,7 @@ pub(crate) fn turn_of_action<S: Store>(
         cause: entry.cause,
         place: entry.place.clone(),
         audience: entry.audience.clone(),
+        root: entry.root,
         id,
     })
 }

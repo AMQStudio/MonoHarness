@@ -366,9 +366,17 @@ pub(super) fn send_action(
     }
     if crate::concierge::needs_provenance(action.capability_id.as_str()) {
         let origin = action.origin_actor.actor_id();
-        let from_person = turn
-            .as_ref()
-            .is_some_and(|t| t.cause == monoharness_core::TurnCause::Person);
+        // A schedule also writes in the owner's name.
+        let is_scheduled = |root| {
+            let root = soul.core.store().get(root).ok().flatten();
+            root.is_some_and(|root| {
+                let text = String::from_utf8_lossy(root.payload.as_bytes());
+                crate::concierge::fired_schedule(&text).is_some()
+            })
+        };
+        let from_person = turn.as_ref().is_some_and(|t| {
+            t.cause == monoharness_core::TurnCause::Person && !is_scheduled(t.root)
+        });
         ctx.router.record_action_provenance(
             action.action_id.clone(),
             crate::waist2::ActionProvenance {

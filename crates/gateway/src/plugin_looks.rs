@@ -3,12 +3,15 @@
 //! Only a running plugin tells them; they are kept so that a chat, a card and the settings show
 //! the same name and logo while it is stopped or not linked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::plugins::PluginVisualMetadata;
+
+/// Stands in the data folder.
+pub(crate) const LOOKS_FILE: &str = "plugin_looks.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -17,6 +20,8 @@ pub(crate) struct PluginLook {
     pub visual: PluginVisualMetadata,
     /// How the ids of its chats begin: `wa` for `wa:dm:62…`.
     pub app: Option<String>,
+    /// The keys that it named only as missing.
+    pub keys: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -59,9 +64,22 @@ impl PluginLooks {
         }
     }
 
-    pub fn remember(&mut self, plugin_id: &str, look: PluginLook) {
-        if look == PluginLook::default() || self.of(plugin_id) == Some(&look) {
+    /// Keeps the names of keys that a plugin asked for, besides those it asked for before.
+    pub fn remember_keys(&mut self, plugin_id: &str, names: BTreeSet<String>) {
+        let mut look = self.of(plugin_id).cloned().unwrap_or_default();
+        look.keys.extend(names);
+        self.remember(plugin_id, look);
+    }
+
+    pub fn remember(&mut self, plugin_id: &str, mut look: PluginLook) {
+        if look == PluginLook::default() {
             return;
+        }
+        if let Some(before) = self.of(plugin_id) {
+            look.keys.extend(before.keys.iter().cloned());
+            if *before == look {
+                return;
+            }
         }
         self.by_plugin.insert(plugin_id.to_owned(), look);
         let Some(path) = &self.path else { return };
@@ -98,6 +116,7 @@ mod tests {
                 ..PluginVisualMetadata::default()
             },
             app: Some("wa".to_owned()),
+            ..PluginLook::default()
         };
         let mut looks = PluginLooks::open(path.clone());
         looks.remember("chat-app", look.clone());

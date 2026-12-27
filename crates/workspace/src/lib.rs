@@ -69,6 +69,10 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     ("xlsx", include_str!("../skills/xlsx/SKILL.md")),
     ("pdf", include_str!("../skills/pdf/SKILL.md")),
     (
+        "plugin-creator",
+        include_str!("../skills/plugin-creator/SKILL.md"),
+    ),
+    (
         "frontend-interactive",
         include_str!("../skills/frontend-interactive/SKILL.md"),
     ),
@@ -1169,7 +1173,7 @@ impl WorkspaceBody {
         let mut commands = Vec::new();
         if self.confined {
             commands.push(("workspace.run", format!("Execute a shell command in your folder ({limits}). It writes only there and in /tmp, has no internet, and cannot change .git; what it changes can be undone. {BACKGROUND}")));
-            commands.push(("workspace.run_online", "Like workspace.run, with internet and with .git: to install packages, download, commit, or reach a server that another command started. Use workspace.run for everything else.".to_owned()));
+            commands.push(("workspace.run_online", "Like workspace.run, with internet and with .git: to install packages, download, commit, or reach a server that another command started. Use workspace.run for everything else. A service that wants a key or a sign-in is not for here: read the skill plugin-creator, and never ask for the key in the chat.".to_owned()));
         } else {
             commands.push((
                 "workspace.run",
