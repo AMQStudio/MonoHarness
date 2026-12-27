@@ -811,7 +811,7 @@ async fn every_setting_changes_and_comes_back() {
     let mut changes = vec![
         ("channel.rename", json!({ "id": ch, "title": "Dapur" })),
         ("channel.main", json!({ "id": ch, "main": riset })),
-        ("channel.level", json!({ "id": ch, "level": "active" })),
+        ("channel.level", json!({ "id": ch, "level": "host" })),
         ("channel.director", json!({ "id": ch, "director": "off" })),
         ("channel.members", json!({ "id": ch, "members": ["soul"] })),
         ("appearance.theme", json!({ "theme": "dark" })),

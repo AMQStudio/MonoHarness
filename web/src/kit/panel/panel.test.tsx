@@ -57,8 +57,8 @@ describe("the profile of a channel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Mono" }));
     expect(save).toHaveBeenLastCalledWith("web:ch-1", { members: ["sushi"], main: "sushi" });
     fireEvent.click(screen.getByRole("button", { name: /They speak/ }));
-    fireEvent.click(screen.getByRole("radio", { name: /When it matters/ }));
-    expect(save).toHaveBeenLastCalledWith("web:ch-1", { level: "important" });
+    fireEvent.click(screen.getByRole("radio", { name: /As host/ }));
+    expect(save).toHaveBeenLastCalledWith("web:ch-1", { level: "host" });
     fireEvent.click(screen.getByRole("button", { name: /Message director/ }));
     expect(screen.getByRole("radio", { name: /Follow Settings/ })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: /No model/ }));
