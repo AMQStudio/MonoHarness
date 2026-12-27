@@ -56,7 +56,7 @@ export function useTakeoverCountdown(
   }, [isActive, expiresAt, takeover?.remaining_seconds]);
 
   const remainingSeconds = remainingTakeoverSeconds(takeover, nowMs);
-  const active = isActive && (expiresAt === null ? remainingSeconds > 0 : remainingSeconds > 0);
+  const active = isActive && remainingSeconds > 0;
 
   useEffect(() => {
     if (!isActive || remainingSeconds > 0) return;
