@@ -35,11 +35,11 @@
 
 ### Fixed
 
-- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
-  has it: it sees who has the app and that it runs there.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
+- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
+  has it: it sees who has the app and that it runs there.
 - On a slow computer the workspace could stay unavailable for about a minute after the start: it
   asked every program for its version before it answered. It now asks when somebody wants to know.
 - An answer that ended while the page was loading no longer stays at "Thinking" until the next
