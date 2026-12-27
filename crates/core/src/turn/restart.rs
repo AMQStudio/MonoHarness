@@ -226,7 +226,8 @@ fn unseen_receipts<S: Store>(
 }
 
 /// The percept that `record` was stored from.
-fn recorded_percept(record: &EventRecord) -> Percept {
+#[must_use]
+pub fn recorded_percept(record: &EventRecord) -> Percept {
     let mut percept = Percept::minimal(
         record.actor.clone(),
         record.place.clone(),

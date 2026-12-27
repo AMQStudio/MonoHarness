@@ -1125,11 +1125,13 @@ fn process_one(
                     }
                 }
             }
-            let failed = new_events.iter().any(|ev| ev.kind == EventKind::Failure);
+            let failed = (new_events.iter())
+                .any(|ev| ev.kind == EventKind::Failure || dispatch::app_was_away(ev, &new_events));
             if let Some(place) = answered_place.filter(|_| !goes_on && !failed) {
                 ctx.owed
                     .settled(core.state().soul_actor_id.as_str(), &place);
             }
+            dispatch::owe_what_was_not_sent(core, ctx, &new_events, now);
             let last_error = last_error_of_failed_turn(core, ctx, &new_events);
             let is_digest_turn = new_events.iter().any(|ev| {
                 ev.kind == EventKind::Failure
