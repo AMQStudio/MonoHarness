@@ -1880,6 +1880,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             state: "running".to_owned(),
             needs: Vec::new(),
             error_summary: None,
+            held_by: None,
         },
         RuntimePluginStatus {
             id: "whatsapp".to_owned(),
@@ -1887,6 +1888,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             state: "needs_setup".to_owned(),
             needs: vec!["pairing".to_owned()],
             error_summary: None,
+            held_by: None,
         },
         RuntimePluginStatus {
             id: "discord".to_owned(),
@@ -1894,6 +1896,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             state: "needs_setup".to_owned(),
             needs: vec!["secret:DISCORD_BOT_TOKEN".to_owned()],
             error_summary: None,
+            held_by: None,
         },
         RuntimePluginStatus {
             id: "web-search".to_owned(),
@@ -1901,6 +1904,15 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             state: "failed".to_owned(),
             needs: Vec::new(),
             error_summary: Some("exited with status 1".to_owned()),
+            held_by: None,
+        },
+        RuntimePluginStatus {
+            id: "shop-line".to_owned(),
+            kind: Some("adapter".to_owned()),
+            state: "running".to_owned(),
+            needs: Vec::new(),
+            error_summary: None,
+            held_by: Some("melati".to_owned()),
         },
     ];
 
@@ -1958,7 +1970,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
     assert!(owner_rendered.dynamic_context.contains("you watch no chat"));
     // Owner receives enriched zero-secret runtime self-awareness in dynamic [RUNTIME].
     assert!(owner_rendered.dynamic_context.contains(
-        "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1)]"
+        "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1), shop-line=running for assistant melati]"
     ));
     assert!(owner_rendered.dynamic_context.contains(
         "valve: mode=enforcing answer_everyone=false toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=off, taint_blocking=on]"
