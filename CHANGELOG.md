@@ -97,6 +97,8 @@
   reload.
 - A message in a connected app is answered also when the app was restarted while the answer was being
   written.
+- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
+  away, the first question was answered again instead of the second one.
 - An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
   a chat go to the model as its own calls with their results. They were shown as words of the
   person, so after some calls a model only announced the next one ("I will delete it") and stopped

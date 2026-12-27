@@ -628,6 +628,26 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
+/// The newest message of a person that `turn` answers: the one that started it, or one that
+/// joined. Also for a turn that has ended.
+pub(crate) fn newest_words<S: Store>(
+    core: &Core<S>,
+    turn: &str,
+) -> Result<Option<EventRecord>, CoreError> {
+    let Some(entry) = core.state().turns.get(turn) else {
+        return Ok(None);
+    };
+    let joined = (entry.progress.messages.iter()).chain(&entry.progress.pending_input);
+    for id in std::iter::once(&entry.root).chain(joined).rev() {
+        let event = (core.store().get(*id)?)
+            .filter(|event| super::known_address::is_of_a_person(core.state(), event));
+        if event.is_some() {
+            return Ok(event);
+        }
+    }
+    Ok(None)
+}
+
 /// True when most words of `text` stand in one thing the turn has said before.
 /// The last message of a person in the turn that arrived after the model was asked.
 pub(super) fn unread_words<S: Store>(
@@ -1815,6 +1835,7 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
                     // growing `CoreState` and snapshots.
                     turn.progress = TurnProgress {
                         terminal: true,
+                        messages: std::mem::take(&mut turn.progress.messages),
                         restarted: turn.progress.restarted,
                         untrusted: turn.progress.untrusted,
                         ended: Some(marker.id),
