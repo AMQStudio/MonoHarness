@@ -126,6 +126,7 @@ export const en = {
   field_group: "Group",
   field_never_answer: "Never answered",
   field_always_answer: "May get answers",
+  field_guest_in: "Joins in as a guest",
   field_number: "Number",
   field_may: "May",
   field_sees: "Can see",

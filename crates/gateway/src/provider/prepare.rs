@@ -81,8 +81,10 @@ impl RenderRuntimeConfig {
             valve_mode: config.valve.mode.clone(),
             valve_answer_everyone: config.valve.answer_everyone,
             valve_answers_others: config.valve.answer_everyone
-                || !config.valve.always_answer.is_empty(),
-            valve_always_answer: config.valve.always_answer.clone(),
+                || !config.valve.answered().is_empty(),
+            valve_always_answer: (config.valve.always_answer.iter().cloned())
+                .chain((config.valve.guest_in.iter()).map(|group| format!("{group} as a guest")))
+                .collect(),
             valve_toggles,
             data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,

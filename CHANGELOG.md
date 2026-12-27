@@ -28,6 +28,13 @@
 - Somebody who quotes an assistant there, to laugh about it or to show it to others, no longer calls
   it. An answer to a question of the assistant still does.
 - An assistant knows when nobody called it. When it cannot tell what is meant, it asks nothing.
+- An assistant in a group now asks itself one question before it speaks: who is left waiting if I stay
+  silent, and for whom? It leaves alone what people ask each other and what it has no answer to. What
+  anybody could answer gets 30 seconds first. A warning in an emergency does not wait. It no longer
+  reacts to thanks or greetings there unless somebody calls it.
+- An assistant can be a guest in a group (`valve.guest_in`), for example in a class: it answers what it
+  knows when nobody else does. Tell it "join in there, answer when you know it". In a group under "May
+  get answers" it serves people as before.
 
 ### Models
 
