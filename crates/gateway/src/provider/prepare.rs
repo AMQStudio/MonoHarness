@@ -355,6 +355,16 @@ impl GatewayModelExecutor {
         as_held(shared, &held)
     }
 
+    /// `configured` and the plugins that ship in this program, which stand in no settings.
+    fn with_builtins(
+        &self,
+        configured: &[crate::config::PluginConfig],
+    ) -> Vec<crate::config::PluginConfig> {
+        let shared = (self.plugin_supervisor).read_unpoisoned("plugin supervisor lock");
+        let builtins = (shared.as_ref()).map_or_else(Vec::new, |shared| shared.builtins());
+        crate::plugins::merge_builtin_plugins(&builtins, configured.to_vec()).0
+    }
+
     pub(crate) fn watches(&self) -> Watches {
         Arc::clone(&self.watches)
     }
@@ -1230,8 +1240,11 @@ impl GatewayModelExecutor {
                 insert_at += 1;
             }
             if let Some(data_dir) = rcfg.data_dir.as_deref()
-                && let Some(skills_prompt) =
-                    crate::skills::load_active_skills_index_prompt(data_dir, &rcfg.plugins, soul_id)
+                && let Some(skills_prompt) = crate::skills::load_active_skills_index_prompt(
+                    data_dir,
+                    &self.with_builtins(&rcfg.plugins),
+                    soul_id,
+                )
             {
                 req.messages.insert(
                     insert_at,

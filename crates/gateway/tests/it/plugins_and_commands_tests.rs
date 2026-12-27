@@ -612,7 +612,7 @@ EMPTY_IGNORED = "   "
     let handle = rt.handle();
     diagnostics.register_secret_values(env_ctx.plugin_env.values().map(SecretString::expose));
     let script = r#"IFS= read -r _line
-printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"tg-env-body","protocol_version":{"major":1,"minor":0},"capabilities":[{"id":"tg.env.check","description":"tok=%s","places":["tg:chat:1"],"flags":{"communicative":false,"identity_changing":false,"irreversible":false},"typical_latency_ms":5,"capability_schema_hash":"h1"}],"places":["tg:chat:1"]}}\n' "$TELEGRAM_BOT_TOKEN"
+printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"tg-env-body","protocol_version":{"major":1,"minor":0},"capabilities":[{"id":"tg.env.check","description":"tok=%s%s","places":["tg:chat:1"],"flags":{"communicative":false,"identity_changing":false,"irreversible":false},"typical_latency_ms":5,"capability_schema_hash":"h1"}],"places":["tg:chat:1"]}}\n' "$TELEGRAM_BOT_TOKEN" "$TAVILY_API_KEY"
 sleep 2"#;
     let plugins = vec![PluginConfig {
         id: "telegram".to_owned(),
@@ -621,7 +621,10 @@ sleep 2"#;
         kind: PluginKind::Adapter,
         transport: BodyTransportConfig::Stdio {
             command: "/bin/sh".to_owned(),
-            args: vec!["-c".to_owned(), script.to_owned()],
+            // It names one of the two keys, so it starts with that one.
+            args: ["-c", script, "sh", "--token-env", "TELEGRAM_BOT_TOKEN"]
+                .map(str::to_owned)
+                .to_vec(),
         },
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),

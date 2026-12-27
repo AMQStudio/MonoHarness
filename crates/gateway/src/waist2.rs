@@ -948,6 +948,28 @@ impl BodyRouter {
             crate::plugin_looks::PluginLooks::open(path);
     }
 
+    /// The keys that a plugin named only as missing.
+    pub(crate) fn keys_asked_for(&self, plugin_id: &str) -> BTreeSet<String> {
+        let state = self.inner.lock_unpoisoned("router lock");
+        let look = state.looks.of(plugin_id);
+        look.map(|look| look.keys.clone()).unwrap_or_default()
+    }
+
+    /// Claims the subset of `names` not already claimed by any other plugin.
+    pub(crate) fn claim_keys_asked_for(
+        &self,
+        plugin_id: &str,
+        names: BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        let taken = state.looks.keys_claimed_by_others(plugin_id);
+        let allowed: BTreeSet<String> = names.difference(&taken).cloned().collect();
+        if !allowed.is_empty() {
+            state.looks.remember_keys(plugin_id, allowed.clone());
+        }
+        allowed
+    }
+
     /// The name and logo that a plugin declared when it last ran.
     pub(crate) fn plugin_look(&self, plugin_id: &str) -> Option<crate::plugin_looks::PluginLook> {
         let state = self.inner.lock_unpoisoned("router lock");

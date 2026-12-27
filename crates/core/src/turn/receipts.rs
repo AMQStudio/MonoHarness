@@ -973,6 +973,7 @@ const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
     "system.subscription_info",
     "system.plugin_config",
     "system.plugin_manage",
+    "system.plugin_write",
     "system.soul_manage",
     "harness.state",
     "harness.change",

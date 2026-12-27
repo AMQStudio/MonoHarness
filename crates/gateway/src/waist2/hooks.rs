@@ -104,6 +104,7 @@ impl BodyRouter {
                 .filter_map(|place| Some(place.as_str().split_once(':')?.0))
                 .find(|app| crate::concierge::chats::is_connected_app(&format!("{app}:")))
                 .map(ToOwned::to_owned),
+            ..Default::default()
         };
         state.looks.remember(&instance.0, look);
         state

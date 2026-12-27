@@ -2,18 +2,11 @@
 use super::*;
 
 impl GatewayOwner {
-    fn configured_plugins(&self) -> Vec<crate::config::PluginConfig> {
-        self.config
-            .lock_unpoisoned("owner config lock")
-            .plugins
-            .clone()
-    }
-
     /// Lists custom `SKILL.md` skills, plugin-bundled skills, and learned `SkillBook` procedures/lessons.
     pub async fn skills_list(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
         let sid = soul_or_default(soul_id);
         let custom_skills = crate::skills::list_custom_skills(&self.data_dir, Some(sid));
-        let plugins = self.configured_plugins();
+        let plugins = self.effective_plugins();
         let plugin_skills = crate::skills::list_plugin_skills(&self.data_dir, &plugins);
         let learned_skills = self
             .handle
@@ -34,7 +27,7 @@ impl GatewayOwner {
         soul_id: Option<&str>,
     ) -> Result<crate::skills::SkillEntry, AdminError> {
         let sid = soul_or_default(soul_id);
-        let plugins = self.configured_plugins();
+        let plugins = self.effective_plugins();
         let learned = self
             .handle
             .learned_skills_list_for_soul(Some(sid))
@@ -57,7 +50,7 @@ impl GatewayOwner {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
-        let plugins = self.configured_plugins();
+        let plugins = self.effective_plugins();
         if source == "plugin" {
             let enabled = params
                 .get("enabled")
