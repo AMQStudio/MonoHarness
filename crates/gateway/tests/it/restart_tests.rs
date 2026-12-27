@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use monoharness_core::{EventDetail, EventKind, EventRecord, OUTCOME_LOST_IN_RESTART};
+use monoharness_core::{EventDetail, EventKind, EventRecord, Input, OUTCOME_LOST_IN_RESTART};
 use monoharness_gateway::GatewayHandle;
 use monoharness_protocol::{ActionId, ReceiptOutcome, StateQueryStatus, Waist2Method};
 use monoharness_reason::{
@@ -14,11 +14,14 @@ use monoharness_reason::{
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::fixtures::act_reply;
 use crate::gateway_tests::mpsc_tx_handle::BodyControl;
 use crate::soul_isolation_tests::{
-    boot_live_valve_on_disk, boot_on_disk, test_dir, wait_for_outcomes,
+    boot_live_valve_on_disk, boot_on_disk, chat_percept, test_dir, wait_for_outcomes,
 };
-use crate::stop_tests::{connect_silent_body, done, next_request, start_turn, work_reply};
+use crate::stop_tests::{
+    connect_silent_body, connect_silent_body_with, done, next_request, start_turn, work_reply,
+};
 
 const SOULS: [&str; 2] = ["soul", "bot-a"];
 const TURN: &str = "turn-1700000500000-1";
@@ -190,6 +193,57 @@ async fn startup_settles_open_actions_as_unknown_when_nobody_can_tell() {
                 [Some(OUTCOME_LOST_IN_RESTART.to_owned())]
             );
         }
+    }
+}
+
+/// The process was killed after it handed an answer to the app of a chat. What the app never took
+/// reached nobody, so the question waits for its answer again; what the app began is not said twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_the_app_never_took_is_owed_again() {
+    const CHAT: &str = "wa:dm:1";
+    let dir = test_dir();
+    let answer = act_reply("chat.speak", CHAT, "Buka jam 9.");
+    let provider = Arc::new(ScriptedModelProvider::from_replies([answer]));
+    let (rt, _owner) = boot_on_disk(dir.path(), provider).await;
+    let handle = rt.handle();
+    let (mut seen, _frames) = connect_silent_body_with(&handle, "chat.speak", &[CHAT], None).await;
+    let asks = chat_percept(
+        CHAT,
+        "per_owner",
+        &["per_owner", "soul"],
+        "soul",
+        "jam berapa buka?",
+        1_700_000_500_000,
+    );
+    handle
+        .submit_and_wait(Input::Percept(Box::new(asks)))
+        .await
+        .expect("question");
+    let (method, _) = next_request(&mut seen).await.expect("handed over");
+    assert_eq!(method, Waist2Method::ActionExecute);
+    wait_for_outcomes(dir.path(), &handle, "soul", CHAT, &[]).await;
+
+    let never_took: fn(ActionId) -> StateQueryStatus = |_| StateQueryStatus::Unknown;
+    let began: fn(ActionId) -> StateQueryStatus = |_| StateQueryStatus::InFlight { progress: None };
+    for (knows, outcome) in [
+        (never_took, ReceiptOutcome::Failed),
+        (began, ReceiptOutcome::Unknown),
+    ] {
+        let left = test_dir();
+        copy_dir(dir.path(), left.path());
+        let (rt, owner) = boot_on_disk(left.path(), Arc::new(ScriptedModelProvider::new())).await;
+        let handle = rt.handle();
+        let _app = connect_silent_body_with(&handle, "chat.speak", &[CHAT], Some(knows)).await;
+        owner.resume_turns().await;
+        if outcome == ReceiptOutcome::Unknown {
+            // The limit for an answer.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        wait_for_outcomes(left.path(), &handle, "soul", CHAT, &[outcome]).await;
+        rt.shutdown().await;
+        let owed = std::fs::read_to_string(left.path().join("owed_answers.json"));
+        let waits = owed.is_ok_and(|owed| owed.contains(CHAT));
+        assert_eq!(waits, outcome == ReceiptOutcome::Failed, "{outcome:?}");
     }
 }
 

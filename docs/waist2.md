@@ -54,6 +54,7 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 
 ### Restarting in the middle of a turn
 - When the whole process stopped (crash, kill, update) while actions were running, Gateway asks about each of them at the next start: one `state/query` per action to the connected bodies that offer its capability, with 5 seconds for a result. `terminal` settles the action with that receipt. After `in_flight` the body may still send its own `action/receipt` within the 5 seconds.
+- For words to a chat of a connected app, only that app is asked. It keeps what it began (`MONOHARNESS_PLUGIN_STATE_DIR`), so `unknown` from it means that nothing was sent: the receipt is `failed`, and an answer that somebody waits for is given again.
 - If no body can tell in time, the receipt is `unknown` with reason `interrupted_by_restart`. Gateway never sends the action again. The model is told that the action may or may not have happened and decides what to do, for example check with a read.
 - The interrupted turn then goes on by itself, in the same conversation. A turn that waits for an approval or for the user's answer keeps waiting. A message that was recorded but not handled yet is handled now.
 - A turn that is interrupted a second time without a successful action, an answer or a finished background job in between ends as failed with reason `restart_loop`.
