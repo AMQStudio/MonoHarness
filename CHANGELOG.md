@@ -47,6 +47,8 @@
   person, so after some calls a model only announced the next one ("I will delete it") and stopped
   there.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
+- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
+  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
