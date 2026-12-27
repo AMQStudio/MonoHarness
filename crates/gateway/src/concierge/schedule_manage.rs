@@ -394,13 +394,16 @@ async fn look(owner: &GatewayOwner, sched: &PersistedSchedule, chat: &str, seen:
     }
 }
 
+/// Ends what a schedule that repeats tells the assistant: a check that finds nothing is no news.
+const ONLY_NEWS: &str = "Tell the owner only what this asks for; when nothing does, answer only NO_REPLY, which is not sent.";
+
 /// What the assistant is told. It reads the messages itself, so that their words never pass for
 /// the owner's.
 fn watch_prompt(sched: &PersistedSchedule, chat: &str, seen: Seen, now_ms: u64) -> String {
     let hours = now_ms.saturating_sub(seen.first_ms) / 3_600_000 + 1;
     let read = json!({ "chat": chat, "hours": hours, "limit": seen.messages });
     format!(
-        "{}\n\n{} new messages. Read them with chats.read {read}. Tell the owner only what this asks for; when nothing does, answer only NO_REPLY, which is not sent.",
+        "{}\n\n{} new messages. Read them with chats.read {read}. {ONLY_NEWS}",
         sched.prompt, seen.messages
     )
 }
@@ -457,6 +460,8 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
                 || has_to_wait(&owner, &sched, since_ms, now_ms).await
             {
                 continue;
+            } else if sched.cron.is_some() {
+                fired.prompt = format!("{}\n\n{ONLY_NEWS}", sched.prompt);
             }
             sched.last_run_ms = Some(now_ms);
             let next_state = if sched.watch.is_some() {

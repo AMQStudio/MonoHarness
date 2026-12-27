@@ -3132,11 +3132,16 @@ async fn a_repeating_schedule_runs_where_it_belongs_when_the_kernel_ticks_first(
             break;
         }
     }
-    let wanted = (
-        "web:soul".to_owned(),
-        "[Scheduled: News] Look for news".to_owned(),
+    let [(place, told)] = &fired[..] else {
+        panic!("{fired:?}")
+    };
+    assert_eq!(place, "web:soul");
+    // It ran every ten minutes and reported each time that there is nothing.
+    let asked = "[Scheduled: News] Look for news\n\n";
+    assert!(
+        told.starts_with(asked) && told.contains("NO_REPLY"),
+        "{told}"
     );
-    assert_eq!(fired, [wanted]);
 }
 
 /// A watch, and what runs all the time, wait for the end of the quiet time and then come once. A
