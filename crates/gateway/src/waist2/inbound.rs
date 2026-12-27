@@ -87,7 +87,7 @@ impl BodyRouter {
 
         let reply_json = match method.as_str() {
             "percept/emit" => {
-                self.handle_percept_emit(rpc_id.clone(), params, body_id)
+                self.handle_percept_emit(rpc_id.clone(), params, body_id, outbound_tx)
                     .await
             }
             "action/receipt" => self.handle_action_receipt(rpc_id.clone(), params).await,
@@ -121,11 +121,13 @@ impl BodyRouter {
         }
     }
 
+    /// `None` when there is nothing to answer, or when the answer is sent once the percept is kept.
     async fn handle_percept_emit(
         &self,
         rpc_id: Option<RpcId>,
         params: Value,
         body_id: Option<&BodyId>,
+        outbound_tx: &mpsc::Sender<String>,
     ) -> Option<String> {
         let parsed: PerceptEmitParams = match serde_json::from_value(params) {
             Ok(p) => p,
@@ -434,7 +436,8 @@ impl BodyRouter {
         }
 
         let input = Input::Percept(Box::new(percept));
-        if let Err(err) = self.ingress.try_submit_for_soul(holder, input, None) {
+        let (ack, heard) = tokio::sync::oneshot::channel();
+        if let Err(err) = self.ingress.try_submit_for_soul(holder, input, Some(ack)) {
             return serialize_err_response(
                 rpc_id,
                 RPC_BACKPRESSURE,
@@ -442,7 +445,20 @@ impl BodyRouter {
             );
         }
 
-        ok_response(rpc_id, PerceptEmitResult { accepted: true })
+        rpc_id.as_ref()?;
+        // An app forgets a message once it is accepted, so it must be in the log by then. The app
+        // is listened to meanwhile.
+        let outbound = outbound_tx.clone();
+        tokio::spawn(async move {
+            let reply = match heard.await {
+                Ok(_) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+                Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
+            };
+            if let Some(line) = reply {
+                let _ = outbound.send(line).await;
+            }
+        });
+        None
     }
 
     async fn handle_action_receipt(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {

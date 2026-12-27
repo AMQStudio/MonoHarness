@@ -1,7 +1,8 @@
 use crate::fixtures::{runtime_options, start_runtime, start_test_gateway, test_gateway_config};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use monoharness_core::{EventDetail, EventKind, NoopDoors};
+use monoharness_core::{ContextPlan, DoorDecision, Doors, EventDetail, EventKind, NoopDoors};
 use monoharness_gateway::{
     BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle, GatewayOptions, LogLevel,
     VirtualClock,
@@ -884,4 +885,57 @@ async fn background_completion_correlation_survives_restart() {
     rt2.shutdown().await;
     let _ = ep_global2.shutdown_tx.send(());
     let _ = ep_global2.task.await;
+}
+
+/// Keeps every message at the door until it is opened.
+struct ClosedDoor(Arc<AtomicBool>);
+
+impl Doors for ClosedDoor {
+    fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+        while !self.0.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        DoorDecision::Allow
+    }
+
+    fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn action(&mut self, _action: &mut Action) -> DoorDecision {
+        DoorDecision::Allow
+    }
+}
+
+/// An app forgets a message that was accepted: after a crash nobody would have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_accepted_once_it_is_kept() {
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let is_open = Arc::new(AtomicBool::new(false));
+    let rt = start_runtime(
+        test_gateway_config(),
+        &secrets,
+        DoorsAdapter(ClosedDoor(is_open.clone())),
+        runtime_options(
+            &secrets,
+            clock,
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
+    )
+    .await;
+    let (_, mut app) = connect_duplex_body(&rt.handle(), "wa-body", Vec::new(), "wa.send").await;
+    let said = make_percept("per_alice", "wa:dm:1", 1_000_010, b"hi");
+    send_percept_req(&app.outbound_tx, 10, said);
+
+    let early = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        app.responses_rx.recv(),
+    )
+    .await;
+    is_open.store(true, Ordering::SeqCst);
+    assert!(early.is_err(), "accepted before it was kept: {early:?}");
+    let answer = app.responses_rx.recv().await.expect("answer");
+    assert!(answer.error.is_none(), "{answer:?}");
+    rt.shutdown().await;
 }
