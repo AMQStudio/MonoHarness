@@ -56,6 +56,8 @@
 - Several things asked for at once, such as nine new assistants, no longer end without an answer when
   a limit stops two of them: the assistant hears of the limit first and says what was done and what
   was not.
+- Typing works at once after you choose a chat in the search, create an assistant, or answer a card:
+  the cursor is in the message box again, not on the button you pressed or nowhere.
 - An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
   that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
   a change that stand beside its id. All of this was refused each time the model tried, so setting

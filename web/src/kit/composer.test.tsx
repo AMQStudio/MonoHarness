@@ -43,6 +43,24 @@ function openTurns({ joins = false, refuses = false, asks = false } = {}) {
   return { sent, end };
 }
 
+it("the cursor is in the message box after a chat is chosen in the search, and after a card is answered", () => {
+  const other = "web:soul:2";
+  useStore.setState({ conversations: [chat({ kind: "other", place: PLACE, title: "Recent" }), chat({ kind: "other", place: other, title: "Older" })] });
+  renderWithStore(<><button type="button">Search</button><Chat /></>);
+  const opener = screen.getByRole("button", { name: "Search" });
+  opener.focus();
+  act(() => useStore.setState({ quickSearchOpen: true }));
+  act(() => useStore.setState({ activePlace: other }));
+  expect(opener).toHaveFocus();
+  act(() => useStore.setState({ quickSearchOpen: false }));
+  expect(field()).toHaveFocus();
+
+  act(() => useStore.setState({ approvals: [{ id: "a1", status: "pending", chat: other, summary: "Change a setting" }] }));
+  field().blur();
+  act(() => useStore.setState({ approvals: [] }));
+  expect(field()).toHaveFocus();
+});
+
 it("a card that changes by its own button does not move the page", async () => {
   const scrollTo = vi.fn();
   HTMLElement.prototype.scrollTo = scrollTo;
