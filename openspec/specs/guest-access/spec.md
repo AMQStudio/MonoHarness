@@ -45,11 +45,26 @@ When the owner writes in a chat of a connected app, an answer in progress there 
 - **THEN** the assistant stays silent.
 
 ### Requirement: Strangers Get Talk and a Word to the Owner
-For somebody the owner has not added, only `chat.*` and `owner.tell` SHALL be offered and allowed, unless a role grants more. `owner.tell` SHALL place what that person wants, with their name, in the owner's chat with the assistant, at most twelve times an hour for each chat. The owner's files, memory and other chats SHALL NOT be readable in such a turn.
+For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*` SHALL be offered and allowed, unless a role grants more. `owner.tell` SHALL place what that person wants, with their name, in the owner's chat with the assistant, at most twelve times an hour for each chat. The owner's files, memory and other chats SHALL NOT be readable in such a turn.
 
 #### Scenario: A complaint
 - **WHEN** a customer asks for their money back
 - **THEN** the assistant promises nothing, tells the customer that it was passed on, and the owner finds the complaint in their chat.
+
+### Requirement: What Is Kept About One Customer Stays With Them
+`records.keep` SHALL store what an assistant keeps for somebody it serves, such as an order or an appointment, in the memory about people. Who it is for SHALL come from the turn and never from the call. Somebody who is not the owner SHALL see, change and cancel only what was kept for them in the chat they write in; of others they SHALL see only which thing is taken, and when. A record that names a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once. The owner SHALL see all records with the person and the chat, and SHALL be able to change and cancel them, in their chat with the assistant and in that with the main assistant.
+
+#### Scenario: Nothing that was reported is missing
+- **WHEN** three people had something passed on with `owner.tell` and the owner asks what is open
+- **THEN** `records.read` holds all three, and one record for a matter that the same turn also kept with `records.keep`.
+
+#### Scenario: Two patients want the same hour
+- **WHEN** Budi has Dr. Ratna at 09:00 and Sari asks for Dr. Ratna at 09:15 in her own chat
+- **THEN** nothing is kept for Sari, and she learns that the time is taken, but not by whom or for what.
+
+#### Scenario: The owner corrects an order
+- **WHEN** the owner says in their own chat that the order is for three cakes, not two
+- **THEN** the same record says three, and the assistant is told where to write to the customer.
 
 ### Requirement: One Person May Do What the Owner Says
 The owner SHALL be able to tell an assistant what one person may ask, by name and phone number. The change SHALL wait on a card and SHALL be undoable. That person SHALL get talk, a word to the owner, and exactly the looks into the owner's files that the card names, also after a restart and whatever their role allows. Everything else SHALL be passed on to the owner.
