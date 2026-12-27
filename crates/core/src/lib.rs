@@ -614,6 +614,11 @@ impl<S: Store> Core<S> {
         turns.filter(|t| t.open).map(|t| t.started).collect()
     }
 
+    /// The newest message of a person that turn `turn_id` answers.
+    pub fn newest_message_of_turn(&self, turn_id: &str) -> Result<Option<EventRecord>, CoreError> {
+        turn::newest_words(self, turn_id)
+    }
+
     /// Report of turn `turn_id`, or `None` while it is still open.
     pub fn turn_report(
         &self,
