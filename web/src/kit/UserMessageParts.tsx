@@ -42,10 +42,10 @@ export function UserEditBox({ initial, onCancel, onSend }: { initial: string; on
   const t = useT();
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => { ref.current?.focus(); ref.current?.setSelectionRange(initial.length, initial.length); }, [initial]);
   const submit = () => { if (value.trim()) onSend(value.trim()); };
   return (
-    <div className="mono-swap w-full min-w-[min(100%,18rem)] rounded-3xl border border-border bg-surface2 p-3" data-testid="user-edit-box">
+    <div className="mono-swap w-full rounded-3xl border border-border bg-surface2 p-3 focus-within:border-ring" data-testid="user-edit-box">
       <textarea
         ref={ref}
         value={value}
@@ -53,10 +53,13 @@ export function UserEditBox({ initial, onCancel, onSend }: { initial: string; on
         aria-label={t.editMessage}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
-          else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+          // Like the composer: on a touch keyboard Enter is the only way to a new line.
+          const newLine = e.shiftKey || (window.matchMedia("(pointer: coarse)").matches && !e.metaKey && !e.ctrlKey);
+          if (e.key === "Enter" && !newLine) { e.preventDefault(); submit(); }
         }}
-        className="w-full resize-none rounded-lg bg-transparent text-base leading-relaxed text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="no-scrollbar field-sizing-content block max-h-[40vh] w-full resize-none bg-transparent px-1.5 text-base leading-relaxed text-fg outline-none max-md:text-[16px]"
       />
       <div className="mt-2 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t.cancel}</Button>

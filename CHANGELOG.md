@@ -76,6 +76,8 @@
 - Work that one assistant hands to another for you counts as yours: the one that does it may look in its
   own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
 - Closing a file leads back to the folder it was opened from, not to the first folder.
+- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
+  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
 - The program for Linux also starts on Ubuntu 22.04 and Debian 12.
 - "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
   approval, or a question to you: it reads your words and goes by them, instead of letting them wait
