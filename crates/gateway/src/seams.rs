@@ -205,6 +205,10 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn observe_known_address(&mut self, action_id: &ActionId) {
         self.0.observe_known_address(action_id);
     }
+
+    fn observe_trusted_start(&mut self, action_id: &ActionId) {
+        self.0.observe_trusted_start(action_id);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -335,6 +339,10 @@ impl Doors for ValveDoorController {
 
     fn observe_known_address(&mut self, action_id: &ActionId) {
         self.valve.observe_known_address(action_id);
+    }
+
+    fn observe_trusted_start(&mut self, action_id: &ActionId) {
+        self.valve.observe_trusted_start(action_id);
     }
 
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {

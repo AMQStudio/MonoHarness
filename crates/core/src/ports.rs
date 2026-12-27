@@ -499,6 +499,10 @@ pub trait Doors {
     /// Default: ignored.
     fn observe_known_address(&mut self, _action_id: &ActionId) {}
 
+    /// Tells the action door, right before it judges `action_id`, that trusted words started the
+    /// work it belongs to, also when an assistant passed them on. Default: ignored.
+    fn observe_trusted_start(&mut self, _action_id: &ActionId) {}
+
     /// Tells the action door, right before it judges `action_id`, which conversation the action
     /// came from; `None` when that is unknown. Default: ignored.
     fn observe_conversation(&mut self, _action_id: &ActionId, _place: Option<&PlaceId>) {}
