@@ -51,6 +51,8 @@
 - An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
   looked at its own files, saving was refused, and the owner only heard that it could not be stored.
 - A page that is loaded while an answer is written shows the answer from its first word.
+- A schedule that checks something again and again tells you when there is something, and no longer
+  every time that there is nothing.
 - Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
   next answers hidden: those that wait for the same turn are answered in it, and shown there.
 - Several things asked for at once, such as nine new assistants, no longer end without an answer when
