@@ -761,10 +761,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             !d.flags.gateway_internal,
             "{ro} must not be gateway_internal"
         );
-        assert!(
-            d.description.contains("JSON payload"),
-            "{ro} needs compact JSON hint"
-        );
+        assert!(d.parameters.is_some(), "{ro} needs its arguments");
     }
     for mut_cap in [
         CAP_CONFIG_SET,
@@ -782,8 +779,8 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             "{mut_cap} MUST have identity_changing=true"
         );
         assert!(
-            d.description.contains("JSON payload"),
-            "{mut_cap} needs compact JSON hint"
+            d.parameters.is_some() || d.description.contains("JSON payload"),
+            "{mut_cap} needs its arguments"
         );
     }
 
@@ -2792,7 +2789,7 @@ async fn self_receipt_does_not_taint() {
 
     // Content read from outside (a skill file) still taints.
     let _ = h
-        .run_owner_concierge_turn(CAP_SKILL_READ, &json!({ "name": "nope" }), "read a skill")
+        .run_owner_concierge_turn(CAP_SKILL_READ, &json!({ "slug": "nope" }), "read a skill")
         .await;
     let events = h.owner.handle().read_events().await.expect("events");
     let outside = receipts_for(&events, CAP_SKILL_READ);
@@ -2846,6 +2843,49 @@ async fn owner_creates_soul_after_inspect() {
             Some(EventDetail::DoorVerdict { verdict, .. }) if verdict.contains("taint_blocked"))),
         "no taint verdict expected"
     );
+    h.shutdown().await;
+}
+
+/// The owner said yes to calls that then failed at once, and the model heard nothing it could use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_is_read_the_way_its_tool_declares_it_before_anybody_is_asked() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    for (tool, call, said) in [
+        (
+            "system.plugin_manage",
+            json!({ "action": "move" }),
+            "'action' is \"move\"",
+        ),
+        (
+            "system.plugin_config",
+            json!({ "action": "set", "plugin_id": "whatsapp" }),
+            "'patch' is missing",
+        ),
+        (
+            "system.schedule_manage",
+            json!({ "action": "create", "prompt": "Ask", "delay_secs": "soon" }),
+            "'delay_secs' is the text \"soon\"",
+        ),
+        (
+            "receipt.read",
+            json!({ "query": "people" }),
+            "'hash' is missing",
+        ),
+    ] {
+        let (outcome, _, res) = h.run_owner_concierge_turn(tool, &call, "do it").await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{tool}: {res}");
+        assert!(res.to_string().replace("\\", "").contains(said), "{res}");
+        assert!(res.to_string().contains("call again"), "{res}");
+    }
+    assert!(h.owner.approvals_pending().await.expect("list").is_empty());
+
+    let remind = json!({
+        "action": "Create", "prompt": "Ask", "delay_secs": "240.0", "place": "web:soul",
+    });
+    let (outcome, _, res) = h
+        .run_owner_concierge_turn_approved("system.schedule_manage", &remind, "remind me")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
     h.shutdown().await;
 }
 

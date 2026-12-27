@@ -1630,6 +1630,9 @@ pub fn door_refusal_detail(rule: &str, reason: &str) -> String {
         }
         other => other.replace('_', " "),
     };
+    if rule == crate::ports::CALL_ARGUMENTS {
+        return format!("Nothing was done: {reason}. Put that right and call again.");
+    }
     format!(
         "Refused by rule {rule}: {why}. Do not retry the same action. Explain this to the user, or ask them for approval."
     )

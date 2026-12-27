@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::action_registry::{
-    ActionRisk, PendingChange, action_registry, apply_changes_atomic, find_action,
+    ActionRisk, PendingChange, action_registry, apply_changes_atomic, cannot_apply, find_action,
     read_action_value,
 };
 use crate::channels::ProposalItem;
@@ -323,8 +323,7 @@ pub(super) async fn handle_harness_change(
         Ok(m) => m,
         Err(r) => return r,
     };
-    let changes = args.get("changes").cloned().map(as_meant);
-    let Some(raw_changes) = changes.as_ref().and_then(Value::as_array) else {
+    let Some(raw_changes) = args.get("changes").and_then(Value::as_array) else {
         return invalid_params("harness.change requires non-empty array 'changes'");
     };
     if raw_changes.is_empty() {
@@ -337,7 +336,7 @@ pub(super) async fn handle_harness_change(
     let mut consequences: Vec<String> = Vec::new();
     let mut secret_spec: Option<Value> = None;
 
-    for raw in raw_changes {
+    for (at, raw) in raw_changes.iter().enumerate() {
         let Some(action_id) = raw.get("id").and_then(Value::as_str).map(str::trim) else {
             return invalid_params("each change requires string 'id'");
         };
@@ -351,20 +350,28 @@ pub(super) async fn handle_harness_change(
                 }),
             );
         };
-        let input = raw.get("input").cloned().map_or_else(
-            || {
-                // Small models put the fields of the input beside the id.
-                let mut beside = raw.as_object().cloned().unwrap_or_default();
-                beside.remove("id");
-                Value::Object(beside)
-            },
-            as_meant,
-        );
+        let input = raw.get("input").cloned().unwrap_or_else(|| {
+            // Small models put the fields of the input beside the id.
+            let mut beside = raw.as_object().cloned().unwrap_or_default();
+            beside.remove("id");
+            Value::Object(beside)
+        });
         // Always strip any model-supplied secret or `from` value.
         let mut clean_input = input.as_object().cloned().unwrap_or_default();
         clean_input.remove("from");
         clean_input.remove("secret");
         clean_input.remove("api_key");
+        let mut clean_input = Value::Object(clean_input);
+        // Only the assistant can put a change right, so it hears of it before the owner sees a card.
+        let place = format!("changes[{at}].input");
+        if let Err(message) = crate::arguments::fit_value(&entry.schema(), &mut clean_input, &place)
+        {
+            return refuse(
+                "INVALID_CHANGE",
+                json!({ "code": "INVALID_CHANGE", "id": action_id, "message": message }),
+            );
+        }
+        let mut clean_input = clean_input.as_object().cloned().unwrap_or_default();
         // What the owner shows somebody is a thing of the assistant that proposes it, whichever
         // assistant answers there.
         if let Some(sees) = clean_input.get_mut("sees").and_then(Value::as_array_mut) {
@@ -386,6 +393,17 @@ pub(super) async fn handle_harness_change(
                     );
                 }
             }
+        }
+
+        let cannot = match action_id.strip_prefix("config.") {
+            Some(key) => super::config_set::not_valid(key, &clean_input_val["value"]),
+            None => cannot_apply(owner, action_id, &clean_input_val).await,
+        };
+        if let Some(why) = cannot {
+            return refuse(
+                "INVALID_CHANGE",
+                json!({ "code": "INVALID_CHANGE", "id": action_id, "message": why }),
+            );
         }
 
         let from = match read_action_value(owner, action_id, &clean_input_val) {
