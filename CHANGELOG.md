@@ -60,6 +60,8 @@
 
 ### Fixed
 
+- When MonoHarness was killed, an app could hand a message over again that was already in the log, and
+  whoever wrote it got two answers.
 - A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
   it arrived.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
