@@ -25,7 +25,7 @@ Implemented in `valve` in `monoharness-valve`:
 A reply goes back to the conversation it came from. When a message would go to another place, the core tells the action door who is known to read that place:
 
 - **Everyone there may already know what this conversation knows** (the readers are part of the action's audience): the normal rules apply.
-- **Someone else reads it, or nobody knows who reads it**: if the owner asked, the action becomes one approval card that names the place and shows the text ("Send to room:family: dinner is at 7"), and it is sent after the owner approves. For anyone else it is refused.
+- **Someone else reads it, or nobody knows who reads it**: if the owner asked, the action becomes one approval card that names the place and shows the text ("Send to room:family: dinner is at 7"), and it is sent after the owner approves. The same card appears when another assistant passed on what the owner said. For anyone else it is refused.
 - A logged `DeclassToken` that covers all readers of the destination allows it without a card. Unknown readers cannot be covered.
 
 ### Linked accounts and earlier history

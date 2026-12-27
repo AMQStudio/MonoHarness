@@ -336,6 +336,9 @@ pub(super) fn send_action(
                     .unwrap_or_default(),
                 turn_id: turn.as_ref().map(|t| t.id.clone()),
                 from_person_turn: from_person && !soul.core.state().is_automated_actor(origin),
+                is_handed_for_owner: turn.as_ref().is_some_and(|turn| {
+                    turn.is_trusted && crate::channels::is_pair_place(turn.place.as_str())
+                }),
             },
         );
     }

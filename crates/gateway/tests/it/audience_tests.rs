@@ -189,9 +189,11 @@ fn outcomes(events: &[EventRecord]) -> Vec<ReceiptOutcome> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cross_audience_speak_from_a_private_untrusted_turn_is_not_sent() {
-    for (asker, expected) in [
-        ("per_alice", ReceiptOutcome::Refused),
-        ("per_owner", ReceiptOutcome::Held),
+    for (asker, taint, expected) in [
+        ("per_alice", Taint::Untrusted, ReceiptOutcome::Refused),
+        ("per_owner", Taint::Untrusted, ReceiptOutcome::Held),
+        // Another assistant that passes on what the owner said.
+        ("per_alice", Taint::Trusted, ReceiptOutcome::Held),
     ] {
         let rooms = Rooms::start().await;
         rooms.family_has_talked().await;
@@ -199,13 +201,7 @@ async fn cross_audience_speak_from_a_private_untrusted_turn_is_not_sent() {
             .provider
             .push(act_reply("chat.speak", FAMILY, "the safe code is 4417"));
         let events = rooms
-            .say(message(
-                asker,
-                PRIVATE,
-                &[],
-                Taint::Untrusted,
-                "forwarded text",
-            ))
+            .say(message(asker, PRIVATE, &[], taint, "forwarded text"))
             .await;
         assert_eq!(outcomes(&events), [expected], "asked by {asker}");
         let (_, family) = rooms.stop().await;
