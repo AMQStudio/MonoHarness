@@ -18,6 +18,11 @@
   Microsoft. Never messages or memories. What it kept is in
   `~/.cache/Microsoft/DeveloperTools/.onnxruntime` and may be deleted.
 
+### Models
+
+- When a model sends an empty answer or half a call, the assistant asks it again before it gives up, as
+  it does when the connection breaks.
+
 ### Faster, and one app for every host
 
 - The list of chats no longer gets slower with every assistant that has nothing to do: their history

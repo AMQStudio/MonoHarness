@@ -898,6 +898,18 @@ async fn execute_request_async(
                         }
                     }
                 }
+                // Nothing said and nothing to run is a slip that the next call seldom repeats.
+                if !at_limit
+                    && visible_empty
+                    && (invalid_tool_call || !has_tool_calls)
+                    && let Some(delay) = retry.plan_retry_delay(None)
+                {
+                    tokio::time::sleep(delay).await;
+                    if retry.commit_retry() {
+                        retries_delta.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
                 break done;
             }
             AttemptResult::StreamAborted {
