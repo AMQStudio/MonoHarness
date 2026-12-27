@@ -146,7 +146,7 @@ const OneMessage: FC = memo(function OneMessage() {
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
-        <div className="relative max-w-[85%] sm:max-w-[76%]">
+        <div className={cn("relative max-w-[85%] sm:max-w-[76%]", editing && "w-full")}>
           {atts.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
               {atts.map((a) => (
