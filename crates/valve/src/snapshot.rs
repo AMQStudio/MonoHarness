@@ -119,6 +119,9 @@ pub struct ValveSnapshot {
     /// right before it is judged.
     #[serde(default)]
     pub to_known_address: Option<ActionId>,
+    /// The action of a turn that trusted words started, set right before it is judged.
+    #[serde(default)]
+    pub trusted_start: Option<ActionId>,
     /// Assistant's configured IANA timezone used for quiet hours and digest slots.
     #[serde(default = "default_utc_tz")]
     pub assistant_timezone: String,
@@ -182,6 +185,7 @@ impl ValveSnapshot {
             active_context_audience: None,
             speaks_elsewhere: None,
             to_known_address: None,
+            trusted_start: None,
             assistant_timezone: default_utc_tz(),
             recipient_timezones: BTreeMap::new(),
             assistant: default_assistant(),

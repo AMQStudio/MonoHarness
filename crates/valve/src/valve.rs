@@ -1171,9 +1171,14 @@ impl Valve {
             identity_changing: flags.identity_changing && !looks_only,
             ..flags
         };
+        // Work that the owner's assistant passed on is still the owner's: the one that does it may
+        // save it after a look at its own files. Only what can be undone goes by this.
+        let passed_on = flags.undoable
+            && !flags.identity_changing
+            && self.snapshot.trusted_start.as_ref() == Some(&action.action_id);
         let tier = classify_action_risk(
             flags,
-            roles.is_owner,
+            roles.is_owner || passed_on,
             unauthorized_cross_audience,
             effective_taint,
         );
@@ -1716,6 +1721,10 @@ impl Doors for Valve {
 
     fn observe_known_address(&mut self, action_id: &ActionId) {
         self.snapshot.to_known_address = Some(action_id.clone());
+    }
+
+    fn observe_trusted_start(&mut self, action_id: &ActionId) {
+        self.snapshot.trusted_start = Some(action_id.clone());
     }
 
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
