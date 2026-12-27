@@ -54,6 +54,14 @@ describe("a turn", () => {
     expect(screen.getByTestId("turn-step")).toHaveTextContent("see [internal service] now");
   });
 
+  it("leads from a passed-on question to the chat it was asked in", () => {
+    const selectSession = vi.fn(async () => undefined);
+    const asked = { id: "a1", role: "assistant" as const, text: "**Ani**\n\nIs it halal?", asked_in: "wa:dm:1" };
+    show(asked, { selectSession, conversations: [{ place: "wa:dm:1", title: "Ani" }] as never });
+    fireEvent.click(screen.getByRole("button", { name: "Open the chat with Ani" }));
+    expect(selectSession).toHaveBeenCalledWith("wa:dm:1");
+  });
+
   it("has one status line while it works, which opens to the live reasoning, and tools under it only when done", async () => {
     show(asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "Compare both plans" })], { status: "running" }));
     expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Thinking/);

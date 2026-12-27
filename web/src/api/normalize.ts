@@ -132,6 +132,7 @@ export function normMessage(r: Raw): UiMessage {
     ...(r.asked ? { asked: (Array.isArray(r.asked) ? arr<Raw>(r.asked) : [rec(r.asked)]).map((a) => ({ ...(a as unknown as Asked), message_ids: arr<unknown>(a.message_ids).map((id) => str(id)) })) } : {}),
     ...(r.proposal ? { proposal: normProposal(rec(r.proposal)) } : {}),
     ...(r.kept ? { kept: { id: str(rec(r.kept).id), text: str(rec(r.kept).text) } } : {}),
+    ...(r.asked_in ? { asked_in: str(r.asked_in) } : {}),
     ...(r.linked_place ? { linked: { place: str(r.linked_place), title: str(r.linked_title) } } : {}),
     ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
