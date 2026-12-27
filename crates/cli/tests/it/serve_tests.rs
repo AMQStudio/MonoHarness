@@ -924,14 +924,12 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
     );
 }
 
+/// Starts the app in the browser and signs its owner in: the process, its port and the cookies.
 #[cfg(unix)]
-#[test]
-fn cli_web_exits_on_sigterm_with_open_event_stream() {
+fn start_web_signed_in(cfg_path: &Path) -> (std::process::Child, u16, String) {
     use std::io::Write;
     use std::net::TcpStream;
 
-    let tmp = TempDir::new().expect("tempdir");
-    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
         l.local_addr().expect("addr").port()
@@ -952,7 +950,7 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
         .expect("spawn monoharness web");
 
     let mut boot_url = String::new();
-    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut reader = BufReader::new(child.stdout.as_mut().expect("stdout"));
     for _ in 0..40 {
         let mut line = String::new();
         let n = reader.read_line(&mut line).expect("read stdout");
@@ -973,7 +971,7 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
         .and_then(|(_, rest)| rest.find('/').map(|i| rest[i..].to_owned()))
         .expect("boot path");
 
-    // 1. Exchange boot link for the boot cookie.
+    // Exchange boot link for the boot cookie.
     let mut s1 = TcpStream::connect(("127.0.0.1", port)).expect("connect boot");
     s1.set_read_timeout(Some(Duration::from_secs(5))).ok();
     write!(
@@ -995,7 +993,7 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
     }
     assert!(!cookies.is_empty(), "expected boot cookie: {boot_resp}");
 
-    // 2. Register the owner account to get a session cookie.
+    // Register the owner account to get a session cookie.
     let body = r#"{"username":"owner","password":"password123"}"#;
     let mut s2 = TcpStream::connect(("127.0.0.1", port)).expect("connect register");
     s2.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -1026,14 +1024,60 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
         !session_cookies.is_empty(),
         "expected session cookie: {reg_resp}"
     );
+    (child, port, session_cookies.join("; "))
+}
 
-    // 3. Open the SSE event stream and keep it held open.
+#[cfg(unix)]
+#[test]
+fn cli_web_goes_on_after_a_warning_on_stderr() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let tmp = TempDir::new().expect("tempdir");
+    // The page of the plugins warns about this manifest, on a thread of the server.
+    let plugin = tmp.path().join("plugin");
+    fs::create_dir_all(&plugin).expect("plugin dir");
+    fs::write(plugin.join("mono.plugin.toml"), "display_name = \n").expect("manifest");
+    let plugins = format!(
+        "\n[plugins.sample]\nenabled = false\nkind = \"adapter\"\ntransport = \"stdio\"\ncommand = \"{}\"\n",
+        plugin.join("run").display()
+    );
+    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", &plugins);
+    let (mut child, port, cookies) = start_web_signed_in(&cfg_path);
+
+    let mut page = TcpStream::connect(("127.0.0.1", port)).expect("connect plugins");
+    page.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    write!(
+        page,
+        "GET /api/plugins HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookies}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write plugins req");
+    let mut answer = String::new();
+    let read = page.read_to_string(&mut answer);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        read.is_ok() && answer.starts_with("HTTP/1.1 200"),
+        "the app no longer answers: {read:?} {answer:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_web_exits_on_sigterm_with_open_event_stream() {
+    use std::io::Write;
+    use std::net::TcpStream;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
+    let (mut child, port, cookies) = start_web_signed_in(&cfg_path);
+
+    // Open the SSE event stream and keep it held open.
     let mut sse = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
     sse.set_read_timeout(Some(Duration::from_secs(5))).ok();
     write!(
         sse,
-        "GET /api/events/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nCookie: {}\r\n\r\n",
-        session_cookies.join("; ")
+        "GET /api/events/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nCookie: {cookies}\r\n\r\n"
     )
     .expect("write sse req");
     let mut sse_buf = BufReader::new(sse);
@@ -1051,7 +1095,7 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
     }
     assert!(saw_ready, "expected SSE stream ready event");
 
-    // 4. Send SIGTERM while the SSE stream is still held open and verify exit within 5 seconds.
+    // Send SIGTERM while the SSE stream is still held open and verify exit within 5 seconds.
     let pid = child.id().to_string();
     let started = Instant::now();
     let kill_status = Command::new("kill")

@@ -15,8 +15,10 @@ fn main() -> ExitCode {
         monoharness_cli::run_builtin_workspace(&args);
         return ExitCode::SUCCESS;
     }
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
+    // Not locked: the app runs in here until it ends, and a warning of another thread would wait
+    // for the lock that long.
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
     let outcome = execute_cli(cli, &mut stdout, &mut stderr);
     ExitCode::from(outcome.exit_code)
 }
