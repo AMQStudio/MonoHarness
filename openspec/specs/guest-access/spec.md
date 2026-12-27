@@ -80,7 +80,7 @@ For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*
 - **THEN** the assistant promises nothing, tells the customer that it was passed on, and the owner finds the complaint in their chat.
 
 ### Requirement: What Is Kept About One Customer Stays With Them
-`records.keep` SHALL store what an assistant keeps for somebody it serves, such as an order or an appointment, in the memory about people. Who it is for SHALL come from the turn and never from the call. Somebody who is not the owner SHALL see, change and cancel only what was kept for them in the chat they write in; of others they SHALL see only which thing is taken, and when. A record that names a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once. The owner SHALL see all records with the person and the chat, and SHALL be able to change and cancel them, in their chat with the assistant and in that with the main assistant.
+`records.keep` SHALL store what an assistant keeps for somebody it serves, such as an order or an appointment, in the memory about people. Who it is for SHALL come from the turn and never from the call. Somebody who is not the owner SHALL see, change and cancel only what was kept for them in the chat they write in; of others they SHALL see only which thing is taken, and when. A record that names a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once. When a `thing` does not match an already-used name of that assistant (ignoring case, punctuation, spacing, and leading zeros in numbers) while other names exist, `records.keep` SHALL refuse with `UNKNOWN_THING` and list those names (without who or what) unless every current name is listed in `other_than`, and `records.read` for a person SHALL include those names in `things`. The owner SHALL see all records with the person and the chat, and SHALL be able to change and cancel them, in their chat with the assistant and in that with the main assistant.
 
 #### Scenario: Nothing that was reported is missing
 - **WHEN** three people had something passed on with `owner.tell` and the owner asks what is open
@@ -89,6 +89,10 @@ For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*
 #### Scenario: Two patients want the same hour
 - **WHEN** Budi has Dr. Ratna at 09:00 and Sari asks for Dr. Ratna at 09:15 in her own chat
 - **THEN** nothing is kept for Sari, and she learns that the time is taken, but not by whom or for what.
+
+#### Scenario: Two bookings use different spellings at once
+- **WHEN** Budi asks for `Rina` at 09:00 and Sari asks for `dr. Rina` at 09:00 at the same time
+- **THEN** only one record is kept, and the other call is refused with `UNKNOWN_THING` naming only the kept spelling (never the other customer), so retrying with that spelling hits `TAKEN`.
 
 #### Scenario: The owner corrects an order
 - **WHEN** the owner says in their own chat that the order is for three cakes, not two
