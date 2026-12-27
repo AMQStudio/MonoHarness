@@ -34,6 +34,8 @@
 - Apps that can be installed are described in the language of the screen.
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
+- An app that was given to an assistant is now linked for that assistant. When Mono itself had it too,
+  without a link, the phone was linked to Mono, which then answered the customers.
 
 ### Fixed
 
