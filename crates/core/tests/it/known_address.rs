@@ -1,9 +1,10 @@
-//! Which network actions the core reports to the action door as going only to known addresses.
+//! What the core reports to the action door about an action: that it goes only to known addresses,
+//! and that trusted words started its work.
 
 use monoharness_core::{Core, CoreError, DoorDecision, Doors, Effect, Input, MemStore};
 use monoharness_protocol::{
     Action, ActionId, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION, CapabilityKind,
-    EventId, Percept,
+    EventId, Percept, Taint,
 };
 
 use crate::logical_turn::{
@@ -14,6 +15,7 @@ use crate::logical_turn::{
 #[derive(Default)]
 struct Noting {
     known: Vec<ActionId>,
+    trusted: Vec<ActionId>,
 }
 
 impl Doors for Noting {
@@ -28,6 +30,9 @@ impl Doors for Noting {
     }
     fn observe_known_address(&mut self, action_id: &ActionId) {
         self.known.push(action_id.clone());
+    }
+    fn observe_trusted_start(&mut self, action_id: &ActionId) {
+        self.trusted.push(action_id.clone());
     }
 }
 
@@ -179,5 +184,19 @@ fn the_report_of_a_background_job_names_no_address() -> Result<(), CoreError> {
         "404",
     )?;
     assert!(!known);
+    Ok(())
+}
+
+#[test]
+fn work_that_trusted_words_started_is_known_after_a_result() -> Result<(), CoreError> {
+    for (taint, trusted) in [(Taint::Trusted, true), (Taint::Untrusted, false)] {
+        let mut web = Web::new()?;
+        let mut task = user_percept("note 10 kg of flour", None, 110);
+        task.taint = taint;
+        let request = wake_request(&web.step(Input::Percept(Box::new(task)))?).expect("wake");
+        let (_, request) = web.call(request, "workspace.run", "{}", "no files yet")?;
+        web.call(request, "workspace.run", r#"{"save":1}"#, "ok")?;
+        assert_eq!(web.doors.trusted.len(), if trusted { 2 } else { 0 });
+    }
     Ok(())
 }
