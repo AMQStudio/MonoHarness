@@ -42,6 +42,11 @@
 - An app that was given to an assistant is now linked for that assistant. When Mono itself had it too,
   without a link, the phone was linked to Mono, which then answered the customers.
 
+### Plugins
+
+- An app that answers with the result of another step no longer leaves the assistant at work forever:
+  the step ends as unknown, and the assistant says so.
+
 ### Fixed
 
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a

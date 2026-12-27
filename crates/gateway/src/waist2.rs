@@ -2436,6 +2436,21 @@ impl BodyRouter {
         match answer {
             Ok(exec_res) => {
                 if let Some(receipt) = exec_res.receipt {
+                    // Core would leave this action open and wait for its result forever.
+                    let receipt = if receipt.action_id == action.action_id {
+                        receipt
+                    } else {
+                        make_terminal_receipt(
+                            action.action_id.clone(),
+                            action.capability_id.clone(),
+                            action.h_act.clone(),
+                            ReceiptOutcome::Unknown,
+                            Some("receipt_of_another_action".to_owned()),
+                            "body answered with the receipt of another action".to_owned(),
+                            TerminationReason::Normal,
+                            self.clock.now(),
+                        )
+                    };
                     self.settle_and_submit(&action.action_id, receipt).await;
                     return;
                 }
