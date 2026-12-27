@@ -197,7 +197,7 @@ fn read_mock_log(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn write_serve_config(dir: &Path, bodies_toml: &str, extra_toml: &str) -> (PathBuf, PathBuf) {
+pub fn write_serve_config(dir: &Path, bodies_toml: &str, extra_toml: &str) -> (PathBuf, PathBuf) {
     let cfg_path = dir.join("monoharness.toml");
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
@@ -926,7 +926,7 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
 
 /// Starts the app in the browser and signs its owner in: the process, its port and the cookies.
 #[cfg(unix)]
-fn start_web_signed_in(cfg_path: &Path) -> (std::process::Child, u16, String) {
+pub fn start_web_signed_in(cfg_path: &Path) -> (std::process::Child, u16, String) {
     use std::io::Write;
     use std::net::TcpStream;
 

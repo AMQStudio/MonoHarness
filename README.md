@@ -171,6 +171,7 @@ mono conformance body --target <bin>      # Run Waist-2 Body or Core TCK
 ## Plugins and MCP
 
 - **Built in:** `crates/workspace` provides files, commands, artifacts, and PDF search over Waist-2 inside the `monoharness` binary.
+- **Written by an assistant:** Ask in the chat for a connection or a tool that does not exist yet. The assistant writes it, and a card shows what it may do before it starts. Every version can be restored. See [`docs/extension-api.md`](docs/extension-api.md#plugins-that-an-assistant-writes).
 - **External apps and tools:** Install prebuilt releases from a configured `plugin_catalog_url` (`schema_version: 2`, empty by default), from `--repo owner/repo`, or from a local binary path (`--command`). Official repositories include [`mono-telegram`](https://github.com/AMQStudio/mono-telegram), [`mono-whatsapp`](https://github.com/AMQStudio/mono-whatsapp), and [`mono-web-search`](https://github.com/AMQStudio/mono-web-search).
 - **MCP servers:** Configure directly under `[mcp_servers.<id>]` in `monoharness.toml`; calls go through the gateway MCP client and Guardrails.
 - **SDKs:** Rust, TypeScript, and Python SDKs live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk) and are validated with `mono conformance`.
@@ -209,6 +210,7 @@ If `web/dist` is not built before compiling, `monoharness web` checks `MONOHARNE
 |---|---|
 | `crates/{protocol,core,store,reason,valve,gateway}` | Runtime core, SQLite/FTS5/vector store, model providers (`genai`) & embeddings, Policy Valve, Gateway |
 | `crates/workspace` | Built-in workspace plugin (files, commands, reversible change sets, artifacts, PDF search) |
+| `crates/script` | Runs the plugins that an assistant writes: one JavaScript file each, with the hosts and keys it names |
 | `crates/web` + `web/` | Axum HTTP/SSE server and embedded React SPA + reusable `@monoharness/kit` |
 | `crates/cli` | `mono` / `monoharness` CLI |
 | `crates/conformance` | Black-box Waist-1/Waist-2 TCK and offline evaluation gates |

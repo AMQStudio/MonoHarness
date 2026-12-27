@@ -48,6 +48,7 @@ pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;
 mod plugin_config;
 mod plugin_manage;
+pub(crate) mod plugin_write;
 mod rbac_manage;
 mod records;
 mod schedule_manage;
@@ -82,6 +83,8 @@ pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
 /// Read-only installable plugin catalog discovery (`official-catalog.json` + online presets).
 /// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
 pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
+/// Writes the draft of a plugin that the owner asked for.
+pub const CAP_PLUGIN_WRITE: &str = "system.plugin_write";
 /// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
 pub const CAP_INTERACTION_REQUEST: &str = "system.interaction_request";
 
@@ -134,6 +137,7 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_RECORDS_KEEP
             | CAP_RECORDS_READ
             | CAP_SOUL_MANAGE
+            | CAP_PLUGIN_WRITE
     )
 }
 
@@ -278,6 +282,27 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 true,
                 150,
             ),
+        ),
+        with_arguments(
+            json!({
+                "plugin_id": "string: small letters, digits and -",
+                "code?": "string: the whole plugin.js",
+                "edits?": [{ "old": "string: stands once in the file", "new": "string" }],
+            }),
+            &[],
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    undoable: true,
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_PLUGIN_WRITE,
+                    "Give this app a new tool that it does not have yet, such as a connection to a service or shop that has no app of its own here, or change one that you wrote before. Only when the person asks for it. Read the skill plugin-creator first (skill.read), then write the draft here: it is checked at once and runs nowhere until the person applies the card of plugin.publish. With plugin_id alone it gives back the present code. When a service needs a key, that card asks for it: never ask for a key in the chat.",
+                    true,
+                    400,
+                )
+            },
         ),
         with_arguments(
             json!({
@@ -837,6 +862,7 @@ async fn execute_concierge_action_with_provenance(
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
         CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
+        CAP_PLUGIN_WRITE => plugin_write::handle_plugin_write(owner, payload, prov).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,

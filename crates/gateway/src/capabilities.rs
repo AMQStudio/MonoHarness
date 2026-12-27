@@ -82,7 +82,9 @@ impl CapabilityText {
             ),
             subject: manifest.subject.or_else(|| match id {
                 "task.start" => Some("title".to_owned()),
-                "system.plugin_manage" | "system.plugin_config" => Some("plugin_id".to_owned()),
+                "system.plugin_manage" | "system.plugin_config" | "system.plugin_write" => {
+                    Some("plugin_id".to_owned())
+                }
                 _ => None,
             }),
             activity: if manifest.activity.is_empty() {
@@ -328,6 +330,12 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Looked at the connected apps",
             "Mengecek aplikasi yang tersambung",
             "Mengecek aplikasi yang tersambung",
+        ],
+        "system.plugin_write" => [
+            "Writing the app {subject}",
+            "Wrote the app {subject}",
+            "Menulis aplikasi {subject}",
+            "Aplikasi {subject} ditulis",
         ],
         "system.people_manage" => [
             "Managing people",

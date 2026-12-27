@@ -9,7 +9,7 @@ use monoharness_gateway::marketplace::{
 use monoharness_gateway::{
     BodyTransportConfig, ConfigError, GatewayConfig, GitHubRepoSpec, InstallProvenance,
     PluginCatalogEntry, PluginConfig, PluginKind, load_plugin_env_secrets,
-    looks_like_github_target, parse_github_repo_spec, update_config_with_backup,
+    looks_like_github_target, parse_github_repo_spec, plugin_key_names, update_config_with_backup,
     write_default_config,
 };
 use serde::Serialize;
@@ -872,7 +872,9 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
             .find(|p| p.id == plugin_id)
     });
 
+    let key_names;
     let binary = if let Some(plugin) = configured_plugin {
+        key_names = plugin_key_names(&paths.data_dir, &plugin);
         match plugin.transport {
             BodyTransportConfig::Stdio { command, .. } => command,
             BodyTransportConfig::UnixSocket { path } => {
@@ -917,7 +919,10 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
     cmd.env("MONOHARNESS_PLUGIN_CONFIG", &plugin_config);
     cmd.env("MONOHARNESS_PLUGIN_STATE_DIR", &state_dir);
     cmd.env("MONOHARNESS_BODY_STATE_DIR", &state_dir);
-    for (key, secret) in &plugin_env {
+    for (key, secret) in plugin_env
+        .iter()
+        .filter(|(key, _)| key_names.contains(*key))
+    {
         let value = secret.expose();
         if !value.is_empty() && std::env::var_os(key).is_none() {
             cmd.env(key, value);

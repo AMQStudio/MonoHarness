@@ -758,7 +758,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 21, "expected 21 concierge capabilities");
+    assert_eq!(caps.len(), 22, "expected 22 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -839,7 +839,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 21);
+    assert_eq!(group_caps.len(), 22);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -3052,8 +3052,8 @@ fn every_built_in_capability_declares_its_kind() {
         assert!(flags.kind.is_some(), "{}", capability.id);
         assert_eq!(
             flags.identity_changing,
-            flags.kind != Some(CapabilityKind::Read),
-            "{}: only reading leaves the configuration alone",
+            flags.kind != Some(CapabilityKind::Read) && !flags.undoable,
+            "{}: only reading and drafts leave the configuration alone",
             capability.id
         );
     }
@@ -3871,6 +3871,42 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
     assert!(writers(board, 5).await[4].starts_with("guest_"));
 }
 
+/// Only a person's own message lets an assistant write an app: a chat app may bring it, a schedule
+/// may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_schedule_does_not_write_apps_and_the_owner_on_a_phone_does() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let app = json!({ "plugin_id": "my-shop", "code": "plugin({})" });
+    let place = CONCIERGE_PLACE_ID;
+    for marker in ["Tidy the shop", "Connect my shop"] {
+        let write = "system.plugin_write";
+        (h.provider).when_turn_emit_act(marker, write, place, &[OWNER_ID], &app);
+    }
+    let made = json!({
+        "action": "create", "cron": "0 8 * * *", "timezone": "UTC",
+        "prompt": "Tidy the shop", "label": "Tidy", "place": "web:soul",
+    });
+    let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+    let due = made.expect("created")["schedule"]["next_due_ms"].as_u64();
+    let now = h.rt.handle().clock().now().as_millis();
+    h.clock.advance_by(due.expect("time") - now + 1);
+    (h.rt.handle().submit_and_wait(Input::Tick).await).expect("tick");
+    // The schedules are looked at every few seconds.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let events = h.wait_for_receipt_count(1).await;
+    let (outcome, code, _) = ConciergeHarness::extract_receipt_outcome(&events, 0, "schedule");
+    assert_eq!(outcome, ReceiptOutcome::Refused);
+    assert_eq!(code.as_deref(), Some("OWNER_TRUSTED_ONLY"));
+
+    let words = "Connect my shop";
+    h.submit_percept(OWNER_ID, "tg:dm:1", Taint::Untrusted, words)
+        .await;
+    let events = h.wait_for_receipt_count(2).await;
+    let (outcome, _, told) = ConciergeHarness::extract_receipt_outcome(&events, 1, "phone");
+    assert_eq!(outcome, ReceiptOutcome::Done, "{told}");
+    assert_eq!(told["plugin_id"], "my-shop", "{told}");
+}
+
 const BUDI: (&str, &str) = ("guest_budi", "wa:dm:budi");
 const SARI: (&str, &str) = ("guest_sari", "wa:dm:sari");
 const OWNER_CHAT: (&str, &str) = (OWNER_ID, OWNER_PLACE);
@@ -3967,12 +4003,7 @@ async fn what_only_one_can_have_is_kept_for_one_and_only_the_owner_sees_for_whom
         "other_than": ["dr. Ratna"],
     });
     let (outcome, _, res) = h
-        .run_turn_of(
-            SARI,
-            "records.keep",
-            &bima_ok,
-            &from_app("Sari", "bima ya"),
-        )
+        .run_turn_of(SARI, "records.keep", &bima_ok, &from_app("Sari", "bima ya"))
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
 
@@ -4196,10 +4227,20 @@ async fn assert_concurrent_slot_takes_only_one(
     let prompt_a = from_app("Budi", &text_a);
     let prompt_b = from_app("Sari", &text_b);
 
-    h.provider
-        .when_turn_emit_act(&text_a, "records.keep", CONCIERGE_PLACE_ID, &[BUDI.0], &payload_a);
-    h.provider
-        .when_turn_emit_act(&text_b, "records.keep", CONCIERGE_PLACE_ID, &[SARI.0], &payload_b);
+    h.provider.when_turn_emit_act(
+        &text_a,
+        "records.keep",
+        CONCIERGE_PLACE_ID,
+        &[BUDI.0],
+        &payload_a,
+    );
+    h.provider.when_turn_emit_act(
+        &text_b,
+        "records.keep",
+        CONCIERGE_PLACE_ID,
+        &[SARI.0],
+        &payload_b,
+    );
     tokio::join!(
         h.submit_percept(BUDI.0, BUDI.1, Taint::Trusted, &prompt_a),
         h.submit_percept(SARI.0, SARI.1, Taint::Trusted, &prompt_b),
@@ -4219,13 +4260,26 @@ async fn assert_concurrent_slot_takes_only_one(
         .filter(|(o, _, _)| *o == ReceiptOutcome::Refused)
         .collect();
     assert_eq!(done.len(), 1, "{tag}: expected 1 done, got {outcomes:?}");
-    assert_eq!(refused.len(), 1, "{tag}: expected 1 refused, got {outcomes:?}");
+    assert_eq!(
+        refused.len(),
+        1,
+        "{tag}: expected 1 refused, got {outcomes:?}"
+    );
 
     let (_, ref_code, ref_res) = refused[0];
-    assert_eq!(ref_code.as_deref(), Some(expected_refusal), "{tag}: {ref_res}");
+    assert_eq!(
+        ref_code.as_deref(),
+        Some(expected_refusal),
+        "{tag}: {ref_res}"
+    );
 
     let (_, _, all) = h
-        .run_turn_of(OWNER_CHAT, "records.read", &json!({ "from": a.1 }), "siapa?")
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.read",
+            &json!({ "from": a.1 }),
+            "siapa?",
+        )
         .await;
     let records = all["records"].as_array().expect("records");
     assert_eq!(records.len(), 1, "{tag}: double-booked: {all}");
@@ -4241,13 +4295,18 @@ async fn assert_concurrent_slot_takes_only_one(
         winner_what.to_lowercase(),
         winner_phone.to_lowercase(),
     ] {
-        assert!(!leaked.contains(&secret), "{tag}: leaked {secret} in {ref_res}");
+        assert!(
+            !leaked.contains(&secret),
+            "{tag}: leaked {secret} in {ref_res}"
+        );
     }
 
     if expected_refusal == "UNKNOWN_THING" {
         let things = ref_res["things"].as_array().expect("things");
         assert!(
-            things.iter().any(|t| t.as_str() == Some(winner_thing.as_str())),
+            things
+                .iter()
+                .any(|t| t.as_str() == Some(winner_thing.as_str())),
             "{tag}: missing winner {winner_thing} in {ref_res}"
         );
         let loser = if winner_who == "Budi" {
@@ -4272,7 +4331,10 @@ async fn assert_concurrent_slot_takes_only_one(
             winner_what.to_lowercase(),
             winner_phone.to_lowercase(),
         ] {
-            assert!(!retry_str.contains(&secret), "{tag}: retry leaked {secret}: {res}");
+            assert!(
+                !retry_str.contains(&secret),
+                "{tag}: retry leaked {secret}: {res}"
+            );
         }
     }
     (winner.clone(), winner_thing)
@@ -4314,7 +4376,12 @@ async fn variant_and_unknown_names_cannot_double_book_concurrently() {
     let (_, dewi_name) = assert_concurrent_slot_takes_only_one(
         &h,
         "clinic-dewi",
-        ("Dewi", "2026-12-29 10:00", "2026-12-29 10:30", other.clone()),
+        (
+            "Dewi",
+            "2026-12-29 10:00",
+            "2026-12-29 10:30",
+            other.clone(),
+        ),
         ("dr. Dewi", "2026-12-29 10:00", "2026-12-29 10:30", other),
         "UNKNOWN_THING",
     )
@@ -4361,7 +4428,10 @@ async fn variant_and_unknown_names_cannot_double_book_concurrently() {
 
     // Bad shapes for other_than and punctuation-only thing are rejected cleanly.
     for (said, args) in [
-        ("bad-list", json!({ "what": "x", "thing": "A", "other_than": "Rina" })),
+        (
+            "bad-list",
+            json!({ "what": "x", "thing": "A", "other_than": "Rina" }),
+        ),
         ("bad-thing", json!({ "what": "x", "thing": "..." })),
     ] {
         let (outcome, code, res) = h
