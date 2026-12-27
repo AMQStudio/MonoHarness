@@ -1583,6 +1583,8 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
     }
 }
 
+/// Starts a turn for `text` at a free place. `sending` is held until the runtime has the message.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_queued_or_immediate_turn(
     state: AppState,
     place: String,
@@ -1591,6 +1593,7 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     auto_title: Option<String>,
     attachment_handle_ids: Vec<String>,
     place_guard: tokio::sync::OwnedMutexGuard<()>,
+    sending: tokio::sync::OwnedMutexGuard<()>,
 ) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
     let owner = Arc::clone(&state.owner);
     let started_ms = now_ms(&owner);
@@ -1622,6 +1625,7 @@ pub(super) async fn spawn_queued_or_immediate_turn(
                 &correlation,
             )
             .await;
+        drop(sending);
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
     let mut driver = TurnDriver::new(&state, turn_id.clone(), soul_id, place, prompt_for_title);
