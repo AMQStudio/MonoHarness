@@ -3925,6 +3925,7 @@ async fn what_only_one_can_have_is_kept_for_one_and_only_the_owner_sees_for_whom
         .await;
     assert_eq!(seen["of_this_chat"], json!([]), "{seen}");
     assert_eq!(seen["taken"][0]["thing"], "dr. Ratna", "{seen}");
+    assert_eq!(seen["things"], json!(["dr. Ratna"]), "{seen}");
     for told in [&res, &seen] {
         let told = told.to_string().to_lowercase();
         for secret in ["budi", "sakit", "+624"] {
@@ -3932,17 +3933,48 @@ async fn what_only_one_can_have_is_kept_for_one_and_only_the_owner_sees_for_whom
         }
     }
 
-    // Right after it, and at the same time with somebody else, is free.
-    for (thing, from) in [
-        ("dr. Ratna", "2026-12-28 09:30"),
-        ("dr. Bima", "2026-12-28 09:00"),
-    ] {
-        let free = json!({ "what": "Kontrol", "thing": thing, "from": from });
-        let (outcome, _, res) = h
-            .run_turn_of(SARI, "records.keep", &free, &from_app("Sari", from))
-            .await;
-        assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
-    }
+    // Right after it is free; a new name is checked against names already in use first.
+    let (outcome, _, res) = h
+        .run_turn_of(
+            SARI,
+            "records.keep",
+            &json!({ "what": "Kontrol", "thing": "dr. Ratna", "from": "2026-12-28 09:30" }),
+            &from_app("Sari", "2026-12-28 09:30"),
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+
+    let bima = json!({ "what": "Kontrol", "thing": "dr. Bima", "from": "2026-12-28 09:00" });
+    let (outcome, code, res) = h
+        .run_turn_of(
+            SARI,
+            "records.keep",
+            &bima,
+            &from_app("Sari", "2026-12-28 09:00"),
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{res}");
+    assert_eq!(code.as_deref(), Some("UNKNOWN_THING"), "{res}");
+    assert_eq!(res["things"], json!(["dr. Ratna"]), "{res}");
+    assert!(
+        !res.to_string().to_lowercase().contains("budi"),
+        "Sari learns Budi: {res}"
+    );
+    let bima_ok = json!({
+        "what": "Kontrol",
+        "thing": "dr. Bima",
+        "from": "2026-12-28 09:00",
+        "other_than": ["dr. Ratna"],
+    });
+    let (outcome, _, res) = h
+        .run_turn_of(
+            SARI,
+            "records.keep",
+            &bima_ok,
+            &from_app("Sari", "bima ya"),
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
 
     // Nobody changes or takes away what is another's, and does not hear that it is there.
     for (said, change) in [
@@ -4127,5 +4159,271 @@ async fn what_the_owner_was_told_is_among_the_records_once() {
         ["Listrik kamar 4 mati", "2 kue tart, ambil Senin"],
         "{all}"
     );
+    h.shutdown().await;
+}
+
+/// Fires two `records.keep` calls at once from Budi and Sari, checks that only one succeeds, that
+/// the refused response leaks nothing about the winner, and that retrying with the canonical name
+/// returns `TAKEN`.
+async fn assert_concurrent_slot_takes_only_one(
+    h: &ConciergeHarness,
+    tag: &str,
+    a: (&str, &str, &str, Option<Value>),
+    b: (&str, &str, &str, Option<Value>),
+    expected_refusal: &str,
+) -> (Value, String) {
+    let before = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+
+    let payload = |what: &str, (thing, from, until, other): &(&str, &str, &str, Option<Value>)| {
+        let mut val = json!({ "what": what, "thing": thing, "from": from, "until": until });
+        if let Some(other) = other {
+            val["other_than"] = other.clone();
+        }
+        val
+    };
+    let text_a = format!("{tag} budi");
+    let text_b = format!("{tag} sari");
+    let payload_a = payload("rahasia-alpha", &a);
+    let payload_b = payload("rahasia-beta", &b);
+    let prompt_a = from_app("Budi", &text_a);
+    let prompt_b = from_app("Sari", &text_b);
+
+    h.provider
+        .when_turn_emit_act(&text_a, "records.keep", CONCIERGE_PLACE_ID, &[BUDI.0], &payload_a);
+    h.provider
+        .when_turn_emit_act(&text_b, "records.keep", CONCIERGE_PLACE_ID, &[SARI.0], &payload_b);
+    tokio::join!(
+        h.submit_percept(BUDI.0, BUDI.1, Taint::Trusted, &prompt_a),
+        h.submit_percept(SARI.0, SARI.1, Taint::Trusted, &prompt_b),
+    );
+
+    let events = h.wait_for_receipt_count(before + 2).await;
+    let outcomes = [
+        ConciergeHarness::extract_receipt_outcome(&events, before, "first concurrent receipt"),
+        ConciergeHarness::extract_receipt_outcome(&events, before + 1, "second concurrent receipt"),
+    ];
+    let done: Vec<_> = outcomes
+        .iter()
+        .filter(|(o, _, _)| *o == ReceiptOutcome::Done)
+        .collect();
+    let refused: Vec<_> = outcomes
+        .iter()
+        .filter(|(o, _, _)| *o == ReceiptOutcome::Refused)
+        .collect();
+    assert_eq!(done.len(), 1, "{tag}: expected 1 done, got {outcomes:?}");
+    assert_eq!(refused.len(), 1, "{tag}: expected 1 refused, got {outcomes:?}");
+
+    let (_, ref_code, ref_res) = refused[0];
+    assert_eq!(ref_code.as_deref(), Some(expected_refusal), "{tag}: {ref_res}");
+
+    let (_, _, all) = h
+        .run_turn_of(OWNER_CHAT, "records.read", &json!({ "from": a.1 }), "siapa?")
+        .await;
+    let records = all["records"].as_array().expect("records");
+    assert_eq!(records.len(), 1, "{tag}: double-booked: {all}");
+    let winner = &records[0];
+    let winner_who = winner["who"].as_str().expect("winner who");
+    let winner_what = winner["what"].as_str().expect("winner what");
+    let winner_phone = winner["phone"].as_str().expect("winner phone");
+    let winner_thing = winner["thing"].as_str().expect("winner thing").to_owned();
+
+    let leaked = ref_res.to_string().to_lowercase();
+    for secret in [
+        winner_who.to_lowercase(),
+        winner_what.to_lowercase(),
+        winner_phone.to_lowercase(),
+    ] {
+        assert!(!leaked.contains(&secret), "{tag}: leaked {secret} in {ref_res}");
+    }
+
+    if expected_refusal == "UNKNOWN_THING" {
+        let things = ref_res["things"].as_array().expect("things");
+        assert!(
+            things.iter().any(|t| t.as_str() == Some(winner_thing.as_str())),
+            "{tag}: missing winner {winner_thing} in {ref_res}"
+        );
+        let loser = if winner_who == "Budi" {
+            (SARI, "Sari")
+        } else {
+            (BUDI, "Budi")
+        };
+        let retry = json!({ "what": "ulang", "thing": winner_thing, "from": a.1, "until": a.2 });
+        let (outcome, code, res) = h
+            .run_turn_of(
+                loser.0,
+                "records.keep",
+                &retry,
+                &from_app(loser.1, &format!("{tag} retry")),
+            )
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{tag}: {res}");
+        assert_eq!(code.as_deref(), Some("TAKEN"), "{tag}: {res}");
+        let retry_str = res.to_string().to_lowercase();
+        for secret in [
+            winner_who.to_lowercase(),
+            winner_what.to_lowercase(),
+            winner_phone.to_lowercase(),
+        ] {
+            assert!(!retry_str.contains(&secret), "{tag}: retry leaked {secret}: {res}");
+        }
+    }
+    (winner.clone(), winner_thing)
+}
+
+/// Concurrent bookings with variant spellings cannot double-book across clinic, futsal, kos and
+/// event domains, and never expose the other customer's name or details.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn variant_and_unknown_names_cannot_double_book_concurrently() {
+    // 1. Clinic: "Rina" vs "dr. Rina" from empty, plus CAS retry race with an existing doctor.
+    let dir = test_dir("records-race-clinic-");
+    let h = serving(&dir).await;
+    let (_, rina_name) = assert_concurrent_slot_takes_only_one(
+        &h,
+        "clinic-rina",
+        ("Rina", "2026-12-28 09:00", "2026-12-28 09:30", None),
+        ("dr. Rina", "2026-12-28 09:00", "2026-12-28 09:30", None),
+        "UNKNOWN_THING",
+    )
+    .await;
+
+    // A read filtered to another day still exposes canonical known names (without customer PII).
+    let (_, _, seen) = h
+        .run_turn_of(
+            SARI,
+            "records.read",
+            &json!({ "from": "2027-01-05" }),
+            &from_app("Sari", "bulan depan?"),
+        )
+        .await;
+    assert_eq!(seen["things"], json!([rina_name]), "{seen}");
+    let seen_str = seen.to_string().to_lowercase();
+    for secret in ["rahasia-alpha", "rahasia-beta", "+624"] {
+        assert!(!seen_str.contains(secret), "read leaked {secret}: {seen}");
+    }
+
+    // Both concurrently retry with other_than = [rina_name] for variants of a second doctor.
+    let other = Some(json!([rina_name]));
+    let (_, dewi_name) = assert_concurrent_slot_takes_only_one(
+        &h,
+        "clinic-dewi",
+        ("Dewi", "2026-12-29 10:00", "2026-12-29 10:30", other.clone()),
+        ("dr. Dewi", "2026-12-29 10:00", "2026-12-29 10:30", other),
+        "UNKNOWN_THING",
+    )
+    .await;
+    assert_ne!(dewi_name, rina_name);
+
+    // Editing a record without changing thing succeeds; renaming to a variant is refused.
+    let winner = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.read",
+            &json!({ "from": "2026-12-28" }),
+            "hari ini?",
+        )
+        .await
+        .2;
+    let id = winner["records"][0]["id"].clone();
+    let (outcome, _, res) = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.keep",
+            &json!({ "id": id, "what": "Kontrol ulang" }),
+            "ubah catatan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    let new_id = res["id"].clone();
+    let variant = if rina_name == "Rina" {
+        "dr. Rina"
+    } else {
+        "Rina"
+    };
+    let (outcome, code, res) = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.keep",
+            &json!({ "id": new_id, "thing": variant }),
+            "ubah nama",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{res}");
+    assert_eq!(code.as_deref(), Some("UNKNOWN_THING"), "{res}");
+    assert_eq!(res["things"], json!([dewi_name]), "{res}");
+
+    // Bad shapes for other_than and punctuation-only thing are rejected cleanly.
+    for (said, args) in [
+        ("bad-list", json!({ "what": "x", "thing": "A", "other_than": "Rina" })),
+        ("bad-thing", json!({ "what": "x", "thing": "..." })),
+    ] {
+        let (outcome, code, res) = h
+            .run_turn_of(SARI, "records.keep", &args, &from_app("Sari", said))
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{said}: {res}");
+        assert_eq!(code.as_deref(), Some("INVALID_PARAMS"), "{said}: {res}");
+    }
+    h.shutdown().await;
+
+    // 2. Futsal: exact normalized match ("Lapangan 1" vs "lapangan  1") and variant ("Lap 1").
+    let dir = test_dir("records-race-futsal-");
+    let h = serving(&dir).await;
+    assert_concurrent_slot_takes_only_one(
+        &h,
+        "futsal-space",
+        ("Lapangan 1", "2026-12-28 19:00", "2026-12-28 20:00", None),
+        ("lapangan  1", "2026-12-28 19:00", "2026-12-28 20:00", None),
+        "TAKEN",
+    )
+    .await;
+    assert_concurrent_slot_takes_only_one(
+        &h,
+        "futsal-alias",
+        ("Lap 1", "2026-12-28 20:00", "2026-12-28 21:00", None),
+        ("Lapangan 1", "2026-12-28 20:00", "2026-12-28 21:00", None),
+        "UNKNOWN_THING",
+    )
+    .await;
+    h.shutdown().await;
+
+    // 3. Kos: leading-zero match ("Kamar 04" vs "Kamar 4") and variant ("Kamar Atas 4").
+    let dir = test_dir("records-race-kos-");
+    let h = serving(&dir).await;
+    assert_concurrent_slot_takes_only_one(
+        &h,
+        "kos-zero",
+        ("Kamar 04", "2026-12-29", "2026-12-30", None),
+        ("Kamar 4", "2026-12-29", "2026-12-30", None),
+        "TAKEN",
+    )
+    .await;
+    assert_concurrent_slot_takes_only_one(
+        &h,
+        "kos-alias",
+        ("Kamar Atas 4", "2026-12-31", "2027-01-01", None),
+        ("Kamar 4", "2026-12-31", "2027-01-01", None),
+        "UNKNOWN_THING",
+    )
+    .await;
+    h.shutdown().await;
+
+    // 4. Event committee: "Panitia A" vs "Tim A".
+    let dir = test_dir("records-race-event-");
+    let h = serving(&dir).await;
+    assert_concurrent_slot_takes_only_one(
+        &h,
+        "event-alias",
+        ("Panitia A", "2026-12-31 10:00", "2026-12-31 12:00", None),
+        ("Tim A", "2026-12-31 10:00", "2026-12-31 12:00", None),
+        "UNKNOWN_THING",
+    )
+    .await;
     h.shutdown().await;
 }

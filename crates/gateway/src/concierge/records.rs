@@ -10,6 +10,8 @@ use super::*;
 use crate::user_memory::{KEPT_FOR_PEOPLE, UserFact};
 use crate::waist2::ActionProvenance;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 /// How long one record may be.
@@ -109,8 +111,73 @@ fn plain(name: &str) -> String {
     let letters = name.to_lowercase();
     let words = letters.split(|c: char| !c.is_alphanumeric());
     (words.filter(|word| !word.is_empty()))
+        .map(|word| {
+            if word.chars().all(|c| c.is_ascii_digit()) {
+                let trimmed = word.trim_start_matches('0');
+                if trimmed.is_empty() { "0" } else { trimmed }
+            } else {
+                word
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The names already in use by this assistant, keyed by `plain` so that each appears once with
+/// its first spelling.
+fn known_things<'a>(found: impl Iterator<Item = &'a Kept>) -> BTreeMap<String, String> {
+    let mut known = BTreeMap::new();
+    for name in found.filter_map(|kept| kept.thing.as_deref()) {
+        known.entry(plain(name)).or_insert_with(|| name.to_owned());
+    }
+    known
+}
+
+fn names(args: &Map<String, Value>, key: &str) -> Result<BTreeSet<String>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(BTreeSet::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("'{key}' is a list of names from 'things'"))?;
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(plain)
+                .ok_or_else(|| format!("'{key}' is a list of names from 'things'"))
+        })
+        .collect()
+}
+
+/// Matches `wanted` against the names already in use by this assistant, returning the canonical
+/// spelling when known or refusing with `UNKNOWN_THING` when a new spelling is introduced while
+/// other names already exist and are not all listed in `other_than`.
+fn resolve_thing(
+    wanted: &str,
+    thing_changed: bool,
+    known: &BTreeMap<String, String>,
+    other_than: &BTreeSet<String>,
+) -> Result<String, ConciergeOutcome> {
+    let key = plain(wanted);
+    if key.is_empty() {
+        return Err(invalid_params("'thing' needs a letter or a digit"));
+    }
+    if let Some(canonical) = known.get(&key) {
+        return Ok(canonical.clone());
+    }
+    if thing_changed && !known.is_empty() && !known.keys().all(|k| other_than.contains(k)) {
+        let things: Vec<&str> = known.values().map(String::as_str).collect();
+        return Err(refuse(
+            "UNKNOWN_THING",
+            json!({
+                "code": "UNKNOWN_THING",
+                "message": "nothing was kept: these names are already in use. If this is one of them, call records_keep again with that exact name as 'thing'. If it is really a different one, call again with the same 'thing' and 'other_than' set to this 'things' list.",
+                "things": things,
+            }),
+        ));
+    }
+    Ok(wanted.to_owned())
 }
 
 /// With the day of the week, so that a wrong date is seen.
@@ -279,6 +346,10 @@ pub(super) async fn handle_records_keep(
         (Err(why), _) | (_, Err(why)) => return invalid_params(&why),
     };
     let text = |key: &str| req_non_empty_str(&args, key).map(ToOwned::to_owned);
+    let other_than = match names(&args, "other_than") {
+        Ok(other_than) => other_than,
+        Err(why) => return invalid_params(&why),
+    };
     let (what, thing) = (text("what"), text("thing"));
     for (key, said, most) in [("what", &what, WHAT_CHARS), ("thing", &thing, THING_CHARS)] {
         if said
@@ -324,6 +395,8 @@ pub(super) async fn handle_records_keep(
             let (id, ..) = old.ok_or_else(|| invalid_params("to cancel, give the 'id' that records_read shows"))?;
             return Ok((Some(*id), None));
         }
+        let old_thing = old.and_then(|(_, _, o)| o.thing.as_deref()).map(plain);
+        let thing_changed = thing.is_some() && thing.as_deref().map(plain) != old_thing;
         let (fact, mut kept) = match old {
             Some((_, fact, kept)) => (fact.clone(), kept.clone()),
             None => (
@@ -364,6 +437,10 @@ pub(super) async fn handle_records_keep(
                 Some(*at) != id && other.origin_soul_id == fact.origin_soul_id
             })
         };
+        if let Some(wanted) = kept.thing.as_deref() {
+            let known = known_things(others().map(|(_, _, other)| other));
+            kept.thing = Some(resolve_thing(wanted, thing_changed, &known, &other_than)?);
+        }
         if let Some((at, has, _)) = others().find(|(_, _, other)| kept.takes_from(other)) {
             let same = others()
                 .map(|(_, _, other)| other)
@@ -446,6 +523,9 @@ pub(super) async fn handle_records_read(
         Ok(facts) => read(facts, &souls),
         Err(why) => return failed("STORE_ERROR", why),
     };
+    let things: Vec<String> = known_things(found.iter().map(|(_, _, kept)| kept))
+        .into_values()
+        .collect();
     if from.is_some() || until.is_some() {
         let asked = Kept {
             from: Some(from.clone().unwrap_or_else(|| "0000-01-01".to_owned())),
@@ -462,6 +542,7 @@ pub(super) async fn handle_records_read(
         return done(json!({
             "of_this_chat": yours.collect::<Vec<_>>(),
             "taken": taken(others.iter().map(|(_, _, kept)| kept), &local(owner, mine, now_ms)),
+            "things": things,
             "next": "'taken' is what others have. Never say who or how many they are.",
         }));
     }
@@ -500,4 +581,83 @@ fn local(owner: &GatewayOwner, soul_id: &str, ms: u64) -> String {
     let when =
         monoharness_reason::format_when(monoharness_protocol::Time::from_millis(ms), Some(&zone));
     when.replace('T', " ").chars().take(16).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_ignores_case_spacing_punctuation_and_leading_zeros() {
+        assert_eq!(plain("dr. Ratna"), plain("Dr Ratna"));
+        assert_eq!(plain("Lapangan 1"), plain("lapangan  1"));
+        assert_eq!(plain("Kamar 04"), plain("Kamar 4"));
+        assert_eq!(plain("Kamar 00"), "kamar 0");
+        assert_ne!(plain("Kamar 10"), plain("Kamar 1"));
+        assert_ne!(plain("Rina"), plain("dr. Rina"));
+        assert_eq!(plain("..."), "");
+    }
+
+    #[test]
+    fn names_parses_string_lists_and_rejects_bad_shapes() {
+        let empty = Map::new();
+        assert_eq!(names(&empty, "other_than").unwrap(), BTreeSet::new());
+
+        let valid: Map<String, Value> =
+            serde_json::from_value(json!({ "other_than": ["Dr. Ratna", "Kamar 04"] })).unwrap();
+        assert_eq!(
+            names(&valid, "other_than").unwrap(),
+            BTreeSet::from(["dr ratna".to_owned(), "kamar 4".to_owned()])
+        );
+
+        for bad in [
+            json!({ "other_than": "dr. Ratna" }),
+            json!({ "other_than": [123] }),
+        ] {
+            let map: Map<String, Value> = serde_json::from_value(bad).unwrap();
+            assert!(names(&map, "other_than").is_err());
+        }
+    }
+
+    #[test]
+    fn resolve_thing_canonicalizes_known_and_requires_full_other_than_for_new() {
+        let known = BTreeMap::from([
+            ("dr ratna".to_owned(), "dr. Ratna".to_owned()),
+            ("rina".to_owned(), "Rina".to_owned()),
+        ]);
+        let none = BTreeSet::new();
+
+        assert_eq!(
+            resolve_thing("Dr Ratna", true, &known, &none).unwrap(),
+            "dr. Ratna"
+        );
+        assert!(resolve_thing("...", true, &known, &none).is_err());
+
+        let (_, code, detail) = resolve_thing("dr. Rina", true, &known, &none).unwrap_err();
+        assert_eq!(code.as_deref(), Some("UNKNOWN_THING"));
+        assert_eq!(detail["things"], json!(["dr. Ratna", "Rina"]));
+
+        let partial = BTreeSet::from(["dr ratna".to_owned()]);
+        assert_eq!(
+            resolve_thing("dr. Rina", true, &known, &partial)
+                .unwrap_err()
+                .1
+                .as_deref(),
+            Some("UNKNOWN_THING")
+        );
+
+        let all = BTreeSet::from(["dr ratna".to_owned(), "rina".to_owned()]);
+        assert_eq!(
+            resolve_thing("dr. Bima", true, &known, &all).unwrap(),
+            "dr. Bima"
+        );
+        assert_eq!(
+            resolve_thing("dr. Bima", false, &known, &none).unwrap(),
+            "dr. Bima"
+        );
+        assert_eq!(
+            resolve_thing("Rina", true, &BTreeMap::new(), &none).unwrap(),
+            "Rina"
+        );
+    }
 }

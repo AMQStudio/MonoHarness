@@ -542,6 +542,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             json!({
                 "what?": "string: what is kept, complete, in the owner's language: what was ordered, booked or promised, how much, for whom",
                 "thing?": "string: only for what one alone can have at a time: the doctor, room, table or number, by the name in your instructions. Everybody is told that it is taken, so never a person who writes to you",
+                "other_than?": "string[]: only after UNKNOWN_THING, the 'things' list it returned when this really is a different one",
                 "from?": "string: 2026-12-28 16:00, local time, or 2026-12-28 for a day",
                 "until?": "string: like from",
                 "id?": "integer: changes this record; what is left out stays",
@@ -551,7 +552,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             &[],
             make_descriptor(
                 CAP_RECORDS_KEEP,
-                "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
+                "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
                 false,
                 60,
             ),

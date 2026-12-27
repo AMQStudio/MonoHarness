@@ -52,7 +52,8 @@
 - Under a question that an assistant passes on to you from a customer, a button opens the chat with that
   customer.
 - An assistant that answers other people keeps records of them: orders, appointments, promises and
-  what it passed on to you. It knows them in every chat and after a restart, and two people cannot get the same hour.
+  what it passed on to you. It knows them in every chat and after a restart, and two people cannot get the same hour
+  even when they write the same doctor or room in two ways (an unknown name is checked against names already in use first).
   Each person sees only their own; you see all of them, and correct or cancel them, by asking.
 - `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
   version looks and moves exactly like MonoHarness without copying anything.
