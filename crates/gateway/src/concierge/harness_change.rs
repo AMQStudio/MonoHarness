@@ -353,7 +353,7 @@ pub(super) async fn handle_harness_change(
         let Some(action_id) = raw.get("id").and_then(Value::as_str).map(str::trim) else {
             return invalid_params("each change requires string 'id'");
         };
-        let Some(entry) = find_action(action_id) else {
+        let Some(mut entry) = find_action(action_id) else {
             return refuse(
                 "UNKNOWN_ACTION",
                 json!({
@@ -419,6 +419,23 @@ pub(super) async fn handle_harness_change(
             );
         }
 
+        let mut about_draft = None;
+        if action_id == "plugin.publish" {
+            let id = clean_input_val["plugin_id"].as_str().unwrap_or_default();
+            let card = match super::plugin_write::card_of_draft(owner, id).await {
+                Ok(card) => card,
+                Err(why) => {
+                    return refuse(
+                        "INVALID_CHANGE",
+                        json!({ "code": "INVALID_CHANGE", "id": action_id, "message": why }),
+                    );
+                }
+            };
+            entry.consequence = Some(card.powers);
+            entry.consequence_id = Some(card.powers_id);
+            entry.secret_field = card.key;
+            about_draft = Some((card.mark, card.about));
+        }
         let from = match read_action_value(owner, action_id, &clean_input_val) {
             Ok(v) => v,
             Err(err) => {
@@ -470,6 +487,10 @@ pub(super) async fn handle_harness_change(
         } else if let Some(to) = &to {
             row["from"] = with_names(owner, &only_changed(&from, to));
             row["to"] = with_names(owner, to);
+        }
+        if let Some((mark, about)) = about_draft {
+            row["to"] = json!(about);
+            clean_input_val["draft"] = json!(mark);
         }
         rows.push(row);
         pending.push(PendingChange {

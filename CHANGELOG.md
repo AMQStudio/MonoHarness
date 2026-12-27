@@ -4,6 +4,10 @@
 
 ### Breaking changes
 
+- A plugin starts only with the keys of `secrets.toml` that it names: a secret setting, an argument such
+  as `--token-env NAME`, or what its `status --json` says is missing. The official plugins name theirs.
+  A plugin of your own that reads a key without naming it has to name it.
+
 - `@monoharness/kit`: `settingsLinks` (pages of the host below the sections of the settings) replaces
   `sidebarHeaderActionsSlot`, `sidebarFooterSlot` and `settingsHeaderSlot`.
 
@@ -28,6 +32,13 @@
 - Somebody who quotes an assistant there, to laugh about it or to show it to others, no longer calls
   it. An answer to a question of the assistant still does.
 - An assistant knows when nobody called it. When it cannot tell what is meant, it asks nothing.
+
+### Plugins
+
+- Ask an assistant for a connection or a tool that does not exist yet, and it writes a plugin for it.
+  A card shows what the plugin may do and asks for its key before anything runs. You can have it
+  changed in the chat, and go back to an older version.
+- The skills that ship with MonoHarness are offered to the assistant without being installed first.
 
 ### Models
 

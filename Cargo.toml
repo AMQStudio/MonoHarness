@@ -7,6 +7,7 @@ members = [
     "crates/reason",
     "crates/valve",
     "crates/workspace",
+    "crates/script",
     "crates/gateway",
     "crates/conformance",
     "crates/cli",

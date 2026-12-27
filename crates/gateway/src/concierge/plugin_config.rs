@@ -39,7 +39,7 @@ pub(super) async fn handle_plugin_config(
                         owner.effective_plugins().into_iter().find(|p| p.id == pid)
                 {
                     let env = owner.plugin_env_context();
-                    let setup = crate::readiness::probe_plugin_setup(&plugin, &env).await;
+                    let setup = owner.plugin_readiness(&plugin, &env).await;
                     settings["config_schema"] = json!(setup.config_schema);
                 }
                 Ok(settings)

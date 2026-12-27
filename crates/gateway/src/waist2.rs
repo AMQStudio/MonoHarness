@@ -947,6 +947,18 @@ impl BodyRouter {
             crate::plugin_looks::PluginLooks::open(path);
     }
 
+    /// The keys that a plugin named only as missing.
+    pub(crate) fn keys_asked_for(&self, plugin_id: &str) -> BTreeSet<String> {
+        let state = self.inner.lock_unpoisoned("router lock");
+        let look = state.looks.of(plugin_id);
+        look.map(|look| look.keys.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn remember_keys_asked_for(&self, plugin_id: &str, names: BTreeSet<String>) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember_keys(plugin_id, names);
+    }
+
     /// The name and logo that a plugin declared when it last ran.
     pub(crate) fn plugin_look(&self, plugin_id: &str) -> Option<crate::plugin_looks::PluginLook> {
         let state = self.inner.lock_unpoisoned("router lock");

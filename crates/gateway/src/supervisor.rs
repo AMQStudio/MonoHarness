@@ -510,7 +510,7 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone())?;
-        let ready = crate::readiness::check_readiness(&config, &self.inner.env_ctx()).await;
+        let ready = self.inner.readiness(&config).await;
         let mut table = self.inner.table.lock_unpoisoned("supervisor table lock");
         if let Some(slot) = table.slots.get_mut(id)
             && slot.state != PluginState::Running
@@ -895,6 +895,15 @@ impl SupInner {
         self.env_ctx.lock_unpoisoned("plugin env lock").clone()
     }
 
+    async fn readiness(&self, plugin: &PluginConfig) -> crate::readiness::Readiness {
+        let all: Vec<PluginConfig> = {
+            let table = self.table.lock_unpoisoned("supervisor table lock");
+            table.slots.values().map(|s| s.config.clone()).collect()
+        };
+        let env = self.env_ctx();
+        crate::plugin_keys::readiness(&self.router, plugin, &all, &env, false).await
+    }
+
     fn instance(&self, id: &str) -> crate::waist2::hooks::PluginInstance {
         (id.to_owned(), self.soul_id.clone())
     }
@@ -1070,7 +1079,7 @@ async fn supervise(
         // spawned. It waits in `needs_setup` and starts by itself once the check passes.
         let mut announced = false;
         loop {
-            let ready = crate::readiness::check_readiness(&config, &inner.env_ctx()).await;
+            let ready = inner.readiness(&config).await;
             if ready.ready {
                 break;
             }
@@ -1339,7 +1348,8 @@ async fn run_once(
     let mut stderr_task: Option<JoinHandle<()>> = None;
     let mut stdio = None;
     if let BodyTransportConfig::Stdio { command, args } = &config.transport {
-        let envs = build_plugin_env(id, &inner.env_ctx());
+        let own = inner.env_ctx().only_for(&inner.router, config);
+        let envs = build_plugin_env(id, &own);
         let mut cmd = Command::new(command);
         cmd.args(args)
             .envs(envs)

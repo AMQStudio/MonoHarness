@@ -72,6 +72,12 @@ pub enum Commands {
     UserMemory(UserMemoryArgs),
     /// Hold the memory model (EmbeddingGemma 2) once for several installations on this computer.
     EmbedServer(EmbedServerArgs),
+    /// Internal entrypoint for a plugin that an assistant wrote.
+    #[command(hide = true, name = "__builtin-script")]
+    BuiltinScript {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Internal stdio entrypoint for the built-in workspace extension.
     #[command(hide = true, name = "__builtin-workspace")]
     BuiltinWorkspace {
@@ -783,6 +789,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
             commands::souls::cmd_user_memory(config_opt, json_mode, args, out)
         }
         Some(Commands::EmbedServer(args)) => commands::embed_server::cmd_embed_server(args, out),
+        Some(Commands::BuiltinScript { args }) => Ok(monoharness_script::run(&args)),
         Some(Commands::BuiltinWorkspace { args }) => {
             monoharness_workspace::stdio::run_stdio(&args);
             Ok(0)

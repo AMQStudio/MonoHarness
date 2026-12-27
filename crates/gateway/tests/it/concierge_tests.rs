@@ -743,7 +743,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 19, "expected 19 concierge capabilities");
+    assert_eq!(caps.len(), 20, "expected 20 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -824,7 +824,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 19);
+    assert_eq!(group_caps.len(), 20);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -3037,8 +3037,8 @@ fn every_built_in_capability_declares_its_kind() {
         assert!(flags.kind.is_some(), "{}", capability.id);
         assert_eq!(
             flags.identity_changing,
-            flags.kind != Some(CapabilityKind::Read),
-            "{}: only reading leaves the configuration alone",
+            flags.kind != Some(CapabilityKind::Read) && !flags.undoable,
+            "{}: only reading and drafts leave the configuration alone",
             capability.id
         );
     }
@@ -3799,4 +3799,40 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
         .expect("undone");
     say(7, board, "Pengurus", "628111");
     assert!(writers(board, 5).await[4].starts_with("guest_"));
+}
+
+/// Only a person's own message lets an assistant write an app: a chat app may bring it, a schedule
+/// may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_schedule_does_not_write_apps_and_the_owner_on_a_phone_does() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let app = json!({ "plugin_id": "my-shop", "code": "plugin({})" });
+    let place = CONCIERGE_PLACE_ID;
+    for marker in ["Tidy the shop", "Connect my shop"] {
+        let write = "system.plugin_write";
+        (h.provider).when_turn_emit_act(marker, write, place, &[OWNER_ID], &app);
+    }
+    let made = json!({
+        "action": "create", "cron": "0 8 * * *", "timezone": "UTC",
+        "prompt": "Tidy the shop", "label": "Tidy", "place": "web:soul",
+    });
+    let made = monoharness_gateway::change_schedule(&h.owner, &made).await;
+    let due = made.expect("created")["schedule"]["next_due_ms"].as_u64();
+    let now = h.rt.handle().clock().now().as_millis();
+    h.clock.advance_by(due.expect("time") - now + 1);
+    (h.rt.handle().submit_and_wait(Input::Tick).await).expect("tick");
+    // The schedules are looked at every few seconds.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let events = h.wait_for_receipt_count(1).await;
+    let (outcome, code, _) = ConciergeHarness::extract_receipt_outcome(&events, 0, "schedule");
+    assert_eq!(outcome, ReceiptOutcome::Refused);
+    assert_eq!(code.as_deref(), Some("OWNER_TRUSTED_ONLY"));
+
+    let words = "Connect my shop";
+    h.submit_percept(OWNER_ID, "tg:dm:1", Taint::Untrusted, words)
+        .await;
+    let events = h.wait_for_receipt_count(2).await;
+    let (outcome, _, told) = ConciergeHarness::extract_receipt_outcome(&events, 1, "phone");
+    assert_eq!(outcome, ReceiptOutcome::Done, "{told}");
+    assert_eq!(told["plugin_id"], "my-shop", "{told}");
 }
