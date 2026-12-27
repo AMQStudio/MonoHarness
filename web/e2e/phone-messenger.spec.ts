@@ -35,6 +35,21 @@ test.describe("phone messenger", () => {
     test.skip(!testInfo.project.name.startsWith("mobile"), "phone-only layout");
   });
 
+  test("settings keep their words whole on a narrow phone", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await installMessengerRoutes(page);
+    await page.goto("/");
+    await page.getByTestId("bottom-nav").getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "General" }).click();
+
+    const language = page.getByText("Language", { exact: true });
+    await expect(language).toBeVisible();
+    expect(await language.evaluate((el) => { const text = document.createRange(); text.selectNodeContents(el); return text.getClientRects().length; })).toBe(1);
+    const cut = await page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio").locator("span")
+      .evaluateAll((labels) => labels.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
+    expect(cut).toEqual([]);
+  });
+
   test("opens on chat list with floating tabs, unread chat count, and grouped settings", async ({ page }) => {
     await installMessengerRoutes(page);
     await page.goto("/");

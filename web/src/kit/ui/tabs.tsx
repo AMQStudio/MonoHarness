@@ -103,7 +103,7 @@ export function Segmented<T extends string>({ className, ...props }: ChoiceProps
       {...props}
       tabs={false}
       markClass="rounded-[4px] bg-surface shadow-[0_1px_2px_rgb(17_17_17/0.16)] dark:bg-borderstrong"
-      className={cn("inline-flex gap-0.5 rounded-md bg-surface2 p-[3px] dark:bg-canvas", className)}
+      className={cn("inline-flex flex-wrap gap-0.5 rounded-md bg-surface2 p-[3px] dark:bg-canvas", className)}
       itemClass={(on) => cn("h-7 flex-auto justify-center rounded-[4px] px-2.5 text-sm max-md:h-11", on ? "font-medium text-fg" : "text-fg2 hover:text-fg")}
     />
   );
