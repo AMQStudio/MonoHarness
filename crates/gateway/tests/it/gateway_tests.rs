@@ -160,7 +160,7 @@ pub(crate) enum MockBodyBehavior {
     ImmediateDone,
     CrashMidAction,
     HangPastTimeout,
-    /// A tool, not a channel, whose every action fails with this error.
+    /// Every action fails with this error. Only `chat.speak` makes it a channel.
     Fail(&'static str),
 }
 
@@ -227,7 +227,8 @@ pub(crate) fn spawn_ndjson_mock_body(
                                     description: format!("Capability on {bid}"),
                                     places: vec![pid.clone()],
                                     flags: CapabilityFlags {
-                                        communicative: !matches!(behavior, MockBodyBehavior::Fail(_)),
+                                        communicative: cid.as_str() == "chat.speak"
+                                            || !matches!(behavior, MockBodyBehavior::Fail(_)),
                                         identity_changing: false,
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",

@@ -151,7 +151,7 @@ pub(crate) fn tool_names(request: &Value) -> Vec<String> {
 }
 
 /// Guardrails with `per_owner` as owner and `rbac` roles for everyone else.
-fn guardrails(rbac: Option<monoharness_valve::RbacConfig>) -> ValveDoorController {
+pub(crate) fn guardrails(rbac: Option<monoharness_valve::RbacConfig>) -> ValveDoorController {
     let mut snapshot = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(0));
     snapshot.owner_actor_id = Some(ActorId::new("per_owner"));
     snapshot.known_actors.insert(ActorId::new("per_owner"));

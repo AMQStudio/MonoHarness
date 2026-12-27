@@ -46,6 +46,8 @@
   asked every program for its version before it answered. It now asks when somebody wants to know.
 - An answer that ended while the page was loading no longer stays at "Thinking" until the next
   reload.
+- A message in a connected app is answered also when the app was restarted while the answer was being
+  written.
 - An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
   a chat go to the model as its own calls with their results. They were shown as words of the
   person, so after some calls a model only announced the next one ("I will delete it") and stopped
