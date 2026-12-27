@@ -39,6 +39,7 @@
 - Downloaded archives (plugins, the memory model) also unpack in a container that runs as root
   without the right to change owners.
 - Apps that can be installed are described in the language of the screen.
+- A screen reader no longer hears "Response complete." for an answer that failed or was stopped.
 - In a hosted version an assistant that cannot answer no longer offers to repair the account of the
   model, which belongs to the host.
 - An app that was given to an assistant is now linked for that assistant. When Mono itself had it too,

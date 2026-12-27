@@ -70,6 +70,15 @@ describe("a turn", () => {
     expect(screen.getByTestId("assistant-live-region")).toHaveTextContent(/^Running npm test$/);
   });
 
+  it.each([
+    ["completed", {}, /^Response complete\. Half$/],
+    ["failed", { error: "x" }, /^$/],
+    ["interrupted", {}, /^$/],
+  ] as const)("calls an answer that %s complete only when it is", (status, extra, spoken) => {
+    show(asstMsg("a1", [ev.speech("1", "Half")], { status, extra }));
+    expect(screen.getByTestId("assistant-live-region")).toHaveTextContent(spoken);
+  });
+
   it("lists changed files when it is over", () => {
     show(asstMsg("a1", [ev.tool("1", "x", "completed", { action: WRITE, args: { path: "b.md" } }), ev.speech("2", "Done.")]));
     expect(within(screen.getByRole("group", { name: "Saved" })).getByText("B")).toHaveAttribute("title", "b.md");
