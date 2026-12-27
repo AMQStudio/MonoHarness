@@ -195,17 +195,29 @@ fn make_descriptor(
 #[must_use]
 pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
     let mut capabilities = vec![
-        make_descriptor(
-            CAP_CONFIG_INSPECT,
-            "Inspect current non-secret Gateway settings merged with config.schema labels, descriptions, types, apply modes, and secret configured status (never plaintext secrets). JSON payload: {\"section\"?: \"soul|model|valve|rbac|people|providers|plugins|runtime|embeddings|identity\", \"key\"?: \"dotted.key\", \"include_advanced\"?: bool}.",
-            false,
-            50,
+        with_arguments(
+            json!({
+                "section?": "soul|model|valve|rbac|people|providers|plugins|runtime|embeddings|identity",
+                "key?": "string: a setting by its full name, with dots",
+                "include_advanced?": "bool",
+            }),
+            &[],
+            make_descriptor(
+                CAP_CONFIG_INSPECT,
+                "Inspect current non-secret Gateway settings merged with config.schema labels, descriptions, types, apply modes, and secret configured status (never plaintext secrets).",
+                false,
+                50,
+            ),
         ),
-        make_descriptor(
-            CAP_STATUS_DIAGNOSE,
-            "Diagnose zero-secret Gateway runtime status: plugin states and readiness setup guidance, active Valve mode and 8 rule toggles, daily token budget, RBAC guest access summary, and soul basics. JSON payload: {}.",
-            false,
-            50,
+        with_arguments(
+            json!({}),
+            &[],
+            make_descriptor(
+                CAP_STATUS_DIAGNOSE,
+                "Diagnose zero-secret Gateway runtime status: plugin states and readiness setup guidance, active Valve mode and 8 rule toggles, daily token budget, RBAC guest access summary, and soul basics.",
+                false,
+                50,
+            ),
         ),
         make_descriptor(
             CAP_CONFIG_SET,
@@ -213,17 +225,55 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             true,
             150,
         ),
-        make_descriptor(
-            CAP_PLUGIN_MANAGE,
-            "Connect an app such as WhatsApp or Telegram, or manage any plugin (on the person's screen the page and the word are \"Apps\", so call them apps): install (from the catalog, by plugin_id alone; the answer has its settings, and only then is known what it can do, so never say before that it cannot do something; all chats of the account come in and stay on this computer, private ones too, so never promise that some are not read), set what the person asked for with system.plugin_config, then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). Respects managed locks and assistant_scope / soul_id. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"explain\"?: \"<for setup: one or two sentences on the card, in the language of the person: where in the app to scan or type the code>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart",
+                "plugin_id?": "string",
+                "soul_id?": "string",
+                "step_id?": "string",
+                "explain?": "string: for setup, one or two sentences on the card, in the language of the person: where in the app to scan or type the code",
+                "kind?": "adapter|capability",
+                "command?": "string",
+                "args?": ["string"],
+                "params?": {},
+            }),
+            &[(
+                &[
+                    "install",
+                    "unregister",
+                    "remove",
+                    "uninstall",
+                    "setup",
+                    "pair",
+                    "enable",
+                    "disable",
+                    "start",
+                    "stop",
+                    "restart",
+                ],
+                &["plugin_id"],
+            )],
+            make_descriptor(
+                CAP_PLUGIN_MANAGE,
+                "Connect an app such as WhatsApp or Telegram, or manage any plugin (on the person's screen the page and the word are \"Apps\", so call them apps): install (from the catalog, by plugin_id alone; the answer has its settings, and only then is known what it can do, so never say before that it cannot do something; all chats of the account come in and stay on this computer, private ones too, so never promise that some are not read), set what the person asked for with system.plugin_config, then setup, which shows the person a card in the chat (a code to scan or type, a field for a key) and waits until they used it; enable, disable, start, stop, restart, remove, status, discover (what can be had). To hand a linked app to another assistant: harness.change with plugin.move. Respects managed locks and assistant_scope / soul_id.",
+                true,
+                150,
+            ),
         ),
-        make_descriptor(
-            CAP_PLUGIN_CONFIG,
-            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). A running plugin starts again with the new settings by itself. JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "inspect|set",
+                "plugin_id": "string",
+                "soul_id?": "string",
+                "patch?": {},
+            }),
+            &[(&["set"], &["patch"])],
+            make_descriptor(
+                CAP_PLUGIN_CONFIG,
+                "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). A running plugin starts again with the new settings by itself.",
+                true,
+                150,
+            ),
         ),
         make_descriptor(
             CAP_INTERACTION_REQUEST,
@@ -231,71 +281,198 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             true,
             150,
         ),
-        make_descriptor(
-            CAP_RBAC_MANAGE,
-            "Manage RBAC roles, fallback role, actor role assignments, per-place access rules, and permission bases via validated config.apply. JSON payload: {\"action\": \"upsert_role|delete_role|set_fallback_role|assign_roles|set_place_rule|delete_place_rule|set_permission_base\", ...}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "upsert_role|delete_role|set_fallback_role|assign_roles|set_place_rule|delete_place_rule|set_permission_base",
+                "role?": "string",
+                "base?": "guest|member|trusted|admin|owner",
+                "allow?": ["string"],
+                "deny?": ["string"],
+                "actor_id?": "string",
+                "roles?": ["string"],
+                "fallback_role?": "string|null",
+                "place?": "string",
+                "capability?": "string",
+                "tier?": "guest|member|trusted|admin|owner|owner-only|null",
+            }),
+            &[
+                (&["upsert_role", "delete_role"], &["role"]),
+                (&["assign_roles"], &["actor_id"]),
+                (&["set_place_rule", "delete_place_rule"], &["place"]),
+                (&["set_permission_base"], &["capability"]),
+            ],
+            make_descriptor(
+                CAP_RBAC_MANAGE,
+                "Manage RBAC roles, fallback role, actor role assignments, per-place access rules, and permission bases via validated config.apply.",
+                true,
+                150,
+            ),
         ),
-        make_descriptor(
-            CAP_PEOPLE_MANAGE,
-            "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation. JSON payload: {\"action\": \"list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink\", ...}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink",
+                "actor_id?": "string",
+                "name?": "string",
+                "roles?": ["string"],
+                "body_id?": "string: the app of the account",
+                "account_id?": "string",
+                "primary_body?": "string",
+                "primary_account?": "string",
+                "secondary_body?": "string",
+                "secondary_account?": "string",
+                "challenge?": "string",
+                "nonce1?": "string",
+                "nonce2?": "string",
+                "owner_confirmed?": "bool",
+            }),
+            &[
+                (&["upsert_person", "delete_person"], &["actor_id"]),
+                (
+                    &["add_account", "remove_account"],
+                    &["actor_id", "body_id", "account_id"],
+                ),
+                (
+                    &["link_initiate"],
+                    &[
+                        "primary_body",
+                        "primary_account",
+                        "secondary_body",
+                        "secondary_account",
+                    ],
+                ),
+                (&["link_verify"], &["challenge", "nonce1", "nonce2"]),
+            ],
+            make_descriptor(
+                CAP_PEOPLE_MANAGE,
+                "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation.",
+                true,
+                150,
+            ),
         ),
-        make_descriptor(
-            CAP_SOUL_MANAGE,
-            "List, create, update, or delete assistants/bots (souls) with display_name, instructions, IANA timezone, language, model, and bio. JSON payload: {\"action\": \"list|create|update|delete\", \"soul_id\"?: \"<id>\", \"display_name\"?: \"...\", \"instructions\"?: \"...\", \"timezone\"?: \"Asia/Jakarta\", \"language\"?: \"en|id\", \"model\"?: \"...\"}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "list|create|update|delete",
+                "soul_id?": "string",
+                "display_name?": "string",
+                "instructions?": "string",
+                "timezone?": "string: such as Asia/Jakarta",
+                "language?": "en|id",
+                "model?": "string",
+            }),
+            &[(&["update", "delete"], &["soul_id"])],
+            make_descriptor(
+                CAP_SOUL_MANAGE,
+                "List, create, update, or delete assistants/bots (souls) with display_name, instructions, IANA timezone, language, model, and bio.",
+                true,
+                150,
+            ),
         ),
-        make_descriptor(
-            CAP_SCHEDULE_MANAGE,
-            "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt). JSON payload: {\"action\": \"list|create|update|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"label\": \"short name in the owner's language, always when creating: the owner sees it\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"watch\"?: \"chat id, wa:* for all of WhatsApp, or part of a name\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"what to do, in the owner's language and words: they read it, so no tool names\"}.",
-            true,
-            150,
+        with_arguments(
+            json!({
+                "action": "list|create|update|pause|resume|delete",
+                "schedule_id?": "string",
+                "label?": "string: short name in the owner's language, always when creating: the owner sees it",
+                "soul_id?": "string",
+                "place?": "string",
+                "cron?": "string: such as 0 8 * * *",
+                "watch?": "string: chat id, wa:* for all of WhatsApp, or part of a name",
+                "delay_secs?": "integer",
+                "run_at?": "string: such as 2026-12-20T09:00:00Z",
+                "timezone?": "string: such as Asia/Jakarta",
+                "prompt?": "string: what to do, in the owner's language and words: they read it, so no tool names",
+            }),
+            &[
+                (&["create"], &["prompt"]),
+                (&["update", "pause", "resume", "delete"], &["schedule_id"]),
+            ],
+            make_descriptor(
+                CAP_SCHEDULE_MANAGE,
+                "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt).",
+                true,
+                150,
+            ),
         ),
-        make_descriptor(
-            CAP_SUBSCRIPTION_INFO,
-            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in MonoHarness for any subscription or billing changes. JSON payload: {}.",
-            false,
-            50,
+        with_arguments(
+            json!({}),
+            &[],
+            make_descriptor(
+                CAP_SUBSCRIPTION_INFO,
+                "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in MonoHarness for any subscription or billing changes.",
+                false,
+                50,
+            ),
         ),
-        make_descriptor(
-            CAP_SKILL_READ,
-            "Read the full SKILL.md procedure/SOP body for an enabled skill by slug. Call BEFORE executing whenever a task matches a skill in [SKILLS]. JSON payload: {\"slug\": string, \"soul_id\"?: string}.",
-            false,
-            60,
+        with_arguments(
+            json!({ "slug": "string", "soul_id?": "string" }),
+            &[],
+            make_descriptor(
+                CAP_SKILL_READ,
+                "Read the full SKILL.md procedure/SOP body for an enabled skill by slug. Call BEFORE executing whenever a task matches a skill in [SKILLS].",
+                false,
+                60,
+            ),
         ),
-        make_descriptor(
-            CAP_ASSISTANT_ASK,
-            "Ask another assistant one question and get its answer. A question it answered before is not asked again unless fresh is true; look at source_date. JSON payload: {\"to\": \"<name or soul_id>\", \"need\": \"the question in one line\", \"known\"?: \"what you know already\", \"decision\"?: \"what the answer decides\", \"fresh\"?: true}.",
-            false,
-            120,
+        with_arguments(
+            json!({
+                "to": "string: name or soul_id",
+                "need": "string: the question in one line",
+                "known?": "string: what you know already",
+                "decision?": "string: what the answer decides",
+                "fresh?": "bool",
+            }),
+            &[],
+            make_descriptor(
+                CAP_ASSISTANT_ASK,
+                "Ask another assistant one question and get its answer. A question it answered before is not asked again unless fresh is true; look at source_date.",
+                false,
+                120,
+            ),
         ),
-        make_descriptor(
-            CAP_ASSISTANT_HAND_OVER,
-            "Give a task to another assistant, which works on it alone while you go on; you are told when it is over. It knows only what you write here. JSON payload: {\"to\": \"<name or soul_id>\", \"task\": \"title in the first line, then what to do\", \"material\"?: \"everything it needs\"}.",
-            false,
-            120,
+        with_arguments(
+            json!({
+                "to": "string: name or soul_id",
+                "task": "string: title in the first line, then what to do",
+                "material?": "string: everything it needs",
+            }),
+            &[],
+            make_descriptor(
+                CAP_ASSISTANT_HAND_OVER,
+                "Give a task to another assistant, which works on it alone while you go on; you are told when it is over. It knows only what you write here.",
+                false,
+                120,
+            ),
         ),
-        make_descriptor(
-            CAP_HARNESS_CHANGE,
-            "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. Say it in the words of the app: names, never ids. JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}]}.",
-            false,
-            120,
+        with_arguments(
+            json!({ "changes": [{ "id": "string: from harness.state", "input?": {} }] }),
+            &[],
+            make_descriptor(
+                CAP_HARNESS_CHANGE,
+                "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. Say it in the words of the app: names, never ids.",
+                false,
+                120,
+            ),
         ),
-        make_descriptor(
-            CAP_HARNESS_STATE,
-            "What can be changed in this app, with the present values, the ids for harness.change, and `recent_changes`: what the owner or an assistant changed lately. Something you remember that is not here any more was changed or deleted; look there and take it as wanted. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
-            false,
-            60,
+        with_arguments(
+            json!({
+                "area?": "channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config",
+            }),
+            &[],
+            make_descriptor(
+                CAP_HARNESS_STATE,
+                "What can be changed in this app, with the present values, the ids for harness.change, and `recent_changes`: what the owner or an assistant changed lately. Something you remember that is not here any more was changed or deleted; look there and take it as wanted.",
+                false,
+                60,
+            ),
         ),
-        make_descriptor(
-            CAP_MEMORY_SEARCH,
-            "Look up what was said word for word in your chats, also in other channels, when the person refers to something that is not in this conversation. JSON payload: {\"words\": \"one to three words that were said\", \"limit\"?: 10}.",
-            false,
-            60,
+        with_arguments(
+            json!({ "words": "string: one to three words that were said", "limit?": "integer" }),
+            &[],
+            make_descriptor(
+                CAP_MEMORY_SEARCH,
+                "Look up what was said word for word in your chats, also in other channels, when the person refers to something that is not in this conversation.",
+                false,
+                60,
+            ),
         ),
         CapabilityDescriptor {
             parameters: Some(json!({
@@ -313,11 +490,20 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 60,
             )
         },
-        make_descriptor(
-            CAP_CHATS_READ,
-            "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected; \"at\" is when each was written, and \"tomorrow\" or \"this week\" in it counts from that day. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",
-            false,
-            60,
+        with_arguments(
+            json!({
+                "chat?": "string: id or part of the name",
+                "words?": "string: one to three words to look for",
+                "hours?": "integer",
+                "limit?": "integer",
+            }),
+            &[],
+            make_descriptor(
+                CAP_CHATS_READ,
+                "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected; \"at\" is when each was written, and \"tomorrow\" or \"this week\" in it counts from that day. Without chat and words: the chats that have messages.",
+                false,
+                60,
+            ),
         ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
@@ -649,6 +835,20 @@ fn parse_optional_json_object(payload: &[u8]) -> Result<Map<String, Value>, Stri
     }
 }
 
+/// `descriptor` with its arguments, written in the short form of [`crate::arguments::schema_of`].
+/// `needs` is what else must be there for each group of its actions.
+fn with_arguments(
+    short: Value,
+    needs: &[(&[&str], &[&str])],
+    descriptor: CapabilityDescriptor,
+) -> CapabilityDescriptor {
+    let schema = crate::arguments::schema_of(&short);
+    CapabilityDescriptor {
+        parameters: Some(crate::arguments::with_needs(schema, "action", needs)),
+        ..descriptor
+    }
+}
+
 type ConciergeOutcome = (ReceiptOutcome, Option<String>, Value);
 
 fn parse_concierge_args(payload: &[u8]) -> Result<Map<String, Value>, ConciergeOutcome> {
@@ -658,16 +858,6 @@ fn parse_concierge_args(payload: &[u8]) -> Result<Map<String, Value>, ConciergeO
             json!({ "code": "INVALID_PARAMS", "message": msg }),
         )
     })
-}
-
-/// A list or an object that the model wrote out as text inside its call, as many small models do
-/// with arguments that have parts; anything else as it is. Only for arguments that are never words.
-fn as_meant(value: Value) -> Value {
-    let written = value.as_str().map(serde_json::from_str::<Value>);
-    match written {
-        Some(Ok(meant)) if meant.is_array() || meant.is_object() => meant,
-        _ => value,
-    }
 }
 
 fn extract_action_str(args: &Map<String, Value>) -> Option<&str> {
