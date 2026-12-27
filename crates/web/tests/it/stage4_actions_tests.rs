@@ -362,6 +362,43 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
     );
 }
 
+/// Small models write an argument that has parts out as text, or put the fields of a change beside
+/// its id, and do it again when they are told what is wrong.
+#[tokio::test]
+async fn harness_change_reads_changes_in_the_ways_that_small_models_write_them() {
+    let input = json!({ "language": "id", "from": "bogus_fake" });
+    let written = json!([{ "id": "appearance.language", "input": input.to_string() }]);
+    let mut beside = input;
+    beside["id"] = json!("appearance.language");
+    for changes in [json!(written.to_string()), json!([beside])] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = test_config(dir.path(), "");
+        let provider = SequenceProvider::with_steps(vec![Ok(vec![
+            harness_change_act("system:gateway", json!({ "changes": changes })),
+            speak_act("web:soul", "Switched language."),
+        ])]);
+        let env = common::finish_boot(cfg, dir, Some(Arc::new(provider))).await;
+        let ask = json!({ "text": "Switch language to Indonesian" });
+        let (st, _) = send_raw(&env, "POST", "/api/sessions/web:soul/chat", Some(ask)).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let mut card = Value::Null;
+        for _ in 0..40 {
+            let (_, msgs) = send_raw(&env, "GET", "/api/sessions/web:soul/messages", None).await;
+            let mut messages = msgs["messages"].as_array().into_iter().flatten();
+            if let Some(found) = messages.find_map(|m| m.get("proposal")) {
+                card = found.clone();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(card["state"], "applied", "{changes} is refused: {card}");
+        assert_eq!(card["rows"][0]["from"], "en", "{card}");
+        let now = env.state.owner.config_get().unwrap();
+        assert_eq!(now["values"]["soul"]["language"], "id");
+    }
+}
+
 #[tokio::test]
 async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
     let dir = tempfile::TempDir::new().unwrap();
