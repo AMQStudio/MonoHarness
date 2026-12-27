@@ -797,6 +797,28 @@ fn asks_for_an_answer(message: &monoharness_protocol::Percept) -> bool {
         && (!is_group || !message.addressees.is_empty())
 }
 
+/// How many messages of a chat are searched for one that its app hands over again.
+const HANDED_OVER_AGAIN: usize = 100;
+
+/// Whether the log has this message of an app already. The app did not hear that it was accepted, as
+/// when the gateway was killed in between, and hands it over again.
+fn is_in_the_log<S: Store>(core: &Core<S>, message: &monoharness_protocol::Percept) -> bool {
+    let said: serde_json::Value =
+        serde_json::from_slice(message.payload.as_bytes()).unwrap_or_default();
+    // The same reaction can be given, taken back and given again.
+    if !said["message_id"].is_string() || said["type"] == "reaction" {
+        return false;
+    }
+    let there = core.store().read_place_tail(
+        &message.place,
+        &[EventKind::Percept],
+        None,
+        HANDED_OVER_AGAIN,
+    );
+    (there.unwrap_or_default().iter())
+        .any(|event| event.actor == message.actor && event.payload == message.payload)
+}
+
 fn process_envelope(
     souls: &mut std::collections::BTreeMap<String, Soul>,
     target_id: &str,
@@ -823,6 +845,20 @@ fn process_one(
     let (used, limit) = soul.budget.snapshot(now);
     let core = &mut soul.core;
     let doors = &mut *soul.doors;
+    if let Input::Percept(message) = &env.input
+        && env.ack.is_some()
+        && !message.place.as_str().starts_with("web:")
+        && is_in_the_log(core, message)
+    {
+        if let Some(ack) = env.ack {
+            let _ = ack.send(Ok(TurnOutcome {
+                effects_spawned: 0,
+                turn_id: None,
+                next_due: core.next_due(),
+            }));
+        }
+        return;
+    }
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
     let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
     offer_capabilities(core, ctx, &soul_caps, settled);
