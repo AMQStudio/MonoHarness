@@ -25,7 +25,7 @@ Implemented in `valve` in `monoharness-valve`:
 A reply goes back to the conversation it came from. When a message would go to another place, the core tells the action door who is known to read that place:
 
 - **Everyone there may already know what this conversation knows** (the readers are part of the action's audience): the normal rules apply.
-- **Someone else reads it, or nobody knows who reads it**: if the owner asked, the action becomes one approval card that names the place and shows the text ("Send to room:family: dinner is at 7"), and it is sent after the owner approves. For anyone else it is refused.
+- **Someone else reads it, or nobody knows who reads it**: if the owner asked, the action becomes one approval card that names the place and shows the text ("Send to room:family: dinner is at 7"), and it is sent after the owner approves. The same card appears when another assistant passed on what the owner said. For anyone else it is refused.
 - A logged `DeclassToken` that covers all readers of the destination allows it without a card. Unknown readers cannot be covered.
 
 ### Linked accounts and earlier history
@@ -59,9 +59,10 @@ The tier comes only from the flags a capability declares, never from its name. A
 - **Canonical Action Hash `H_act`**: Built over canonicalized JSON payload (`canonical_json_bytes` sorts map keys recursively) plus `(capability_id, sorted_dedup_places, audience, body_id)` — independent of `places` ordering (`valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity`).
 - **TTL, `state_epoch`, & Sliding Caps**:
   - `APPROVAL_TTL_CHAT_S = 86400` (a day) for chat/standard places. When a request runs out, the turn gets the refusal `approval_expired` and goes on.
+  - A step that was chosen before the last words in its turn were read is not asked about: it gets the refusal `valve.approval.unread_message`, and the model reads these words first. "Stop, do not send it" is thus heard although the step was already on its way.
   - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for physical actions: the capability declares a `sensed_effect`, or its place is an embodied one.
   - Approval consumption requires matching `action_id`, matching `h_act`, matching `state_epoch`, and `now <= expires_at_ms`; any mutation, epoch drift, replay, or expiry returns `ValveReasonTag::StaleOrMismatchedApproval` (`valve_v2::loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused`).
-  - Oversight caps: at most `MAX_PENDING_QUEUE = 10` requests wait at once, and at most `MAX_PROMPTS_PER_HOUR = 6` that nobody answered are shown in an hour. Of these, turns that somebody else began, such as a customer who writes, get `MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2`, so nobody can flood the owner with cards. A request that was answered does not count, and the counts start anew when the owner writes.
+  - Oversight caps: at most `MAX_PENDING_QUEUE = 10` requests wait at once, and at most `MAX_PROMPTS_PER_HOUR = 6` that nobody answered are shown in an hour. Of these, turns that somebody else began, such as a customer who writes, get `MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2`, so nobody can flood the owner with cards. A request that was answered does not count, and the counts start anew when the owner writes. The same request (`H_act`) is shown again only after `DEDUP_COOLDOWN_S = 600`, or once the owner has written again.
 
 ### Refused before anybody is asked
 Some calls cannot work or are plainly wrong. The gateway refuses them before a card appears, and the assistant reads why:

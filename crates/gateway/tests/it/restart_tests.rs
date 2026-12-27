@@ -69,6 +69,21 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// A message that is sent before the work goes on joins the turn it finds, and its sender has to
+/// see that turn. Only the main assistant is open right after a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_open_turn_of_a_closed_assistant_is_found_after_a_start() {
+    let (dir, _) = killed_while_working().await;
+    let (rt, owner) = boot_on_disk(dir.path(), Arc::new(ScriptedModelProvider::new())).await;
+    for soul in SOULS {
+        let chat = format!("web:{soul}:{TURN}");
+        let open = owner.open_turn_at(soul, &chat).await.expect("read");
+        let open = open.map(|turn| turn.turn_id);
+        assert_eq!(open.as_deref(), Some(TURN), "{soul}");
+    }
+    rt.shutdown().await;
+}
+
 /// Reason codes of the receipts of `action`.
 async fn reasons(handle: &GatewayHandle, soul: &str, action: &ActionId) -> Vec<Option<String>> {
     let events = handle.read_events_for_soul(Some(soul)).await;

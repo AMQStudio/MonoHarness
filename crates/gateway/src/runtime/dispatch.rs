@@ -29,6 +29,46 @@ pub(super) fn last_error_of_failed_turn(
     (!line.is_empty()).then(|| line.chars().take(200).collect())
 }
 
+/// Whether a turn ended because the app of its chat was not connected when the answer was ready.
+pub(super) fn app_was_away(event: &EventRecord, new_events: &[EventRecord]) -> bool {
+    turn_marker(event, "turn.failed").is_some_and(|data| {
+        let reason = data["reason"].as_str().unwrap_or_default();
+        let not_sent = |text: &str| text.contains(crate::waist2::NOT_SENT);
+        (reason.starts_with("repeated_refusal") && not_sent(reason))
+            || (reason == "final_delivery_failed"
+                && new_events.iter().any(|receipt| {
+                    matches!(&receipt.detail, Some(monoharness_core::EventDetail::Receipt { action_id, .. })
+                        if data["action_id"] == action_id.as_str())
+                        && not_sent(&String::from_utf8_lossy(receipt.payload.as_bytes()))
+                }))
+    })
+}
+
+/// The app went away while the answer was on its way, after its question counted as answered:
+/// that question waits again.
+pub(super) fn owe_what_was_not_sent(
+    core: &SoulCore,
+    ctx: &mut OwnerTaskContext,
+    new_events: &[EventRecord],
+    now: Time,
+) {
+    let soul_id = core.state().soul_actor_id.as_str();
+    for event in new_events.iter().filter(|ev| app_was_away(ev, new_events)) {
+        let asked = turn_marker(event, "turn.failed")
+            .and_then(|data| data["root_event_id"].as_u64())
+            .and_then(|id| core.store().get(EventId::new(id)).ok()?)
+            .filter(|asked| asked.kind == EventKind::Percept)
+            .map(|asked| monoharness_core::recorded_percept(&asked));
+        if let Some(asked) = asked.filter(super::asks_for_an_answer)
+            && ctx
+                .router
+                .is_external_chat_place(Some(soul_id), &asked.place)
+        {
+            ctx.owed.heard(soul_id, &asked, now);
+        }
+    }
+}
+
 /// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
 /// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
 /// door refuses `chat.speak` without any reply being dispatched in that turn.
@@ -60,6 +100,11 @@ pub(super) fn maybe_send_user_visible_fallbacks(
         std::collections::BTreeSet::new();
 
     for ev in new_events {
+        if app_was_away(ev, new_events) {
+            // Nothing can be said there now. The answer comes once the app is back.
+            ctx.owed.app_was_away(soul_id, &ev.place, now);
+            continue;
+        }
         if !ctx.router.is_external_chat_place(Some(soul_id), &ev.place) {
             continue;
         }
@@ -336,6 +381,9 @@ pub(super) fn send_action(
                     .unwrap_or_default(),
                 turn_id: turn.as_ref().map(|t| t.id.clone()),
                 from_person_turn: from_person && !soul.core.state().is_automated_actor(origin),
+                is_handed_for_owner: turn.as_ref().is_some_and(|turn| {
+                    turn.is_trusted && crate::channels::is_pair_place(turn.place.as_str())
+                }),
             },
         );
     }

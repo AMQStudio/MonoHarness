@@ -249,9 +249,12 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(screen.queryByTestId("user-edit-box")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Edit message/i }));
-    const box2 = await screen.findByTestId("user-edit-box");
-    fireEvent.change(within(box2).getByRole("textbox"), { target: { value: "Describe it in detail" } });
-    fireEvent.keyDown(within(box2).getByRole("textbox"), { key: "Enter", ctrlKey: true });
+    const words = within(await screen.findByTestId("user-edit-box")).getByRole<HTMLTextAreaElement>("textbox");
+    expect(words.selectionStart).toBe("Describe".length);
+    fireEvent.change(words, { target: { value: "Describe it in detail" } });
+    fireEvent.keyDown(words, { key: "Enter", shiftKey: true });
+    expect(sendSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(words, { key: "Enter" });
     await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
     expect(sendSpy.mock.calls[0][0]).toBe("Describe it in detail");
     expect(sendSpy.mock.calls[0][1].attachments.map((a: { handle: string }) => a.handle)).toEqual(["att:web:img1"]);

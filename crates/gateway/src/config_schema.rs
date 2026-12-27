@@ -69,6 +69,24 @@ pub enum SettingKind {
     },
 }
 
+impl SettingKind {
+    /// The JSON Schema of a value of this kind.
+    #[must_use]
+    pub fn schema(&self) -> serde_json::Value {
+        let kind = match self {
+            Self::Bool => "boolean",
+            Self::Number {
+                is_float: false, ..
+            } => "integer",
+            Self::Number { .. } => "number",
+            Self::List => "array",
+            Self::Map => "object",
+            Self::Enum { .. } | Self::Text | Self::Path { .. } | Self::Secret { .. } => "string",
+        };
+        serde_json::json!({ "type": kind })
+    }
+}
+
 /// UX visibility tier for `/settings` and configuration explorers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

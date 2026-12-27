@@ -7,7 +7,7 @@
 pub mod commands;
 mod common;
 
-use std::io::{IsTerminal, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -696,8 +696,37 @@ pub struct CliOutcome {
     pub exit_code: u8,
 }
 
+/// Notes when nobody reads the output any more, as after `| head -1`.
+struct Output<'a> {
+    inner: &'a mut dyn Write,
+    is_closed: bool,
+}
+
+impl Output<'_> {
+    fn note<T>(&mut self, written: std::io::Result<T>) -> std::io::Result<T> {
+        self.is_closed |= matches!(&written, Err(err) if err.kind() == ErrorKind::BrokenPipe);
+        written
+    }
+}
+
+impl Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf);
+        self.note(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let written = self.inner.flush();
+        self.note(written)
+    }
+}
+
 /// Runs the parsed [`Cli`] command, writing stdout to `out` and errors/cues to `err`.
 pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOutcome {
+    let out = &mut Output {
+        inner: out,
+        is_closed: false,
+    };
     let config_opt = cli.config.as_deref();
     let json_mode = cli.json;
 
@@ -762,6 +791,8 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
 
     match res {
         Ok(code) => CliOutcome { exit_code: code },
+        // Whoever read it has what they wanted.
+        Err(_) if out.is_closed => CliOutcome { exit_code: 0 },
         Err(msg) => {
             let _ = writeln!(err, "error: {msg}");
             CliOutcome { exit_code: 1 }

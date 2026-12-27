@@ -98,6 +98,7 @@ export const id: Dictionary = {
   colour: "Warna",
   moveToChannel: "Pindahkan ke channel",
   movedToChannel: "Dipindahkan ke {name}",
+  openChatWith: "Buka obrolan dengan {name}",
   links: "Penghubung",
   linksHint: "Satu akun, dijawab oleh satu asisten.",
   abilities: "Kemampuan",

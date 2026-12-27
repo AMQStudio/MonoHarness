@@ -804,6 +804,25 @@ async fn shared_user_memory_injected_with_permissions_and_provenance() {
         "{listed}"
     );
 
+    // How far an assistant is trusted says nothing about a person.
+    let trust = monoharness_protocol::ActorFacts {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        actor_id: ActorId::new("bot-b"),
+        alpha_0: 1.0,
+        beta_0: 1.0,
+        teacher_weight: 0.0,
+        trusted_origin: true,
+        automated_peer: true,
+    };
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::ActorFacts(trust))
+        .await
+        .expect("trust in a peer");
+    let listed = owner
+        .user_memory_list(&json!({"person_id": "bot-b"}))
+        .expect("list facts about a peer");
+    assert_eq!(listed["facts"], json!([]));
+
     async fn wait_for_request(
         captured: &Arc<std::sync::Mutex<Vec<ModelRequest>>>,
         from: usize,
@@ -1196,44 +1215,93 @@ impl ModelProvider for LooksUpFirst {
     }
 }
 
-/// The assistant that is asked can use the same tools as the one that waits for its answer.
+/// The assistant that is asked can look something up in its own chats for the one that works for
+/// the owner, but not for a request that passes on what others wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_assistant_that_is_asked_can_look_something_up() {
     let dir = test_dir();
     let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(LooksUpFirst), vec![], None).await;
-    owner
-        .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
-        .expect("create assistant");
-    owner.wait_concierge_ready().await;
-    let ask = json!({ "to": "mia", "need": "KASBON", "place": "web:soul" });
-    let ask = Action {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
-        action_id: ActionId::new("act-ask"),
-        capability_id: CapabilityId::new(monoharness_gateway::CAP_ASSISTANT_ASK),
-        places: vec![PlaceId::new("web:soul")],
-        audience: Audience::new([ActorId::new("per_owner")]),
-        origin_actor: OriginActor::new(ActorId::new("per_owner")),
-        taint: Taint::Trusted,
-        payload: OpaquePayload::from_bytes(ask.to_string().as_bytes()),
-        correlation_id: None,
-        expected_effect: None,
-        h_act: None,
-        timestamp_ms: Time::from_millis(1),
-    };
-    let asker = Some("soul".to_owned());
-    (owner.handle().router()).spawn_dispatch_action(ask, asker, None, None);
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let log = owner.handle().read_events_for_soul(Some("mia")).await;
-        // The tool itself answers, that only the owner may look there.
-        let answered = log.unwrap_or_default().iter().any(|event| {
-            String::from_utf8_lossy(event.payload.as_bytes()).contains("memory.search refused")
+    for (assistant, from_others) in [("mia", false), ("nia", true)] {
+        let new = json!({ "soul_id": assistant, "idempotency_key": assistant, "config_patch": {} });
+        owner.souls_create(&new).expect("create assistant");
+        owner.wait_concierge_ready().await;
+        let ask = json!({
+            "sender_soul_id": "soul", "target_soul_id": assistant, "message": { "text": "KASBON" },
+            "place": format!("web:pair-{assistant}+soul"), "from_others": from_others,
+            "idempotency_key": assistant,
         });
-        if answered {
-            return;
+        (owner.delegations_submit_as(&ask, "soul").await).expect("submitted");
+        let mut found = None;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let log = owner.handle().read_events_for_soul(Some(assistant)).await;
+            found = log.unwrap_or_default().iter().find_map(|event| {
+                let text = String::from_utf8_lossy(event.payload.as_bytes()).into_owned();
+                let is_answer = matches!(&event.detail, Some(EventDetail::Receipt { capability_id, .. })
+                    if capability_id.as_str() == "memory.search");
+                is_answer.then_some(text)
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        let answer = found.expect("the one that asks keeps the other from using its tools");
+        assert_eq!(answer.contains("refused"), from_others, "{answer}");
+    }
+}
+
+/// The owner may teach an assistant something in its own chat. Mono, who changes the same
+/// instructions later and never saw that, must not drop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn what_the_owner_taught_an_assistant_elsewhere_is_not_dropped() {
+    const TAUGHT: &str = "Cakes cost 5.\n- We are \"certified\".";
+    const NEW: &str = "Cakes cost 6.";
+    for capability in ["harness.change", "system.soul_manage"] {
+        let payload = match capability {
+            "harness.change" => json!({ "changes": [{ "id": "soul.character",
+                "input": { "soul_id": "mia", "instructions": NEW } }] }),
+            _ => json!({ "action": "update", "soul_id": "mia", "instructions": NEW }),
+        };
+        let change = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act", "capability_id": capability, "places": ["__concierge__"],
+                "people": [], "payload": payload.to_string(), "motivation": 4,
+                "confidence_0_20": 18, "used_ids": [],
+            }],
+        })
+        .to_string();
+        let model = ScriptedModelProvider::from_replies([
+            ScriptedReply::text(change.clone()),
+            ScriptedReply::text(think_reply_json("the price is 6")),
+            ScriptedReply::text(change),
+            ScriptedReply::text(think_reply_json("done")),
+        ]);
+        let dir = test_dir();
+        let (_rt, owner) = boot_inner_full(dir.path(), Arc::new(model), vec![], None).await;
+        let config = json!({ "soul": { "instructions": TAUGHT } });
+        owner
+            .souls_create(
+                &json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": config }),
+            )
+            .expect("create assistant");
+        owner.wait_concierge_ready().await;
+        // The refusal shows the lines. Whoever leaves them out after that means it.
+        for expected in [TAUGHT, NEW] {
+            (owner.turn_submit_to_soul("Cakes cost 6 now", None, Some("web:soul"), None, "soul"))
+                .await
+                .expect("submitted");
+            settled_events(owner.handle()).await;
+            let list = owner.souls_list().expect("list");
+            let mia = (list["souls"].as_array().into_iter().flatten())
+                .find(|soul| soul["soul_id"] == "mia")
+                .expect("mia");
+            assert_eq!(
+                mia["config"]["soul"]["instructions"], expected,
+                "{capability}"
+            );
         }
     }
-    panic!("the one that asks keeps the other from using its tools");
 }
 
 /// What an assistant read of others stays with what it asks another one for.
@@ -1265,6 +1333,16 @@ async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
 /// has no link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_app_is_linked_for_one_assistant_only() {
+    app_is_linked_for_mia(false).await;
+}
+
+/// The same when the app was given to the assistant first, and the link names nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_app_is_linked_for_the_assistant_that_was_given_it() {
+    app_is_linked_for_mia(true).await;
+}
+
+async fn app_is_linked_for_mia(given_first: bool) {
     let dir = test_dir();
     let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
     let mut plugin = scoped_plugin("scoped", "per_assistant");
@@ -1288,11 +1366,18 @@ async fn an_app_is_linked_for_one_assistant_only() {
     let on = |soul: &str| owner.plugin_on(soul, "scoped");
     assert!(on("soul") && !on("mia"));
 
-    let ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" }).to_string();
+    let mut ask = json!({ "action": "setup", "plugin_id": "scoped", "soul_id": "mia" });
+    if given_first {
+        owner
+            .plugin_set_enabled_soul("scoped", true, Some("mia"))
+            .await
+            .expect("given");
+        ask["soul_id"].take();
+    }
     let (_, _, answer) = monoharness_gateway::execute_concierge_action(
         &owner,
         "system.plugin_manage",
-        ask.as_bytes(),
+        ask.to_string().as_bytes(),
     )
     .await;
     assert_eq!(answer["ok"], true, "{answer}");

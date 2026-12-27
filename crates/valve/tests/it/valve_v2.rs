@@ -563,6 +563,50 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
 }
 
 #[test]
+fn the_owner_can_ask_again_for_what_was_already_asked() {
+    let now = t_ms(5_000_000);
+    let mut valve =
+        Valve::with_default_policies(ValveConfig::default(), v2_snapshot(now)).expect("v");
+    // A price goes from 60 to 65, and back to 60, and to 65 again.
+    let change = |id: &str| {
+        make_action(
+            id,
+            "fs.delete",
+            "room:main",
+            ("owner:muqsith", &["owner:muqsith"]),
+            Taint::Trusted,
+            br#"{"price":65}"#,
+            now,
+        )
+    };
+    let mut first = change("first");
+    assert!(matches!(
+        valve.action(&mut first),
+        DoorDecision::Hold { .. }
+    ));
+    valve.approve_action_signed(&first, false, ActorId::new("owner:muqsith"));
+    assert_eq!(valve.action(&mut first), DoorDecision::Allow);
+    assert!(
+        matches!(valve.action(&mut change("by itself")), DoorDecision::Refuse { ref rule, .. } if rule == "valve.approval.dedup_cooldown"),
+        "the assistant alone does not ask the same twice"
+    );
+
+    let mut says = Percept::minimal(
+        ActorId::new("owner:muqsith"),
+        PlaceId::new("room:main"),
+        Audience::new([ActorId::new("owner:muqsith")]),
+        now,
+        OpaquePayload::from_bytes(b"make it 65 after all"),
+    );
+    says.taint = Taint::Trusted;
+    assert_eq!(valve.inbound(&mut says), DoorDecision::Allow);
+    assert!(matches!(
+        valve.action(&mut change("asked for")),
+        DoorDecision::Hold { .. }
+    ));
+}
+
+#[test]
 fn twenty_allowed_steps_in_a_row_all_ask_and_run() {
     for taint in [Taint::Trusted, Taint::Untrusted] {
         let now = t_ms(5_000_000);
@@ -1017,6 +1061,15 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert_ne!(saves(true, None), DoorDecision::Allow);
     assert_ne!(saves(true, Some("another")), DoorDecision::Allow);
     assert_ne!(saves(false, Some("saves")), DoorDecision::Allow);
+    // Nobody is asked about a step that was chosen before the last words in its turn were read.
+    let mut unread =
+        Valve::with_default_policies(ValveConfig::default(), with_net.clone()).expect("v");
+    unread.observe_unread_message(&ActionId::new("opens"));
+    assert!(matches!(
+        unread.action(&mut opens.clone()),
+        DoorDecision::Refuse { ref rule, .. } if rule == monoharness_core::UNREAD_MESSAGE
+    ));
+    assert!(unread.snapshot().pending_approvals.is_empty());
 
     // Owner ApprovalGrant(H_act) unlocks the held R_2 action cleanly
     valve.approve_action_signed(&r2_delete, false, ActorId::new("owner:muqsith"));
@@ -1036,6 +1089,26 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
         valve.action(&mut cross_aud),
         DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::TaintBlocked.as_str()
     ));
+
+    // The owner decides on a card, also without "require approval", when another assistant passed
+    // on what the owner said.
+    let sends = |started: bool| {
+        let mut read = snap.clone();
+        read.turn_taint = Taint::Untrusted;
+        let config = ValveConfig {
+            pending_approval_enabled: false,
+            mode: ValveMode::Partial,
+            ..ValveConfig::default()
+        };
+        let mut valve = Valve::with_default_policies(config, read).expect("v");
+        valve.observe_destination(&cross_aud.action_id, None);
+        if started {
+            valve.observe_trusted_start(&cross_aud.action_id);
+        }
+        valve.action(&mut cross_aud.clone())
+    };
+    assert!(matches!(sends(true), DoorDecision::Hold { .. }));
+    assert!(matches!(sends(false), DoorDecision::Refuse { .. }));
 
     // Valid logged owner DeclassToken authorizes the cross-audience R_0 action
     let mut snap_declass = snap.clone();

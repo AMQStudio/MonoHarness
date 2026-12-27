@@ -201,23 +201,7 @@ pub(super) fn answer_recorded_percept<S: Store>(
             return Ok(Vec::new());
         }
         if !blocked && let Some(question_id) = progress.question {
-            let marker = turn.record(
-                core,
-                stored,
-                logical::QUESTION_RESOLVED,
-                crate::mini_json::obj(vec![
-                    (
-                        "question_id".into(),
-                        crate::mini_json::Value::Str(question_id),
-                    ),
-                    (
-                        "answer_event_id".into(),
-                        crate::mini_json::u(stored.id.as_u64()),
-                    ),
-                ]),
-                now,
-            )?;
-            return turn.wake(core, &marker, now, doors);
+            return turn.answer_question(core, &question_id, stored, now, doors);
         }
         if is_named {
             return if blocked {

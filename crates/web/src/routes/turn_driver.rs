@@ -987,6 +987,14 @@ impl TurnDriver {
                         != Some(self.turn_id.as_str())
                 {
                     self.message(id).await;
+                    // The card of a question that came after the message is still open.
+                    let question = data["question_id"].as_str().unwrap_or_default();
+                    if let Some((book_id, asked)) =
+                        find_question_in_book(&self.owner, question).await
+                    {
+                        close_question(&self.owner, &self.turns, book_id, asked, Vec::new(), true)
+                            .await;
+                    }
                 }
                 self.phase("waiting_model", None);
             }

@@ -1436,3 +1436,22 @@ fn config_that_names_no_registry_uses_the_models_file_beside_it() {
     );
     assert!(models_path.exists());
 }
+
+/// `monoharness service print | head -1` ended with "error: Broken pipe", at times.
+#[test]
+fn output_that_nobody_reads_on_is_no_error() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let cli = Cli::try_parse_from(["monoharness", "service", "print", "--platform", "openrc"]);
+    let mut err = Vec::new();
+    let outcome = execute_cli(cli.expect("parses"), &mut Closed, &mut err);
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(String::from_utf8_lossy(&err), "");
+}

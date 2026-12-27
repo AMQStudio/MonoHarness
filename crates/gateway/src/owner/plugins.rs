@@ -509,11 +509,13 @@ impl GatewayOwner {
             }
         }
         self.wake_assistant(sid);
+        if enabled && per_assistant {
+            self.main_lets_go(id).await?;
+        }
         Ok(())
     }
 
-    /// Switches on a plugin that is about to be linked for the assistant `soul_id`. The main one,
-    /// which has every installed plugin, lets go of it unless it has a link of its own.
+    /// Switches on a plugin that is about to be linked for the assistant `soul_id`.
     pub(crate) async fn plugin_only_for(
         &self,
         plugin: &crate::config::PluginConfig,
@@ -523,15 +525,25 @@ impl GatewayOwner {
         if self.plugin_assistant_scope(id, &[]) != crate::plugins::AssistantScope::PerAssistant {
             return Ok(());
         }
-        if !self.plugin_on(soul_id, id) {
-            self.plugin_set_enabled_soul(id, true, Some(soul_id))
-                .await?;
+        if self.plugin_on(soul_id, id) {
+            return self.main_lets_go(id).await;
         }
-        if self.plugin_on(crate::souls::DEFAULT_SOUL_ID, id) {
-            let main = self.plugin_env_context_for(None)?;
-            if !(crate::readiness::probe_plugin_setup(plugin, &main).await).ready {
-                self.plugin_set_enabled_soul(id, false, None).await?;
-            }
+        self.plugin_set_enabled_soul(id, true, Some(soul_id)).await
+    }
+
+    /// The main assistant has every installed plugin. One that another assistant gets is no longer
+    /// its own, unless it has a link of its own there: the next link would be made for the wrong one.
+    async fn main_lets_go(&self, id: &str) -> Result<(), AdminError> {
+        let plugins = self.effective_plugins();
+        let Some(plugin) = (plugins.iter())
+            .find(|p| p.id == id && self.plugin_on(crate::souls::DEFAULT_SOUL_ID, id))
+        else {
+            return Ok(());
+        };
+        let main = self.plugin_env_context_for(None)?;
+        if !(crate::readiness::probe_plugin_setup(plugin, &main).await).ready {
+            let off = json!({ "plugins": { id: { "enabled": false } } });
+            self.config_apply(&off).await?;
         }
         Ok(())
     }
