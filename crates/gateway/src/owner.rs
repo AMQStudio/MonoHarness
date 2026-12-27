@@ -2438,13 +2438,15 @@ impl GatewayOwner {
             ));
         };
         let mut obj = obj.clone();
-        if let Some(entries) = (obj.get_mut("valve"))
-            .and_then(|valve| valve.get_mut("always_answer"))
-            .and_then(Value::as_array_mut)
-        {
-            Box::pin(crate::concierge::chats::with_group_ids(self, entries))
-                .await
-                .map_err(AdminError::invalid_params)?;
+        for list in ["always_answer", "guest_in"] {
+            if let Some(entries) = (obj.get_mut("valve"))
+                .and_then(|valve| valve.get_mut(list))
+                .and_then(Value::as_array_mut)
+            {
+                Box::pin(crate::concierge::chats::with_group_ids(self, entries))
+                    .await
+                    .map_err(AdminError::invalid_params)?;
+            }
         }
         // Turning a plugin on is refused while it cannot start (not paired, secret missing).
         for id in enabling_plugins(&obj) {

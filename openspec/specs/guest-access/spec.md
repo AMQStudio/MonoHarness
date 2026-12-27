@@ -33,10 +33,18 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 
 #### Scenario: A question in a named group needs no call
 - **WHEN** `always_answer` names the group and somebody asks there without calling the assistant
-- **THEN** the gateway weighs what was written together in one classify request, with the instructions of the assistant and the recent messages
-- **AND** only a message that the answer names is addressed to the assistant; the others are recorded, and so are all of them when the request fails
+- **THEN** the gateway sends what was written together in one classify request, with the instructions of the assistant, what it is in that group and the recent messages
+- **AND** the model says what was heard, whether something is still open, in which message, who can settle it (`me`, `anyone`, `person`), what the assistant would answer, and whether somebody can be harmed within minutes; the gateway decides by the table below
+- **AND** only the message that is decided to be answered is addressed to the assistant; the others are recorded, and so are all of them when the request fails
 - **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
 - **AND** the request says which message each message quotes, and the assistant is told that nobody called it
+
+#### Scenario: Who is left waiting
+- **WHEN** the model has read a group
+- **THEN** nothing is answered when nothing is open, when a certain person is asked, or when anybody is asked and the assistant has no answer
+- **AND** what is open for the assistant itself is answered at once, also without an answer to give
+- **AND** what anybody can settle and the assistant can too is weighed once more after 30 seconds, and answered if it is still open then
+- **AND** what is urgent and the assistant can answer is answered at once, whoever was asked
 
 #### Scenario: A quote of the assistant in a named group
 - **WHEN** somebody quotes the assistant in a group that `always_answer` names, without calling it otherwise
@@ -48,6 +56,14 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **THEN** the messages are recorded without an addressee and nothing is answered
 - **AND** they are weighed again after a rest of 5 seconds that doubles up to 2 minutes, together with what was written since, and are recorded once only
 - **AND** after 10 minutes a message is given up, and the owner reads once in their chat with the assistant that group chats cannot be followed, until a group is weighed again
+
+### Requirement: The Assistant Is a Guest or a Host in a Group
+In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows. A group in both lists SHALL be one in which it is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
+
+#### Scenario: The owner lets the assistant join a class group
+- **WHEN** the owner says "join in the class group, answer when you know it"
+- **THEN** the assistant puts that group into `guest_in` and says in one sentence what it is there
+- **AND** where the words of the owner fit both, it takes `guest_in`
 
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.

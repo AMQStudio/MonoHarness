@@ -111,6 +111,7 @@ GatewayConfig {
         answer_everyone: true,
         never_answer: [],
         always_answer: [],
+        guest_in: [],
         cedar_abac: true,
         line2_scope: true,
         taint_blocking: false,
