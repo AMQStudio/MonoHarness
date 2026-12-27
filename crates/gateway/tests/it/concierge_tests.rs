@@ -1074,6 +1074,39 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     h.shutdown().await;
 }
 
+/// Small models write every value as text, and do it again when they are told what is expected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_set_reads_values_that_the_model_wrote_as_text() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+    let set = async |key: &str, value: &str| {
+        let call = json!({ key: value });
+        h.run_owner_concierge_turn_approved(CAP_CONFIG_SET, &call, "set it")
+            .await
+    };
+    for (key, value) in [
+        ("model.daily_token_budget", "60000.0"),
+        ("valve.quiet_hours", "true"),
+        ("valve.never_answer", r#"["081200000001"]"#),
+    ] {
+        let (outcome, _, res) = set(key, value).await;
+        assert_eq!(outcome, ReceiptOutcome::Done, "{key}: {res}");
+    }
+    let now = h.owner.config_snapshot();
+    assert_eq!(now.model.daily_token_budget, Some(60_000));
+    assert!(now.valve.quiet_hours);
+    assert_eq!(now.valve.never_answer, ["081200000001"]);
+
+    // Text stays text, and what is no value of the setting is still refused.
+    let (outcome, _, res) = set("soul.name", "1984").await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    assert_eq!(h.owner.config_snapshot().soul.name, "1984");
+    for value in ["a lot", "true", "0"] {
+        let (_, code, _) = set("model.daily_token_budget", value).await;
+        assert_eq!(code.as_deref(), Some("INVALID_CONFIG_VALUE"), "{value}");
+    }
+    h.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refusal() {
     let mut cfg = GatewayConfig::default();
