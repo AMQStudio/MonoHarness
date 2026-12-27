@@ -279,6 +279,48 @@ async fn events_after(
     Ok((events.last().map_or(last, |e| e.seq.as_u64()), events))
 }
 
+/// Refuses instructions that drop what the one who writes them never saw: the owner may have taught
+/// it to the assistant `soul_id` in another chat.
+pub(super) async fn taught_elsewhere(
+    owner: &GatewayOwner,
+    prov: Option<&crate::waist2::ActionProvenance>,
+    soul_id: &str,
+    old: &str,
+    new: &str,
+) -> Option<ConciergeOutcome> {
+    // An assistant always sees its own instructions.
+    let caller = prov.filter(|caller| caller.soul_id != soul_id)?;
+    let kept = letters(new);
+    let mut dropped: Vec<&str> = (old.lines().map(str::trim))
+        .filter(|line| !kept.contains(&letters(line)))
+        .collect();
+    if dropped.is_empty() {
+        return None;
+    }
+    let last = (owner.handle().last_seq_for_soul(Some(&caller.soul_id))).await;
+    let from = last.unwrap_or(0).saturating_sub(LOOK_BACK);
+    let (_, events) = events_after(owner, &caller.soul_id, from).await.ok()?;
+    for event in events.iter().filter(|e| e.place.as_str() == caller.place) {
+        let seen = letters(&String::from_utf8_lossy(event.payload.as_bytes()));
+        dropped.retain(|line| !seen.contains(&letters(line)));
+    }
+    (!dropped.is_empty()).then(|| {
+        refuse(
+            "TAUGHT_ELSEWHERE",
+            json!({
+                "code": "TAUGHT_ELSEWHERE",
+                "lines": dropped,
+                "message": "Nothing was changed. The instructions hold these lines, which you had not seen: the owner may have said them in another chat. Send the change again now with these lines in it, unless the owner asked to drop them.",
+            }),
+        )
+    })
+}
+
+/// `text` without what JSON or a model writes in another way.
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
 /// What people and the assistant itself wrote, each with the name of its chat where one is known.
 pub(super) fn both_sides(events: &[EventRecord]) -> Vec<Heard> {
     let mut names = std::collections::BTreeMap::new();
