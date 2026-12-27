@@ -1328,7 +1328,15 @@ async fn handle_control_command(
             let _ = reply.send(Ok(res));
             false
         }
-        ControlCommand::OpenTurns { soul_id, reply } => {
+        ControlCommand::OpenTurns {
+            soul_id,
+            opens,
+            reply,
+        } => {
+            if opens {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                let _ = ensure_soul_bundle(souls, &args, &soul_id).await;
+            }
             let open = souls
                 .get(&soul_id)
                 .map(|s| s.core.open_turns())
