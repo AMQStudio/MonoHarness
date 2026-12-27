@@ -3245,6 +3245,87 @@ async fn only_what_somebody_gave_a_time_starts_in_the_quiet_time() {
     h.shutdown().await;
 }
 
+/// The assistant saw only the name of a file that was sent before its app was connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_from_before_the_app_was_connected_can_be_opened() {
+    let dir = test_dir("concierge-old-");
+    let cfg = GatewayConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..GatewayConfig::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let router = h.owner.handle().router().clone();
+    let (gateway, app) = tokio::io::duplex(64 * 1024);
+    let (read, write) = tokio::io::split(app);
+    let (ask, mut asked) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let (answer, mut answers) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    // An app that has the file, and like a tool asks for it by the name that the assistant read.
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let (mut lines, mut write) = (tokio::io::BufReader::new(read).lines(), write);
+        loop {
+            let frame = tokio::select! {
+                Some(frame) = asked.recv() => frame,
+                Ok(Some(line)) = lines.next_line() => {
+                    let got: Value = serde_json::from_str(&line).expect("json");
+                    let result = match got["method"].as_str() {
+                        None => {
+                            let _ = answer.send(got);
+                            continue;
+                        }
+                        Some("body/discover") => json!({
+                            "body_id": "body-wa", "protocol_version": { "major": 1, "minor": 0 },
+                            "capabilities": [], "places": ["wa:system"],
+                        }),
+                        _ => json!({ "asked": got["params"]["blob_ref"] }),
+                    };
+                    json!({ "jsonrpc": "2.0", "id": got["id"], "result": result })
+                }
+                else => break,
+            };
+            let _ = write.write_all(format!("{frame}\n").as_bytes()).await;
+        }
+    });
+    let (read, write) = tokio::io::split(gateway);
+    let connected = h.owner.handle().connect_ndjson_body(read, write, None);
+    connected.await.expect("connect");
+
+    let place = "wa:group:1@g.us";
+    let archive = router.archive().expect("archive");
+    for (id, kind) in [("m1", "media"), ("m2", "text")] {
+        let old = json!({
+            "type": kind, "kind": "document", "chat_kind": "group", "message_id": id,
+            "sender_name": "Joko", "text": format!("minutes-{id}.pdf"),
+        });
+        let at = Time::from_millis(500);
+        (archive.keep_message("soul", place, old.to_string().as_bytes(), at)).expect("kept");
+    }
+    let (outcome, _, res) = h
+        .run_owner_concierge_turn("chats.read", &json!({ "chat": place }), "read it")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    let told = res["messages"].as_array().expect("messages");
+    let files: Vec<_> = told.iter().filter_map(|m| m["files"].as_array()).collect();
+    assert_eq!(files.len(), 1, "only one of them has a file: {res}");
+
+    let mut open = async |name: &Value| {
+        let params = json!({ "headers": { "idempotency_key": "k" }, "blob_ref": name });
+        let get = json!({ "jsonrpc": "2.0", "id": 7, "method": "blob/get", "params": params });
+        ask.send(get).expect("ask");
+        let got = tokio::time::timeout(Duration::from_secs(5), answers.recv()).await;
+        got.expect("in time").expect("an answer")
+    };
+    let got = open(&files[0][0]["blob_ref"]).await;
+    let of = got["result"]["asked"].as_str().unwrap_or_default();
+    assert!(of.starts_with("message:") && of.contains("\"m1\""), "{got}");
+    let got = open(&json!("old:0")).await;
+    assert!(
+        got["error"].is_object(),
+        "a name that nobody was given: {got}"
+    );
+    h.shutdown().await;
+}
+
 /// One that ran once and is over starts again when it gets a new time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_schedule_that_is_over_runs_again_at_a_new_time() {
