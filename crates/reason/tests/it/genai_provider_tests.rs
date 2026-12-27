@@ -1338,6 +1338,28 @@ fn genai_invalid_tool_arguments_fail_invalid_output() {
     assert_eq!(captured.len(), 1);
 }
 
+/// A free server sends an empty answer or half a call now and then. One of them must not end a task.
+#[test]
+fn an_answer_with_nothing_in_it_is_asked_for_again() {
+    let choice = json!({ "delta": { "content": "" }, "finish_reason": "stop" });
+    let empty = MockReply::sse(&[format!("data: {}", json!({ "choices": [choice] }))]);
+    let good = r#"{"path":"a.txt","text":"hi"}"#;
+    for slip in [empty, tool_call_sse(TRUNCATED_TOOL_ARGS, "tool_calls", 0)] {
+        let (url, seen) = spawn_mock_server(vec![slip, tool_call_sse(good, "tool_calls", 0)]);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{url}/api/v1"),
+            Some(SecretString::new("sk-or-test")),
+        );
+        cfg.max_retries = 1;
+        let provider = GenAiModelProvider::new(cfg).expect("provider");
+        provider
+            .invoke_streaming(&native_tool_request(73), &mut |_| {})
+            .expect("the second answer counts");
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+}
+
 fn plain_classify_request(effort: ReasoningEffort) -> ModelRequest {
     ModelRequest {
         request_id: EventId::new(70),
