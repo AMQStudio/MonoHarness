@@ -25,6 +25,8 @@
 
 ### Faster, and one app for every host
 
+- A schedule that checks something again and again tells you when there is something, and no longer
+  every time that there is nothing.
 - The list of chats no longer gets slower with every assistant that has nothing to do: their history
   is read without loading it all and without writing to the disk.
 - `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
