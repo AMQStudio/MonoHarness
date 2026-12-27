@@ -1149,11 +1149,13 @@ impl Valve {
         // The owner can be asked in every mode. Without "require approval" only for what always
         // needs a decision: steps that must be approved, and steps after words from outside.
         let asks_every_time = self.config.is_rule_active(ValveRuleToggle::PendingApproval);
-        let can_ask = asks_every_time || (self.config.mode != ValveMode::Off && roles.is_owner);
+        let is_owners_work =
+            roles.is_owner || self.snapshot.trusted_start.as_ref() == Some(&action.action_id);
+        let can_ask = asks_every_time || (self.config.mode != ValveMode::Off && is_owners_work);
         // The owner may send something said here to another conversation, after seeing where it
         // goes and what it says. Nobody else can.
         let owner_decides_cross_audience =
-            unauthorized_cross_audience && elsewhere.is_some() && roles.is_owner && can_ask;
+            unauthorized_cross_audience && elsewhere.is_some() && is_owners_work && can_ask;
 
         // Going where a person or a result pointed is reading. Nothing leaves with the address.
         let reads = flags.kind == Some(CapabilityKind::Network)
@@ -1173,9 +1175,7 @@ impl Valve {
         };
         // Work that the owner's assistant passed on is still the owner's: the one that does it may
         // save it after a look at its own files. Only what can be undone goes by this.
-        let passed_on = flags.undoable
-            && !flags.identity_changing
-            && self.snapshot.trusted_start.as_ref() == Some(&action.action_id);
+        let passed_on = flags.undoable && !flags.identity_changing && is_owners_work;
         let tier = classify_action_risk(
             flags,
             roles.is_owner || passed_on,

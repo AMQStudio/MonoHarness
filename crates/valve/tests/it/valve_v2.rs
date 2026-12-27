@@ -1037,6 +1037,26 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
         DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::TaintBlocked.as_str()
     ));
 
+    // The owner decides on a card, also without "require approval", when another assistant passed
+    // on what the owner said.
+    let sends = |started: bool| {
+        let mut read = snap.clone();
+        read.turn_taint = Taint::Untrusted;
+        let config = ValveConfig {
+            pending_approval_enabled: false,
+            mode: ValveMode::Partial,
+            ..ValveConfig::default()
+        };
+        let mut valve = Valve::with_default_policies(config, read).expect("v");
+        valve.observe_destination(&cross_aud.action_id, None);
+        if started {
+            valve.observe_trusted_start(&cross_aud.action_id);
+        }
+        valve.action(&mut cross_aud.clone())
+    };
+    assert!(matches!(sends(true), DoorDecision::Hold { .. }));
+    assert!(matches!(sends(false), DoorDecision::Refuse { .. }));
+
     // Valid logged owner DeclassToken authorizes the cross-audience R_0 action
     let mut snap_declass = snap.clone();
     snap_declass.turn_taint = Taint::Untrusted;

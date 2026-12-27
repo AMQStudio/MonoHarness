@@ -35,6 +35,8 @@
 
 ### Fixed
 
+- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
+  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
 - A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
   plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
   even the command to end the app, until it was killed.
