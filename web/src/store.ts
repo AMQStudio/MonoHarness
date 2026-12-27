@@ -369,7 +369,8 @@ async function consumeChatStream(
   const startMsg = getAssistantMsg();
   turnId = startMsg?.turn_id;
   if (turnId) openTurnStreams.add(turnId);
-  let view: TurnView = (turnId && turnViews.get(turnId))
+  const followed = turnId ? turnViews.get(turnId) : undefined;
+  let view: TurnView = followed
     || (startMsg?.events && startMsg.events.length > 0 ? foldTurn(startMsg.events) : undefined)
     || (startMsg?.parts && startMsg.status
       ? { status: startMsg.status, reason: startMsg.park_reason, parts: startMsg.parts, last_seq: startMsg.parts.reduce((m, p) => Math.max(m, p.seq), 0) }
@@ -454,7 +455,8 @@ async function consumeChatStream(
   restStreams(get, stream);
 
   try {
-    for await (const env of streamFactory(controller.signal, view.last_seq || undefined)) {
+    // What is being written is not in the history: a page that did not follow it asks for it all.
+    for await (const env of streamFactory(controller.signal, followed?.last_seq || undefined)) {
       madeProgress = true;
       if (env.ev.type === "session.title") {
         const { place: titlePlace, title } = env.ev;
