@@ -40,7 +40,7 @@ mod config_inspect;
 mod config_set;
 mod harness_change;
 mod interaction_request;
-mod open_groups;
+pub(crate) mod open_groups;
 mod people_manage;
 pub use people_manage::persons_patch_json;
 mod peer_contact;

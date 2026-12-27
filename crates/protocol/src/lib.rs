@@ -22,6 +22,10 @@ pub use display::{DisplayItem, FileChange, MAX_DISPLAY_ITEMS, MAX_DISPLAY_TEXT_B
 /// Payload member that holds the context until the action is sent. A plugin or model cannot set it.
 pub const CONTEXT_MEMBER: &str = "mono:context";
 
+/// Member of the payload of a message in a group that is `true` when it called nobody. The gateway
+/// sets it where a model weighs whether the assistant answers.
+pub const UNCALLED_MEMBER: &str = "uncalled";
+
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,
     CapabilityKind, CatchupPolicy, DeclassToken, DomainFactKind, HAct, HistoryStart, OriginActor,

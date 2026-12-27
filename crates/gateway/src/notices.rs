@@ -74,6 +74,20 @@ pub fn render_lost_app(language: &str, app: &str, must_be_set_up: bool) -> Strin
     }
 }
 
+/// What the owner reads when the model has not said for ten minutes what is meant for the assistant
+/// in groups, such as `group`.
+#[must_use]
+pub fn render_unread_groups(language: &str, group: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Aku sedang tidak bisa mengikuti obrolan grup**, misalnya di “{group}”, karena model AI-nya tidak menjawab. Pertanyaan di sana yang tidak memanggilku bisa terlewat. Yang memanggilku tetap sampai ke aku."
+        ),
+        _ => format!(
+            "**I can’t follow group chats right now**, for example “{group}”, because the AI model does not answer. Questions there that don’t call me may be missed. What calls me still reaches me."
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]
