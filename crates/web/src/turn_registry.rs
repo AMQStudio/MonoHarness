@@ -1217,6 +1217,7 @@ type PlaceGateMap = HashMap<(String, String), PlaceGate>;
 pub struct ActiveTurnRegistry {
     inner: Mutex<RegistryInner>,
     place_gates: Mutex<PlaceGateMap>,
+    send_gates: Mutex<PlaceGateMap>,
     global_tx: broadcast::Sender<Value>,
     tombstone_ttl: Duration,
 }
@@ -1242,6 +1243,7 @@ impl ActiveTurnRegistry {
                 next_seq: 0,
             }),
             place_gates: Mutex::new(HashMap::new()),
+            send_gates: Mutex::new(HashMap::new()),
             global_tx,
             tombstone_ttl,
         }
@@ -1278,7 +1280,19 @@ impl ActiveTurnRegistry {
     /// turns at the same place without dropping or clobbering queued user inputs.
     #[must_use]
     pub fn place_gate(&self, soul_id: &str, place: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut gates = self.place_gates.lock().unwrap_or_else(|e| e.into_inner());
+        Self::gate_in(&self.place_gates, soul_id, place)
+    }
+
+    /// Returns the per-`(soul_id, place)` FIFO gate that a message holds from the look at what
+    /// runs there until the runtime has it and its turn, if it started one, is registered here.
+    /// A message that looked in between would miss that turn and be shown as one that never ends.
+    #[must_use]
+    pub fn send_gate(&self, soul_id: &str, place: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Self::gate_in(&self.send_gates, soul_id, place)
+    }
+
+    fn gate_in(gates: &Mutex<PlaceGateMap>, soul_id: &str, place: &str) -> PlaceGate {
+        let mut gates = gates.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(
             gates
                 .entry((soul_id.to_owned(), place.to_owned()))
