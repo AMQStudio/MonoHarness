@@ -1,5 +1,6 @@
 //! Handling what bodies send: percepts, receipts, heartbeats, approval answers and blobs.
 use super::*;
+use crate::runtime::GatewayError;
 
 impl BodyRouter {
     pub(super) async fn handle_inbound_ndjson_line(
@@ -446,12 +447,19 @@ impl BodyRouter {
         }
 
         rpc_id.as_ref()?;
-        // An app forgets a message once it is accepted, so it must be in the log by then. The app
-        // is listened to meanwhile.
+        // An app forgets a message once it is accepted, so it must be in the log by then. It hands
+        // the message over again at back-pressure, so a message that is refused for good gets
+        // another answer. The app is listened to meanwhile.
         let outbound = outbound_tx.clone();
         tokio::spawn(async move {
             let reply = match heard.await {
-                Ok(_) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+                Ok(Ok(_)) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+                Ok(Err(err @ GatewayError::Store(_))) => {
+                    serialize_err_response(rpc_id, RPC_BACKPRESSURE, &err.to_string())
+                }
+                Ok(Err(err)) => {
+                    serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string())
+                }
                 Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
             };
             if let Some(line) = reply {

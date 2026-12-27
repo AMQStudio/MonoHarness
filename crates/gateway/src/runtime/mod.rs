@@ -1177,11 +1177,16 @@ fn process_one(
                 "gateway.core",
                 &format!("Core::step failed: {msg}"),
             );
+            let is_written = soul.core.state().last_seq > prev_seq;
             if let Some(finished) = finished_wake {
                 dispatch_step_effects(soul, ctx, wake_coord, Vec::new(), Some(finished), now);
             }
             if let Some(ack) = env.ack {
-                let _ = ack.send(Err(GatewayError::Core(msg)));
+                // Only what the log could not take, and has nothing of, is worth another try.
+                let _ = ack.send(Err(match err {
+                    CoreError::Store(_) if !is_written => GatewayError::Store(msg),
+                    _ => GatewayError::Core(msg),
+                }));
             }
         }
     }
