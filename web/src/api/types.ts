@@ -469,6 +469,8 @@ export interface UiMessage {
   proposal?: Proposal;
   /** What was remembered because of this message. */
   kept?: { id: string; text: string };
+  /** The chat in which somebody asked what the assistant passes on here. */
+  asked_in?: string;
   /** The other conversation, when this line says that a message went on there. */
   linked?: { place: string; title: string };
   /** The assistant that said it. */

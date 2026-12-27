@@ -22,6 +22,8 @@
 
 - The list of chats no longer gets slower with every assistant that has nothing to do: their history
   is read without loading it all and without writing to the disk.
+- Under a question that an assistant passes on to you from a customer, a button opens the chat with that
+  customer.
 - `@monoharness/kit` has the whole app (`MonoApp`) and its stylesheet (`styles.css`), so a hosted
   version looks and moves exactly like MonoHarness without copying anything.
 - `monoharness embed-server` holds the memory model (EmbeddingGemma 2, about 330 MB of memory) once
