@@ -62,6 +62,7 @@ impl CapabilityText {
             "skill.read"
                 | "memory.search"
                 | "chats.read"
+                | "records.read"
                 | "receipt.read"
                 | "tool.describe"
                 | "task.start"
@@ -308,6 +309,13 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Told the owner",
             "Memberi tahu pemilik",
             "Pemilik diberi tahu",
+        ],
+        "records.keep" => ["Noting it down", "Noted it down", "Mencatat", "Dicatat"],
+        "records.read" => [
+            "Looking at the records",
+            "Looked at the records",
+            "Melihat catatan",
+            "Catatan dilihat",
         ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",

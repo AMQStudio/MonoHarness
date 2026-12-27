@@ -560,6 +560,18 @@ impl ConciergeHarness {
         payload: &Value,
         prompt: &str,
     ) -> (ReceiptOutcome, Option<String>, Value) {
+        self.run_turn_of((OWNER_ID, OWNER_PLACE), cap_id, payload, prompt)
+            .await
+    }
+
+    /// `actor` writes `prompt` in `place`, and the assistant answers it with one call.
+    async fn run_turn_of(
+        &self,
+        (actor, place): (&str, &str),
+        cap_id: &str,
+        payload: &Value,
+        prompt: &str,
+    ) -> (ReceiptOutcome, Option<String>, Value) {
         let before_receipts = self
             .owner
             .handle()
@@ -570,9 +582,12 @@ impl ConciergeHarness {
             .filter(|e| e.kind == EventKind::Receipt)
             .count();
 
+        // A connected app wraps the words in what it knows about the message.
+        let app: Value = serde_json::from_str(prompt).unwrap_or_default();
+        let said = app["text"].as_str().unwrap_or(prompt);
         self.provider
-            .when_turn_emit_act(prompt, cap_id, CONCIERGE_PLACE_ID, &[OWNER_ID], payload);
-        self.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
+            .when_turn_emit_act(said, cap_id, CONCIERGE_PLACE_ID, &[actor], payload);
+        self.submit_percept(actor, place, Taint::Trusted, prompt)
             .await;
 
         let events = self.wait_for_receipt_count(before_receipts + 1).await;
@@ -743,7 +758,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 19, "expected 19 concierge capabilities");
+    assert_eq!(caps.len(), 21, "expected 21 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -824,7 +839,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 19);
+    assert_eq!(group_caps.len(), 21);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -3688,4 +3703,263 @@ async fn what_the_owner_allows_a_group_counts_there_and_nowhere_else() {
         .expect("undone");
     say(7, board, "Pengurus", "628111");
     assert!(writers(board, 5).await[4].starts_with("guest_"));
+}
+
+const BUDI: (&str, &str) = ("guest_budi", "wa:dm:budi");
+const SARI: (&str, &str) = ("guest_sari", "wa:dm:sari");
+const OWNER_CHAT: (&str, &str) = (OWNER_ID, OWNER_PLACE);
+
+async fn serving(dir: &tempfile::TempDir) -> ConciergeHarness {
+    let mut cfg = GatewayConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..GatewayConfig::default()
+    };
+    cfg.valve.answer_everyone = true;
+    ConciergeHarness::boot(cfg, None, Vec::new()).await
+}
+
+/// What `name` writes in the app, with their name in it.
+fn from_app(name: &str, said: &str) -> String {
+    let phone = format!("+62{}", name.len());
+    json!({ "type": "text", "chat_kind": "dm", "sender_name": name, "sender_phone": phone, "text": said })
+        .to_string()
+}
+
+/// Two people served in two chats cannot get the same hour, and neither learns of the other. The
+/// owner sees both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn what_only_one_can_have_is_kept_for_one_and_only_the_owner_sees_for_whom() {
+    let dir = test_dir("records-");
+    let h = serving(&dir).await;
+    let wants = |thing: &str, from: &str, until: &str| json!({ "what": "Kontrol gigi, sakit sejak kemarin", "thing": thing, "from": from, "until": until });
+
+    let nine = wants("dr. Ratna", "2026-12-28 09:00", "2026-12-28 09:30");
+    let (outcome, _, res) = h
+        .run_turn_of(BUDI, "records.keep", &nine, &from_app("Budi", "jam 9 ya"))
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    assert_eq!(res["from"], "2026-12-28 09:00 Mon");
+    let of_budi = res["id"].clone();
+
+    // Written another way, and only half of it at the same time.
+    let late = wants("Dr Ratna", "2026-12-28T09:15:00+07:00", "2026-12-28 09:45");
+    let (outcome, code, res) = h
+        .run_turn_of(SARI, "records.keep", &late, &from_app("Sari", "jam 9.15"))
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{res}");
+    assert_eq!(code.as_deref(), Some("TAKEN"));
+    assert_eq!(res["taken"][0]["from"], "2026-12-28 09:00 Mon", "{res}");
+    let (_, _, seen) = h
+        .run_turn_of(
+            SARI,
+            "records.read",
+            &json!({}),
+            &from_app("Sari", "kosong?"),
+        )
+        .await;
+    assert_eq!(seen["of_this_chat"], json!([]), "{seen}");
+    assert_eq!(seen["taken"][0]["thing"], "dr. Ratna", "{seen}");
+    for told in [&res, &seen] {
+        let told = told.to_string().to_lowercase();
+        for secret in ["budi", "sakit", "+624"] {
+            assert!(!told.contains(secret), "Sari learns {secret}: {told}");
+        }
+    }
+
+    // Right after it, and at the same time with somebody else, is free.
+    for (thing, from) in [
+        ("dr. Ratna", "2026-12-28 09:30"),
+        ("dr. Bima", "2026-12-28 09:00"),
+    ] {
+        let free = json!({ "what": "Kontrol", "thing": thing, "from": from });
+        let (outcome, _, res) = h
+            .run_turn_of(SARI, "records.keep", &free, &from_app("Sari", from))
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    }
+
+    // Nobody changes or takes away what is another's, and does not hear that it is there.
+    for (said, change) in [
+        ("hapus", json!({ "id": of_budi, "cancel": true })),
+        ("ganti", json!({ "id": of_budi, "what": "x" })),
+    ] {
+        let (outcome, code, res) = h
+            .run_turn_of(SARI, "records.keep", &change, &from_app("Sari", said))
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{res}");
+        assert_eq!(code.as_deref(), Some("NOT_FOUND"));
+    }
+
+    let day = json!({ "from": "2026-12-28" });
+    let (_, _, all) = h
+        .run_turn_of(OWNER_CHAT, "records.read", &day, "besok siapa?")
+        .await;
+    let who: Vec<_> = (all["records"].as_array().expect("records").iter())
+        .map(|one| {
+            (
+                one["who"].as_str().unwrap_or(""),
+                one["from"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    let monday = |hour| format!("2026-12-28 {hour} Mon");
+    let (nine, half) = (monday("09:00"), monday("09:30"));
+    assert_eq!(
+        who,
+        [("Budi", &*nine), ("Sari", &*nine), ("Sari", &*half)],
+        "{all}"
+    );
+    assert_eq!(all["records"][0]["phone"], "+624", "{all}");
+    let (_, _, none) = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.read",
+            &json!({ "from": "2026-12-29" }),
+            "lusa?",
+        )
+        .await;
+    assert_eq!(none["records"], json!([]));
+
+    // The time that somebody gives back can be had again.
+    let back = json!({ "id": of_budi, "cancel": true });
+    let (outcome, _, res) = h
+        .run_turn_of(BUDI, "records.keep", &back, &from_app("Budi", "batal"))
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    let (outcome, _, res) = h
+        .run_turn_of(
+            SARI,
+            "records.keep",
+            &json!({ "what": "Anak", "thing": "dr. Ratna", "from": "2026-12-28 09:00" }),
+            &from_app("Sari", "sekarang?"),
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    h.shutdown().await;
+}
+
+/// The owner corrects a record from their own chat, blocks a day, and hears whom to tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn the_owner_changes_what_was_kept_and_blocks_a_day() {
+    let dir = test_dir("records-owner-");
+    let h = serving(&dir).await;
+    let cake = json!({ "what": "2 kue tart, ambil jam 10" });
+    let (_, _, kept) = h
+        .run_turn_of(BUDI, "records.keep", &cake, &from_app("Budi", "pesan kue"))
+        .await;
+    let more = json!({ "id": kept["id"], "what": "3 kue tart, ambil jam 10" });
+    let (outcome, _, res) = h
+        .run_turn_of(OWNER_CHAT, "records.keep", &more, "jadi 3")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    assert!(
+        res["next"]
+            .as_str()
+            .is_some_and(|next| next.contains(BUDI.1)),
+        "{res}"
+    );
+    let (_, _, seen) = h
+        .run_turn_of(
+            BUDI,
+            "records.read",
+            &json!({}),
+            &from_app("Budi", "pesananku?"),
+        )
+        .await;
+    let his = seen["of_this_chat"].as_array().expect("records");
+    assert_eq!(his.len(), 1, "changed, not doubled: {seen}");
+    assert_eq!(his[0]["what"], "3 kue tart, ambil jam 10");
+
+    let off = json!({ "what": "Libur", "thing": "dr. Ratna", "from": "2026-12-30" });
+    let (outcome, _, res) = h
+        .run_turn_of(OWNER_CHAT, "records.keep", &off, "libur")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+    let wants = json!({ "what": "Kontrol", "thing": "dr. Ratna", "from": "2026-12-30 16:00" });
+    let (_, code, res) = h
+        .run_turn_of(
+            BUDI,
+            "records.keep",
+            &wants,
+            &from_app("Budi", "rabu jam 4"),
+        )
+        .await;
+    assert_eq!(code.as_deref(), Some("TAKEN"), "{res}");
+    h.shutdown().await;
+}
+
+/// In a group others read along, so what somebody had kept in private is not shown there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_group_does_not_see_what_was_kept_in_private() {
+    let dir = test_dir("records-group-");
+    let h = serving(&dir).await;
+    let debt = json!({ "what": "Utang 300 ribu, minta tempo" });
+    h.run_turn_of(BUDI, "records.keep", &debt, &from_app("Budi", "utang"))
+        .await;
+    let group =
+        json!({ "type": "text", "chat_kind": "group", "sender_name": "Budi", "text": "punyaku?" });
+    let (outcome, _, seen) = h
+        .run_turn_of(
+            (BUDI.0, "wa:group:1"),
+            "records.read",
+            &json!({}),
+            &group.to_string(),
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{seen}");
+    assert_eq!(seen["of_this_chat"], json!([]), "{seen}");
+    h.shutdown().await;
+}
+
+/// What people wanted passed on is among the records too, so whoever looks there misses nothing. A
+/// turn that also keeps the matter itself leaves one record of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn what_the_owner_was_told_is_among_the_records_once() {
+    let dir = test_dir("records-told-");
+    let h = serving(&dir).await;
+    let dark = json!({ "what": "Listrik kamar 4 mati" });
+    let (outcome, _, res) = h
+        .run_turn_of(BUDI, "owner.tell", &dark, &from_app("Budi", "mati lampu"))
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
+
+    let said = from_app("Sari", "pesan kue");
+    let wants = json!({ "what": "Sari pesan kue" });
+    (h.provider).when_turn_emit_act(
+        "pesan kue",
+        "owner.tell",
+        CONCIERGE_PLACE_ID,
+        &[SARI.0],
+        &wants,
+    );
+    let cake = json!({ "what": "2 kue tart, ambil Senin" });
+    h.run_turn_of(SARI, "records.keep", &cake, &said).await;
+    let both = async {
+        loop {
+            let events = h.owner.handle().read_events().await.expect("events");
+            if events
+                .iter()
+                .filter(|e| e.kind == EventKind::Receipt)
+                .count()
+                >= 3
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    (tokio::time::timeout(Duration::from_secs(5), both).await).expect("told and kept");
+
+    let (_, _, all) = h
+        .run_turn_of(OWNER_CHAT, "records.read", &json!({}), "ada apa hari ini?")
+        .await;
+    let what: Vec<_> = (all["records"].as_array().expect("records").iter())
+        .map(|one| one["what"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        what,
+        ["Listrik kamar 4 mati", "2 kue tart, ambil Senin"],
+        "{all}"
+    );
+    h.shutdown().await;
 }
