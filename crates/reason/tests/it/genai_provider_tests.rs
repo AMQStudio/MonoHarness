@@ -1707,3 +1707,82 @@ fn transport_drop_retried() {
     assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
     assert_eq!(seen.lock().expect("seen").len(), 2);
 }
+
+#[test]
+fn silent_provider_times_out_under_unlimited_model_timeout() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let url = format!("http://{addr}/v1");
+    let stop_srv = Arc::clone(&stop);
+    let srv = std::thread::spawn(move || {
+        // Hold two connections (streaming + non-streaming) silently without sending a single byte.
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            held.push(stream);
+        }
+        while !stop_srv.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, url, None);
+    cfg.default_timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+    cfg.silent_stream_ms = 200;
+    cfg.max_retries = 2;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let mut req = effort_request("m", ReasoningEffort::Off);
+    req.timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+
+    // Streaming call: zero bytes received times out cleanly after ~200ms (no 30d hang, no retries).
+    let t0 = Instant::now();
+    let stream_err = provider
+        .invoke_streaming(&req, &mut |_| {})
+        .expect_err("silent stream must time out");
+    let stream_elapsed = t0.elapsed();
+    assert_eq!(stream_err.class, ProviderFailureClass::Timeout);
+    assert!(
+        stream_err.detail.contains("idle timeout"),
+        "detail: {}",
+        stream_err.detail
+    );
+    assert!(
+        stream_elapsed < std::time::Duration::from_secs(2),
+        "took too long: {stream_elapsed:?}"
+    );
+
+    // Non-streaming call (used by Telegram/WhatsApp): also times out cleanly under NO_TIME_LIMIT_MS.
+    let t1 = Instant::now();
+    let block_err = provider
+        .invoke(&req)
+        .expect_err("silent blocking call must time out");
+    let block_elapsed = t1.elapsed();
+    assert_eq!(block_err.class, ProviderFailureClass::Timeout);
+    assert!(
+        block_err.detail.contains("idle timeout"),
+        "detail: {}",
+        block_err.detail
+    );
+    assert!(
+        block_elapsed < std::time::Duration::from_secs(2),
+        "took too long: {block_elapsed:?}"
+    );
+    assert_eq!(
+        provider.retries_total(),
+        0,
+        "full silence timeout must not retry the same silent endpoint"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
+}

@@ -18,7 +18,11 @@ pub use commands::serve::{ServeBodyReport, ServeStartupReport, run_serve_with_pr
 
 /// Top-level `monoharness` CLI arguments.
 #[derive(Debug, Parser)]
-#[command(name = "monoharness", version, about = "MonoHarness CLI")]
+#[command(
+    name = "monoharness",
+    version = commands::update::CURRENT_VERSION,
+    about = "MonoHarness CLI"
+)]
 pub struct Cli {
     /// Override path to `monoharness.toml`.
     #[arg(long, global = true)]
