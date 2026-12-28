@@ -143,11 +143,20 @@ pub struct DailyBudgetTracker {
 /// A task may use one part in this many of what is left of the day.
 const TASK_SHARE: u64 = 4;
 
+/// Threshold crossing detected after recording usage against a daily token limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetThreshold {
+    Warning80 { used: u64, limit: u64 },
+    Exhausted { used: u64, limit: u64 },
+}
+
 #[derive(Debug, Clone)]
 struct DailyBudgetState {
     utc_day: u64,
     used_tokens: u64,
     daily_limit: Option<u64>,
+    warned_80_limit: Option<u64>,
+    warned_100_limit: Option<u64>,
     usage: BTreeMap<(&'static str, UsedRoute), UsageCounts>,
     /// Tokens that each task of today has left.
     tasks: BTreeMap<ActionId, u64>,
@@ -160,6 +169,8 @@ impl DailyBudgetState {
         if day != self.utc_day {
             self.utc_day = day;
             self.used_tokens = 0;
+            self.warned_80_limit = None;
+            self.warned_100_limit = None;
             self.usage.clear();
             self.tasks.clear();
         }
@@ -217,6 +228,8 @@ impl DailyBudgetTracker {
                 utc_day: utc_day_of(now),
                 used_tokens: 0,
                 daily_limit: daily_limit.map(|l| l.max(1)),
+                warned_80_limit: None,
+                warned_100_limit: None,
                 usage: BTreeMap::new(),
                 tasks: BTreeMap::new(),
             })),
@@ -274,7 +287,48 @@ impl DailyBudgetTracker {
     /// Updates the UTC daily token limit without discarding today's recorded usage.
     pub fn set_limit(&self, daily_limit: Option<u64>) {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
-        st.daily_limit = daily_limit.map(|l| l.max(1));
+        let next = daily_limit.map(|l| l.max(1));
+        st.daily_limit = next;
+        match next {
+            None => {
+                st.warned_80_limit = None;
+                st.warned_100_limit = None;
+            }
+            Some(limit) => {
+                if st.used_tokens < limit {
+                    st.warned_100_limit = None;
+                }
+                if (st.used_tokens as u128) * 5 < (limit as u128) * 4 {
+                    st.warned_80_limit = None;
+                }
+            }
+        }
+    }
+
+    /// Returns a once-per-`(utc_day, limit)` notice when usage crosses 80% or 100%.
+    pub fn take_threshold_notice(&self, now: Time) -> Option<BudgetThreshold> {
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
+        st.roll_over(now);
+        let limit = st.daily_limit?;
+        if st.used_tokens >= limit {
+            if st.warned_100_limit != Some(limit) {
+                st.warned_100_limit = Some(limit);
+                return Some(BudgetThreshold::Exhausted {
+                    used: st.used_tokens,
+                    limit,
+                });
+            }
+            return None;
+        }
+        if (st.used_tokens as u128) * 5 >= (limit as u128) * 4 && st.warned_80_limit != Some(limit)
+        {
+            st.warned_80_limit = Some(limit);
+            return Some(BudgetThreshold::Warning80 {
+                used: st.used_tokens,
+                limit,
+            });
+        }
+        None
     }
 
     /// Today's usage per `(purpose, provider, alias, upstream model)`.
@@ -305,4 +359,53 @@ impl DailyBudgetTracker {
 
 const fn utc_day_of(time: Time) -> u64 {
     time.as_millis() / 86_400_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threshold_notices_fire_once_per_limit_and_reset_on_raise_or_rollover() {
+        let now = Time::from_millis(1_000);
+        let tracker = DailyBudgetTracker::new(now, Some(1_000));
+        assert_eq!(tracker.take_threshold_notice(now), None);
+
+        tracker.record_tokens(now, 800);
+        assert_eq!(
+            tracker.take_threshold_notice(now),
+            Some(BudgetThreshold::Warning80 {
+                used: 800,
+                limit: 1_000
+            })
+        );
+        assert_eq!(tracker.take_threshold_notice(now), None);
+
+        tracker.record_tokens(now, 200);
+        assert_eq!(
+            tracker.take_threshold_notice(now),
+            Some(BudgetThreshold::Exhausted {
+                used: 1_000,
+                limit: 1_000
+            })
+        );
+        assert_eq!(tracker.take_threshold_notice(now), None);
+
+        // Raising the limit clears exhaustion and allows warning again at the new limit.
+        tracker.set_limit(Some(2_000));
+        assert_eq!(tracker.take_threshold_notice(now), None);
+        tracker.record_tokens(now, 600);
+        assert_eq!(
+            tracker.take_threshold_notice(now),
+            Some(BudgetThreshold::Warning80 {
+                used: 1_600,
+                limit: 2_000
+            })
+        );
+
+        // UTC midnight rollover clears usage and threshold latches.
+        let next_day = Time::from_millis(86_400_000 + 1_000);
+        assert_eq!(tracker.take_threshold_notice(next_day), None);
+        assert_eq!(tracker.snapshot(next_day), (0, Some(2_000)));
+    }
 }

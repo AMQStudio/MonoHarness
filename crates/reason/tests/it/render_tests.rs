@@ -731,7 +731,7 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     // Volatile per-wake fields must NOT appear in static [SELF_GUIDE] (they live in dynamic [RUNTIME]).
     assert!(!s1.contains("quiet_hours=active"));
     assert!(!s1.contains("pending_approval=1"));
-    assert!(!s1.contains("daily_cap_remaining=25"));
+    assert!(!s1.contains("unasked_messages_left_today=25"));
     assert!(!s1.contains("taint_gating=active"));
 
     // Volatile flags appear in dynamic [RUNTIME] when rendering the full ContextPlan.
@@ -740,7 +740,11 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     assert!(r_active.dynamic_context.contains("[RUNTIME]"));
     assert!(r_active.dynamic_context.contains("quiet_hours=active"));
     assert!(r_active.dynamic_context.contains("pending_approval=1"));
-    assert!(r_active.dynamic_context.contains("daily_cap_remaining=25"));
+    assert!(
+        r_active
+            .dynamic_context
+            .contains("unasked_messages_left_today=25")
+    );
     assert!(r_active.dynamic_context.contains("taint_gating=active"));
     assert!(r_active.dynamic_context.contains("tags=digest_v1"));
 
@@ -763,6 +767,11 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     assert!(!r_partial.dynamic_context.contains("quiet_hours"));
     assert!(!r_partial.dynamic_context.contains("taint_gating"));
     assert!(!r_partial.dynamic_context.contains("pending_approval"));
+    assert!(
+        !r_partial
+            .dynamic_context
+            .contains("unasked_messages_left_today")
+    );
     assert!(!r_partial.dynamic_context.contains("daily_cap_remaining"));
 
     // Turn Valve mode to "off" -> entire valve line disappears

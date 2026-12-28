@@ -7,6 +7,7 @@ import { extractUsageResetLabel } from "../lib/utils";
 import { useStore } from "../store";
 import { productName } from "../i18n";
 import { formatProviderName } from "./ProviderBrand";
+import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
@@ -25,9 +26,11 @@ function useProvider(message: UiMessage): { id?: string; name: string } {
 /** A failed turn: what happened, what is kept, and the step that solves it. */
 export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiMessage; onSwitchModel: () => void; readOnly?: boolean }) {
   const t = useT();
+  const api = useMonoApi();
   const managed = useStore((s) => s.deploymentMode) === "managed";
   const provider = useProvider(message);
   const [details, setDetails] = useState(false);
+  const [raising, setRaising] = useState(false);
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const store = useStore.getState;
 
@@ -38,14 +41,33 @@ export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiM
     message.error, message.error_detail,
   ].filter(Boolean).join("\n");
   const kept = Boolean(message.parts?.some((p) => p.kind === "tool" || p.kind === "speech"));
-  const reset = failure.title === "failLimit" ? extractUsageResetLabel(raw) : null;
+  const reset = failure.title === "failLimit" || failure.title === "failBudget" ? extractUsageResetLabel(raw) : null;
   const say = (text: string) => text.replace("{provider}", provider.name).replace("{app}", productName());
   const body = [
-    reset ? t.failLimitReset.replace("{time}", reset) : say(t[failure.body]),
+    reset
+      ? (failure.title === "failBudget" ? t.failBudgetReset : t.failLimitReset).replace("{time}", reset)
+      : say(t[failure.body]),
     kept ? t.failKept : "",
   ].filter(Boolean).join(" ");
 
   const again = () => void store().regenerate();
+  const raiseBudget = async () => {
+    if (raising) return;
+    setRaising(true);
+    try {
+      const usage = await api.getUsage();
+      const budget = (usage.budget && typeof usage.budget === "object" ? usage.budget : {}) as Record<string, unknown>;
+      const used = typeof budget.used === "number" ? budget.used : 0;
+      const limit = typeof budget.limit === "number" ? budget.limit : 0;
+      const next = Math.max(used, limit) + 100_000;
+      await api.patchConfig({ model: { daily_token_budget: next } });
+      await store().regenerate();
+    } catch {
+      store().setSettings(true, "advanced", "model.daily_token_budget");
+    } finally {
+      setRaising(false);
+    }
+  };
   const actions: Record<FailureAction, { label: string; run: () => void }> = {
     connect: { label: t.connect, run: () => store().setConnectModelOpen(true) },
     key: { label: t.failUpdateKey, run: () => store().setConnectModelOpen(provider.id ?? true) },
@@ -59,10 +81,11 @@ export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiM
         document.querySelector<HTMLTextAreaElement>("#message")?.focus();
       },
     },
-    settings: { label: t.settings, run: () => { store().setSettings(true, "advanced", "budget"); } },
+    settings: { label: t.settings, run: () => { store().setSettings(true, "advanced", "model.daily_token_budget"); } },
+    raiseBudget: { label: t.failBudgetRaise, run: () => void raiseBudget() },
   };
   // Hosted accounts have no keys, providers or limits of their own to change.
-  const barred: FailureAction[] = [...(managed ? ["connect", "key", "settings"] as const : []), ...(readOnly ? ["again", "continue", "edit"] as const : [])];
+  const barred: FailureAction[] = [...(managed ? ["connect", "key", "settings", "raiseBudget"] as const : []), ...(readOnly ? ["again", "continue", "edit", "raiseBudget"] as const : [])];
   const allowed = (action: FailureAction | undefined) => action && !barred.includes(action) ? action : undefined;
   const [main, second] = [...new Set([allowed(failure.action), allowed(failure.other), allowed("again")])].filter((a) => a !== undefined);
   return (

@@ -1048,6 +1048,12 @@ impl GatewayModelExecutor {
                 .filter(|(id, _)| !rcfg.plugin_kinds.contains_key(id))
                 .map(|(id, about)| format!("{id} ({about})"))
                 .collect();
+            if soul_id == crate::souls::DEFAULT_SOUL_ID
+                && let (Some(um), Some(root)) = (&self.user_memory, &self.user_memory_root)
+            {
+                rt_snap.open_questions =
+                    crate::concierge::records::open_questions_for_owner(um, root, soul_id);
+            }
         }
         if let Some(place) = plan.place.as_ref().filter(|_| caller_is_owner) {
             rt_snap.cards = self.cards_at(place.as_str());

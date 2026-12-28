@@ -23,6 +23,8 @@ struct Question {
     heard: Time,
     tries: usize,
     again_at: Option<Time>,
+    #[serde(default)]
+    budget_hold: bool,
 }
 
 /// What a failed answer means for the people who wait for it.
@@ -94,6 +96,7 @@ impl Owed {
             heard: now,
             tries: 0,
             again_at: None,
+            budget_hold: false,
         });
     }
 
@@ -106,6 +109,46 @@ impl Owed {
     /// The turn of `soul` at `place` failed.
     pub(super) fn failed(&mut self, soul: &str, place: &PlaceId, now: Time) -> Failed {
         self.comes_later(soul, place, now, None)
+    }
+
+    /// Holds waiting guest messages at `place` until the daily token budget resets (`reset_ms`)
+    /// or [`Self::wake_budget_waiters`] fires after the owner raises the limit.
+    pub(super) fn hold_for_budget(&mut self, soul: &str, place: &PlaceId, reset_ms: u64) -> Failed {
+        let mut found = Failed::GivenUp;
+        let reset_at = Time::from_millis(reset_ms);
+        for q in &mut self.questions {
+            if q.soul != soul || q.percept.place != *place {
+                continue;
+            }
+            if q.budget_hold {
+                if found == Failed::GivenUp {
+                    found = Failed::StillWaiting;
+                }
+                continue;
+            }
+            q.budget_hold = true;
+            q.again_at = Some(reset_at);
+            found = Failed::ComesLater;
+        }
+        if found == Failed::ComesLater {
+            self.keep();
+        }
+        found
+    }
+
+    /// Wakes every message held for daily budget exhaustion once the limit has room again.
+    pub(super) fn wake_budget_waiters(&mut self, soul: &str, now: Time) {
+        let mut changed = false;
+        for q in &mut self.questions {
+            if q.soul == soul && q.budget_hold {
+                q.budget_hold = false;
+                q.again_at = Some(now);
+                changed = true;
+            }
+        }
+        if changed {
+            self.keep();
+        }
     }
 
     /// The answer of `soul` was ready, and the app of `place` was not connected.
@@ -158,6 +201,7 @@ impl Owed {
             }
             if can_answer(&q.soul, &q.percept.place) {
                 q.again_at = None;
+                q.budget_hold = false;
                 due.push((q.soul.clone(), q.percept.clone()));
                 return true;
             }
@@ -275,5 +319,29 @@ mod tests {
             [("soul".to_owned(), asks("sum", "halo"))]
         );
         assert_eq!(Owed::open(path).next(), None);
+    }
+
+    #[test]
+    fn budget_hold_queues_guest_until_reset_or_early_limit_raise() {
+        let at = Time::from_millis;
+        let place = PlaceId::new("wa:group:1");
+        let mut owed = Owed::default();
+        owed.heard("soul", &asks("guest", "ada promo?"), at(100));
+        assert_eq!(
+            owed.hold_for_budget("soul", &place, 86_400_000),
+            Failed::ComesLater
+        );
+        // Second call while already held stays silent.
+        assert_eq!(
+            owed.hold_for_budget("soul", &place, 86_400_000),
+            Failed::StillWaiting
+        );
+        assert!(owed.due(at(60_000), |_, _| true).is_empty());
+
+        // Raising the budget wakes held messages immediately.
+        owed.wake_budget_waiters("soul", at(60_000));
+        let due = owed.due(at(60_000), |_, _| true);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1.actor.as_str(), "guest");
     }
 }

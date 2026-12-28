@@ -854,14 +854,17 @@ async fn plugins_display_name_icon_url_and_traversal_rejection() {
     assert_eq!(evil["display_name"], json!("Evil Plugin"));
     assert_eq!(evil["icon_url"], Value::Null);
 
-    // GET /api/marketplace returns empty schema_version 2 catalog when plugin_catalog_url is unset.
+    // GET /api/marketplace returns bundled schema_version 2 catalog when plugin_catalog_url is unset.
     let r = json_req("GET", "/api/marketplace", &json!({}), &env, false);
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let mkt: Value = serde_json::from_str(&body).expect("marketplace json");
     assert_eq!(mkt["schema_version"], json!(2));
-    assert_eq!(mkt["source"], json!("empty"));
-    assert_eq!(mkt["entries"].as_array().expect("entries").len(), 0);
+    assert_eq!(mkt["source"], json!("bundled"));
+    assert!(
+        mkt["entries"].as_array().expect("entries").len() >= 3,
+        "expected bundled official catalog entries: {mkt}"
+    );
 
     // Valid SVG icon served with mime_guess, nosniff, and sandboxed CSP.
     let r = json_req(
