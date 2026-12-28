@@ -11,8 +11,8 @@ use crate::UpdateArgs;
 /// Canonical GitHub repository for releases and installer scripts.
 pub const DEFAULT_GITHUB_REPO: &str = "AMQStudio/MonoHarness";
 
-/// Current compiled package version (`CARGO_PKG_VERSION`).
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Current compiled version (`RELEASE_TAG` without leading `v`, or `CARGO_PKG_VERSION`).
+pub const CURRENT_VERSION: &str = env!("MONOHARNESS_BUILD_VERSION");
 
 /// Latest release metadata fetched from GitHub Releases API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,12 +20,10 @@ pub struct ReleaseInfo {
     pub tag_name: String,
     pub html_url: String,
     pub has_assets: bool,
+    pub prerelease: bool,
 }
 
-/// Parses GitHub `/releases/latest` JSON into [`ReleaseInfo`].
-pub fn parse_latest_release_json(raw: &str) -> Result<ReleaseInfo, String> {
-    let val: Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid release metadata JSON: {e}"))?;
+fn parse_release_value(val: &Value) -> Result<ReleaseInfo, String> {
     let tag_name = val
         .get("tag_name")
         .and_then(Value::as_str)
@@ -42,27 +40,107 @@ pub fn parse_latest_release_json(raw: &str) -> Result<ReleaseInfo, String> {
         .get("assets")
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty());
+    let prerelease = val
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(ReleaseInfo {
         tag_name,
         html_url,
         has_assets,
+        prerelease,
     })
 }
 
-/// Compares a tag like `"v0.2.0"` against `current` (`"0.1.0"`).
+/// Parses GitHub `/releases/latest` JSON into [`ReleaseInfo`].
+pub fn parse_latest_release_json(raw: &str) -> Result<ReleaseInfo, String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid release metadata JSON: {e}"))?;
+    parse_release_value(&val)
+}
+
+/// Parses GitHub `/releases` JSON array, ignoring drafts and preferring stable over pre-release.
+pub fn parse_releases_list_json(raw: &str) -> Result<Option<ReleaseInfo>, String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid releases list JSON: {e}"))?;
+    let items = val
+        .as_array()
+        .ok_or_else(|| "releases list JSON must be an array".to_owned())?;
+    let mut first_prerelease: Option<ReleaseInfo> = None;
+    for item in items {
+        if item.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let Ok(info) = parse_release_value(item) else {
+            continue;
+        };
+        if !info.prerelease {
+            return Ok(Some(info));
+        }
+        if first_prerelease.is_none() {
+            first_prerelease = Some(info);
+        }
+    }
+    Ok(first_prerelease)
+}
+
+fn compare_prerelease(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            let mut ia = pa.split('.');
+            let mut ib = pb.split('.');
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(sa), Some(sb)) if sa == sb => {}
+                    (Some(sa), Some(sb)) => match (sa.parse::<u64>(), sb.parse::<u64>()) {
+                        (Ok(na), Ok(nb)) => return na.cmp(&nb),
+                        (Ok(_), Err(_)) => return Ordering::Less,
+                        (Err(_), Ok(_)) => return Ordering::Greater,
+                        (Err(_), Err(_)) => return sa.cmp(sb),
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Compares a tag like `"v0.2.0"` or `"v0.1.0-rc.3"` against `current` using SemVer 2.0.0 order.
 #[must_use]
 pub fn is_newer_version(latest_tag: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+    struct ParsedVersion<'a> {
+        core: (u64, u64, u64),
+        pre: Option<&'a str>,
+    }
+    fn parse(s: &str) -> Option<ParsedVersion<'_>> {
         let clean = s.trim().trim_start_matches('v');
-        let clean = clean.split('-').next().unwrap_or(clean);
-        let mut parts = clean.split('.');
+        let clean = clean.split('+').next().unwrap_or(clean);
+        let (core, pre) = match clean.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (c, Some(p)),
+            Some((c, _)) => (c, None),
+            None => (clean, None),
+        };
+        let mut parts = core.split('.');
         let major = parts.next()?.parse().ok()?;
         let minor = parts.next()?.parse().ok()?;
         let patch = parts.next().unwrap_or("0").parse().ok()?;
-        Some((major, minor, patch))
-    };
+        Some(ParsedVersion {
+            core: (major, minor, patch),
+            pre,
+        })
+    }
     match (parse(latest_tag), parse(current)) {
-        (Some(lat), Some(cur)) => lat > cur,
+        (Some(lat), Some(cur)) => {
+            lat.core > cur.core
+                || (lat.core == cur.core
+                    && compare_prerelease(lat.pre, cur.pre) == std::cmp::Ordering::Greater)
+        }
         _ => latest_tag.trim().trim_start_matches('v') != current.trim().trim_start_matches('v'),
     }
 }
@@ -105,7 +183,26 @@ fn fetch_latest_release_from_url(url: &str) -> Result<Option<ReleaseInfo>, Strin
         .send()
         .map_err(|e| format!("update check failed: {e}"))?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        let Some(base) = url.strip_suffix("/releases/latest") else {
+            return Ok(None);
+        };
+        let list_url = format!("{base}/releases?per_page=20");
+        let list_resp = client
+            .get(&list_url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "MonoHarness-CLI")
+            .send()
+            .map_err(|e| format!("update check failed: {e}"))?;
+        if list_resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !list_resp.status().is_success() {
+            return Err(format!("update check failed: HTTP {}", list_resp.status()));
+        }
+        let body = list_resp
+            .text()
+            .map_err(|e| format!("failed to read update check response: {e}"))?;
+        return parse_releases_list_json(&body);
     }
     if !resp.status().is_success() {
         return Err(format!("update check failed: HTTP {}", resp.status()));
@@ -155,6 +252,11 @@ pub fn cmd_update(
         match latest {
             Some(info) => {
                 let available = is_newer_version(&info.tag_name, CURRENT_VERSION);
+                let kind = if info.prerelease {
+                    " (pre-release)"
+                } else {
+                    ""
+                };
                 if json_mode {
                     let _ = writeln!(
                         out,
@@ -162,6 +264,7 @@ pub fn cmd_update(
                         json!({
                             "current_version": CURRENT_VERSION,
                             "latest_tag": info.tag_name,
+                            "prerelease": info.prerelease,
                             "update_available": available,
                             "has_assets": info.has_assets,
                             "release_url": info.html_url,
@@ -170,14 +273,14 @@ pub fn cmd_update(
                 } else if available {
                     let _ = writeln!(
                         out,
-                        "Update available: v{CURRENT_VERSION} -> {} ({})",
+                        "Update available{kind}: v{CURRENT_VERSION} -> {} ({})",
                         info.tag_name, info.html_url
                     );
                     let _ = writeln!(out, "Run `mono update` to install.");
                 } else {
                     let _ = writeln!(
                         out,
-                        "MonoHarness is up to date (v{CURRENT_VERSION}, latest {}).",
+                        "MonoHarness is up to date (v{CURRENT_VERSION}, latest{kind} {}).",
                         info.tag_name
                     );
                 }
@@ -301,8 +404,86 @@ mod tests {
     fn semver_comparison_handles_v_prefix_and_prereleases() {
         assert!(is_newer_version("v0.2.0", "0.1.0"));
         assert!(is_newer_version("v1.0.0", "0.9.9"));
+        assert!(is_newer_version("v0.1.0-rc.3", "0.1.0-rc.2"));
+        assert!(is_newer_version("v0.1.0-rc.10", "0.1.0-rc.9"));
+        assert!(is_newer_version("v0.1.0", "0.1.0-rc.3"));
+        assert!(!is_newer_version("v0.1.0-rc.3", "0.1.0"));
+        assert!(!is_newer_version("v0.1.0-rc.3", "0.1.0-rc.3"));
         assert!(!is_newer_version("v0.1.0", "0.1.0"));
         assert!(!is_newer_version("v0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn parses_releases_list_skipping_drafts_and_falling_back_to_prerelease() {
+        let raw = r#"[
+            {"tag_name": "v9.0.0-draft", "draft": true, "prerelease": true, "assets": []},
+            {"tag_name": "v0.1.0-rc.3", "draft": false, "prerelease": true, "html_url": "https://example.invalid/rc3", "assets": [{"name": "a.tar.gz"}]},
+            {"tag_name": "v0.1.0-rc.2", "draft": false, "prerelease": true, "assets": []}
+        ]"#;
+        let info = parse_releases_list_json(raw)
+            .expect("parse")
+            .expect("prerelease");
+        assert_eq!(info.tag_name, "v0.1.0-rc.3");
+        assert!(info.prerelease);
+        assert!(info.has_assets);
+
+        let stable_and_pre = r#"[
+            {"tag_name": "v0.2.0-rc.1", "draft": false, "prerelease": true, "assets": []},
+            {"tag_name": "v0.1.0", "draft": false, "prerelease": false, "assets": []}
+        ]"#;
+        let stable = parse_releases_list_json(stable_and_pre)
+            .expect("parse")
+            .expect("stable");
+        assert_eq!(stable.tag_name, "v0.1.0");
+        assert!(!stable.prerelease);
+
+        let drafts_only = r#"[{"tag_name":"v0.1.0-draft","draft":true,"prerelease":true}]"#;
+        assert!(
+            parse_releases_list_json(drafts_only)
+                .expect("parse")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fetch_latest_release_falls_back_to_prerelease_on_404() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /repos/a/b/releases/latest ") {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if req.starts_with("GET /repos/a/b/releases?per_page=20 ") {
+                        let body = br#"[{"tag_name":"v0.1.0-rc.3","draft":false,"prerelease":true,"html_url":"https://example.invalid/rc3","assets":[{"name":"monoharness.tar.gz"}]}]"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let info =
+            fetch_latest_release_from_url(&format!("http://{addr}/repos/a/b/releases/latest"))
+                .expect("fallback succeeds")
+                .expect("prerelease info");
+        assert_eq!(info.tag_name, "v0.1.0-rc.3");
+        assert!(info.prerelease);
+        assert!(info.has_assets);
+
+        let _ = srv.join();
     }
 
     #[test]

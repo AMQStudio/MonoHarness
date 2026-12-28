@@ -228,6 +228,8 @@ impl GatewayRuntime {
             pending_peer_forwards: Vec::new(),
             soul_health: soul_health.clone(),
             pending_progress_checks: Vec::new(),
+            pending_owner_notices: Vec::new(),
+            silent_notified_places: std::collections::BTreeSet::new(),
         };
 
         let owner_join = tokio::spawn(async move {

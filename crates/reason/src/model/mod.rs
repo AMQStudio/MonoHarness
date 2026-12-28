@@ -27,8 +27,8 @@ pub(crate) mod sse;
 mod written_calls;
 
 pub use common::{
-    DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, ExtraHeaderValue,
-    MAX_STREAM_TOTAL_CAP_MS, NO_TIME_LIMIT_MS, OutputLimitProfile,
+    DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_SILENCE_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    ExtraHeaderValue, MAX_STREAM_TOTAL_CAP_MS, NO_TIME_LIMIT_MS, OutputLimitProfile,
     PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ReasoningEffort, UsageFieldPaths,
     validate_extra_header_name,
 };

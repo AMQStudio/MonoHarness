@@ -73,6 +73,7 @@ type WaitPlaces =
 pub struct GatewayModelExecutor {
     live: LiveModel,
     timeout_ms: u64,
+    silence_timeout_ms: u64,
     max_output_tokens: Option<u32>,
     temperature: Option<f32>,
     working_cue_ms: u64,
