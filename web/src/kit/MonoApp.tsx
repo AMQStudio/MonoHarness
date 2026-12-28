@@ -37,6 +37,10 @@ export function MonoApp({
   brandVariant = "harness",
   settingsLinks,
   onShare,
+  sidebarExtra,
+  sidebarFooterExtra,
+  customMainView = null,
+  onSelectNativeChat,
 }: MonoKitComposition & { client?: MonoApiClient }) {
   setBrand(brandVariant);
   const needsSetup = useStore((s) => s.needsSetup);
@@ -105,10 +109,11 @@ export function MonoApp({
   const [still, setStill] = useState(true);
   const lastRightW = useRef(348);
 
-  const phoneChatOpen = phone && Boolean(activePlace) && !scheduled && !settingsOpen;
+  const hasCustomMainView = customMainView != null;
+  const phoneChatOpen = phone && (hasCustomMainView || Boolean(activePlace)) && !scheduled && !settingsOpen;
   const covered = !phone && settingsOpen;
   const leftOpen = !phone && !sidebarCollapsed;
-  const rightOpen = wide && sidePanel.open;
+  const rightOpen = wide && !hasCustomMainView && sidePanel.open;
   const leftW = paneWidths.sidebar ?? DEFAULT_SIDEBAR_WIDTH;
   if (sidePanel.open) {
     lastRightW.current = panelWidthPx(sidePanel.panel, stageW, leftOpen ? leftW : PANE_GAP, paneWidths.panel);
@@ -221,8 +226,24 @@ export function MonoApp({
         >
           {t.skipToMessage}
         </button>
-        <Sidebar canShare={Boolean(onShare)} />
-        <Guard of={activePlace ?? ""}><Chat onShare={onShare} /></Guard>
+        <Sidebar
+          canShare={Boolean(onShare)}
+          sidebarExtra={sidebarExtra}
+          sidebarFooterExtra={sidebarFooterExtra}
+          hasCustomMainView={hasCustomMainView}
+          onSelectNativeChat={onSelectNativeChat}
+        />
+        {hasCustomMainView ? (
+          <div
+            data-chat-stage=""
+            data-testid="custom-main-view"
+            className="mono-chat-stage pointer-events-auto relative h-full min-w-0 flex-1 overflow-hidden max-md:fixed max-md:inset-0 max-md:z-40"
+          >
+            {customMainView}
+          </div>
+        ) : (
+          <Guard of={activePlace ?? ""}><Chat onShare={onShare} /></Guard>
+        )}
       </div>
       <Suspense fallback={null}>
         <Settings visibleSections={visibleSettingsSections} links={settingsLinks} deploymentMode={deploymentMode} />

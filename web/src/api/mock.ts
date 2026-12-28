@@ -1,5 +1,5 @@
 import type { RoleRule,
-  Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  Approval, AttachmentInfo, AuthResult, AuthState, BoardItem, BoardItemInput, BoardItemPatch, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, LearnedSkill, MarketplaceEntry, OwnerReplyResponse, PluginInfo,
   ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TakeoverReturnResponse, TakeoverState, TurnPart, UiMessage,
 } from "./types";
@@ -427,4 +427,58 @@ export async function* mockStreamChat(text: string, signal?: AbortSignal): Async
   }
   yield frame({ type: "part.upsert", part: part("speech:final", { kind: "speech", role: "final", text: body }) });
   yield frame({ type: "turn.status", status: "completed" });
+}
+
+const mockBoards: Record<string, BoardItem[]> = {};
+
+function boardKey(soulId: string, place: string): string {
+  return `${soulId}::${place}`;
+}
+
+export function mockListBoard(soulId: string, place: string): BoardItem[] {
+  return [...(mockBoards[boardKey(soulId, place)] ?? [])].sort(
+    (a, b) => b.updated_at_ms - a.updated_at_ms || b.id.localeCompare(a.id),
+  );
+}
+
+export function mockCreateBoardItem(soulId: string, place: string, input: BoardItemInput): BoardItem {
+  const now = Date.now();
+  const item: BoardItem = {
+    id: nextId("brd"),
+    kind: input.kind,
+    title: input.title.trim().slice(0, 120),
+    body: input.body.trim().slice(0, 2000),
+    created_at_ms: now,
+    updated_at_ms: now,
+  };
+  const key = boardKey(soulId, place);
+  mockBoards[key] = [item, ...(mockBoards[key] ?? [])];
+  return item;
+}
+
+export function mockUpdateBoardItem(soulId: string, place: string, id: string, patch: BoardItemPatch): BoardItem {
+  const key = boardKey(soulId, place);
+  const list = mockBoards[key] ?? [];
+  const idx = list.findIndex((i) => i.id === id);
+  if (idx < 0) throw new Error("board_item_not_found");
+  const prev = list[idx];
+  const updated: BoardItem = {
+    ...prev,
+    ...(patch.kind ? { kind: patch.kind } : {}),
+    ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 120) } : {}),
+    ...(patch.body !== undefined ? { body: patch.body.trim().slice(0, 2000) } : {}),
+    updated_at_ms: Date.now(),
+  };
+  list[idx] = updated;
+  mockBoards[key] = [...list];
+  return updated;
+}
+
+export function mockDeleteBoardItem(soulId: string, place: string, id: string): void {
+  const key = boardKey(soulId, place);
+  mockBoards[key] = (mockBoards[key] ?? []).filter((i) => i.id !== id);
+}
+
+export function mockResetBoards(): void {
+  for (const k of Object.keys(mockBoards)) delete mockBoards[k];
 }
