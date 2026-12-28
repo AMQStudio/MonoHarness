@@ -50,6 +50,7 @@ pub(crate) fn provider_for_registry(
 ) -> Result<GenAiModelProvider, ProviderInitError> {
     let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, "", None);
     cfg.default_timeout_ms = effective_model_timeout_ms(config.runtime.model_timeout_ms);
+    cfg.silent_stream_ms = monoharness_reason::DEFAULT_SILENCE_TIMEOUT_MS;
     cfg.max_retries = config.runtime.model_max_retries;
     cfg.output_limits = config.model.output_limits.clone();
     cfg.output_limit_param = config.model.output_limit_param.clone();

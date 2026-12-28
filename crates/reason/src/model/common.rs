@@ -11,8 +11,12 @@ use crate::secrets::SecretString;
 
 /// Default per-chunk / TTFB idle timeout for SSE streaming responses (45s).
 pub const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 45_000;
+/// Default silence/idle cap (zero bytes received) kept active even when `model_timeout_ms` is `0`
+/// (no total wall-clock limit). Long enough for slow or thinking models to start responding,
+/// short enough that a silent provider never stalls a chat indefinitely (3 min).
+pub const DEFAULT_SILENCE_TIMEOUT_MS: u64 = 180_000;
 /// Stand-in for "no time limit": a model timeout of this size or more never fires
-/// (30 days). Model calls end by finishing, failing at transport level, or user Stop.
+/// (30 days). Model calls end by finishing, failing at transport level, silence timeout, or user Stop.
 pub const NO_TIME_LIMIT_MS: u64 = 30 * 24 * 3_600 * 1_000;
 /// Maximum total duration cap for an actively streaming model call (10m).
 pub const MAX_STREAM_TOTAL_CAP_MS: u64 = 600_000;

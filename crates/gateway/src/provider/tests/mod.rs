@@ -1600,3 +1600,183 @@ async fn compaction_persists_once_reuses_prefix_and_survives_reopen() {
         assert_eq!(w[0], w[1], "system + summary prefix must be byte-identical");
     }
 }
+
+#[tokio::test]
+async fn silent_provider_times_out_under_default_unlimited_config_and_unblocks_next_call() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let url = format!("http://{addr}/v1");
+    let stop_srv = Arc::clone(&stop);
+    let srv = std::thread::spawn(move || {
+        use std::io::Write;
+        // First request: accept and stay completely silent (zero bytes).
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            while !stop_srv.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            drop(stream);
+        }
+        // Second request: answer normally, proving the chat/executor is unblocked.
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"id":"1","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let mut cfg = GatewayConfig::default();
+    assert_eq!(cfg.runtime.model_timeout_ms, 0, "default is unlimited");
+    cfg.model.model = "m".to_owned();
+    let mut genai_cfg = monoharness_reason::GenAiModelConfig::new(
+        monoharness_reason::GenAiDialect::OpenAiChat,
+        url,
+        None,
+    );
+    genai_cfg.default_timeout_ms = effective_model_timeout_ms(cfg.runtime.model_timeout_ms);
+    genai_cfg.silent_stream_ms = 200;
+    genai_cfg.max_retries = 0;
+    let provider =
+        Arc::new(monoharness_reason::GenAiModelProvider::new(genai_cfg).expect("genai provider"));
+
+    let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(1_000)));
+    let budget = DailyBudgetTracker::new(clock.now(), None);
+    let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+    let mut exec = GatewayModelExecutor::with_routes(
+        ModelRoutes::single(provider as Arc<dyn ModelProvider>, &cfg),
+        &cfg,
+        budget,
+        diagnostics,
+        CueRecorder::new(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    exec.set_silence_timeout_ms(250);
+
+    let mut req1 = sample_request(1, "m");
+    req1.timeout_ms = effective_model_timeout_ms(cfg.runtime.model_timeout_ms);
+    let out1 = exec
+        .execute_prepared_cancellable(req1)
+        .await
+        .expect("silent call must return failure");
+    match out1 {
+        Input::ModelFailure { reason, .. } => {
+            assert!(
+                reason.to_ascii_lowercase().contains("idle timeout"),
+                "unexpected failure reason: {reason}"
+            );
+        }
+        other => panic!("expected ModelFailure on silent provider, got {other:?}"),
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let mut req2 = sample_request(2, "m");
+    req2.timeout_ms = effective_model_timeout_ms(cfg.runtime.model_timeout_ms);
+    let out2 = exec
+        .execute_prepared_cancellable(req2)
+        .await
+        .expect("subsequent call must succeed");
+    assert!(matches!(out2, Input::ModelResult { .. }), "{out2:?}");
+
+    let _ = srv.join();
+}
+
+#[tokio::test]
+async fn silent_primary_fails_over_to_fallback_under_unlimited_timeout() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let silent_url = format!("http://{addr}/v1");
+    let stop_srv = Arc::clone(&stop);
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            while !stop_srv.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = stream.flush();
+        }
+    });
+
+    let mut cfg = GatewayConfig::default();
+    cfg.model.model = "m".to_owned();
+    cfg.registry.fallback = crate::config::ModelFallbackConfig {
+        failure_threshold: 1,
+        cooldown_secs: 60,
+        backoff_base_ms: 0,
+        max_retries: 0,
+    };
+    let mut silent_cfg = monoharness_reason::GenAiModelConfig::new(
+        monoharness_reason::GenAiDialect::OpenAiChat,
+        silent_url,
+        None,
+    );
+    silent_cfg.default_timeout_ms = effective_model_timeout_ms(0);
+    silent_cfg.silent_stream_ms = 200;
+    silent_cfg.max_retries = 0;
+    let primary =
+        Arc::new(monoharness_reason::GenAiModelProvider::new(silent_cfg).expect("silent provider"));
+    let fallback = Arc::new(CountingTestProvider::new(
+        "backup-provider",
+        [ok_outcome("backup-provider", "m-backup", 5)],
+    ));
+    let routes = ModelRoutes {
+        main: RouteSpec {
+            fallbacks: vec![RouteSpec {
+                provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                upstream_model: "m-backup".to_owned(),
+                context_window: None,
+                efforts: Vec::new(),
+                model: "m-backup".to_owned(),
+                label: "backup-provider".to_owned(),
+                fallbacks: Vec::new(),
+            }],
+            ..ModelRoutes::single(primary as Arc<dyn ModelProvider>, &cfg).main
+        },
+        fallback_policy: cfg.registry.fallback.clone(),
+        ..ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+    };
+
+    let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(1_000)));
+    let budget = DailyBudgetTracker::new(clock.now(), None);
+    let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+    let mut exec = GatewayModelExecutor::with_routes(
+        routes,
+        &cfg,
+        budget,
+        diagnostics,
+        CueRecorder::new(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    exec.set_silence_timeout_ms(200);
+
+    let mut req = sample_request(1, "m");
+    req.timeout_ms = effective_model_timeout_ms(0);
+    let out = exec
+        .execute_prepared_cancellable(req)
+        .await
+        .expect("fallback must answer");
+    assert!(matches!(out, Input::ModelResult { .. }), "{out:?}");
+    assert_eq!(fallback.call_models().len(), 1);
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
+}

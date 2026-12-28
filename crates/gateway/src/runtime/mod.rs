@@ -170,6 +170,10 @@ struct OwnerTaskContext {
     soul_health: crate::provider::SoulHealthTracker,
     /// Queued async `Classify` progress checks for inter-assistant exchanges.
     pending_progress_checks: Vec<PendingProgressCheck>,
+    /// Owner notices queued inside `process_one`, written once the mutable soul borrow ends.
+    pending_owner_notices: Vec<(String, ActorId, String)>,
+    /// External `(soul_id, place)` pairs already notified about a silent/timed-out provider.
+    silent_notified_places: std::collections::BTreeSet<(String, monoharness_protocol::PlaceId)>,
 }
 
 fn publish_soul_seq(
@@ -855,6 +859,86 @@ fn process_envelope(
     if let Some(soul) = souls.get_mut(target_id) {
         process_one(soul, env, ctx, coord, last_fired_due);
     }
+    let notices = std::mem::take(&mut ctx.pending_owner_notices);
+    if !notices.is_empty() {
+        let now_ms = ctx.clock.now().as_millis();
+        for (soul_id, owner_actor, text) in notices {
+            let item = SeedSessionMessage {
+                role: "assistant".to_owned(),
+                text,
+                timestamp_ms: now_ms,
+                untrusted: false,
+                source: None,
+            };
+            let place = format!("web:{soul_id}");
+            match seed_session_messages_inner(souls, &soul_id, &place, &owner_actor, &[item]) {
+                Ok(written) if written > 0 => {
+                    if let Some(soul) = souls.get(&soul_id) {
+                        publish_soul_seq(
+                            &ctx.event_seqs,
+                            &ctx.souls_changed,
+                            &soul_id,
+                            soul.core.state().last_seq.as_u64(),
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => ctx.diagnostics.log(
+                    ctx.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.model",
+                    &format!("failed to deliver owner silence notice: {err}"),
+                ),
+            }
+        }
+    }
+}
+
+/// Whether `message` is a non-owner external chat failure caused by provider silence/timeout.
+fn is_silence_timeout_detail(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("no response")
+        || lower.contains("no part of the answer")
+}
+
+/// Queues one owner notice when a provider stays silent/times out on someone else's external chat.
+fn queue_owner_silence_notices(
+    ctx: &mut OwnerTaskContext,
+    (soul_id, soul_language): (&str, &str),
+    owner_actor: Option<ActorId>,
+    is_digest_turn: bool,
+    new_events: &[EventRecord],
+    effects: &[Effect],
+) {
+    let dispatched_speak = effects
+        .iter()
+        .any(|e| matches!(e, Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak"));
+    let asks_again = effects.iter().any(|e| matches!(e, Effect::Model { .. }));
+    if dispatched_speak || asks_again || is_digest_turn {
+        return;
+    }
+    let owner = owner_actor.unwrap_or_else(|| ActorId::new("per_owner"));
+    for ev in new_events {
+        let Some(monoharness_core::EventDetail::Failure { detail, .. }) = &ev.detail else {
+            continue;
+        };
+        if ev.kind != EventKind::Failure
+            || detail == crate::provider::CANCELLED_BY_OWNER
+            || !is_silence_timeout_detail(detail)
+            || !ctx.router.is_external_chat_place(Some(soul_id), &ev.place)
+            || ev.origin_actor.actor_id() == &owner
+        {
+            continue;
+        }
+        let key = (soul_id.to_owned(), ev.place.clone());
+        if ctx.silent_notified_places.insert(key) {
+            let text = crate::notices::render_provider_silent(soul_language, ev.place.as_str());
+            ctx.pending_owner_notices
+                .push((soul_id.to_owned(), owner.clone(), text));
+        }
+    }
 }
 
 fn process_one(
@@ -1195,6 +1279,10 @@ fn process_one(
                 {
                     for place in &action.places {
                         (ctx.owed).settled(core.state().soul_actor_id.as_str(), place);
+                        ctx.silent_notified_places.remove(&(
+                            core.state().soul_actor_id.as_str().to_owned(),
+                            place.clone(),
+                        ));
                     }
                 }
             }
@@ -1221,6 +1309,14 @@ fn process_one(
                 &new_events,
                 &effects,
                 now,
+            );
+            queue_owner_silence_notices(
+                ctx,
+                (core.state().soul_actor_id.as_str(), &soul.language),
+                doors.owner(),
+                is_digest_turn,
+                &new_events,
+                &effects,
             );
             let effects_spawned = effects.len();
             if let Some(key) = &message_key

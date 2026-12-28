@@ -156,7 +156,8 @@ pub struct RuntimeConfig {
     pub action_timeout_ms: u64,
     /// # Model Timeout
     /// Optional wall-clock limit for one model call in milliseconds. `0` (the default) means
-    /// no limit: a call ends when it finishes, fails at transport level, or the user stops it.
+    /// no total wall-clock limit while keeping the silence/idle cap active (`DEFAULT_SILENCE_TIMEOUT_MS`),
+    /// so a call ends when it finishes, fails/goes silent, or the user stops it.
     #[schemars(range(min = 0, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub model_timeout_ms: u64,
     /// # Model Max Retries
