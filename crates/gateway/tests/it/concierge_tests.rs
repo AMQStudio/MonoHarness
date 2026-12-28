@@ -758,7 +758,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 22, "expected 22 concierge capabilities");
+    assert_eq!(caps.len(), 23, "expected 23 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -766,6 +766,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_STATUS_DIAGNOSE,
         CAP_SUBSCRIPTION_INFO,
         CAP_SKILL_READ,
+        monoharness_gateway::CAP_BOARD_MANAGE,
     ] {
         let d = by_id.get(ro).expect("readonly cap");
         assert!(
@@ -829,6 +830,10 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         friendly_capability_label(CAP_PEOPLE_MANAGE),
         "Manage People & Links"
     );
+    assert_eq!(
+        friendly_capability_label(monoharness_gateway::CAP_BOARD_MANAGE),
+        "Manage Board"
+    );
 
     let listed = h.owner.capabilities_list();
     let group = listed["groups"]
@@ -839,7 +844,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 22);
+    assert_eq!(group_caps.len(), 23);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -887,6 +892,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_PLUGIN_MANAGE,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
+        monoharness_gateway::CAP_BOARD_MANAGE,
     ] {
         assert!(
             !guest_prompt.contains(&format!("- {cap} ")),
