@@ -282,6 +282,9 @@ pub fn apply_soul_config_overlay(
         if let Some(mcw) = v_obj.get("max_chain_wakes").and_then(|v| v.as_u64()) {
             cfg.valve.max_chain_wakes = mcw as u32;
         }
+        if let Some(mins) = v_obj.get("owner_takeover_minutes").and_then(|v| v.as_u64()) {
+            cfg.valve.owner_takeover_minutes = mins.clamp(1, 1_440) as u32;
+        }
         if let Some(b) = v_obj.get("answer_everyone").and_then(|v| v.as_bool()) {
             cfg.valve.answer_everyone = b;
         }

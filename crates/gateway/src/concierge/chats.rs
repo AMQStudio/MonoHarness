@@ -54,8 +54,11 @@ impl AppMessage {
 
 fn words_of(message: &Value, payload: &[u8]) -> String {
     use monoharness_protocol::app_words::{words_of_change, words_of_thing};
-    // One that only says that the chat is there has no words, and its payload is not for reading.
-    if message["type"] == "chat" || words_of_change(message, None).is_some() {
+    // One that only says that the chat is there, or an internal catch-up prompt, has no chat words.
+    if message["type"] == "chat"
+        || message["catchup"].as_bool() == Some(true)
+        || words_of_change(message, None).is_some()
+    {
         return String::new();
     }
     words_of_thing(message).unwrap_or_else(|| crate::runtime::extract_plain_message_text(payload))

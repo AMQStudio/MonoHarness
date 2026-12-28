@@ -55,7 +55,7 @@ pub(crate) use self::handle::ControlCommand;
 pub use self::handle::MessageSearchHit;
 pub use self::handle::{
     BodyConnectOutcome, GatewayError, GatewayHandle, IngressEnvelope, IngressQueue,
-    SeedSessionMessage, TurnOutcome,
+    SeedSessionMessage, TakeoverSnapshot, TurnOutcome,
 };
 use self::memory_admin::CommitmentListItem;
 pub use self::memory_admin::{PromiseListItem, SoulMemoryStats, promise_list_items};
@@ -692,6 +692,29 @@ async fn run_core_owner_task<S, F>(
         }
         let mut question_ends: Option<Time> = ctx.owed.next();
         for (sid, soul) in souls.iter_mut() {
+            let expired = soul.doors.drain_expired_takeovers(flush_now);
+            if !expired.is_empty() {
+                let owner_actor = soul
+                    .doors
+                    .owner()
+                    .unwrap_or_else(|| ActorId::new("per_owner"));
+                for (place, ended) in expired {
+                    append_takeover_verdict(
+                        soul,
+                        &owner_actor,
+                        &place,
+                        flush_now,
+                        "expired",
+                        Some(&ended),
+                        &ctx,
+                    );
+                    let _ = maybe_trigger_takeover_catchup(soul, &ctx, &place, &ended, flush_now);
+                }
+            }
+            question_ends = question_ends
+                .into_iter()
+                .chain(soul.doors.next_takeover_expiry())
+                .min();
             let coord = wake_by_soul.entry(sid.clone()).or_default();
             // One millisecond later it has run out.
             let end = settle_expired(soul, &mut ctx, coord, flush_now)
@@ -868,17 +891,19 @@ fn process_one(
     if let Input::Percept(message) = &env.input {
         doors.admit_assistant(message);
     }
-    if let Input::Percept(message) = &env.input
-        && monoharness_valve::AppMarks::of(message).is_owner_talking()
-    {
-        // The owner answers there; what the assistant was about to say is dropped.
-        ctx.model_exec.stop_answering(
-            core.state().soul_actor_id.as_str(),
-            message.place.as_str(),
-            &ctx.ingress,
-            now,
-        );
-    }
+    let owner_talking_place = match &env.input {
+        Input::Percept(message) if monoharness_valve::AppMarks::of(message).is_owner_talking() => {
+            // The owner answers there; what the assistant was about to say is dropped.
+            ctx.model_exec.stop_answering(
+                core.state().soul_actor_id.as_str(),
+                message.place.as_str(),
+                &ctx.ingress,
+                now,
+            );
+            Some(message.place.clone())
+        }
+        _ => None,
+    };
     core.set_group_prefixes(&[
         crate::channels::CHANNEL_PLACE_PREFIX,
         crate::channels::PAIR_PLACE_PREFIX,
@@ -950,6 +975,20 @@ fn process_one(
     ctx.stats.exit_step();
     persist_door_approval_events(core, doors, ctx);
     let pending_digests = doors.take_pending_digest_holds();
+    if let Some(place) = owner_talking_place
+        && let Some(entry) = doors.takeover_for(&place, now)
+    {
+        let owner_actor = doors.owner().unwrap_or_else(|| ActorId::new("per_owner"));
+        append_takeover_verdict_on_core(
+            core,
+            &owner_actor,
+            &place,
+            now,
+            "takeover",
+            Some(&entry),
+            ctx,
+        );
+    }
     let new_events = if core.state().last_seq > prev_seq {
         let latest_seq = core
             .store()
@@ -1601,6 +1640,253 @@ async fn handle_control_command(
             let _ = reply.send(Some(out));
             false
         }
+        ControlCommand::TakeoverStatus {
+            soul_id,
+            place,
+            reply,
+        } => {
+            let sid = soul_id.as_deref().unwrap_or(default_id);
+            let now = ctx.clock.now();
+            let place_id = PlaceId::new(&place);
+            let can_reply = crate::concierge::chats::is_connected_app(&place)
+                && ctx.router.can_reply_to_place(Some(sid), &place_id);
+            let (entry, default_minutes) = souls.get(sid).map_or(
+                (
+                    None,
+                    ctx.base_config.valve.owner_takeover_minutes.clamp(1, 1440),
+                ),
+                |soul| {
+                    (
+                        soul.doors.takeover_for(&place_id, now),
+                        soul.doors.takeover_duration_minutes(),
+                    )
+                },
+            );
+            let _ = reply.send(build_takeover_snapshot(
+                &place,
+                entry.as_ref(),
+                default_minutes,
+                can_reply,
+                now.as_millis(),
+            ));
+            false
+        }
+        ControlCommand::TakeoverStart {
+            soul_id,
+            place,
+            duration_minutes,
+            source,
+            reply,
+        } => {
+            let res = async {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                ensure_soul_bundle(souls, &args, &soul_id)
+                    .await
+                    .map_err(GatewayError::Core)?;
+                let now = ctx.clock.now();
+                let place_id = PlaceId::new(&place);
+                let can_reply = crate::concierge::chats::is_connected_app(&place)
+                    && ctx.router.can_reply_to_place(Some(&soul_id), &place_id);
+                let soul = souls
+                    .get_mut(&soul_id)
+                    .ok_or_else(|| GatewayError::Core(format!("unknown soul '{soul_id}'")))?;
+                ctx.model_exec
+                    .stop_answering(&soul_id, &place, &ctx.ingress, now);
+                let default_minutes = soul.doors.takeover_duration_minutes();
+                let entry = soul
+                    .doors
+                    .set_takeover(place_id.clone(), now, duration_minutes, source)
+                    .unwrap_or(monoharness_valve::PlaceTakeover {
+                        started_at: now,
+                        expires_at: now.saturating_add_ms(
+                            u64::from(duration_minutes.unwrap_or(default_minutes).clamp(1, 1440))
+                                * 60_000,
+                        ),
+                        duration_minutes: duration_minutes
+                            .unwrap_or(default_minutes)
+                            .clamp(1, 1440),
+                        source,
+                    });
+                let owner_actor = soul
+                    .doors
+                    .owner()
+                    .unwrap_or_else(|| ActorId::new("per_owner"));
+                append_takeover_verdict(
+                    soul,
+                    &owner_actor,
+                    &place_id,
+                    now,
+                    "takeover",
+                    Some(&entry),
+                    ctx,
+                );
+                Ok(build_takeover_snapshot(
+                    &place,
+                    Some(&entry),
+                    default_minutes,
+                    can_reply,
+                    now.as_millis(),
+                ))
+            }
+            .await;
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::TakeoverReturn {
+            soul_id,
+            place,
+            reply,
+        } => {
+            let res = async {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                ensure_soul_bundle(souls, &args, &soul_id)
+                    .await
+                    .map_err(GatewayError::Core)?;
+                let now = ctx.clock.now();
+                let place_id = PlaceId::new(&place);
+                let can_reply = crate::concierge::chats::is_connected_app(&place)
+                    && ctx.router.can_reply_to_place(Some(&soul_id), &place_id);
+                let soul = souls
+                    .get_mut(&soul_id)
+                    .ok_or_else(|| GatewayError::Core(format!("unknown soul '{soul_id}'")))?;
+                let default_minutes = soul.doors.takeover_duration_minutes();
+                let prior = soul.doors.clear_takeover(&place_id);
+                let catchup_triggered = if let Some(ended) = prior {
+                    let owner_actor = soul
+                        .doors
+                        .owner()
+                        .unwrap_or_else(|| ActorId::new("per_owner"));
+                    append_takeover_verdict(
+                        soul,
+                        &owner_actor,
+                        &place_id,
+                        now,
+                        "return",
+                        Some(&ended),
+                        ctx,
+                    );
+                    maybe_trigger_takeover_catchup(soul, ctx, &place_id, &ended, now)
+                } else {
+                    false
+                };
+                Ok((
+                    build_takeover_snapshot(
+                        &place,
+                        None,
+                        default_minutes,
+                        can_reply,
+                        now.as_millis(),
+                    ),
+                    catchup_triggered,
+                ))
+            }
+            .await;
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::RecordOwnerReply {
+            soul_id,
+            place,
+            owner_actor,
+            text,
+            timestamp_ms,
+            reply,
+        } => {
+            let res = async {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                ensure_soul_bundle(souls, &args, &soul_id)
+                    .await
+                    .map_err(GatewayError::Core)?;
+                let now = Time::from_millis(timestamp_ms);
+                let place_id = PlaceId::new(&place);
+                let can_reply = crate::concierge::chats::is_connected_app(&place)
+                    && ctx.router.can_reply_to_place(Some(&soul_id), &place_id);
+                let soul = souls
+                    .get_mut(&soul_id)
+                    .ok_or_else(|| GatewayError::Core(format!("unknown soul '{soul_id}'")))?;
+                ctx.model_exec
+                    .stop_answering(&soul_id, &place, &ctx.ingress, now);
+                let audience = soul
+                    .core
+                    .store()
+                    .read_place_tail(&place_id, &[EventKind::Percept], None, 5)
+                    .ok()
+                    .and_then(|tail| {
+                        tail.into_iter()
+                            .rev()
+                            .find(|e| !e.audience.is_empty())
+                            .map(|e| e.audience)
+                    })
+                    .unwrap_or_else(|| Audience::new([owner_actor.clone()]));
+                let msg_id = format!(
+                    "webui-owner-{timestamp_ms}-{}",
+                    soul.core.state().last_seq.as_u64()
+                );
+                let payload_json = serde_json::json!({
+                    "type": "text",
+                    "text": text,
+                    "from_me": true,
+                    "source": "webui_takeover",
+                    "message_id": msg_id,
+                });
+                let payload_bytes = serde_json::to_vec(&payload_json)
+                    .map_err(|e| GatewayError::Core(e.to_string()))?;
+                let rec = EventRecord::new_root(
+                    EventKind::Percept,
+                    now,
+                    owner_actor.clone(),
+                    place_id.clone(),
+                    audience,
+                    monoharness_protocol::OriginActor::new(owner_actor.clone()),
+                    monoharness_protocol::Taint::Trusted,
+                    monoharness_core::NumericFeatures::default(),
+                    monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+                    Vec::new(),
+                    None,
+                );
+                let event_id = soul
+                    .core
+                    .append_seeded_event(rec)
+                    .map_err(|e| GatewayError::Core(e.to_string()))?;
+                let default_minutes = soul.doors.takeover_duration_minutes();
+                let entry = soul
+                    .doors
+                    .set_takeover(
+                        place_id.clone(),
+                        now,
+                        None,
+                        monoharness_valve::TakeoverSource::Explicit,
+                    )
+                    .unwrap_or(monoharness_valve::PlaceTakeover {
+                        started_at: now,
+                        expires_at: now.saturating_add_ms(u64::from(default_minutes) * 60_000),
+                        duration_minutes: default_minutes,
+                        source: monoharness_valve::TakeoverSource::Explicit,
+                    });
+                append_takeover_verdict(
+                    soul,
+                    &owner_actor,
+                    &place_id,
+                    now,
+                    "takeover",
+                    Some(&entry),
+                    ctx,
+                );
+                Ok((
+                    event_id.as_u64(),
+                    build_takeover_snapshot(
+                        &place,
+                        Some(&entry),
+                        default_minutes,
+                        can_reply,
+                        now.as_millis(),
+                    ),
+                ))
+            }
+            .await;
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::HardForget {
             actors,
             reason,
@@ -1636,6 +1922,253 @@ fn sync_peer_loop_state(state: &monoharness_core::CoreState, doors: &mut dyn Doo
         .chain([ActorId::new("director")])
         .collect();
     doors.admit_assistants(of_the_owner);
+}
+
+/// Projects an optional [`monoharness_valve::PlaceTakeover`] into the wire [`TakeoverSnapshot`].
+pub(crate) fn build_takeover_snapshot(
+    place: &str,
+    entry: Option<&monoharness_valve::PlaceTakeover>,
+    default_minutes: u32,
+    can_reply: bool,
+    now_ms: u64,
+) -> TakeoverSnapshot {
+    if let Some(t) = entry.filter(|t| now_ms < t.expires_at.as_millis()) {
+        let expires_ms = t.expires_at.as_millis();
+        let remaining_seconds = expires_ms.saturating_sub(now_ms).div_ceil(1_000);
+        let source = match t.source {
+            monoharness_valve::TakeoverSource::Explicit => "explicit",
+            monoharness_valve::TakeoverSource::OwnerReply => "owner_reply",
+        };
+        TakeoverSnapshot {
+            place: place.to_owned(),
+            active: true,
+            holder: "owner".to_owned(),
+            expires_at_ms: Some(expires_ms),
+            remaining_seconds,
+            duration_minutes: t.duration_minutes,
+            can_reply,
+            started_at_ms: Some(t.started_at.as_millis()),
+            source: Some(source.to_owned()),
+        }
+    } else {
+        TakeoverSnapshot {
+            place: place.to_owned(),
+            active: false,
+            holder: "assistant".to_owned(),
+            expires_at_ms: None,
+            remaining_seconds: 0,
+            duration_minutes: default_minutes.clamp(1, 1440),
+            can_reply,
+            started_at_ms: None,
+            source: None,
+        }
+    }
+}
+
+fn append_takeover_verdict(
+    soul: &mut Soul,
+    owner_actor: &ActorId,
+    place: &PlaceId,
+    now: Time,
+    action: &str,
+    entry: Option<&monoharness_valve::PlaceTakeover>,
+    ctx: &OwnerTaskContext,
+) {
+    append_takeover_verdict_on_core(&mut soul.core, owner_actor, place, now, action, entry, ctx);
+}
+
+fn append_takeover_verdict_on_core<S: monoharness_core::Store>(
+    core: &mut monoharness_core::Core<S>,
+    owner_actor: &ActorId,
+    place: &PlaceId,
+    now: Time,
+    action: &str,
+    entry: Option<&monoharness_valve::PlaceTakeover>,
+    ctx: &OwnerTaskContext,
+) {
+    let payload_json = match (action, entry) {
+        ("takeover", Some(t)) => {
+            let source = match t.source {
+                monoharness_valve::TakeoverSource::Explicit => "explicit",
+                monoharness_valve::TakeoverSource::OwnerReply => "owner_reply",
+            };
+            serde_json::json!({
+                "action": "takeover",
+                "started_at_ms": t.started_at.as_millis(),
+                "expires_at_ms": t.expires_at.as_millis(),
+                "duration_minutes": t.duration_minutes,
+                "source": source,
+            })
+        }
+        _ => serde_json::json!({ "action": action }),
+    };
+    let payload_bytes = serde_json::to_vec(&payload_json).unwrap_or_default();
+    let rec = EventRecord::new_root(
+        EventKind::DoorVerdict,
+        now,
+        owner_actor.clone(),
+        place.clone(),
+        Audience::new([owner_actor.clone()]),
+        monoharness_protocol::OriginActor::new(owner_actor.clone()),
+        monoharness_protocol::Taint::Trusted,
+        monoharness_core::NumericFeatures::default(),
+        monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+        Vec::new(),
+        Some(monoharness_core::EventDetail::DoorVerdict {
+            door: monoharness_core::DoorKind::Inbound,
+            target_event_id: None,
+            rule: monoharness_valve::TAKEOVER_RULE.to_owned(),
+            verdict: action.to_owned(),
+            removed_ids: Vec::new(),
+        }),
+    );
+    if core.append_seeded_event(rec).is_ok() {
+        let latest_seq = core
+            .store()
+            .last_seq()
+            .unwrap_or(core.state().last_seq)
+            .as_u64();
+        publish_soul_seq(
+            &ctx.event_seqs,
+            &ctx.souls_changed,
+            core.state().soul_actor_id.as_str(),
+            latest_seq,
+        );
+    }
+}
+
+/// Queues a catch-up reasoning wake when takeover ends and inbound messages arrived during the
+/// takeover window that the assistant has not answered yet.
+fn maybe_trigger_takeover_catchup(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    place: &PlaceId,
+    ended: &monoharness_valve::PlaceTakeover,
+    now: Time,
+) -> bool {
+    let start_ms = ended.started_at.as_millis();
+    let end_ms = now.as_millis();
+    let Ok(events) = soul.core.store().read_place_tail(
+        place,
+        &[EventKind::Percept, EventKind::Action],
+        None,
+        250,
+    ) else {
+        return false;
+    };
+    let mut last_assistant_speak_ms = 0u64;
+    let mut window_messages: Vec<(bool, String, String)> = Vec::new();
+    let mut latest_inbound: Option<EventRecord> = None;
+    let mut latest_inbound_ms = 0u64;
+    let mut chat_kind: Option<String> = None;
+    let mut chat_title: Option<String> = None;
+
+    for ev in &events {
+        let ts = ev.timestamp_ms.as_millis();
+        if ev.kind == EventKind::Action {
+            if matches!(
+                &ev.detail,
+                Some(monoharness_core::EventDetail::Action { capability_id, .. })
+                    if capability_id.as_str() == "chat.speak"
+            ) {
+                last_assistant_speak_ms = last_assistant_speak_ms.max(ts);
+            }
+            continue;
+        }
+        if ts < start_ms || ts > end_ms {
+            continue;
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_slice(ev.payload.as_bytes()).unwrap_or_default();
+        if parsed["history"].as_bool() == Some(true)
+            || parsed["catchup"].as_bool() == Some(true)
+            || parsed["type"].as_str() == Some("reaction")
+        {
+            continue;
+        }
+        let text = extract_plain_message_text(ev.payload.as_bytes());
+        if text.is_empty() {
+            continue;
+        }
+        let from_me =
+            monoharness_valve::AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
+                .from_me;
+        let sender = if from_me {
+            "Owner".to_owned()
+        } else {
+            if let Some(k) = parsed["chat_kind"].as_str() {
+                chat_kind = Some(k.to_owned());
+            }
+            if let Some(t) = parsed["chat_title"].as_str() {
+                chat_title = Some(t.to_owned());
+            }
+            latest_inbound = Some(ev.clone());
+            latest_inbound_ms = latest_inbound_ms.max(ts);
+            parsed["sender_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Customer")
+                .to_owned()
+        };
+        window_messages.push((from_me, sender, text));
+    }
+
+    let Some(inbound) = latest_inbound else {
+        return false;
+    };
+    if latest_inbound_ms <= last_assistant_speak_ms {
+        return false;
+    }
+
+    let skip = window_messages.len().saturating_sub(40);
+    let mut transcript = String::new();
+    for (from_me, sender, text) in window_messages.into_iter().skip(skip) {
+        let clipped: String = text.chars().take(300).collect();
+        let line = if from_me {
+            format!("- Owner (answered during takeover): {clipped}\n")
+        } else {
+            format!("- {sender}: {clipped}\n")
+        };
+        if transcript.len() + line.len() > 4_000 {
+            break;
+        }
+        transcript.push_str(&line);
+    }
+    let prompt_text = format!(
+        "[Catch-up after owner takeover ended]\nMessages during takeover (oldest first):\n{transcript}\nReview the messages above carefully. Do NOT repeat or contradict anything the owner already answered. If everything is already handled by the owner, reply with NO_REPLY. Otherwise, answer only what is still unanswered concisely."
+    );
+    let mut payload = serde_json::json!({
+        "type": "text",
+        "catchup": true,
+        "text": prompt_text,
+        "takeover_started_at_ms": start_ms,
+        "takeover_ended_at_ms": end_ms,
+    });
+    if let Some(k) = chat_kind {
+        payload["chat_kind"] = serde_json::Value::String(k);
+    }
+    if let Some(t) = chat_title {
+        payload["chat_title"] = serde_json::Value::String(t);
+    }
+    let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let soul_actor = soul.core.state().soul_actor_id.clone();
+    let mut percept = monoharness_protocol::Percept::minimal(
+        inbound.actor,
+        place.clone(),
+        inbound.audience,
+        now,
+        monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+    );
+    percept.taint = monoharness_protocol::Taint::Untrusted;
+    percept.addressees = vec![soul_actor.clone()];
+    ctx.ingress
+        .try_submit_for_soul(
+            Some(soul_actor.as_str().to_owned()),
+            Input::Percept(Box::new(percept)),
+            None,
+        )
+        .is_ok()
 }
 
 /// Wakes who answers after `member`, when several answer the same message in a channel.

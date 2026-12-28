@@ -126,6 +126,7 @@ GatewayConfig {
             "6",
         ),
         proactive_cap: true,
+        owner_takeover_minutes: 15,
     },
     identity: IdentityConfig {
         heuristic_merge_enabled: false,

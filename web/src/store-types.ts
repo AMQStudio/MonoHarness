@@ -2,7 +2,7 @@
 import type { Quoted,
   AliasModel, Approval, AttachmentInfo, AuthState, ChannelBody, Conversation, LocaleSetting, MarketplaceEntry,
   PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Soul, SoulBody, StatusResponse,
-  ThemeSetting, UiMessage,
+  TakeoverState, ThemeSetting, UiMessage,
 } from "./api/types";
 
 export const SETTINGS_SECTIONS = ["general", "models", "assistants", "permissions", "plugins", "advanced"] as const;
@@ -100,6 +100,12 @@ export interface State {
   processingPlaces: Record<string, boolean>;
   /** Chats whose turn is parked on an approval or a question. */
   waitingPlaces: Record<string, boolean>;
+  /** Per-conversation owner takeover state for connected-app chats. */
+  takeoverByPlace: Record<string, TakeoverState>;
+  /** Places with an in-flight takeover, return, or owner-reply request. */
+  takeoverPendingByPlace: Record<string, boolean>;
+  /** Polite screen-reader announcement for takeover state transitions (never ticking seconds). */
+  takeoverAnnouncement: { place: string; text: string } | null;
   /** The event stream could not be reached at the last attempt. */
   connectionLost: boolean;
   unreadPlaces: Record<string, number>;
@@ -188,6 +194,14 @@ export interface State {
   submit: (text: string) => Promise<void>;
   /** `place` sends to that chat without the files waiting at the composer. */
   sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[]; place?: string }) => Promise<void>;
+  /** Fetches the current owner takeover state of a connected-app chat. */
+  loadTakeover: (place: string) => Promise<void>;
+  /** Pauses the assistant in a connected-app chat so the owner can answer directly. */
+  takeoverChat: (place: string, durationMinutes?: number) => Promise<boolean>;
+  /** Returns a taken-over connected-app chat back to its assistant immediately. */
+  returnToAssistant: (place: string) => Promise<boolean>;
+  /** Sends a direct reply as the owner to a connected-app chat and resets the takeover timer. */
+  sendOwnerReply: (text: string, place?: string) => Promise<boolean>;
   cancelStream: () => Promise<void>;
   regenerate: () => Promise<void>;
   addPendingFiles: (files: File[]) => void;

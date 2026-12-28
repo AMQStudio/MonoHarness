@@ -104,7 +104,36 @@ export interface Job {
 /** What people with a role may do; the patterns name abilities, `*` stands for any ending. */
 export interface RoleRule { base: string; allow: string[]; deny: string[]; label?: string }
 
-/** `app` is a chat of a connected app, such as WhatsApp. */
+/** Who is currently answering a connected-app chat. */
+export type TakeoverHolder = "owner" | "assistant";
+export type TakeoverSource = "explicit" | "owner_reply" | null;
+
+/** Per-conversation owner takeover state for a connected-app chat. */
+export interface TakeoverState {
+  place: string;
+  active: boolean;
+  holder: TakeoverHolder;
+  expires_at_ms: number | null;
+  remaining_seconds: number;
+  duration_minutes: number;
+  can_reply: boolean;
+  started_at_ms: number | null;
+  source: TakeoverSource;
+}
+
+export interface TakeoverReturnResponse extends TakeoverState {
+  catchup_triggered: boolean;
+}
+
+export interface OwnerReplyResponse {
+  place: string;
+  message_id: string;
+  text: string;
+  timestamp_ms: number;
+  takeover: TakeoverState;
+}
+
+/** `app` is a chat of a connected app. */
 export type ChatKind = "contact" | "channel" | "pair" | "app" | "other";
 
 /**
@@ -132,6 +161,8 @@ export interface Conversation {
   folder?: string;
   /** The plugin whose app it is in. */
   plugin?: string;
+  /** Owner takeover state for a connected-app chat, when known. */
+  takeover?: TakeoverState;
 }
 
 /** What can be set on a channel. */

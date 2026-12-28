@@ -60,6 +60,7 @@ mod skills;
 mod soul_photo;
 mod souls;
 mod status;
+mod takeover;
 mod tasks;
 mod turn_driver;
 mod turn_effects;
@@ -67,7 +68,7 @@ mod turn_error;
 pub use self::{
     approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
     plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
-    soul_photo::*, souls::*, status::*, tasks::*,
+    soul_photo::*, souls::*, status::*, takeover::*, tasks::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -308,6 +309,12 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/proposals/{id}", post(proposal_action_handler))
         .route("/places/{place}/quiet", get(place_quiet_handler))
         .route("/sessions/{place}/chat", post(chat_handler))
+        .route(
+            "/sessions/{place}/takeover",
+            get(takeover_get_handler).post(takeover_start_handler),
+        )
+        .route("/sessions/{place}/return", post(takeover_return_handler))
+        .route("/sessions/{place}/owner-reply", post(owner_reply_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))
         .route("/turns/feedback", post(feedback_handler))

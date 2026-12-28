@@ -213,10 +213,27 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                             } else if (kind == "doorverdict" || kind == "door_verdict")
                                 && !place.is_empty()
                             {
+                                let rule = detail_field(ev, "rule")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
                                 let verdict = detail_field(ev, "verdict")
                                     .and_then(Value::as_str)
                                     .unwrap_or("");
-                                if verdict.starts_with("hold:") {
+                                if rule == monoharness_valve::TAKEOVER_RULE {
+                                    if let Ok(takeover) =
+                                        st.owner.takeover_status(Some(sid), &place).await
+                                    {
+                                        derived_events.push(sse_event(
+                                            "takeover.changed",
+                                            &json!({
+                                                "type": "takeover.changed",
+                                                "place": place,
+                                                "soul_id": sid,
+                                                "takeover": takeover,
+                                            }),
+                                        ));
+                                    }
+                                } else if verdict.starts_with("hold:") {
                                     let action_id = detail_field(ev, "action_id")
                                         .and_then(Value::as_str)
                                         .unwrap_or("");

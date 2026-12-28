@@ -54,7 +54,6 @@ actions into non-retrying `PendingApproval` (`max_retry_on_held = 0`) under slid
 - **THEN** excess actions settle immediately as `refused` (`oversight_budget_exhausted`) with at most one prompt per held item
 
 ### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
-### Requirement: Three-door taint quarantine blocks privilege escalation cleanly
 Whenever turn taint is below `Trusted` (`Taint::Untrusted`), the action door
 SHALL hold or refuse every `R_2`/`R_3`, cross-audience, `procedure`-writing, or
 identity-changing action absent owner `ApprovalGrant(H_act)` or `DeclassToken`, while blocking

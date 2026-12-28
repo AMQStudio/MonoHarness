@@ -48,6 +48,7 @@ fn wanted_settings(
         ("quiet_hours", "valve.quiet_hours"),
         ("quiet_hours_start", "valve.quiet_hours_start"),
         ("quiet_hours_end", "valve.quiet_hours_end"),
+        ("owner_takeover_minutes", "valve.owner_takeover_minutes"),
     ] {
         if let Some(v) = flattened.remove(bare) {
             flattened.entry(canonical.to_owned()).or_insert(v);

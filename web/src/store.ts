@@ -11,7 +11,8 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, Soul, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, MessagePage, ParkReason, Conversation, Quoted, Soul, TakeoverState, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import { normTakeover } from "./api/normalize";
 import { detectLocale, DICTS, productName } from "./i18n";
 import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
 import { effortOf, modelInUse } from "./lib/models";
@@ -30,6 +31,26 @@ export { applyTheme } from "./store-persist";
 
 export function chatAt(s: Pick<State, "conversations">, place: string | null): Conversation | undefined {
   return s.conversations.find((c) => c.place === place);
+}
+
+export function takeoverAt(
+  s: Pick<State, "conversations" | "takeoverByPlace">,
+  place: string | null,
+): TakeoverState | undefined {
+  if (!place) return undefined;
+  return s.takeoverByPlace[place] ?? chatAt(s, place)?.takeover;
+}
+
+function patchTakeover(s: State, place: string, next: TakeoverState): Pick<State, "takeoverByPlace" | "conversations"> {
+  return {
+    takeoverByPlace: { ...s.takeoverByPlace, [place]: next },
+    ...patchChat(s, place, { takeover: next }),
+  };
+}
+
+function assistantNameFor(s: Pick<State, "conversations" | "souls">, place: string): string {
+  const mainId = chatAt(s, place)?.main;
+  return s.souls.find((x) => x.id === mainId)?.name ?? "Mono";
 }
 
 function patchChat(s: State, place: string, patch: Partial<Conversation>): Pick<State, "conversations"> {
@@ -881,6 +902,9 @@ export const useStore = create<State>((set, get) => ({
   streamingByPlace: {},
   processingPlaces: {},
   waitingPlaces: {},
+  takeoverByPlace: {},
+  takeoverPendingByPlace: {},
+  takeoverAnnouncement: null,
   connectionLost: false,
   unreadPlaces: {},
   promiseAlertsByPlace: {},
@@ -1114,7 +1138,10 @@ export const useStore = create<State>((set, get) => ({
     // What happened meanwhile was not heard here.
     const catchUp = () => {
       const { activePlace } = get();
-      if (activePlace) rereadMessages(activePlace, set, get);
+      if (activePlace) {
+        rereadMessages(activePlace, set, get);
+        if (chatAt(get(), activePlace)?.kind === "app") void get().loadTakeover(activePlace);
+      }
       void get().loadConversations();
       void get().loadAssistants();
       void get().loadApprovals();
@@ -1153,6 +1180,21 @@ export const useStore = create<State>((set, get) => ({
         if (asks || evType === "approval.resolved" || evType.startsWith("turn.")) set((s) => waitingPatch(s, evPlace, asks));
         if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
           set((s) => patchChat(s, evPlace, { title: String(ev.title) }));
+        }
+        if (evType === "takeover.changed" && ev.takeover && typeof ev.takeover === "object") {
+          const prev = takeoverAt(get(), evPlace);
+          const next = normTakeover(ev.takeover as Record<string, unknown>, evPlace);
+          const t = DICTS[get().resolvedLocale];
+          const assistant = assistantNameFor(get(), evPlace);
+          const notice = prev?.active && !next.active
+            ? t.takeoverAnnounceExpired.replace("{assistant}", assistant)
+            : !prev?.active && next.active
+              ? t.takeoverAnnounceStarted.replace("{assistant}", assistant).replace("{minutes}", String(next.duration_minutes))
+              : undefined;
+          set((s) => ({
+            ...patchTakeover(s, evPlace, next),
+            ...(notice && s.activePlace === evPlace ? { takeoverAnnouncement: { place: evPlace, text: notice } } : {}),
+          }));
         }
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
         const isTurnDone = evType === "turn.completed" || evType === "chat.completed";
@@ -1250,10 +1292,17 @@ export const useStore = create<State>((set, get) => ({
       // An app that was just connected brings its name and logo along; both were unknown before.
       const known = new Set(get().conversations.map((c) => c.plugin));
       if (conversations.some((c) => c.plugin && !known.has(c.plugin) && !get().plugins.find((p) => p.id === c.plugin)?.icon_svg)) void get().loadPlugins();
-      set((s) => ({
-        conversations,
-        unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),
-      }));
+      set((s) => {
+        const nextTakeovers = { ...s.takeoverByPlace };
+        for (const c of conversations) {
+          if (c.takeover) nextTakeovers[c.place] = c.takeover;
+        }
+        return {
+          conversations,
+          takeoverByPlace: nextTakeovers,
+          unreadPlaces: Object.fromEntries(conversations.flatMap((c) => (c.place !== s.activePlace && c.unread_count > 0 ? [[c.place, c.unread_count]] : []))),
+        };
+      });
       // The open chat was deleted elsewhere: on another page, or by an assistant.
       if (isGone) {
         if (isPhoneViewport()) get().closeChat();
@@ -1347,6 +1396,7 @@ export const useStore = create<State>((set, get) => ({
       };
     });
     void get().loadContexts();
+    if (chatAt(get(), place)?.kind === "app") void get().loadTakeover(place);
     try {
       const page = await api.listMessages(place);
       const hydrated = page.messages;
@@ -1506,6 +1556,10 @@ export const useStore = create<State>((set, get) => ({
         delete nextStreaming[place];
         const nextByPlace = { ...s.messagesByPlace };
         delete nextByPlace[place];
+        const nextTakeovers = { ...s.takeoverByPlace };
+        delete nextTakeovers[place];
+        const nextTakeoverPending = { ...s.takeoverPendingByPlace };
+        delete nextTakeoverPending[place];
         placeAssistantCache.delete(place);
         const drafts = { ...s.drafts };
         delete drafts[place];
@@ -1517,6 +1571,8 @@ export const useStore = create<State>((set, get) => ({
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
           loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
           messagesByPlace: nextByPlace,
+          takeoverByPlace: nextTakeovers,
+          takeoverPendingByPlace: nextTakeoverPending,
           drafts,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
@@ -1658,6 +1714,145 @@ export const useStore = create<State>((set, get) => ({
       // The failed turn is on record; the retry takes its place, so the message is there once.
       const replaces = turnResult.turnId ? { replaces_turn: turnResult.turnId } : {};
       await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get);
+    }
+  },
+
+  loadTakeover: async (place) => {
+    if (!place || typeof api.getTakeover !== "function") return;
+    try {
+      const prev = takeoverAt(get(), place);
+      const next = await api.getTakeover(place);
+      const t = DICTS[get().resolvedLocale];
+      const assistant = assistantNameFor(get(), place);
+      set((s) => ({
+        ...patchTakeover(s, place, next),
+        ...(prev?.active && !next.active && s.activePlace === place
+          ? { takeoverAnnouncement: { place, text: t.takeoverAnnounceExpired.replace("{assistant}", assistant) } }
+          : {}),
+      }));
+    } catch { /* non-app or offline: keep current state */ }
+  },
+
+  takeoverChat: async (place, durationMinutes) => {
+    if (!place || get().takeoverPendingByPlace[place]) return false;
+    set((s) => ({ takeoverPendingByPlace: { ...s.takeoverPendingByPlace, [place]: true } }));
+    try {
+      const next = await api.takeoverChat(place, durationMinutes);
+      const t = DICTS[get().resolvedLocale];
+      const assistant = assistantNameFor(get(), place);
+      set((s) => ({
+        ...patchTakeover(s, place, next),
+        takeoverAnnouncement: {
+          place,
+          text: t.takeoverAnnounceStarted
+            .replace("{assistant}", assistant)
+            .replace("{minutes}", String(next.duration_minutes)),
+        },
+      }));
+      return true;
+    } catch (e) {
+      const t = DICTS[get().resolvedLocale];
+      const msg = e instanceof ApiRequestError && e.message ? e.message : t.takeoverActionFailed;
+      get().toast("err", msg);
+      return false;
+    } finally {
+      set((s) => {
+        const nextPending = { ...s.takeoverPendingByPlace };
+        delete nextPending[place];
+        return { takeoverPendingByPlace: nextPending };
+      });
+    }
+  },
+
+  returnToAssistant: async (place) => {
+    if (!place || get().takeoverPendingByPlace[place]) return false;
+    set((s) => ({ takeoverPendingByPlace: { ...s.takeoverPendingByPlace, [place]: true } }));
+    try {
+      const next = await api.returnToAssistant(place);
+      const t = DICTS[get().resolvedLocale];
+      const assistant = assistantNameFor(get(), place);
+      set((s) => ({
+        ...patchTakeover(s, place, next),
+        takeoverAnnouncement: { place, text: t.takeoverAnnounceReturned.replace("{assistant}", assistant) },
+      }));
+      return true;
+    } catch (e) {
+      const t = DICTS[get().resolvedLocale];
+      const msg = e instanceof ApiRequestError && e.message ? e.message : t.takeoverActionFailed;
+      get().toast("err", msg);
+      return false;
+    } finally {
+      set((s) => {
+        const nextPending = { ...s.takeoverPendingByPlace };
+        delete nextPending[place];
+        return { takeoverPendingByPlace: nextPending };
+      });
+    }
+  },
+
+  sendOwnerReply: async (text, place) => {
+    const targetPlace = place ?? get().activePlace;
+    const trimmed = text.trim();
+    if (!targetPlace || !trimmed || get().takeoverPendingByPlace[targetPlace]) return false;
+    const previousDraft = get().drafts[targetPlace] ?? "";
+    set((s) => {
+      const drafts = { ...s.drafts };
+      delete drafts[targetPlace];
+      persistDrafts(drafts);
+      return { drafts, takeoverPendingByPlace: { ...s.takeoverPendingByPlace, [targetPlace]: true } };
+    });
+    try {
+      const res = await api.sendOwnerReply(targetPlace, trimmed);
+      const sentMsg: UiMessage = {
+        id: res.message_id,
+        role: "user",
+        text: res.text,
+        created_at: new Date(res.timestamp_ms).toISOString(),
+        sent_at: res.timestamp_ms,
+        app: { type: "text" },
+      };
+      set((s) => {
+        const nextProc = { ...s.processingPlaces };
+        delete nextProc[targetPlace];
+        const nextByPlace = patchPlaceMessagesState(s, targetPlace, (msgs) =>
+          msgs.some((m) => m.id === sentMsg.id) ? msgs : [...msgs, sentMsg],
+        );
+        return {
+          ...nextByPlace,
+          ...patchTakeover(s, targetPlace, res.takeover),
+          conversations: s.conversations.map((c) =>
+            c.place === targetPlace
+              ? { ...c, takeover: res.takeover, last_message: { text: res.text, from: "person", timestamp_ms: res.timestamp_ms } }
+              : c,
+          ),
+          processingPlaces: nextProc,
+        };
+      });
+      return true;
+    } catch (e) {
+      if (!get().drafts[targetPlace]) {
+        set((s) => {
+          const drafts = { ...s.drafts, [targetPlace]: previousDraft || trimmed };
+          persistDrafts(drafts);
+          return { drafts };
+        });
+      }
+      const t = DICTS[get().resolvedLocale];
+      const code = e instanceof ApiRequestError ? e.code : undefined;
+      const errText =
+        code === "app_not_connected" || code === "send_failed"
+          ? t.takeoverSendFailed
+          : e instanceof ApiRequestError && e.message
+            ? e.message
+            : t.takeoverSendFailed;
+      get().toast("err", errText);
+      return false;
+    } finally {
+      set((s) => {
+        const nextPending = { ...s.takeoverPendingByPlace };
+        delete nextPending[targetPlace];
+        return { takeoverPendingByPlace: nextPending };
+      });
     }
   },
 
