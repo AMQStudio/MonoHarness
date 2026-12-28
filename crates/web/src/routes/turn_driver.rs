@@ -1180,7 +1180,8 @@ impl TurnDriver {
             self.publish(TurnEvent::Done { ok: true });
             self.spawn_titler_if_needed();
         } else {
-            let err = error.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+            let mut err = error.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+            err.localize_for_owner(&self.owner);
             err.record(&self.owner, &self.place);
             self.drain_model_calls().await;
             self.publish(TurnEvent::Error {

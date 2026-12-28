@@ -56,13 +56,19 @@ fn cli_plugin_catalog_reads_url_and_handles_empty_config() {
     let cfg_arg = cfg_path.to_str().unwrap().to_owned();
     let before = fs::read_to_string(&cfg_path).expect("read config before");
 
-    // Empty plugin_catalog_url returns empty list without touching config.
+    // Empty plugin_catalog_url loads the bundled official catalog without touching config or network.
     let empty_list = run_bin(&["--config", &cfg_arg, "--json", "plugin", "catalog"]);
-    assert_success(&empty_list, "empty plugin catalog --json");
-    let empty_val: Value = serde_json::from_slice(&empty_list.stdout).expect("empty catalog json");
+    assert_success(&empty_list, "bundled plugin catalog --json");
+    let empty_val: Value =
+        serde_json::from_slice(&empty_list.stdout).expect("bundled catalog json");
     assert_eq!(empty_val["schema_version"], 2);
-    assert_eq!(empty_val["source"], "empty");
-    assert_eq!(empty_val["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_val["source"], "bundled");
+    assert!(
+        empty_val["entries"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty()),
+        "expected bundled official catalog entries when plugin_catalog_url is unset: {empty_val}"
+    );
     assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before);
 
     // Configured loopback catalog URL returns schema_version 2 entries with locale resolution.

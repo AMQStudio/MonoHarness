@@ -265,7 +265,7 @@ pub fn render_self_guide(guide: &CoreSelfSnapshot, valve: Option<&ValveSelfSnaps
 
     out.push_str(&format!("- app: \"{WEB_APP_NAME}\" (places web:*) is your active chat workspace right here; channel adapters bridge external chats\n"));
     out.push_str("- proactive_concierge: act proactively with available tools and system.* capabilities (settings, plugins, assistants, schedules, diagnostics) rather than passive refusals\n");
-    out.push_str(&format!("- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in {WEB_APP_NAME}; never mutate billing or subscriptions\n"));
+    out.push_str(&format!("- subscription_readonly: plans/billing are read-only via system.subscription_info ({WEB_APP_NAME} Settings); daily token budget is editable\n"));
 
     out.push_str("[/SELF_GUIDE]");
     out
@@ -355,6 +355,9 @@ pub struct RuntimeRenderSnapshot {
     /// The cards shown in this chat lately and what the person did with them.
     #[serde(default)]
     pub cards: Vec<String>,
+    /// Metadata-only hints of recent questions other assistants passed to the owner via `owner.tell`.
+    #[serde(default)]
+    pub open_questions: Vec<String>,
 }
 
 /// Local metadata extracted for transcript rendering and compaction lineage.
@@ -1910,7 +1913,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 let _ = write!(flags, " pending_approval={}", v.pending_approval_count);
             }
             if let Some(rem) = v.daily_cap_remaining {
-                let _ = write!(flags, " daily_cap_remaining={rem}");
+                let _ = write!(flags, " unasked_messages_left_today={rem}");
             }
             if v.taint_gating_active {
                 flags.push_str(" taint_gating=active");
@@ -2095,8 +2098,20 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     catalog_items.join(", ")
                 ));
             }
+            let open_items: Vec<String> = rt
+                .open_questions
+                .iter()
+                .map(|q| sanitize_single_line(q))
+                .filter(|q| !q.is_empty())
+                .collect();
+            if !open_items.is_empty() {
+                lines.push(format!(
+                    "open_questions_from_other_assistants: [{}]; call records.read for the full question or hand the owner's reply directly to that assistant via assistant.hand_over — do not ask the owner for a phone number listed here",
+                    open_items.join("; ")
+                ));
+            }
             lines.push(
-                "subscription_policy: strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
+                "subscription_policy: billing_readonly(daily_token_budget_editable_via_system.config_set)"
                     .to_owned(),
             );
 

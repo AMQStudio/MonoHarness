@@ -26,9 +26,21 @@ pub(super) async fn handle_soul_manage(
     let action = req_non_empty_str(&args, "action").unwrap_or("list");
     match action {
         "list" => match owner.souls_list() {
-            Ok(v) => done(
-                json!({ "ok": true, "action": "list", "souls": v.get("souls").cloned().unwrap_or(json!([])), "default_soul_id": v.get("default_soul_id").cloned().unwrap_or(json!("soul")) }),
-            ),
+            Ok(v) => {
+                let souls = v.get("souls").cloned().unwrap_or(json!([]));
+                let active = souls.as_array().map_or(0, Vec::len);
+                done(json!({
+                    "ok": true,
+                    "action": "list",
+                    "souls": souls,
+                    "default_soul_id": v.get("default_soul_id").cloned().unwrap_or(json!("soul")),
+                    "limits": {
+                        "active": active,
+                        "max_assistants": crate::souls::MAX_SOULS_PER_TENANT,
+                        "max_created_per_hour": crate::souls::CREATE_RATE_PER_HOUR,
+                    },
+                }))
+            }
             Err(e) => refuse(
                 "SOUL_LIST_FAILED",
                 json!({ "code": "SOUL_LIST_FAILED", "message": e.message }),

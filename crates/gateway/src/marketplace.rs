@@ -1,9 +1,11 @@
 //! External plugin catalog reader (`schema_version: 2`) and generic plugin installer.
 //!
-//! No plugin list is embedded in the binary. Operators optionally configure
-//! `plugin_catalog_url` to browse a hosted JSON catalog; installation works
-//! explicitly from `owner/repo` (GitHub Release verified via `SHA256SUMS.txt`)
-//! or from a local binary path.
+//! Ships the official data-driven catalog (`docs/catalog.example.json`) via
+//! `include_str!` so fresh installs can browse and install apps without any
+//! unasked network request. Operators may override it by setting
+//! `plugin_catalog_url` to a hosted JSON catalog; installation works from a
+//! catalog id, `owner/repo` (GitHub Release verified via `SHA256SUMS.txt`),
+//! or a local binary path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -53,12 +55,16 @@ pub struct PluginCatalogEntry {
     pub kind: PluginKind,
 }
 
-/// Outcome of loading the catalog from `plugin_catalog_url` (with cache fallback).
+/// Bundled default catalog (`schema_version: 2`), loaded when `plugin_catalog_url` is empty
+/// with zero outbound network requests.
+const BUNDLED_CATALOG_JSON: &str = include_str!("../../../docs/catalog.example.json");
+
+/// Outcome of loading the catalog from `plugin_catalog_url` (with bundled default and cache fallback).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogLoadResult {
     pub catalog: PluginCatalog,
     pub url: String,
-    /// One of `"remote"`, `"cache"`, or `"empty"`.
+    /// One of `"remote"`, `"cache"`, `"bundled"`, or `"empty"`.
     pub source: &'static str,
     pub stale: bool,
     pub message: Option<String>,
@@ -348,8 +354,8 @@ fn fetch_catalog_text(
 
 /// Loads the plugin catalog from `catalog_url` with validation and disk cache fallback.
 ///
-/// Empty URLs return an empty catalog without hitting the network. Non-HTTPS URLs
-/// (outside loopback) are rejected immediately without making a network request.
+/// Empty URLs return the bundled official catalog without hitting the network.
+/// Non-HTTPS URLs (outside loopback) are rejected immediately without making a network request.
 pub fn load_catalog_from_url(
     catalog_url: &str,
     data_dir: &Path,
@@ -362,6 +368,22 @@ pub fn load_catalog_from_url(
     )
 }
 
+/// Parses and validates the bundled default plugin catalog shipped inside the binary.
+pub fn load_bundled_catalog() -> Result<CatalogLoadResult, MarketplaceError> {
+    let catalog = PluginCatalog::parse_and_validate(BUNDLED_CATALOG_JSON)?;
+    Ok(CatalogLoadResult {
+        catalog,
+        url: String::new(),
+        source: "bundled",
+        stale: false,
+        message: Some(
+            "Showing bundled official plugin catalog. Set `plugin_catalog_url` in monoharness.toml to override."
+                .to_owned(),
+        ),
+        error: None,
+    })
+}
+
 /// Same as [`load_catalog_from_url`] with configurable timeout and byte limit (used in tests).
 pub fn load_catalog_with_limits(
     catalog_url: &str,
@@ -371,20 +393,7 @@ pub fn load_catalog_with_limits(
 ) -> Result<CatalogLoadResult, MarketplaceError> {
     let trimmed = catalog_url.trim();
     if trimmed.is_empty() {
-        return Ok(CatalogLoadResult {
-            catalog: PluginCatalog {
-                schema_version: PLUGIN_CATALOG_SCHEMA_VERSION,
-                entries: Vec::new(),
-            },
-            url: String::new(),
-            source: "empty",
-            stale: false,
-            message: Some(
-                "No plugin catalog URL configured. Set `plugin_catalog_url` in monoharness.toml to browse a catalog, or install directly from `owner/repo` or a local binary path."
-                    .to_owned(),
-            ),
-            error: None,
-        });
+        return load_bundled_catalog();
     }
 
     let validated_url = validate_catalog_url(trimmed)?;
@@ -1014,6 +1023,17 @@ pub struct OnlineInstallOutcome {
     pub kind: Option<PluginKind>,
 }
 
+/// Returns whether `slug` (`owner/repo`) belongs to the bundled official catalog.
+fn is_bundled_official_repo(slug: &str) -> bool {
+    load_bundled_catalog().is_ok_and(|loaded| {
+        loaded
+            .catalog
+            .entries
+            .iter()
+            .any(|e| e.repo.eq_ignore_ascii_case(slug))
+    })
+}
+
 /// Parameters for online GitHub release installation.
 pub struct GithubInstallRequest<'a> {
     pub plugin_id: &'a str,
@@ -1150,7 +1170,10 @@ pub fn install_from_github_release(
                     "sha256-verified"
                 }
                 Err(msg) => {
-                    if req.allow_unverified && msg.contains("no checksum entry") {
+                    if req.allow_unverified
+                        && msg.contains("no checksum entry")
+                        && !is_bundled_official_repo(&req.repo.slug())
+                    {
                         if !req.json_mode {
                             let _ = writeln!(
                                 err,
@@ -1165,7 +1188,7 @@ pub fn install_from_github_release(
             }
         }
         Err(_) => {
-            if req.allow_unverified {
+            if req.allow_unverified && !is_bundled_official_repo(&req.repo.slug()) {
                 if !req.json_mode {
                     let _ = writeln!(
                         err,
@@ -1294,12 +1317,16 @@ mod tests {
     }
 
     #[test]
-    fn catalog_load_empty_url_returns_empty_with_guidance() {
+    fn catalog_load_empty_url_returns_bundled_with_guidance() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let res = load_catalog_from_url("  ", dir.path()).expect("empty ok");
-        assert_eq!(res.source, "empty");
+        let res = load_catalog_from_url("  ", dir.path()).expect("bundled ok");
+        assert_eq!(res.source, "bundled");
         assert!(!res.stale);
-        assert!(res.catalog.entries.is_empty());
+        assert_eq!(res.catalog.schema_version, PLUGIN_CATALOG_SCHEMA_VERSION);
+        assert!(res.catalog.entries.len() >= 3);
+        assert!(res.catalog.find_entry("telegram").is_some());
+        assert!(res.catalog.find_entry("whatsapp").is_some());
+        assert!(res.catalog.find_entry("web-search").is_some());
         assert!(
             res.message
                 .as_deref()

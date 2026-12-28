@@ -160,6 +160,27 @@ describe("Wave 5 N8: usage-window friendly error", () => {
     expect(msg?.error_detail).toBe("reset retry_after 1800");
     expect(msg?.error_code).toBe("usage_window_exceeded");
   });
+
+  it("budget exhaustion card shows reset time and raises daily_token_budget in place", async () => {
+    const patchConfig = vi.fn(async () => undefined);
+    const getUsage = vi.fn(async () => ({ budget: { used: 70_000, limit: 70_000 } }));
+    streamImpl = () => eventsOf(completedTurn("turn-retry", [ev.speech("s", "Back online.")]));
+    installFakeClient({ getUsage, patchConfig });
+    useStore.setState(chatStoreState([
+      { id: "u1", role: "user", text: "hi" },
+      {
+        id: "a1", role: "assistant", text: "", pending: false,
+        error_code: "daily_token_budget_exhausted",
+        error: "Daily token limit reached",
+        error_detail: "daily_token_budget_exhausted reset_at 2026-12-29T00:00:00Z",
+      },
+    ]));
+    renderWithStore(<Chat />);
+    expect(await screen.findByText(/Raise limit/i)).toBeTruthy();
+    expect(screen.getByText(/\d{1,2}:\d{2}/)).toBeTruthy();
+    screen.getByRole("button", { name: /Raise limit/i }).click();
+    await vi.waitFor(() => expect(patchConfig).toHaveBeenCalledWith({ model: { daily_token_budget: 170_000 } }));
+  });
 });
 
 describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; static icons", () => {

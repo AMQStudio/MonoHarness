@@ -1,7 +1,7 @@
 /** Why a turn failed, by the code the server sends. A new code needs one line here. */
 import type { Dictionary } from "../i18n";
 
-export type FailureAction = "connect" | "key" | "model" | "again" | "continue" | "edit" | "settings";
+export type FailureAction = "connect" | "key" | "model" | "again" | "continue" | "edit" | "settings" | "raiseBudget";
 
 interface Failure {
   title: keyof Dictionary;
@@ -15,7 +15,7 @@ const NO_MODEL: Failure = { title: "failNoModel", body: "failNoModelBody", actio
 const KEY: Failure = { title: "failKey", body: "failKeyBody", action: "key", other: "model" };
 const CREDIT: Failure = { title: "failCredit", body: "failCreditBody", action: "model", other: "again" };
 const LIMIT: Failure = { title: "failLimit", body: "failLimitBody", action: "again", other: "model" };
-const BUDGET: Failure = { title: "failBudget", body: "failBudgetBody", action: "settings", other: "again" };
+const BUDGET: Failure = { title: "failBudget", body: "failBudgetBody", action: "raiseBudget", other: "settings" };
 const SILENT: Failure = { title: "failSilent", body: "failSilentBody", action: "continue", other: "model" };
 const MODEL: Failure = { title: "failModel", body: "failModelBody", action: "model", other: "again" };
 const UNREADABLE: Failure = { title: "failUnreadable", body: "failUnreadableBody", action: "again", other: "model" };

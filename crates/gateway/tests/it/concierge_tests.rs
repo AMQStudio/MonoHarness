@@ -1866,8 +1866,8 @@ exit 0
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{disc}");
     assert!(
-        disc["plugins"].as_array().is_some_and(Vec::is_empty),
-        "expected empty plugins list when no plugin_catalog_url or plugin is configured: {disc}"
+        disc["plugins"].as_array().is_some_and(|p| !p.is_empty()),
+        "expected bundled catalog plugins when plugin_catalog_url is unset: {disc}"
     );
 
     // 2. Register arbitrary custom non-chat plugin (`demo-robot`) -> Holds for Owner Approval.
@@ -4504,5 +4504,230 @@ async fn variant_and_unknown_names_cannot_double_book_concurrently() {
         "UNKNOWN_THING",
     )
     .await;
+    h.shutdown().await;
+}
+
+/// Issue #162: `harness.state` and `system.soul_manage` list expose assistant limits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn assistant_limits_are_exposed_in_harness_state_and_soul_manage() {
+    let dir = test_dir("assistant-limits-");
+    let h = serving(&dir).await;
+
+    let (outcome, _, state) = h
+        .run_owner_concierge_turn(
+            "harness.state",
+            &json!({ "area": "assistants" }),
+            "how many assistants can I make",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{state}");
+    assert_eq!(
+        state["now"]["assistant_limits"]["max_assistants"],
+        json!(monoharness_gateway::souls::MAX_SOULS_PER_TENANT)
+    );
+    assert_eq!(
+        state["now"]["assistant_limits"]["max_created_per_hour"],
+        json!(monoharness_gateway::souls::CREATE_RATE_PER_HOUR)
+    );
+    assert_eq!(state["now"]["assistant_limits"]["active"], json!(1));
+
+    let (outcome, _, listed) = h
+        .run_owner_concierge_turn(
+            CAP_SOUL_MANAGE,
+            &json!({ "action": "list" }),
+            "list assistants",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{listed}");
+    assert_eq!(
+        listed["limits"]["max_assistants"],
+        json!(monoharness_gateway::souls::MAX_SOULS_PER_TENANT)
+    );
+    assert_eq!(
+        listed["limits"]["max_created_per_hour"],
+        json!(monoharness_gateway::souls::CREATE_RATE_PER_HOUR)
+    );
+    h.shutdown().await;
+}
+
+/// Issue #159 + #170: live budget reload updates usage immediately, warns when set below used,
+/// and subscription_info excludes daily_token_budget from read-only Account / Usage guidance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn daily_token_budget_reloads_live_warns_when_below_used_and_is_editable() {
+    let dir = test_dir("budget-reload-");
+    let h = serving(&dir).await;
+
+    // 1. Live reload updates handle.budget() / usage_get() immediately without restart.
+    h.owner
+        .config_apply(&json!({ "model": { "daily_token_budget": 70_000 } }))
+        .await
+        .expect("apply budget");
+    assert_eq!(h.owner.usage_get()["budget"]["limit"], json!(70_000));
+
+    // 2. Setting a limit at or below already-used tokens returns a warning.
+    h.owner
+        .handle()
+        .budget()
+        .record_tokens(h.owner.handle().clock().now(), 50_000);
+    let (outcome, _, set_res) = h
+        .run_owner_concierge_turn(
+            CAP_CONFIG_SET,
+            &json!({ "key": "model.daily_token_budget", "value": 40_000 }),
+            "set daily limit 40000",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{set_res}");
+    assert_eq!(h.owner.usage_get()["budget"]["limit"], json!(40_000));
+    let used = set_res["daily_token_budget"]["used"]
+        .as_u64()
+        .expect("used tokens");
+    assert!(used >= 50_000, "{set_res}");
+    assert!(
+        set_res["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains(&used.to_string()) && w.contains("40000")),
+        "{set_res}"
+    );
+
+    // 3. Raising the budget back unblocks turns immediately without restart, and
+    // subscription_info points to Settings -> Advanced -> Usage and model.daily_token_budget.
+    h.owner
+        .config_apply(&json!({ "model": { "daily_token_budget": 200_000 } }))
+        .await
+        .expect("raise budget");
+    assert_eq!(h.owner.usage_get()["budget"]["limit"], json!(200_000));
+    let (outcome, _, info) = h
+        .run_owner_concierge_turn(CAP_SUBSCRIPTION_INFO, &json!({}), "check usage")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{info}");
+    let guidance = info["guidance"].as_str().unwrap_or("");
+    assert!(!guidance.contains("Account / Usage"), "{guidance}");
+    assert!(guidance.contains("model.daily_token_budget"), "{guidance}");
+    assert_eq!(info["daily_token_budget"], json!(200_000));
+    h.shutdown().await;
+}
+
+/// Issue #157: fresh install with empty `plugin_catalog_url` bundles official apps locally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn fresh_install_loads_bundled_catalog_without_network() {
+    let dir = test_dir("bundled-catalog-");
+    let h = serving(&dir).await;
+    assert!(h.owner.plugin_catalog_url().trim().is_empty());
+
+    let catalog = h
+        .owner
+        .marketplace_catalog()
+        .await
+        .expect("bundled catalog");
+    assert_eq!(catalog["source"], json!("bundled"));
+    assert_eq!(catalog["schema_version"], json!(2));
+    for id in ["whatsapp", "telegram", "web-search"] {
+        let info = h
+            .owner
+            .marketplace_info(id, Some("en"))
+            .await
+            .unwrap_or_else(|e| panic!("bundled entry '{id}' missing: {e}"));
+        assert_eq!(info["entry"]["id"], json!(id));
+    }
+    h.shutdown().await;
+}
+
+/// Issue #161: main assistant sees open questions from another assistant's `owner.tell`
+/// (with phone and assistant name) and can hand the owner's reply straight back without asking
+/// for the phone number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn main_assistant_sees_sibling_owner_tell_and_hands_reply_back() {
+    let dir = test_dir("rudi-scenario-");
+    let h = serving(&dir).await;
+
+    let created = h
+        .owner
+        .souls_create(&json!({
+            "soul_id": "cs",
+            "display_name": "Asisten Customer",
+            "idempotency_key": "create-cs-1",
+            "config_patch": { "valve": { "answer_everyone": true } }
+        }))
+        .expect("create cs");
+    assert_eq!(created["soul_id"], "cs");
+    h.owner.souls_activate("cs").expect("activate cs");
+
+    // Seed a `told: true` record from "Asisten Customer" for Rudi's WhatsApp DM,
+    // matching what `owner.tell` -> `keep_told` persists.
+    let um = h.owner.handle().user_memory().clone().expect("user memory");
+    let rudi_fact = monoharness_gateway::user_memory::UserFact {
+        person_id: "per_rudi".to_owned(),
+        category: monoharness_gateway::user_memory::KEPT_FOR_PEOPLE.to_owned(),
+        key: None,
+        text: json!({
+            "what": "Rudi asks for a 10% discount on 50 portions",
+            "who": "Rudi",
+            "phone": "+6285700010001",
+            "place": "wa:dm:6285700010001",
+            "turn": "turn-rudi-1",
+            "told": true
+        })
+        .to_string(),
+        origin_soul_id: "cs".to_owned(),
+        source_event_id: None,
+        created_ms: h.owner.handle().clock().now().as_millis(),
+    };
+    um.change_kept(rudi_fact.created_ms, |_| {
+        Ok::<_, ()>((None, Some((rudi_fact.clone(), ()))))
+    })
+    .expect("um ok")
+    .expect("kept");
+
+    // 1. Mono calling `records.read` sees waiting_for_owner, assistant_name, phone, and hand_over hint.
+    let (outcome, _, seen) = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "records.read",
+            &json!({ "words": "Rudi" }),
+            "For Rudi: 10% is fine for 50 portions. Tell him.",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{seen}");
+    let rec = &seen["records"][0];
+    assert_eq!(rec["who"], json!("Rudi"));
+    assert_eq!(rec["phone"], json!("+6285700010001"));
+    assert_eq!(rec["assistant"], json!("cs"));
+    assert_eq!(rec["assistant_name"], json!("Asisten Customer"));
+    assert_eq!(rec["waiting_for_owner"], json!(true));
+    assert!(
+        seen["next"]
+            .as_str()
+            .is_some_and(|n| n.contains("assistant.hand_over")),
+        "{seen}"
+    );
+
+    // 2. Mono hands the owner's reply directly to "Asisten Customer" with from_others = false.
+    let (outcome, _, handed) = h
+        .run_turn_of(
+            OWNER_CHAT,
+            "assistant.hand_over",
+            &json!({
+                "to": "Asisten Customer",
+                "task": "For Rudi: 10% is fine for 50 portions. Tell him."
+            }),
+            "Hand Rudi's discount answer to Asisten Customer",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{handed}");
+    assert_eq!(handed["to"], json!("cs"));
+    let task_id = handed["source_task_id"].as_str().expect("task_id");
+    let task = h
+        .owner
+        .delegations_get(&json!({ "task_id": task_id }))
+        .expect("delegation task");
+    assert_eq!(task["receiver_soul_id"], json!("cs"));
+    assert_eq!(task["sender_soul_id"], json!("soul"));
+    assert!(
+        task["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("10% is fine for 50 portions")),
+        "{task}"
+    );
+
     h.shutdown().await;
 }

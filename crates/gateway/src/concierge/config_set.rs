@@ -147,6 +147,21 @@ pub(super) async fn handle_config_set(
             if applied_keys.iter().any(is_about_answers) {
                 answer["who_is_answered"] = json!(owner.who_is_answered());
             }
+            if applied_keys.iter().any(|k| k == "model.daily_token_budget") {
+                let now = owner.handle().clock().now();
+                let (used, limit) = owner.handle().budget().snapshot(now);
+                answer["daily_token_budget"] = json!({ "used": used, "limit": limit });
+                if let Some(limit) = limit
+                    && used >= limit
+                {
+                    let tz = owner.config_snapshot().soul.timezone;
+                    let (reset_at, reset_local) =
+                        crate::notices::format_budget_reset(now.as_millis(), &tz);
+                    answer["warning"] = json!(format!(
+                        "Daily usage ({used}) already meets or exceeds the new limit ({limit}); replies pause until {reset_local} (reset_at {reset_at}) unless you raise model.daily_token_budget."
+                    ));
+                }
+            }
             done(answer)
         }
         Err(err) => refuse(

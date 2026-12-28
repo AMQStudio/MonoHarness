@@ -139,8 +139,8 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
 
     let catalog = list_json["catalog"].as_array().expect("catalog array");
     assert!(
-        catalog.is_empty(),
-        "catalog must be empty when plugin_catalog_url is unset: {catalog:?}"
+        !catalog.is_empty(),
+        "bundled official catalog must load when plugin_catalog_url is unset: {catalog:?}"
     );
 
     // 4. Disable, then re-enable `custom-tool`.

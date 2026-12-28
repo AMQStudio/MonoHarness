@@ -1198,8 +1198,11 @@ fn process_one(
                     }
                 }
             }
-            let failed = (new_events.iter())
-                .any(|ev| ev.kind == EventKind::Failure || dispatch::app_was_away(ev, &new_events));
+            let failed = new_events.iter().any(|ev| {
+                ev.kind == EventKind::Failure
+                    || dispatch::app_was_away(ev, &new_events)
+                    || dispatch::is_budget_exhausted_event(ev)
+            });
             if let Some(place) = answered_place.filter(|_| !goes_on && !failed) {
                 ctx.owed
                     .settled(core.state().soul_actor_id.as_str(), &place);
@@ -1213,9 +1216,12 @@ fn process_one(
                             .is_some_and(|(cause, _)| cause == monoharness_core::TurnCause::Digest)
                     })
             });
+            let owner_actor = doors.owner();
             maybe_send_user_visible_fallbacks(
                 ctx,
                 (core.state().soul_actor_id.as_str(), &soul.language),
+                owner_actor.as_ref(),
+                &soul.budget,
                 last_error.as_deref(),
                 is_digest_turn,
                 &new_events,
@@ -1229,6 +1235,11 @@ fn process_one(
                 wake_coord.slide_debounce(key, ctx.burst_debounce_ms, ctx.burst_max_wait_ms, now);
             }
             dispatch_step_effects(soul, ctx, wake_coord, effects, finished_wake, now);
+            if let Some(owner_actor) = owner_actor.as_ref()
+                && new_events.iter().any(dispatch::is_budget_exhausted_event)
+            {
+                dispatch::seed_budget_threshold_notice(soul, ctx, owner_actor, now);
+            }
             if !is_tick {
                 *last_fired_due = None;
             }
@@ -1552,9 +1563,18 @@ async fn handle_control_command(
             ctx.base_config = *config.clone();
             ctx.plugin_configs = config.plugins.clone();
             ctx.plugin_rbac_enabled = config.rbac.is_some();
+            let reload_now = ctx.clock.now();
+            ctx.budget.set_limit(config.model.daily_token_budget);
+            let (used, limit) = ctx.budget.snapshot(reload_now);
+            if limit.is_none_or(|l| used < l) {
+                ctx.owed.wake_budget_waiters(default_id, reload_now);
+            }
             if let Some(default_soul) = souls.get_mut(default_id) {
                 applied = default_soul.doors.reload_valve(config.policy_sections());
                 default_soul.language.clone_from(&config.soul.language);
+                default_soul
+                    .core
+                    .set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
                 default_soul.core.set_soul_timezone(
                     &config.soul.timezone,
                     Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
@@ -1571,6 +1591,13 @@ async fn handle_control_command(
                         && rec.state != "tombstoned"
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
+                        soul.budget.set_limit(eff_cfg.model.daily_token_budget);
+                        let (s_used, s_limit) = soul.budget.snapshot(reload_now);
+                        soul.core
+                            .set_daily_budget(s_used as f64, s_limit.unwrap_or(0) as f64);
+                        if s_limit.is_none_or(|l| s_used < l) {
+                            ctx.owed.wake_budget_waiters(sid, reload_now);
+                        }
                         soul.core.set_soul_timezone(
                             &eff_cfg.soul.timezone,
                             Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
