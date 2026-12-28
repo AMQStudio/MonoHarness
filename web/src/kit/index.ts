@@ -12,7 +12,8 @@ export {
 export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
 export { MonoApp } from "./MonoApp";
-export { Sidebar } from "./Sidebar";
+export { Sidebar, type AddMenuItem } from "./Sidebar";
+export { SidePanelToggleButton, type SidePanelToggleButtonProps, type CustomSidePanelTab } from "./SidePanel";
 export { BoardPanel, type BoardPanelProps } from "./BoardPanel";
 export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
@@ -70,6 +71,8 @@ export { syncUrlState } from "../lib/urlState";
 export { BOARD_TAB, SETTINGS_SECTIONS, type DeploymentMode } from "../store";
 
 import type { DeploymentMode, SettingsSection } from "../store";
+import type { AddMenuItem } from "./Sidebar";
+import type { CustomSidePanelTab } from "./SidePanel";
 import type { ReactNode } from "react";
 
 export interface SettingsLink {
@@ -99,6 +102,10 @@ export interface MonoKitComposition {
   sidebarFooterExtra?: ReactNode;
   /** When non-null, rendered inside the Center Canvas shell instead of `<Chat />`. */
   customMainView?: ReactNode | null;
+  /** Optional extra items rendered inside the Left Sidebar's single `+` Popover menu (desktop & phone FAB) below newBot and newChannel. */
+  addMenuItems?: AddMenuItem[];
+  /** Optional tabs rendered inside the existing resizable SidePanel when `customMainView != null`. */
+  customSidePanelTabs?: CustomSidePanelTab[];
   /** Fired whenever the user clicks an assistant or chat row in the native Left Sidebar. */
   onSelectNativeChat?: () => void;
 }

@@ -164,6 +164,8 @@ describe("side panel", () => {
 
   it("opens on the tasks; a plugin's panel is a tab, the address names it and Back closes it", async () => {
     await openChat();
+    expect(screen.getAllByTestId("side-panel-button")).toHaveLength(1);
+    expect(screen.queryByTestId("board-toggle-button")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("side-panel-button"));
     const panel = await screen.findByTestId("side-panel");
     expect(await within(panel).findByText("Compare three suppliers")).toBeInTheDocument();
