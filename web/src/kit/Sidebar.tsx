@@ -24,17 +24,27 @@ import { Popover } from "./ui/popover";
 import { MenuItem, Row, Shortcut } from "./ui/row";
 import { useT } from "./useT";
 
+/** Host-provided action rendered inside the Left Sidebar's single `+` Popover menu. */
+export interface AddMenuItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  onSelect: () => void;
+}
+
 export function Sidebar({
   canShare = false,
   sidebarExtra,
   sidebarFooterExtra,
   hasCustomMainView = false,
+  addMenuItems,
   onSelectNativeChat,
 }: {
   canShare?: boolean;
   sidebarExtra?: ReactNode;
   sidebarFooterExtra?: ReactNode;
   hasCustomMainView?: boolean;
+  addMenuItems?: AddMenuItem[];
   onSelectNativeChat?: () => void;
 } = {}) {
   const t = useT();
@@ -85,7 +95,7 @@ export function Sidebar({
             >
               <Search aria-hidden="true" /><span className="flex-1 truncate text-left">{t.searchShort}</span><Shortcut>{modHintCombo()}</Shortcut>
             </button>
-            {phone ? null : <AddNew />}
+            {phone ? null : <AddNew addMenuItems={addMenuItems} />}
           </div>
           <Chats
             canShare={canShare}
@@ -121,7 +131,7 @@ export function Sidebar({
           aria-hidden={!showFab || undefined}
           className={cn(!showFab && (scheduled || settingsOpen) && "pointer-events-none opacity-0")}
         >
-          <AddNew fab />
+          <AddNew fab addMenuItems={addMenuItems} />
         </div>
       ) : null}
       <AssistantForm />
@@ -174,7 +184,7 @@ function PluginViewsMenu() {
 }
 
 /** The plus button: beside search on desktop, or floating accent button on phones. */
-function AddNew({ fab = false }: { fab?: boolean }) {
+function AddNew({ fab = false, addMenuItems }: { fab?: boolean; addMenuItems?: AddMenuItem[] }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
@@ -206,6 +216,11 @@ function AddNew({ fab = false }: { fab?: boolean }) {
     >
       <MenuItem icon={<UserPlus />} onClick={choose(() => setAssistantForm("new"))}>{t.newBot}</MenuItem>
       <MenuItem icon={<Hash />} onClick={choose(() => setChannelForm(true))}>{t.newChannel}</MenuItem>
+      {addMenuItems?.map((item) => (
+        <MenuItem key={item.id} icon={item.icon} onClick={choose(item.onSelect)}>
+          {item.label}
+        </MenuItem>
+      ))}
     </Popover>
   );
   if (!fab) return pop;

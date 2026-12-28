@@ -1,7 +1,8 @@
-import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { ArrowLeft, FileDiff, FileText, PanelRight, X } from "lucide-react";
+import { Suspense, createContext, lazy, memo, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { PluginContribution, PluginContributions } from "../api/types";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
+import { cn } from "../lib/utils";
 import { BOARD_TAB, CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
 import { BoardPanel } from "./BoardPanel";
 import { useBoard } from "./boardStore";
@@ -40,25 +41,74 @@ const MIN_PANEL = 320;
 export const DEFAULT_SIDEBAR_WIDTH = 312;
 export const PANE_GAP = 10;
 
+/** Host-provided tab rendered inside the shared SidePanel when `customMainView` is active. */
+export interface CustomSidePanelTab {
+  id: string;
+  label: string;
+  content: ReactNode;
+}
+
+/** Provides the default tab ID for `SidePanelToggleButton` when rendered inside `customMainView`. */
+export const DefaultPanelTabContext = createContext<string | undefined>(undefined);
+
+export interface SidePanelToggleButtonProps {
+  /** Tab ID to open when the panel is currently closed (defaults to the active custom view's first tab, or `TASKS_TAB`). */
+  defaultTab?: string;
+  className?: string;
+  /** Override phone touch-target sizing (44px vs 40px). */
+  phone?: boolean;
+}
+
+/** Single floating PanelRight toggle button shared by ChatHeader and host customMainView headers. */
+export function SidePanelToggleButton({ defaultTab, className, phone }: SidePanelToggleButtonProps = {}) {
+  const t = useT();
+  const isPhone = useMedia(PHONE);
+  const ctxDefaultTab = useContext(DefaultPanelTabContext);
+  const panel = useStore((s) => s.panel);
+  const openPanel = useStore((s) => s.openPanel);
+  const compact = phone ?? isPhone;
+  return (
+    <IconButton
+      label={t.sidePanel}
+      aria-expanded={panel !== null}
+      data-testid="side-panel-button"
+      onClick={() => openPanel(panel ? null : (defaultTab ?? ctxDefaultTab ?? TASKS_TAB))}
+      className={cn(
+        "mono-glass pointer-events-auto text-fg2 hover:text-fg",
+        compact ? "size-11" : "size-10",
+        className,
+      )}
+    >
+      <PanelRight aria-hidden="true" />
+    </IconButton>
+  );
+}
+
 /** Width of the right pane in exact pixels so the clipped chat card and pane share one value. */
-export function panelWidthPx(panel: string | null, stageWidth: number, leftOccupied: number, storedWidth: number | null): number {
-  const base = storedWidth ?? (panel && OWN_TABS.includes(panel) ? 348 : Math.round(Math.min(stageWidth * 0.46, 680)));
+export function panelWidthPx(panel: string | null, stageWidth: number, leftOccupied: number, storedWidth: number | null, narrowTab = false): number {
+  const base = storedWidth ?? (narrowTab || (panel && OWN_TABS.includes(panel)) ? 348 : Math.round(Math.min(stageWidth * 0.46, 680)));
   const maxAllowed = Math.max(MIN_PANEL, stageWidth - leftOccupied - CHAT_MIN);
   return Math.round(Math.max(MIN_PANEL, Math.min(maxAllowed, base)));
 }
 
 /** Shared source of truth for whether the side panel can be shown right now. */
-export function useSidePanelState() {
+export function useSidePanelState(customTabs?: readonly CustomSidePanelTab[]) {
   const panel = useStore((s) => s.panel);
   const preview = useStore((s) => s.pluginPreview);
   const contributions = useStore((s) => s.contributions);
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const chatsAreHere = useStore((s) => s.conversations.length > 0);
   const hasChanges = useOpenChanges().length > 0;
-  const view = panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
-  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat && chatsAreHere : Boolean(panel && contributions && !view);
-  const open = Boolean(panel) && !missing && (Boolean(chat) || !OWN_TABS.includes(panel ?? ""));
-  return { panel, preview, contributions, chat, hasChanges, view, missing, open };
+  const hasCustomTabs = Boolean(customTabs && customTabs.length > 0);
+  const customTab = hasCustomTabs && panel ? customTabs!.find((tab) => tab.id === panel) : undefined;
+  const view = !hasCustomTabs && panel && ![PREVIEW_TAB, CHANGES_TAB, ...OWN_TABS].includes(panel) ? findPanel(contributions, panel) : undefined;
+  const missing = hasCustomTabs
+    ? Boolean(panel && !customTab)
+    : panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel && OWN_TABS.includes(panel) ? !chat && chatsAreHere : Boolean(panel && contributions && !view);
+  const open = hasCustomTabs
+    ? Boolean(customTab)
+    : Boolean(panel) && !missing && (Boolean(chat) || !OWN_TABS.includes(panel ?? ""));
+  return { panel, preview, contributions, chat, hasChanges, view, customTab, missing, open };
 }
 
 /** Sets the width of a pane while its edge is dragged; the shell renders it when the drag ends. */
@@ -70,14 +120,14 @@ export function dragPane(name: "--left-w" | "--right-w", width: number) {
  * What belongs to the conversation, beside it on wide screens and over it on smaller ones: its
  * tasks, files and profile, the plugins' panels, a plugin view opened from elsewhere, and the open file.
  */
-export const SidePanel = memo(function SidePanel() {
+export const SidePanel = memo(function SidePanel({ customTabs }: { customTabs?: readonly CustomSidePanelTab[] } = {}) {
   const t = useT();
   const openPanel = useStore((s) => s.openPanel);
   const closeTab = useStore((s) => s.closeTab);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useStore((s) => s.paneWidths.sidebar);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
-  const { panel, preview, contributions, chat, hasChanges, view, missing, open } = useSidePanelState();
+  const { panel, preview, contributions, chat, hasChanges, view, customTab, missing, open } = useSidePanelState(customTabs);
   const board = useBoard(chat?.main, chat?.place);
   const before = useStore((s) => s.panelBefore);
   const covers = !useMedia(WIDE);
@@ -121,6 +171,25 @@ export const SidePanel = memo(function SidePanel() {
     </aside>
   );
   if (!open || !panel) return frame(last.current);
+  if (customTabs && customTabs.length > 0 && customTab) {
+    const customTabItems = customTabs.map((tab) => ({ id: tab.id, label: tab.label }));
+    last.current = (
+      <>
+        {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={MIN_PANEL} keep={CHAT_MIN + leftOccupied} onDrag={(w) => dragPane("--right-w", w)} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
+        <div className="flex h-[60px] shrink-0 items-center gap-1.5 px-2.5 max-md:pr-[calc(10px+env(safe-area-inset-right,0px))] max-md:pl-[calc(10px+env(safe-area-inset-left,0px))]">
+          {phone ? <IconButton label={t.backToChat} className="mono-glass size-11 text-fg2 hover:text-fg" onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
+          <Tabs className="flex-1" label={t.sidePanel} value={customTab.id} onChange={openPanel} items={customTabItems} />
+          {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
+        </div>
+        <div role="tabpanel" aria-label={customTab.label} className="min-h-0 flex-1 overflow-auto max-md:pb-[env(safe-area-inset-bottom,0px)] md:rounded-b-3xl">
+          <Guard of={customTab.id}>
+            <div key={customTab.id} className="mono-place h-full">{customTab.content}</div>
+          </Guard>
+        </div>
+      </>
+    );
+    return frame(last.current);
+  }
   const views = (contributions?.chat_panels ?? []).filter((c) => !(chat && c.under === "files"));
   // Such a view is a part of Files, wherever it is opened from.
   const own = chat && view?.under === "files" ? FILES_TAB : OWN_TABS.includes(panel) ? panel : undefined;

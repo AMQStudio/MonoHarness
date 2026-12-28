@@ -1,14 +1,13 @@
-import { ArrowLeft, CornerUpLeft, Hand, MoreHorizontal, MoreVertical, NotebookTabs, PanelLeft, PanelRight } from "lucide-react";
+import { ArrowLeft, CornerUpLeft, Hand, MoreHorizontal, MoreVertical, PanelLeft, PanelRight } from "lucide-react";
 import { chatName } from "../lib/chats";
 import { chatsOf } from "../lib/requests";
 import { useTakeoverCountdown } from "../lib/takeover";
 import { PHONE, useMedia } from "../lib/useMedia";
-import { BOARD_TAB, PROFILE_TAB, TASKS_TAB, chatAt, takeoverAt, useStore } from "../store";
-import { useBoard } from "./boardStore";
+import { PROFILE_TAB, TASKS_TAB, chatAt, takeoverAt, useStore } from "../store";
 import { countUnreadChats } from "./BottomNav";
 import { RenameChat, useChatMenu } from "./ChatMenu";
 import { ChatFace } from "./ChatRow";
-import { panelKey } from "./SidePanel";
+import { SidePanelToggleButton, panelKey } from "./SidePanel";
 import { Button, IconButton } from "./ui/button";
 import { MenuItem } from "./ui/row";
 import { useT } from "./useT";
@@ -29,12 +28,6 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
   const statusItems = useStore((s) => s.contributions?.status_bar);
   const panel = useStore((s) => s.panel);
   const openPanel = useStore((s) => s.openPanel);
-  const board = useBoard(chat?.main, chat?.place);
-  const boardOpen = panel === BOARD_TAB;
-  const boardLabel = board.items.length > 0
-    ? t.boardCountLabel.replace("{n}", String(board.items.length))
-    : t.boardTitle;
-  const toggleBoard = () => openPanel(boardOpen ? null : BOARD_TAB);
   const takeover = useStore((s) => (chat?.kind === "app" ? takeoverAt(s, chat.place) : undefined));
   const takeoverPending = useStore((s) => Boolean(chat?.kind === "app" && s.takeoverPendingByPlace[chat.place]));
   const loadTakeover = useStore((s) => s.loadTakeover);
@@ -176,34 +169,16 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
       <span data-glide="actions" className="mono-edge-right ml-auto flex min-w-0 shrink-0 items-center gap-1.5">
         {phone ? (
           chat && !chatMenu.renaming ? (
-            <>
-              <IconButton
-                label={boardLabel}
-                aria-expanded={boardOpen}
-                data-testid="board-toggle-button"
-                onClick={toggleBoard}
-                className="mono-glass pointer-events-auto size-11 text-fg2 hover:text-fg"
-              >
-                <NotebookTabs aria-hidden="true" />
-                {board.items.length > 0 ? (
-                  <span
-                    data-testid="board-count-dot"
-                    aria-hidden="true"
-                    className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-who"
-                  />
-                ) : null}
-              </IconButton>
-              <IconButton
-                label={t.moreActions}
-                aria-haspopup="menu"
-                aria-expanded={chatMenu.openPlace !== null}
-                data-testid="chat-header-menu-button"
-                onClick={(e) => chatMenu.toggle({ place: chat.place, title: name }, e.currentTarget)}
-                className="mono-glass pointer-events-auto size-11 text-fg2 hover:text-fg"
-              >
-                <MoreVertical aria-hidden="true" />
-              </IconButton>
-            </>
+            <IconButton
+              label={t.moreActions}
+              aria-haspopup="menu"
+              aria-expanded={chatMenu.openPlace !== null}
+              data-testid="chat-header-menu-button"
+              onClick={(e) => chatMenu.toggle({ place: chat.place, title: name }, e.currentTarget)}
+              className="mono-glass pointer-events-auto size-11 text-fg2 hover:text-fg"
+            >
+              <MoreVertical aria-hidden="true" />
+            </IconButton>
           ) : null
         ) : (
           <>
@@ -248,33 +223,7 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
                 ? <Button key={panelKey(c)} variant="ghost" size="sm" className="mono-glass pointer-events-auto max-w-40 text-fg2 hover:text-fg" onClick={() => openPanel(panelKey(c))}><span className="truncate">{c.title}</span></Button>
                 : <span key={panelKey(c)} className="mono-glass pointer-events-auto max-w-40 truncate rounded-full px-3 py-1.5 text-xs text-fg2">{c.title}</span>
             ))}
-            {chat && !chatMenu.renaming ? (
-              <IconButton
-                label={boardLabel}
-                aria-expanded={boardOpen}
-                data-testid="board-toggle-button"
-                onClick={toggleBoard}
-                className="mono-glass pointer-events-auto size-10 text-fg2 hover:text-fg"
-              >
-                <NotebookTabs aria-hidden="true" />
-                {board.items.length > 0 ? (
-                  <span
-                    data-testid="board-count-dot"
-                    aria-hidden="true"
-                    className="absolute top-2 right-2 size-1.5 rounded-full bg-who"
-                  />
-                ) : null}
-              </IconButton>
-            ) : null}
-            <IconButton
-              label={t.sidePanel}
-              aria-expanded={panel !== null}
-              data-testid="side-panel-button"
-              onClick={() => openPanel(panel ? null : TASKS_TAB)}
-              className="mono-glass pointer-events-auto size-10 text-fg2 hover:text-fg"
-            >
-              <PanelRight aria-hidden="true" />
-            </IconButton>
+            <SidePanelToggleButton phone={false} />
           </>
         )}
       </span>
