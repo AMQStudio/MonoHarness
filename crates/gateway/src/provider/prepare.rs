@@ -597,6 +597,46 @@ impl GatewayModelExecutor {
                 }
             }
         }
+        // Living room Board injection (Reason wakes only): owner-curated notes,
+        // decisions, and references for this `(soul_id, place)`.
+        if purpose == ModelPurpose::Reason
+            && let Some(root) = &self.user_memory_root
+            && let Some(active_place) = plan.place.as_ref().or_else(|| {
+                plan.visible_scope
+                    .as_ref()
+                    .and_then(|s| s.target_place.as_ref())
+            })
+        {
+            let mut board_items =
+                crate::board::load_board_for_context(root, soul_id, active_place.as_str());
+            if board_items.is_empty()
+                && crate::channels::is_group_place(active_place.as_str())
+                && let Some(ch_store) = self
+                    .channels
+                    .read_unpoisoned("channels store lock")
+                    .as_ref()
+                    .cloned()
+                && let Some(ch) = ch_store
+                    .lock_unpoisoned("channels store lock")
+                    .get_by_place(active_place.as_str())
+                && ch.main != soul_id
+            {
+                board_items =
+                    crate::board::load_board_for_context(root, &ch.main, active_place.as_str());
+            }
+            if !board_items.is_empty() {
+                let msg = monoharness_reason::ModelMessage::text(
+                    monoharness_reason::MessageRole::System,
+                    crate::board::format_board_block(&board_items),
+                );
+                let at = if req.messages.len() > 1 {
+                    1
+                } else {
+                    req.messages.len()
+                };
+                req.messages.insert(at, msg);
+            }
+        }
         Some(req)
     }
 

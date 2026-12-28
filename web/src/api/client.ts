@@ -1,14 +1,14 @@
 import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockGetTakeover, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
-  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockRoles, mockProviders, mockAbilities, mockUsage,
+  mockContributionsGrouped, mockCreateBoardItem, mockCustomSkills, mockDeleteBoardItem, mockDoctor, mockGetTakeover, mockHiddenPluginUi, mockLearnedSkills, mockListBoard, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
+  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockRoles, mockProviders, mockAbilities, mockUpdateBoardItem, mockUsage,
   mockConversations, mockJobs, mockReturnToAssistant, mockSendOwnerReply, mockTakeoverChat, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type { Change,
   Proposal, TaskChanges,
-  ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, BoardItem, BoardItemInput, BoardItemPatch, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, OwnerReplyResponse, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
   MessagePage, ParkReason, FoundMessage, Interaction, RoleRule, Soul, SoulBody, StatusResponse, TakeoverReturnResponse, TakeoverState, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
@@ -1088,6 +1088,34 @@ export const api = {
       ...(result.place ? { place: str(result.place) } : {}),
       ...(result.stream_url ? { stream_url: str(result.stream_url) } : {}),
     };
+  },
+
+  async listBoard(soulId: string, place: string): Promise<BoardItem[]> {
+    if (isMockApi()) return mockListBoard(soulId, place);
+    const params = new URLSearchParams({ soul_id: soulId, place });
+    const r = rec(await request(`/api/board?${params.toString()}`));
+    return arr<BoardItem>(r.items);
+  },
+
+  async createBoardItem(soulId: string, place: string, input: BoardItemInput): Promise<BoardItem> {
+    if (isMockApi()) return mockCreateBoardItem(soulId, place, input);
+    const r = rec(await request("/api/board", post({ soul_id: soulId, place, ...input })));
+    return r.item as BoardItem;
+  },
+
+  async updateBoardItem(soulId: string, place: string, id: string, patch: BoardItemPatch): Promise<BoardItem> {
+    if (isMockApi()) return mockUpdateBoardItem(soulId, place, id, patch);
+    const r = rec(await request(`/api/board/${encodeURIComponent(id)}`, { method: "PATCH", ...json({ soul_id: soulId, place, ...patch }) }));
+    return r.item as BoardItem;
+  },
+
+  async deleteBoardItem(soulId: string, place: string, id: string): Promise<void> {
+    if (isMockApi()) {
+      mockDeleteBoardItem(soulId, place, id);
+      return;
+    }
+    const params = new URLSearchParams({ soul_id: soulId, place });
+    await request(`/api/board/${encodeURIComponent(id)}?${params.toString()}`, { method: "DELETE" });
   },
 
 

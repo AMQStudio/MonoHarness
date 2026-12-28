@@ -24,8 +24,18 @@ import { Popover } from "./ui/popover";
 import { MenuItem, Row, Shortcut } from "./ui/row";
 import { useT } from "./useT";
 
-export function Sidebar({ canShare = false }: {
+export function Sidebar({
+  canShare = false,
+  sidebarExtra,
+  sidebarFooterExtra,
+  hasCustomMainView = false,
+  onSelectNativeChat,
+}: {
   canShare?: boolean;
+  sidebarExtra?: ReactNode;
+  sidebarFooterExtra?: ReactNode;
+  hasCustomMainView?: boolean;
+  onSelectNativeChat?: () => void;
 } = {}) {
   const t = useT();
   const phone = useMedia(PHONE);
@@ -36,11 +46,12 @@ export function Sidebar({ canShare = false }: {
   const activePlace = useStore((s) => s.activePlace);
   const scheduled = useStore((s) => s.scheduledPage !== null);
   const settingsOpen = useStore((s) => s.settingsOpen);
-  const chatOpen = phone && Boolean(activePlace) && !scheduled && !settingsOpen;
+  const chatOpen = phone && (hasCustomMainView || Boolean(activePlace)) && !scheduled && !settingsOpen;
   const visible = phone || !collapsed;
   const pane = useRef<HTMLElement | null>(null);
   const stay = useStay(visible, pane);
   const showFab = phone && !chatOpen && !scheduled && !settingsOpen;
+  const hasFooterExtra = sidebarFooterExtra != null;
   // Keep phone controls mounted with `hidden` so returning from a chat mid-slide never stalls on remount.
 
   return (
@@ -76,7 +87,22 @@ export function Sidebar({ canShare = false }: {
             </button>
             {phone ? null : <AddNew />}
           </div>
-          <Chats canShare={canShare} phone={phone} />
+          <Chats
+            canShare={canShare}
+            phone={phone}
+            sidebarExtra={sidebarExtra}
+            hasFooterExtra={hasFooterExtra}
+            hasCustomMainView={hasCustomMainView}
+            onSelectNativeChat={onSelectNativeChat}
+          />
+          {hasFooterExtra ? (
+            <div
+              data-testid="sidebar-footer-extra"
+              className="relative z-20 shrink-0 px-1 pt-1 pb-[74px] max-md:pb-[calc(82px+env(safe-area-inset-bottom,0px))]"
+            >
+              {sidebarFooterExtra}
+            </div>
+          ) : null}
           {phone ? null : <BottomNav />}
           {phone ? null : <ResizeHandle edge="right" label={t.resizeChatList} min={240} max={440} onDrag={(w) => dragPane("--left-w", w)} onResize={(w) => setPaneWidth("sidebar", w)} onClose={toggleSidebar} className="inset-y-0" />}
         </aside>
@@ -225,7 +251,21 @@ const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["app", "f
 const LISTED = { app: 12, other: 5 } as const;
 
 /** Everybody one can talk to, as in a messenger: assistants, channels, what they say to each other, and earlier chats. */
-const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phone: boolean }) {
+const Chats = memo(function Chats({
+  canShare,
+  phone,
+  sidebarExtra,
+  hasFooterExtra,
+  hasCustomMainView,
+  onSelectNativeChat,
+}: {
+  canShare: boolean;
+  phone: boolean;
+  sidebarExtra?: ReactNode;
+  hasFooterExtra: boolean;
+  hasCustomMainView: boolean;
+  onSelectNativeChat?: () => void;
+}) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const conversations = useStore((s) => s.conversations);
@@ -237,8 +277,11 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
   // Rows are memoised, so what they receive must not change with every render.
   const menuRef = useRef(chatMenu);
   menuRef.current = chatMenu;
+  const selectNativeRef = useRef(onSelectNativeChat);
+  selectNativeRef.current = onSelectNativeChat;
   const [onMenu] = useState(() => (...args: Parameters<typeof chatMenu.toggle>) => menuRef.current.toggle(...args));
   const [onRenamed] = useState(() => () => menuRef.current.stopRenaming());
+  const [onSelectNative] = useState(() => () => selectNativeRef.current?.());
   const [all, setAll] = useState<readonly string[]>([]);
   const chats = useMemo(() => sortChats(conversations, pinned), [conversations, pinned]);
   const groups = useChatGroups(chats);
@@ -250,7 +293,14 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
   useGlide(list, "y", `${chats.map((c) => c.place).join("|")} ${waiting.size} ${all.join()}`);
 
   return (
-    <nav ref={list} className="thin-scroll mt-1 min-h-0 flex-1 overflow-x-clip overflow-y-auto px-1 pb-[90px] max-md:pb-[calc(152px+env(safe-area-inset-bottom,0px))]" aria-label={t.chatList}>
+    <nav
+      ref={list}
+      className={cn(
+        "thin-scroll mt-1 min-h-0 flex-1 overflow-x-clip overflow-y-auto px-1",
+        hasFooterExtra ? "pb-2 max-md:pb-3" : "pb-[90px] max-md:pb-[calc(152px+env(safe-area-inset-bottom,0px))]",
+      )}
+      aria-label={t.chatList}
+    >
       {loading ? (
         <div className="space-y-1 pt-3" data-testid="sidebar-skeleton" role="status" aria-label={t.loadingChats}>
           {["w-4/5", "w-3/5", "w-2/3"].map((w) => (
@@ -260,7 +310,7 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
       ) : (
         <>
           <AwayNote />
-          <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} />
+          <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} onSelectNativeChat={onSelectNative} />
           {groups.map(({ key, kind, title, icon, chats: here }) => {
             const shown = (kind === "other" || kind === "app") && !all.includes(key) ? here.slice(0, LISTED[kind]) : here;
             return (
@@ -270,7 +320,8 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
                   {shown.map((chat) => (
                     <ChatRow
                       key={chat.place} chat={chat} souls={souls} waiting={waiting.has(chat.place)} pinned={pinned.includes(chat.place)}
-                      renaming={chatMenu.renaming?.place === chat.place} phone={phone} onMenu={onMenu} onRenamed={onRenamed}
+                      renaming={chatMenu.renaming?.place === chat.place} phone={phone} hasCustomMainView={hasCustomMainView}
+                      onMenu={onMenu} onRenamed={onRenamed} onSelectNativeChat={onSelectNative}
                     />
                   ))}
                 </ul>
@@ -278,6 +329,7 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
               </section>
             );
           })}
+          {sidebarExtra}
         </>
       )}
       {chatMenu.menu}
@@ -286,7 +338,7 @@ const Chats = memo(function Chats({ canShare, phone }: { canShare: boolean; phon
 });
 
 /** What waits for the person, from every conversation, before anything else. */
-function NeedsYou({ chats }: { chats: Conversation[] }) {
+function NeedsYou({ chats, onSelectNativeChat }: { chats: Conversation[]; onSelectNativeChat?: () => void }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const approvals = useStore((s) => s.approvals);
@@ -301,7 +353,7 @@ function NeedsYou({ chats }: { chats: Conversation[] }) {
         const request = approvals.find((a) => chatsOf(a).includes(chat.place));
         const asker = souls.find((x) => x.id === request?.soul_id) ?? souls.find((x) => x.id === chat.main);
         return (
-          <button key={chat.place} type="button" onClick={() => { void selectSession(chat.place); }} className="mono-rise flex w-full items-center gap-3 rounded-xl bg-canvas px-2.5 py-2.5 text-left hover:bg-hover">
+          <button key={chat.place} type="button" onClick={() => { onSelectNativeChat?.(); void selectSession(chat.place); }} className="mono-rise flex w-full items-center gap-3 rounded-xl bg-canvas px-2.5 py-2.5 text-left hover:bg-hover">
             {asker ? <BotAvatar soul={asker} size={30} /> : null}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-semibold">{asker?.name}{chat.kind === "contact" ? "" : ` · ${chatName(chat, souls, t)}`}</span>

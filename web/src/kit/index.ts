@@ -13,6 +13,7 @@ export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
 export { MonoApp } from "./MonoApp";
 export { Sidebar } from "./Sidebar";
+export { BoardPanel, type BoardPanelProps } from "./BoardPanel";
 export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
@@ -59,13 +60,14 @@ export {
 
 export type {
   PersonAbilities, Approval,
-  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
+  AttachmentInfo, AuthResult, AuthState, BoardItem, BoardItemInput, BoardItemKind, BoardItemPatch,
+  ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
   PluginContributions, PluginInfo, ProviderInfo, ResetMode, ResolvedLocale,
   Conversation, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
 } from "../api/types";
 export { syncUrlState } from "../lib/urlState";
-export { SETTINGS_SECTIONS, type DeploymentMode } from "../store";
+export { BOARD_TAB, SETTINGS_SECTIONS, type DeploymentMode } from "../store";
 
 import type { DeploymentMode, SettingsSection } from "../store";
 import type { ReactNode } from "react";
@@ -91,6 +93,14 @@ export interface MonoKitComposition {
   hideSetup?: boolean;
   /** Hide the built-in local owner auth gate (consumer owns auth). */
   hideAuthGate?: boolean;
+  /** Extra section rendered inside the Left Sidebar right below the native assistants/chats list. */
+  sidebarExtra?: ReactNode;
+  /** Quiet footer slot rendered inside the Left Sidebar right above the bottom nav / Settings area. */
+  sidebarFooterExtra?: ReactNode;
+  /** When non-null, rendered inside the Center Canvas shell instead of `<Chat />`. */
+  customMainView?: ReactNode | null;
+  /** Fired whenever the user clicks an assistant or chat row in the native Left Sidebar. */
+  onSelectNativeChat?: () => void;
 }
 
 export type { SettingsSection };

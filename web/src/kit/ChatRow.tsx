@@ -47,19 +47,23 @@ export function ChatFace({ chat, souls, size = 44 }: { chat: Conversation; souls
 const LONG_PRESS_MS = 480;
 
 /** A conversation in the list. It re-renders only when its own data or state changes. */
-export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, renaming, phone = false, onMenu, onRenamed }: {
+export const ChatRow = memo(function ChatRow({
+  chat, souls, waiting, pinned, renaming, phone = false, hasCustomMainView = false, onMenu, onRenamed, onSelectNativeChat,
+}: {
   chat: Conversation;
   souls: readonly Soul[];
   waiting: boolean;
   pinned: boolean;
   renaming: boolean;
   phone?: boolean;
+  hasCustomMainView?: boolean;
   onMenu: (chat: ChatRef, anchor: HTMLElement) => void;
   onRenamed: () => void;
+  onSelectNativeChat?: () => void;
 }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
-  const active = useStore((s) => !phone && s.activePlace === chat.place && !s.scheduledPage);
+  const active = useStore((s) => !phone && !hasCustomMainView && s.activePlace === chat.place && !s.scheduledPage);
   const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
   const takenOver = useStore((s) => chat.kind === "app" && Boolean(s.takeoverByPlace[chat.place]?.active ?? chat.takeover?.active));
   const unread = useStore((s) => (active ? 0 : s.unreadPlaces[chat.place] ?? 0));
@@ -90,6 +94,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
         aria-current={active ? "true" : undefined}
         onClick={() => {
           if (heldRef.current) { heldRef.current = false; return; }
+          onSelectNativeChat?.();
           void selectSession(chat.place);
         }}
         onContextMenu={(e) => { e.preventDefault(); onMenu(ref, e.currentTarget); }}

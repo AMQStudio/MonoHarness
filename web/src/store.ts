@@ -26,7 +26,7 @@ import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, SETTINGS_SECTIONS, TASKS_TAB, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
+export { BOARD_TAB, CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, SETTINGS_SECTIONS, TASKS_TAB, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 export function chatAt(s: Pick<State, "conversations">, place: string | null): Conversation | undefined {

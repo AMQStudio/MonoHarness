@@ -2,7 +2,9 @@ import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { PluginContribution, PluginContributions } from "../api/types";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
-import { CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
+import { BOARD_TAB, CHANGES_TAB, FILES_TAB, PREVIEW_TAB, PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
+import { BoardPanel } from "./BoardPanel";
+import { useBoard } from "./boardStore";
 import { ChangesPanel, useOpenChanges } from "./DisplayItems";
 import { Files } from "./panel/Files";
 import { Profile } from "./panel/Profile";
@@ -33,7 +35,7 @@ export function findPanel(contributions: PluginContributions | null, key: string
 }
 
 /** Files and plugin views have the panel to themselves, up to its edges. */
-const OWN_TABS = [TASKS_TAB, FILES_TAB, PROFILE_TAB];
+const OWN_TABS = [TASKS_TAB, BOARD_TAB, FILES_TAB, PROFILE_TAB];
 const MIN_PANEL = 320;
 export const DEFAULT_SIDEBAR_WIDTH = 312;
 export const PANE_GAP = 10;
@@ -76,6 +78,7 @@ export const SidePanel = memo(function SidePanel() {
   const sidebarWidth = useStore((s) => s.paneWidths.sidebar);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
   const { panel, preview, contributions, chat, hasChanges, view, missing, open } = useSidePanelState();
+  const board = useBoard(chat?.main, chat?.place);
   const before = useStore((s) => s.panelBefore);
   const covers = !useMedia(WIDE);
   const phone = useMedia(PHONE);
@@ -123,7 +126,7 @@ export const SidePanel = memo(function SidePanel() {
   const own = chat && view?.under === "files" ? FILES_TAB : OWN_TABS.includes(panel) ? panel : undefined;
   const listed = view && !own && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
   const tabs = [
-    ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: FILES_TAB, label: t.files }] : []),
+    ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: BOARD_TAB, label: t.boardTitle }, { id: FILES_TAB, label: t.files }] : []),
     ...listed.map((c) => ({ id: panelKey(c), label: c.title })),
     ...(chat ? [{ id: PROFILE_TAB, label: t.profile }] : []),
     ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" />, close: { label: t.close, run: () => closeTab(CHANGES_TAB) } }] : []),
@@ -145,8 +148,8 @@ export const SidePanel = memo(function SidePanel() {
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto max-md:pb-[env(safe-area-inset-bottom,0px)] md:rounded-b-3xl">
         <Guard of={`${chat?.place} ${current}`}>
         {chat && base ? (
-          <div key={`${chat.place} ${base}`} hidden={opened} className="mono-place px-3 pb-6">
-            {base === TASKS_TAB ? <Tasks chat={chat} /> : base === FILES_TAB ? <Files /> : <Profile chat={chat} />}
+          <div key={`${chat.place} ${base}`} hidden={opened} className={base === BOARD_TAB ? "mono-place h-full" : "mono-place px-3 pb-6"}>
+            {base === TASKS_TAB ? <Tasks chat={chat} /> : base === BOARD_TAB ? <BoardPanel embedded items={board.items} loading={board.loading} onAdd={board.add} onUpdate={board.update} onDelete={board.remove} /> : base === FILES_TAB ? <Files /> : <Profile chat={chat} />}
           </div>
         ) : baseView ? (
           <div key={panelKey(baseView)} hidden={opened} className="h-full">

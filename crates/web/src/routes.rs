@@ -46,6 +46,7 @@ use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, Work
 mod approvals;
 mod attachments;
 mod auth;
+mod board;
 mod chat;
 mod config;
 mod events;
@@ -66,8 +67,8 @@ mod turn_driver;
 mod turn_effects;
 mod turn_error;
 pub use self::{
-    approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
-    plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
+    approvals::*, attachments::*, auth::*, board::*, chat::*, config::*, events::*, messages::*,
+    operator::*, plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
     soul_photo::*, souls::*, status::*, takeover::*, tasks::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
@@ -287,6 +288,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/status", get(status_handler))
         .route("/conversations", get(conversations_handler))
+        .route("/board", get(board_list_handler).post(board_create_handler))
+        .route(
+            "/board/{id}",
+            patch(board_update_handler).delete(board_delete_handler),
+        )
         .route("/chats/file", get(crate::plugin_ui::chat_file_handler))
         .route("/search", get(search_handler))
         .route("/channels", post(channels_create_handler))

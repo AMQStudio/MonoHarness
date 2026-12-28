@@ -13,6 +13,7 @@ pub mod admin;
 pub mod app_archive;
 mod arguments;
 pub mod attachments;
+pub mod board;
 pub mod capabilities;
 pub mod changes;
 pub mod channel_routing;
@@ -69,6 +70,12 @@ pub use attachments::{
     GatewayAttachmentBridge, HardForgetAttachmentReport, MAX_UPLOAD_ATTACHMENT_BYTES,
     STAGING_TTL_MS, ScopedAttachmentBlobReader, open_attachment_seam, sha256_hex,
     upload_modality_slot_for_mime,
+};
+pub use board::{
+    BOARD_CONTEXT_MAX_CHARS, BOARD_MAX_BODY_CHARS, BOARD_MAX_ITEMS, BOARD_MAX_PLACE_CHARS,
+    BOARD_MAX_SOUL_ID_CHARS, BOARD_MAX_TITLE_CHARS, BoardError, BoardItem, BoardItemKind,
+    BoardItemPatch, add_board_item, delete_board_item, format_board_block, list_board_items,
+    load_board_for_context, update_board_item,
 };
 pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, CapabilityText, friendly_capability_label,

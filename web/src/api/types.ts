@@ -920,3 +920,26 @@ export interface GlobalEvent {
 export type ThemeSetting = "light" | "dark" | "system";
 export type LocaleSetting = "auto" | "en" | "id";
 export type ResolvedLocale = "en" | "id";
+
+export type BoardItemKind = "note" | "decision" | "reference";
+
+export interface BoardItem {
+  id: string;
+  kind: BoardItemKind;
+  title: string;
+  body: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface BoardItemInput {
+  kind: BoardItemKind;
+  title: string;
+  body: string;
+}
+
+export interface BoardItemPatch {
+  kind?: BoardItemKind;
+  title?: string;
+  body?: string;
+}
