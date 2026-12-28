@@ -823,3 +823,145 @@ pub fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
     }
     (parts, status)
 }
+
+/// Test model provider that captures every flattened prompt sent to it.
+#[derive(Clone, Default)]
+pub struct CaptureProvider {
+    pub prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl ModelProvider for CaptureProvider {
+    fn provider_name(&self) -> &str {
+        "capture"
+    }
+
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        let joined = request
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.prompts.lock().unwrap().push(joined);
+        Ok(monoharness_reason::ModelCallSuccess {
+            record: monoharness_reason::ModelCallRecord {
+                request_id: request.request_id,
+                purpose: request.purpose,
+                provider: "capture".to_owned(),
+                model: request.model.clone(),
+                usage: Some(monoharness_reason::TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    cached_tokens: Some(0),
+                    reasoning_tokens: None,
+                    total_tokens: 110,
+                }),
+                latency_ms: 1,
+                outcome: monoharness_reason::CallOutcome::Success,
+                strict_schema: true,
+            },
+            output: monoharness_reason::ModelOutput::ThoughtActs(
+                monoharness_reason::ParsedModelActs {
+                    protocol_version: CURRENT_PROTOCOL_VERSION,
+                    acts: Vec::new(),
+                    rubrics: Vec::new(),
+                    fallback_plain_text: false,
+                },
+            ),
+            raw_text: "NO_REPLY".to_owned(),
+        })
+    }
+}
+
+/// Sends an authenticated JSON request through `env.app` and parses the JSON response.
+pub async fn send_json(
+    env: &Env,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf);
+    let req = if let Some(val) = body {
+        b = b.header("content-type", "application/json");
+        b.body(Body::from(val.to_string())).unwrap()
+    } else {
+        b.body(Body::empty()).unwrap()
+    };
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    let st = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (st, json)
+}
+
+/// Boots an enforcing-Valve test environment with a virtual clock and optional `data_dir`.
+pub async fn boot_valve_env(
+    t0_ms: u64,
+    provider: Arc<dyn ModelProvider>,
+    pending_approval: bool,
+    with_data_dir: bool,
+) -> (Env, Arc<monoharness_gateway::VirtualClock>) {
+    let dir = TempDir::new().unwrap();
+    let text = format!(
+        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = {pending_approval}\nanswer_everyone = true\n",
+        ollama_config("http://127.0.0.1:9", "")
+    );
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &text).unwrap();
+    std::fs::write(&secrets_path, "approval_attestation_key = \"test-mac\"\n").unwrap();
+    let mut cfg: GatewayConfig =
+        parse_config_str(&text, &config_path, &secrets_path).expect("parse");
+    if with_data_dir {
+        cfg.data_dir = Some(dir.path().to_path_buf());
+    }
+    let clock = Arc::new(monoharness_gateway::VirtualClock::new(
+        monoharness_protocol::Time::from_millis(t0_ms),
+    ));
+    let mut snapshot = monoharness_gateway::governance::build_valve_snapshot(
+        cfg.policy_sections(),
+        &ActorId::new("per_owner"),
+        clock.now(),
+    );
+    snapshot.known_actors.insert(ActorId::new("soul"));
+    let valve_cfg = monoharness_gateway::governance::build_valve_config(cfg.policy_sections());
+    let valve = tokio::task::block_in_place(|| {
+        monoharness_valve::Valve::with_default_policies(valve_cfg, snapshot)
+    })
+    .expect("build valve");
+    let (rt, state, app) = boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        clock.clone(),
+        Some(provider),
+        monoharness_gateway::ValveDoorController::new(valve),
+        || Ok(MemStore::new()),
+    )
+    .await;
+    let csrf = state.auth.csrf_token().to_owned();
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
+    (
+        Env {
+            rt,
+            state,
+            app,
+            dir,
+            cookie,
+            csrf,
+        },
+        clock,
+    )
+}

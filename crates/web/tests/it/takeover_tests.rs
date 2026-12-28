@@ -3,108 +3,21 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
-use monoharness_core::MemStore;
-use monoharness_gateway::{
-    Clock, GatewayConfig, VirtualClock,
-    governance::{build_valve_config, build_valve_snapshot},
-    parse_config_str,
-};
+use axum::http::StatusCode;
+use monoharness_gateway::Clock;
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, Audience, BodyDiscoverResult, BodyId,
     CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, OpaquePayload, PlaceId, Receipt, ReceiptOutcome, Taint,
     TerminationReason, Time,
 };
-use monoharness_reason::{
-    CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
-    ModelRequest, ParsedModelActs, TokenUsage,
-};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tower::ServiceExt as _;
 
-use crate::common;
+use crate::common::{self, CaptureProvider, send_json};
 
 const APP_PLACE: &str = "customchat:dm:alice";
 const APP_SYSTEM_PLACE: &str = "customchat:system";
-
-#[derive(Clone, Default)]
-struct CaptureProvider {
-    prompts: Arc<Mutex<Vec<String>>>,
-}
-
-impl ModelProvider for CaptureProvider {
-    fn provider_name(&self) -> &str {
-        "capture"
-    }
-
-    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
-        let joined = request
-            .messages
-            .iter()
-            .flat_map(|m| m.parts.iter())
-            .filter_map(|p| match p {
-                monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.prompts.lock().unwrap().push(joined);
-        Ok(ModelCallSuccess {
-            record: ModelCallRecord {
-                request_id: request.request_id,
-                purpose: request.purpose,
-                provider: "capture".to_owned(),
-                model: request.model.clone(),
-                usage: Some(TokenUsage {
-                    input_tokens: 100,
-                    output_tokens: 10,
-                    cached_tokens: Some(0),
-                    reasoning_tokens: None,
-                    total_tokens: 110,
-                }),
-                latency_ms: 1,
-                outcome: CallOutcome::Success,
-                strict_schema: true,
-            },
-            output: ModelOutput::ThoughtActs(ParsedModelActs {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                acts: Vec::new(),
-                rubrics: Vec::new(),
-                fallback_plain_text: false,
-            }),
-            raw_text: "NO_REPLY".to_owned(),
-        })
-    }
-}
-
-async fn send_json(
-    env: &common::Env,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut b = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", "127.0.0.1:4173")
-        .header("cookie", &env.cookie)
-        .header("x-mono-csrf", &env.csrf);
-    let req = if let Some(val) = body {
-        b = b.header("content-type", "application/json");
-        b.body(Body::from(val.to_string())).unwrap()
-    } else {
-        b.body(Body::empty()).unwrap()
-    };
-    let resp = env.app.clone().oneshot(req).await.unwrap();
-    let st = resp.status();
-    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
-    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (st, json)
-}
 
 fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, String)>>> {
     let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -187,62 +100,11 @@ fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, Stri
     delivered
 }
 
-async fn boot_takeover_env(
-    t0_ms: u64,
-    provider: Arc<dyn ModelProvider>,
-) -> (common::Env, Arc<VirtualClock>) {
-    let dir = TempDir::new().unwrap();
-    let text = format!(
-        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\nanswer_everyone = true\n",
-        common::ollama_config("http://127.0.0.1:9", "")
-    );
-    let config_path = dir.path().join("monoharness.toml");
-    let secrets_path = dir.path().join("secrets.toml");
-    std::fs::write(&config_path, &text).unwrap();
-    std::fs::write(&secrets_path, "approval_attestation_key = \"test-mac\"\n").unwrap();
-    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
-    let clock = Arc::new(VirtualClock::new(Time::from_millis(t0_ms)));
-    let mut snapshot = build_valve_snapshot(
-        cfg.policy_sections(),
-        &ActorId::new("per_owner"),
-        clock.now(),
-    );
-    snapshot.known_actors.insert(ActorId::new("soul"));
-    let valve_cfg = build_valve_config(cfg.policy_sections());
-    let valve = tokio::task::block_in_place(|| {
-        monoharness_valve::Valve::with_default_policies(valve_cfg, snapshot)
-    })
-    .expect("build valve");
-    let (rt, state, app) = common::boot_on_dir_with(
-        dir.path(),
-        cfg,
-        4173,
-        clock.clone(),
-        Some(provider),
-        monoharness_gateway::ValveDoorController::new(valve),
-        || Ok(MemStore::new()),
-    )
-    .await;
-    let csrf = state.auth.csrf_token().to_owned();
-    let cookie = state.auth.cookie_value_for(state.auth.session_id());
-    (
-        common::Env {
-            rt,
-            state,
-            app,
-            dir,
-            cookie,
-            csrf,
-        },
-        clock,
-    )
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn takeover_lifecycle_owner_reply_and_catchup_work_generically() {
     let t0 = 1_700_000_000_000u64;
     let provider = Arc::new(CaptureProvider::default());
-    let (env, clock) = boot_takeover_env(t0, provider.clone()).await;
+    let (env, clock) = common::boot_valve_env(t0, provider.clone(), true, false).await;
     let delivered = connect_mock_messaging_body(&env);
 
     // 1. Default timeout is 15 minutes and live-patchable via PATCH /api/config.
