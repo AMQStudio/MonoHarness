@@ -111,6 +111,15 @@
 
 ### Fixed
 
+- A model that repeats the same successful call with the same result (three times or more in a row)
+  now counts as a step without progress, so the turn ends like other stuck turns instead of running
+  until somebody presses Stop. Polling a background job that still runs is not counted.
+- A provider that accepts a request and then sends nothing no longer keeps a chat waiting without
+  end when `runtime.model_timeout_ms` is `0`: after 3 minutes of silence the call fails with a
+  timeout, the next route is tried, and the owner is told once about chats of other people.
+- The quick install (`install.sh`, `install.ps1`) and `mono update --check` use the newest
+  pre-release when there is no full release yet, and say so. `mono --version` shows the pre-release
+  (for example `0.1.0-rc.3`) of release builds.
 - When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
   now given after the start.
 - When MonoHarness was killed, an app could hand a message over again that was already in the log, and

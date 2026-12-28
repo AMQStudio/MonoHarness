@@ -42,11 +42,30 @@ function Add-ToUserPath($dir) {
 function Try-InstallPrebuilt {
     $tag = $Version
     if ($tag -eq "latest") {
+        $tag = $null
         try {
             $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "MonoHarness-Installer" } -TimeoutSec 10
             $tag = $rel.tag_name
         } catch {
-            return $false
+            $tag = $null
+        }
+        if (-not $tag) {
+            try {
+                $releases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ "User-Agent" = "MonoHarness-Installer" } -TimeoutSec 10)
+                $live = @($releases | Where-Object { -not $_.draft -and $_.tag_name })
+                $chosen = ($live | Where-Object { -not $_.prerelease } | Select-Object -First 1)
+                if (-not $chosen) {
+                    $chosen = ($live | Where-Object { $_.prerelease } | Select-Object -First 1)
+                }
+                if ($chosen) {
+                    $tag = $chosen.tag_name
+                    if ($chosen.prerelease) {
+                        Write-Warn "No stable release published yet; installing newest pre-release $tag."
+                    }
+                }
+            } catch {
+                return $false
+            }
         }
     }
     if (-not $tag) { return $false }

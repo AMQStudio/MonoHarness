@@ -55,8 +55,22 @@ while [[ $# -gt 0 ]]; do
 done
 serve() { if [[ -n "$out" ]]; then cat "$1" > "$out"; else cat "$1"; fi; }
 case "$url" in
-  *api.github.com*)
+  *api.github.com*/releases/latest)
+    if [[ "${FIXTURE_CASE:-}" == "prerelease-only" || "${FIXTURE_CASE:-}" == "prerelease-mismatch" || "${FIXTURE_CASE:-}" == "drafts-only" || "${FIXTURE_CASE:-}" == "empty-releases" ]]; then
+      exit 22
+    fi
     printf '{"tag_name":"v1.2.3"}\n' ;;
+  *api.github.com*/releases*)
+    case "${FIXTURE_CASE:-}" in
+      prerelease-only|prerelease-mismatch)
+        printf '[{"tag_name":"v9.9.9-draft","draft":true,"prerelease":true},{"tag_name":"v1.2.3","draft":false,"prerelease":true,"assets":[{"name":"%s"}]},{"tag_name":"v1.2.2","draft":false,"prerelease":true}]\n' "${FIXTURE_ASSET_NAME:-}" ;;
+      drafts-only)
+        printf '[{"tag_name":"v9.9.9-draft","draft":true,"prerelease":true}]\n' ;;
+      empty-releases)
+        printf '[]\n' ;;
+      *)
+        exit 22 ;;
+    esac ;;
   *SHA256SUMS.txt)
     if [[ "${FIXTURE_CASE:-}" == "missing-manifest" ]]; then exit 22; fi
     serve "$FIXTURE_SUMS" ;;
@@ -100,6 +114,7 @@ run_case() {
     PATH="$WORK/stubbin:$PATH" HOME="$dir/home" SHELL="${RUN_SHELL:-/bin/bash}" \
     MONO_INSTALL_DIR="$dir/install" MONO_SRC_DIR="$dir/src" \
     FIXTURE_CASE="$fcase" FIXTURE_ASSET="$WORK/fixtures/$ASSET" \
+    FIXTURE_ASSET_NAME="$ASSET" \
     FIXTURE_SUMS="$sums" FIXTURE_LOG="$dir/log" \
     bash "$INSTALLER" "$@" > "$dir/out" 2>&1
   RC=$?
@@ -204,6 +219,26 @@ expect_path_recorded "fish auto-PATH appends INSTALL_DIR to config.fish" "$DIR/h
 # --no-modify-path: profile left untouched
 RUN_SHELL=/bin/bash run_case no-modify-path valid "$WORK/fixtures/sums-valid" --version "$TAG" --no-modify-path
 expect_path_not_recorded "--no-modify-path leaves bash profile untouched" "$DIR/home/.bashrc"
+
+# pre-release fallback when /releases/latest returns 404 (skips drafts, notes pre-release, verifies SHA256)
+run_case prerelease-only prerelease-only "$WORK/fixtures/sums-valid"
+if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && ! grep -q '^cargo' "$DIR/log" \
+   && grep -q 'installing newest pre-release v1.2.3' "$DIR/out"; then
+  ok "pre-release fallback skips drafts, announces pre-release, installs verified prebuilt"
+else
+  bad "pre-release fallback (rc=$RC)"; sed 's/^/    /' "$DIR/out"
+fi
+
+# pre-release fallback keeps fail-closed checksum enforcement (no source fallback)
+run_case prerelease-mismatch prerelease-mismatch "$WORK/fixtures/sums-mismatch"
+expect_integrity_abort "pre-release fallback aborts on SHA256 mismatch without source fallback"
+
+# drafts-only or empty /releases falls back cleanly to source build
+run_case drafts-only drafts-only "$WORK/fixtures/sums-valid"
+expect_installed_source "draft-only releases are ignored and fall back to source"
+
+run_case empty-releases empty-releases "$WORK/fixtures/sums-valid"
+expect_installed_source "empty /releases falls back to source"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

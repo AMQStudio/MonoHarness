@@ -331,6 +331,8 @@ impl GatewayModelExecutor {
         let started_at = self.clock.now();
         let used_route = route.used();
         let fallback_targets = route.fallbacks.clone();
+        let candidate_count = 1 + fallback_targets.len() as u64;
+        let live_remote = provider_ref.is_live_remote();
 
         let wait_place =
             self.wait_places.lock().ok().and_then(|mut map| {
@@ -505,14 +507,44 @@ impl GatewayModelExecutor {
         });
 
         let waited = if timeout_ms >= monoharness_reason::NO_TIME_LIMIT_MS {
-            // No time limit: only a result or the user's Stop ends the wait.
-            tokio::select! {
-                biased;
-                () = call.cancelled.notified() => {
-                    on_cancel();
-                    return None;
+            // No wall-clock limit, but keep a silence/idle cap active so a hung provider
+            // never keeps a chat waiting forever (user Stop still cancels immediately).
+            let idle_ms = self.silence_timeout_ms.max(1);
+            let grace_ms = if live_remote { 5_000 } else { 0 };
+            let wait_ms = idle_ms.saturating_add(grace_ms);
+            let mut deadline = started_at.saturating_add_ms(wait_ms);
+            if preview_streaming {
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = call.cancelled.notified() => {
+                            on_cancel();
+                            return None;
+                        }
+                        res = &mut res_rx => break Ok(res),
+                        () = stream_activity.notified() => {
+                            deadline = self.clock.now().saturating_add_ms(wait_ms);
+                        }
+                        () = self.clock.sleep_until(deadline) => {
+                            break Err(TimeoutReason::Idle { idle_ms });
+                        }
+                    }
                 }
-                res = &mut res_rx => Ok(res),
+            } else {
+                // For non-preview calls (e.g. external messaging channels), live `GenAiModelProvider`
+                // enforces `silent_stream_ms` per candidate so failover runs cleanly; give a safety
+                // backstop proportional to candidate count so even a hung non-streaming provider exits.
+                let backstop_ms = wait_ms.saturating_mul(candidate_count);
+                tokio::select! {
+                    biased;
+                    () = call.cancelled.notified() => {
+                        on_cancel();
+                        return None;
+                    }
+                    res = run_with_clock_timeout(self.clock.as_ref(), backstop_ms, &mut res_rx) => {
+                        res.map_err(|_| TimeoutReason::Idle { idle_ms })
+                    }
+                }
             }
         } else if preview_streaming {
             let total_cap_ms = timeout_ms.saturating_mul(3).clamp(timeout_ms, 600_000);

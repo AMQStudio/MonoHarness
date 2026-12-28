@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 
 use crate::disclosure::TOOL_CALL;
 use crate::model::common::{
-    DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_STREAM_TOTAL_CAP_MS,
-    NO_TIME_LIMIT_MS,
+    DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_SILENCE_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    MAX_STREAM_TOTAL_CAP_MS, NO_TIME_LIMIT_MS,
 };
 use crate::model::reasoning_params::shape_reasoning;
 use crate::model::registry::{
@@ -166,7 +166,7 @@ impl GenAiModelConfig {
             key_header: None,
             default_timeout_ms: 120_000,
             stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-            silent_stream_ms: 300_000,
+            silent_stream_ms: DEFAULT_SILENCE_TIMEOUT_MS,
             reasoning_effort: None,
             extra_headers: Vec::new(),
             output_limit_param: DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
@@ -835,10 +835,20 @@ async fn execute_request_async(
             if streaming { activity_tx.clone() } else { None },
         );
 
+        let attempt_start = Instant::now();
+        let silence_cap = Duration::from_millis(silence_cap_ms(&ctx));
         let attempt = if streaming {
             run_streaming_attempt(&ctx, spec, model_label, chat_req, chat_opts, remaining, tx).await
         } else {
-            run_blocking_attempt(&ctx.client, spec, chat_req, chat_opts, remaining).await
+            run_blocking_attempt(
+                &ctx.client,
+                spec,
+                chat_req,
+                chat_opts,
+                remaining,
+                silence_cap,
+            )
+            .await
         };
 
         let attempt = match attempt {
@@ -945,7 +955,13 @@ async fn execute_request_async(
                 emitted_text,
                 detail,
             } => {
-                if !emitted_text && let Some(delay) = retry.plan_retry_delay(None) {
+                // After waiting a full silence cap with zero response, fail over immediately
+                // instead of multiplying the wait on the same silent endpoint.
+                let exhausted_silence = attempt_start.elapsed() >= silence_cap;
+                if !emitted_text
+                    && !exhausted_silence
+                    && let Some(delay) = retry.plan_retry_delay(None)
+                {
                     tokio::time::sleep(delay).await;
                     if retry.commit_retry() {
                         retries_delta.fetch_add(1, Ordering::Relaxed);
@@ -1008,15 +1024,27 @@ fn reasoning_active_for_request(ctx: &ExecutionContext, request: &ModelRequest) 
         && request.reasoning_effort.or(ctx.config_reasoning_effort) != Some(ReasoningEffort::Off)
 }
 
+/// Silence cap (zero bytes received) that stays active even when `default_timeout_ms` is
+/// [`NO_TIME_LIMIT_MS`]. Finite explicit timeouts larger than `silent_stream_ms` are respected.
+fn silence_cap_ms(ctx: &ExecutionContext) -> u64 {
+    if ctx.default_timeout_ms >= NO_TIME_LIMIT_MS {
+        ctx.silent_stream_ms.max(1)
+    } else {
+        ctx.default_timeout_ms.max(ctx.silent_stream_ms).max(1)
+    }
+}
+
 async fn run_blocking_attempt(
     client: &Client,
     spec: ModelSpec,
     chat_req: ChatRequest,
     chat_opts: ChatOptions,
     remaining: Duration,
+    silence_cap: Duration,
 ) -> AttemptResult {
+    let wait = remaining.min(silence_cap);
     let fut = client.exec_chat(spec, chat_req, Some(&chat_opts));
-    match tokio::time::timeout(remaining, fut).await {
+    match tokio::time::timeout(wait, fut).await {
         Ok(Ok(resp)) => AttemptResult::Success(extract_from_chat_response(resp)),
         Ok(Err(err)) => AttemptResult::Error {
             emitted_text: false,
@@ -1024,7 +1052,10 @@ async fn run_blocking_attempt(
         },
         Err(_) => AttemptResult::TimedOut {
             emitted_text: false,
-            detail: format!("model request timed out after {}ms", remaining.as_millis()),
+            detail: format!(
+                "provider sent no response for {}ms (idle timeout)",
+                wait.as_millis()
+            ),
         },
     }
 }
@@ -1039,9 +1070,10 @@ async fn run_streaming_attempt(
     tx: &std::sync::mpsc::Sender<StreamBridgeMsg>,
 ) -> AttemptResult {
     let stream_fut = async move {
+        let cap_ms = ctx.silent_stream_ms.max(1);
         let silent = |answer_began: bool| {
             let known = answer_began || ctx.sends_thoughts.load(Ordering::Relaxed);
-            Duration::from_millis(ctx.silent_stream_ms * if known { 1 } else { 4 })
+            Duration::from_millis(cap_ms * if known { 1 } else { 2 })
         };
         let no_answer = |emitted_text: bool, limit: Duration| {
             Ok(AttemptResult::Silent {
@@ -1049,14 +1081,33 @@ async fn run_streaming_attempt(
                 minutes: limit.as_secs() / 60,
             })
         };
-        let first = silent(false);
+        // Zero bytes (not even HTTP headers) are bounded strictly by `silence_cap_ms`.
+        let first = Duration::from_millis(silence_cap_ms(ctx));
         let opened = ctx
             .client
             .exec_chat_stream(spec, chat_req, Some(&chat_opts));
         let Ok(opened) = tokio::time::timeout(first, opened).await else {
-            return no_answer(false, first);
+            return Ok(AttemptResult::TimedOut {
+                emitted_text: false,
+                detail: format!(
+                    "provider sent no response for {}ms (idle timeout)",
+                    first.as_millis()
+                ),
+            });
         };
-        let mut chat_stream_res = opened?;
+        let mut chat_stream_res = match opened {
+            Ok(res) => res,
+            Err(err) if is_stream_timeout_error(&err) => {
+                return Ok(AttemptResult::TimedOut {
+                    emitted_text: false,
+                    detail: format!(
+                        "provider sent no response for {}ms (idle timeout)",
+                        first.as_millis()
+                    ),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         let mut draft_text = String::new();
         let mut words = Words::default();
         let mut draft_reasoning = String::new();
@@ -1152,6 +1203,15 @@ async fn run_streaming_attempt(
                             body,
                             &default_model,
                         )));
+                    }
+                    if !emitted_text && is_stream_timeout_error(&err) {
+                        return Ok(AttemptResult::TimedOut {
+                            emitted_text,
+                            detail: format!(
+                                "provider sent no response for {}ms (idle timeout)",
+                                first.as_millis()
+                            ),
+                        });
                     }
                     return Ok(AttemptResult::Error { emitted_text, err });
                 }
@@ -1792,18 +1852,25 @@ fn build_genai_chat_options(
 
     if streaming {
         let remaining_ms = remaining.as_millis().clamp(1, u128::from(u64::MAX)) as u64;
-        // Reasoning calls can think for a long time between visible chunks; give them
-        // the full model timeout as the per-chunk read budget instead of 45s.
+        // Reasoning calls can think for a long time between visible chunks; keep a silence
+        // cap (zero bytes received) even when `default_timeout_ms` is unlimited so a hung
+        // provider never keeps a chat waiting forever.
+        let cap_ms = silence_cap_ms(ctx);
         let idle_budget_ms = if ctx.default_timeout_ms >= NO_TIME_LIMIT_MS {
-            remaining_ms
+            cap_ms
         } else if reasoning_active_for_request(ctx, request) {
             ctx.default_timeout_ms.max(120_000)
         } else {
             ctx.stream_idle_timeout_ms
         };
+        let header_ms = if ctx.default_timeout_ms >= NO_TIME_LIMIT_MS {
+            cap_ms.min(remaining_ms).max(1)
+        } else {
+            remaining_ms
+        };
         let read_ms = idle_budget_ms.min(remaining_ms).max(1);
         opts = opts
-            .with_stream_header_timeout(remaining)
+            .with_stream_header_timeout(Duration::from_millis(header_ms))
             .with_stream_read_timeout(Duration::from_millis(read_ms));
         if let Some(tx) = activity_tx {
             // Every wire frame (including SSE keep-alive comments) resets the
@@ -2141,10 +2208,12 @@ fn read_chat_completion(body: &str, model: &str) -> Option<ExtractedCompletion> 
 }
 
 fn is_stream_timeout_error(err: &GenaiError) -> bool {
-    let GenaiError::WebStream { error, .. } = err else {
+    let GenaiError::WebStream { cause, error, .. } = err else {
         return false;
     };
-    if error.downcast_ref::<StreamTimeout>().is_some() {
+    if error.downcast_ref::<StreamTimeout>().is_some()
+        || cause.to_ascii_lowercase().contains("timed out")
+    {
         return true;
     }
     if let Some(req) = error.downcast_ref::<reqwest::Error>() {

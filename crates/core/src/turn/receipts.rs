@@ -37,6 +37,23 @@ pub(super) fn find_action_or_held_event_by_id<S: Store>(
     Ok(None)
 }
 
+/// Whether `detail` reports a background job that is still running (polling is progress).
+pub(super) fn is_running_job_receipt(detail: Option<&str>) -> bool {
+    fn entry_running(data: &crate::mini_json::Value) -> bool {
+        data["job_id"].as_str().is_some_and(|id| !id.is_empty())
+            && (data["running"].as_bool() == Some(true)
+                || data["status"].as_str() == Some("running"))
+    }
+    detail
+        .and_then(crate::mini_json::parse)
+        .is_some_and(|data| {
+            entry_running(&data)
+                || data["jobs"]
+                    .as_array()
+                    .is_some_and(|jobs| jobs.iter().any(entry_running))
+        })
+}
+
 /// Adds to a result how often the same call has given it, from the third time in a row.
 fn with_repeat_notice<S: Store>(
     core: &Core<S>,
@@ -44,6 +61,9 @@ fn with_repeat_notice<S: Store>(
     receipt: &monoharness_protocol::Receipt,
     payload: OpaquePayload,
 ) -> Result<OpaquePayload, CoreError> {
+    if is_running_job_receipt(receipt.detail.as_deref()) {
+        return Ok(payload);
+    }
     let times = match core.store().get(action_id)? {
         Some(action) => super::logical::times_repeated(core, &action, receipt)?,
         None => 1,
@@ -290,12 +310,7 @@ pub(super) fn handle_receipt_input<S: Store>(
                     &target,
                     None,
                 );
-                if receipt.detail.as_deref().is_some_and(|raw| {
-                    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-                    compact.contains("\"job_id\"")
-                        && (compact.contains("\"running\":true")
-                            || compact.contains("\"status\":\"running\""))
-                }) {
+                if is_running_job_receipt(receipt.detail.as_deref()) {
                     core.state_mut()
                         .clear_tool_fingerprints_for_cap(&conv_place, &receipt.capability_id);
                 }

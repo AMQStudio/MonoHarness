@@ -271,3 +271,69 @@ fn a_question_to_the_person_is_sent_although_the_plan_is_open() -> Result<(), Co
     }
     Ok(())
 }
+
+#[test]
+fn repeated_identical_successful_tool_calls_terminate_turn() -> Result<(), CoreError> {
+    let mut chat = Chat {
+        core: crate::logical_turn::boot(&[("chat.speak", true), ("workspace.write", false)])?,
+        now: 100,
+    };
+    let mut ask = start(&mut chat)?;
+    let payload = r#"{"path":"a.txt","text":"same"}"#;
+    let mut calls = 0u32;
+    let mut ended = false;
+    for _ in 0..20 {
+        calls += 1;
+        let next = chat.call(ask, "workspace.write", payload, Some(r#"{"ok":true}"#))?;
+        match wake_request(&next) {
+            Some(next_ask) => ask = next_ask,
+            None => {
+                ended = true;
+                break;
+            }
+        }
+    }
+    assert!(ended, "turn must terminate instead of looping forever");
+    assert_eq!(calls, 11, "stops cleanly after two recovery attempts");
+    assert_eq!(count_label(&chat.core, "turn.recovery"), 2);
+    let failed = markers(&chat.core)
+        .into_iter()
+        .find(|(label, _)| label == "turn.failed")
+        .expect("turn.failed marker")
+        .1;
+    assert_eq!(failed["reason"], "no_progress");
+    Ok(())
+}
+
+#[test]
+fn polling_running_background_job_does_not_trip_no_progress() -> Result<(), CoreError> {
+    let single = r#"{"job_id":"bg-1","running":true,"status":"running","stdout":""}"#;
+    let listed = r#"{"jobs":[{"job_id":"bg-1","running":true,"status":"running"}],"count":1}"#;
+    for detail in [single, listed] {
+        let mut chat = Chat {
+            core: crate::logical_turn::boot(&[
+                ("chat.speak", true),
+                ("workspace.bg_status", false),
+            ])?,
+            now: 100,
+        };
+        let mut ask = start(&mut chat)?;
+        for _ in 0..15 {
+            let next = chat.call(
+                ask,
+                "workspace.bg_status",
+                r#"{"job_id":"bg-1"}"#,
+                Some(detail),
+            )?;
+            assert_eq!(
+                chat.result(&next),
+                detail,
+                "no repeat notice for running job"
+            );
+            ask = wake_request(&next).expect("running-job poll must keep turn alive");
+        }
+        assert_eq!(count_label(&chat.core, "turn.recovery"), 0);
+        assert_eq!(count_label(&chat.core, "turn.failed"), 0);
+    }
+    Ok(())
+}

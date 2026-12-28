@@ -263,6 +263,7 @@ impl GatewayModelExecutor {
             circuit_breakers: live.circuits().clone(),
             live,
             timeout_ms: effective_model_timeout_ms(config.runtime.model_timeout_ms),
+            silence_timeout_ms: monoharness_reason::DEFAULT_SILENCE_TIMEOUT_MS,
             max_output_tokens: config.model.max_output_tokens,
             temperature: config.model.temperature,
             working_cue_ms: config.runtime.working_cue_ms,
@@ -297,6 +298,11 @@ impl GatewayModelExecutor {
     /// Attaches the shared per-soul health and USD usage tracker.
     pub(crate) fn attach_soul_health(&mut self, tracker: SoulHealthTracker) {
         self.soul_health = tracker;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_silence_timeout_ms(&mut self, ms: u64) {
+        self.silence_timeout_ms = ms.max(1);
     }
 
     /// Effective per-soul USD daily limit from the soul registry (`config_redacted.daily_limit`).

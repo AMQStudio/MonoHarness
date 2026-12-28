@@ -518,6 +518,9 @@ pub(super) fn execute_with_failover(
                     req.request_id, cand_route.label, cand_route.model
                 ),
             );
+            if let Some(activity) = stream_activity {
+                activity.notify_one();
+            }
         }
 
         let provider = Arc::clone(

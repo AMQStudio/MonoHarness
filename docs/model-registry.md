@@ -142,9 +142,12 @@ recorded on each `model_call` event as `effort`.
 A server that ignores `stream: true` and sends one ordinary JSON answer works too: the answer is used
 as it is, and later calls to that endpoint do not ask for a stream. Text then appears all at once.
 
-A model call is never cut off for taking long, reasoning a lot or streaming quietly; only the
-user's Stop ends it. `runtime.model_timeout_ms` defaults to `0` (no limit); setting a value
-makes it an explicit per-call limit. Connections dropped at transport level are retried per the
+A model call is never cut off for taking long or reasoning a lot while the provider keeps
+sending something; the user's Stop ends it too. `runtime.model_timeout_ms` defaults to `0` (no
+limit on the whole call); setting a value makes it an explicit per-call limit. Even with no limit,
+a provider that sends nothing at all for 3 minutes is cut off with a timeout, so the next route of
+the alias can answer and later messages of the chat do not wait behind it. The owner is told once
+when this happens in a chat of somebody else. Connections dropped at transport level are retried per the
 provider `retry.*` flags.
 
 ## Call records

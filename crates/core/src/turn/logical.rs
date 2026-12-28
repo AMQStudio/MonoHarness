@@ -40,6 +40,8 @@ pub(super) const CANCELLED: &str = "turn.cancelled";
 const CHECK: &str = "turn.check";
 /// Failures of one capability in a turn from which on the model is told about them.
 const FAILURES_WORTH_A_NOTE: u32 = 3;
+/// Identical consecutive successful `(call, result)` receipts from which a step counts as no progress.
+const REPEATS_WITHOUT_PROGRESS: u32 = 3;
 const VIEW: &str = "turn.view";
 /// The turn of a task exists but has not started.
 pub(super) const QUEUED: &str = "turn.queued";
@@ -775,8 +777,8 @@ impl TurnProgress {
                 ) {
                     self.refusals.push((key.to_owned(), why.to_owned()));
                 }
-                self.note_result(data);
-                if data.get("outcome").and_then(Value::as_str) == Some("done") {
+                let repeated = self.note_result(data);
+                if data.get("outcome").and_then(Value::as_str) == Some("done") && !repeated {
                     self.stalled = 0;
                     self.restarts = 0;
                     self.empty_answers = 0;
@@ -825,25 +827,33 @@ impl TurnProgress {
     }
 
     /// Counts the result of a tool, from the marker that settled its action.
-    fn note_result(&mut self, data: &Value) {
+    /// Returns `true` when the same successful `(call, result)` repeated at least
+    /// [`REPEATS_WITHOUT_PROGRESS`] times in a row (excluding running-job polls).
+    fn note_result(&mut self, data: &Value) -> bool {
         let text = |key| data.get(key).and_then(Value::as_str);
         let (Some(capability), Some(target), Some(receipt)) = (
             text("capability"),
             text("target"),
             data.get("receipt_event_id").and_then(Value::as_u64),
         ) else {
-            return;
+            return false;
         };
         let key = format!("{capability}|{target}");
         match text("outcome") {
             Some("done") => {
                 self.failing.remove(capability);
                 self.unresolved.remove(&key);
+                if data.get("polling").and_then(Value::as_bool) == Some(true) {
+                    return false;
+                }
                 if let (Some(call), Some(result)) = (text("call"), text("result")) {
                     let last = self.results.entry(call.to_owned()).or_default();
                     let same = last.0 == result;
-                    *last = (result.to_owned(), if same { last.1 + 1 } else { 1 });
+                    let count = if same { last.1 + 1 } else { 1 };
+                    *last = (result.to_owned(), count);
+                    return count >= REPEATS_WITHOUT_PROGRESS;
                 }
+                false
             }
             Some("failed" | "unknown") => {
                 for (failures, key) in [
@@ -858,8 +868,9 @@ impl TurnProgress {
                     entry.failures += 1;
                     entry.last_receipt = EventId::new(receipt);
                 }
+                false
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -1525,21 +1536,20 @@ pub(super) fn settle<S: Store>(
         _ => "failed",
     };
     let call = tool_call(core, event, &receipt.capability_id)?;
-    let marker = turn.record(
-        core,
-        event,
-        SETTLED,
-        obj(vec![
-            ("action_id".into(), s(action)),
-            ("receipt_event_id".into(), u(event.id.as_u64())),
-            ("outcome".into(), s(outcome)),
-            ("capability".into(), s(receipt.capability_id.as_str())),
-            ("target".into(), s(&call.target)),
-            ("call".into(), s(&call.id)),
-            ("result".into(), s(&result_hash(receipt))),
-        ]),
-        now,
-    )?;
+    let polling = super::receipts::is_running_job_receipt(receipt.detail.as_deref());
+    let mut fields = vec![
+        ("action_id".into(), s(action)),
+        ("receipt_event_id".into(), u(event.id.as_u64())),
+        ("outcome".into(), s(outcome)),
+        ("capability".into(), s(receipt.capability_id.as_str())),
+        ("target".into(), s(&call.target)),
+        ("call".into(), s(&call.id)),
+        ("result".into(), s(&result_hash(receipt))),
+    ];
+    if polling {
+        fields.push(("polling".into(), b(true)));
+    }
+    let marker = turn.record(core, event, SETTLED, obj(fields), now)?;
     if progress.tasks.contains(action) && progress.attending && !progress.awaits_result() {
         // The model is answering a message right now: the report belongs in the step after it.
         return turn.join(core, event, now, doors);
