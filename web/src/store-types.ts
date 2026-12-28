@@ -37,6 +37,7 @@ export interface FilePreview {
 
 export const PREVIEW_TAB = "preview";
 /** The tabs every conversation has. */
+export const BOARD_TAB = "board";
 export const TASKS_TAB = "tasks";
 export const FILES_TAB = "files";
 export const PROFILE_TAB = "profile";

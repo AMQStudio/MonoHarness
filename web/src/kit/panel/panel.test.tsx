@@ -120,7 +120,7 @@ it("a plugin's list of files is part of Files, also when it is opened by its own
   const contributions = { ...none, ...flattenContributions(raw) };
   renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: "work:made", pluginPreview: null, messages: [], contributions });
   const tabs = () => screen.getAllByRole("tab").map((x) => [x.textContent, x.getAttribute("aria-selected")]);
-  expect(tabs()).toEqual([["Tasks", "false"], ["Files", "true"], ["Workspace", "false"], ["Profile", "false"]]);
+  expect(tabs()).toEqual([["Tasks", "false"], ["Board", "false"], ["Files", "true"], ["Workspace", "false"], ["Profile", "false"]]);
   expect(screen.getByRole("heading", { name: "Artifacts" })).toBeInTheDocument();
   expect(screen.queryByText(/No files yet/)).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Workspace" }));
