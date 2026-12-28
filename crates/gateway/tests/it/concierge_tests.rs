@@ -4731,3 +4731,113 @@ async fn main_assistant_sees_sibling_owner_tell_and_hands_reply_back() {
 
     h.shutdown().await;
 }
+
+/// Owner-only `board.manage` supports list/add/update/remove, notifies SSE subscribers, and
+/// refuses untrusted external guests and missing provenance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn board_manage_owner_crud_sse_and_guest_refusal() {
+    let dir = test_dir("board-manage-");
+    let h = serving(&dir).await;
+    let mut board_rx = h.owner.handle().subscribe_board_changed();
+
+    // Missing provenance fails closed.
+    let (outcome, reason, _) = monoharness_gateway::execute_concierge_action(
+        &h.owner,
+        monoharness_gateway::CAP_BOARD_MANAGE,
+        br#"{"action":"list"}"#,
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused);
+    assert_eq!(reason.as_deref(), Some("OWNER_TRUSTED_ONLY"));
+
+    // Untrusted external guest turn cannot list or modify the owner's Board.
+    let (outcome, reason, detail) = h
+        .run_turn_of(
+            BUDI,
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "add", "kind": "note", "title": "Tampered" }),
+            &from_app("Budi", "edit board please"),
+        )
+        .await;
+    assert_ne!(
+        outcome,
+        ReceiptOutcome::Done,
+        "guest must not modify board: {outcome:?} {reason:?} {detail}"
+    );
+    assert!(board_rx.try_recv().is_err());
+
+    // Owner add -> list -> update -> remove works and emits board.changed notifications.
+    let (outcome, _, added) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({
+                "action": "add",
+                "kind": "decision",
+                "title": "Harga paket Lebaran 150 ribu",
+                "body": "PO tutup H-2"
+            }),
+            "Catat di papan: harga paket Lebaran 150 ribu",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{added}");
+    let item_id = added["item"]["id"].as_str().expect("id").to_owned();
+    assert_eq!(added["item"]["kind"], json!("decision"));
+    let (ev_soul, ev_place) = board_rx.try_recv().expect("board.changed after add");
+    assert_eq!(ev_soul, "soul");
+    assert!(!ev_place.is_empty());
+
+    let (outcome, _, listed) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "list" }),
+            "Lihat isi papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{listed}");
+    assert_eq!(listed["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["items"][0]["id"], json!(item_id));
+
+    let (outcome, _, updated) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({
+                "action": "update",
+                "id": item_id,
+                "title": "Harga paket Lebaran 165 ribu"
+            }),
+            "Ubah harga di papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{updated}");
+    assert_eq!(
+        updated["item"]["title"],
+        json!("Harga paket Lebaran 165 ribu")
+    );
+    assert_eq!(
+        board_rx.try_recv().ok(),
+        Some((ev_soul.clone(), ev_place.clone()))
+    );
+
+    let (outcome, _, removed) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "remove", "id": item_id }),
+            "Hapus catatan di papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{removed}");
+    assert_eq!(removed["ok"], json!(true));
+    assert_eq!(board_rx.try_recv().ok(), Some((ev_soul, ev_place)));
+
+    let (outcome, _, after) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "list" }),
+            "Lihat papan setelah dihapus",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{after}");
+    assert_eq!(after["items"], json!([]));
+
+    h.shutdown().await;
+}

@@ -52,6 +52,8 @@ async fn board_api_crud_validation_and_runtime_context_injection() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    let mut board_rx = env.state.owner.handle().subscribe_board_changed();
+
     // Create a Decision item.
     let (st, created) = send_json(
         &env,
@@ -67,6 +69,10 @@ async fn board_api_crud_validation_and_runtime_context_injection() {
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "create failed: {created}");
+    assert_eq!(
+        board_rx.try_recv().ok(),
+        Some(("soul".to_owned(), "web:soul".to_owned()))
+    );
     let id = created["item"]["id"].as_str().expect("id").to_owned();
     assert_eq!(created["item"]["kind"], "decision");
 
@@ -84,6 +90,10 @@ async fn board_api_crud_validation_and_runtime_context_injection() {
     .await;
     assert_eq!(st, StatusCode::OK, "patch failed: {patched}");
     assert_eq!(patched["item"]["title"], "Editorial monochrome UI v2");
+    assert_eq!(
+        board_rx.try_recv().ok(),
+        Some(("soul".to_owned(), "web:soul".to_owned()))
+    );
 
     // Sending a chat message injects the active Board item into the Reason prompt.
     let (st, _) = send_json(
@@ -124,6 +134,10 @@ async fn board_api_crud_validation_and_runtime_context_injection() {
     .await;
     assert_eq!(st, StatusCode::OK, "delete failed: {deleted}");
     assert_eq!(deleted["ok"], true);
+    assert_eq!(
+        board_rx.try_recv().ok(),
+        Some(("soul".to_owned(), "web:soul".to_owned()))
+    );
     let (st, after) = send_json(
         &env,
         "GET",

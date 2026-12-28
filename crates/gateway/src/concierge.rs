@@ -35,6 +35,7 @@ use crate::owner::{AdminError, GatewayOwner};
 use crate::readiness::env_names_from_args;
 use crate::secrets::{SecretPresence, env_secret_presence, secret_presence_map};
 use crate::supervisor::PluginState;
+mod board_manage;
 pub mod chats;
 mod config_inspect;
 mod config_set;
@@ -120,6 +121,8 @@ pub const CAP_HARNESS_STATE: &str = "harness.state";
 
 /// What was said in the other conversations of the assistant that asks.
 pub const CAP_MEMORY_SEARCH: &str = "memory.search";
+/// Living room Board management for the owner (`list`, `add`, `update`, `remove`).
+pub const CAP_BOARD_MANAGE: &str = "board.manage";
 /// Reads what people wrote in the chats of connected apps.
 pub const CAP_CHATS_READ: &str = "chats.read";
 pub use monoharness_valve::{CAP_OWNER_TELL, CAP_RECORDS_KEEP, CAP_RECORDS_READ};
@@ -138,6 +141,7 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_RECORDS_READ
             | CAP_SOUL_MANAGE
             | CAP_PLUGIN_WRITE
+            | CAP_BOARD_MANAGE
     )
 }
 
@@ -596,12 +600,28 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 60,
             ),
         ),
+        with_arguments(
+            json!({
+                "action": "list|add|update|remove",
+                "id?": "string: item id (required for update and remove)",
+                "kind?": "note|decision|reference (defaults to note on add)",
+                "title?": "string: short title (required on add)",
+                "body?": "string: optional details, reasoning, or link",
+            }),
+            &[(&["add"], &["title"]), (&["update", "remove"], &["id"])],
+            make_descriptor(
+                CAP_BOARD_MANAGE,
+                "Manage the owner's living room Board for this conversation: list, add, update, or remove persistent notes, decisions, and references (distinct from scheduled tasks).",
+                false,
+                40,
+            ),
+        ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
     for capability in &mut capabilities {
         capability.flags.on_demand = !matches!(
             capability.id.as_str(),
-            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ
+            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ | CAP_BOARD_MANAGE
         );
     }
     capabilities
@@ -857,6 +877,7 @@ async fn execute_concierge_action_with_provenance(
         CAP_OWNER_TELL => chats::handle_owner_tell(owner, payload, prov).await,
         CAP_RECORDS_KEEP => records::handle_records_keep(owner, payload, prov).await,
         CAP_RECORDS_READ => records::handle_records_read(owner, payload, prov).await,
+        CAP_BOARD_MANAGE => board_manage::handle_board_manage(owner, payload, prov).await,
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,

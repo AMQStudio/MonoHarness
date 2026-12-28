@@ -506,6 +506,7 @@ pub struct GatewayHandle {
     pub(super) event_seqs:
         Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
+    pub(super) board_changed: tokio::sync::broadcast::Sender<(String, String)>,
     pub(super) channels: Arc<Mutex<crate::channels::ChannelStore>>,
     pub(super) soul_health: crate::provider::SoulHealthTracker,
     pub(super) forgets: Arc<std::sync::atomic::AtomicU64>,
@@ -872,6 +873,19 @@ impl GatewayHandle {
     #[must_use]
     pub fn subscribe_souls_changed(&self) -> tokio::sync::watch::Receiver<u64> {
         self.souls_changed.subscribe()
+    }
+
+    /// Notifies SSE listeners that the living room Board for `(soul_id, place)` changed.
+    pub fn notify_board_changed(&self, soul_id: &str, place: &str) {
+        let _ = self
+            .board_changed
+            .send((soul_id.to_owned(), place.to_owned()));
+    }
+
+    /// Subscribes to `(soul_id, place)` notifications for living room Board mutations.
+    #[must_use]
+    pub fn subscribe_board_changed(&self) -> tokio::sync::broadcast::Receiver<(String, String)> {
+        self.board_changed.subscribe()
     }
 
     /// Subscribes to the monotonic last-sequence watch channel for `soul_id`.

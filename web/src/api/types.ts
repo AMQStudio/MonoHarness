@@ -930,6 +930,10 @@ export interface BoardItem {
   body: string;
   created_at_ms: number;
   updated_at_ms: number;
+  /** Optional channel origin when a host shares boards across channels. */
+  source_channel?: string;
+  /** Optional author handle or display name when a host attributes entries. */
+  author_name?: string;
 }
 
 export interface BoardItemInput {

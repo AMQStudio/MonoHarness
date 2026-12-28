@@ -38,6 +38,8 @@ export function MonoApp({
   settingsLinks,
   onShare,
   sidebarExtra,
+  topChatsExtra,
+  peerAssistantsExtra,
   sidebarFooterExtra,
   customMainView = null,
   addMenuItems,
@@ -249,6 +251,8 @@ export function MonoApp({
         <Sidebar
           canShare={Boolean(onShare)}
           sidebarExtra={sidebarExtra}
+          topChatsExtra={topChatsExtra}
+          peerAssistantsExtra={peerAssistantsExtra}
           sidebarFooterExtra={sidebarFooterExtra}
           hasCustomMainView={hasCustomMainView}
           addMenuItems={addMenuItems}

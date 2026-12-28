@@ -63,6 +63,14 @@ export function useBoard(soulId: string | undefined, place: string | undefined) 
   return { items, loading, add, update, remove };
 }
 
+/** Refreshes a Board live when a `board.changed` SSE event arrives for a loaded conversation. */
+export function refreshBoardIfLoaded(soulId: string, place: string): void {
+  const key = keyOf(soulId, place);
+  if (Object.hasOwn(useBoardState.getState().items, key)) {
+    void load(soulId, place);
+  }
+}
+
 /** Forgets every loaded Board (tests, sign-out). */
 export function resetBoards() {
   useBoardState.setState({ items: {}, loading: {} });

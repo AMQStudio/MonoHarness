@@ -53,7 +53,7 @@ describe("several assistants", () => {
   it("lists every assistant as a contact and opens the main one", async () => {
     renderApp();
     const contacts = within(await screen.findByTestId("chats-contact"));
-    expect(contacts.getAllByRole("button").map((x) => x.getAttribute("aria-current"))).toEqual(["true", null]);
+    expect(contacts.getAllByTestId(/^session-row-/).map((x) => within(x).getByRole("button").getAttribute("aria-current"))).toEqual(["true", null]);
     fireEvent.click(contacts.getByRole("button", { name: /Sushi/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Sushi" })).toBeInTheDocument();
     expect(await screen.findByPlaceholderText("Message Sushi…")).toBeInTheDocument();
@@ -105,7 +105,7 @@ describe("settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
   });
 });

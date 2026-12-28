@@ -121,14 +121,14 @@ export const ChatRow = memo(function ChatRow({
         onKeyDown={(e) => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); onMenu(ref, e.currentTarget); } }}
         style={tint(souls.find((x) => x.id === chat.main))}
         className={cn(
-          "group/row flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors max-md:select-none max-md:[-webkit-touch-callout:none]",
+          "group/row flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors max-md:select-none max-md:[-webkit-touch-callout:none]",
           coloured ? "bg-who text-white" : active ? "bg-canvas" : "hover:bg-canvas/55 active:bg-hover",
         )}
       >
         <ChatFace chat={chat} souls={souls} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
-            <span className="min-w-0 flex-1 truncate text-base font-semibold">{name}</span>
+            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{name}</span>
             {pinned ? <Pin className="size-3 shrink-0 rotate-45" role="img" aria-label={t.pinnedSection} /> : null}
             {chat.active_schedule_count > 0 ? <CalendarClock className="size-3.5 shrink-0" role="img" aria-label={t.scheduled} /> : null}
             {last ? <time className={cn("shrink-0 text-xs", coloured ? "text-white/85" : "text-mutedfg")}>{shortWhen(last.timestamp_ms, locale)}</time> : null}

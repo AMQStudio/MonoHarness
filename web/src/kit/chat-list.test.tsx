@@ -198,4 +198,50 @@ describe("the list of conversations", () => {
     show();
     expect(api.listJobs).not.toHaveBeenCalled();
   });
+
+  it("orders groups contact -> channel -> pair -> app -> other and persists collapse with unread/total badges", () => {
+    const appChats = Array.from({ length: 1_000 }, (_, i) =>
+      chat({ kind: "app", place: `wa:c:${i}`, title: `Customer ${i}`, plugin: "whatsapp", last_message: said(1, "person", "Hi") }),
+    );
+    const view = show({
+      conversations: [...HOUSE, ...appChats],
+      plugins: [{ id: "whatsapp", name: "whatsapp", display_name: "WhatsApp", enabled: true, status: "running" as const }],
+      unreadPlaces: { "wa:c:0": 2, "wa:c:1": 3 },
+    });
+    const order = within(screen.getByTestId("sidebar")).getAllByTestId(/^chats-/).map((el) => el.dataset.testid);
+    expect(order).toEqual(["chats-contact", "chats-channel", "chats-pair", "chats-app", "chats-other"]);
+
+    const toggle = screen.getByTestId("group-toggle-app-whatsapp@soul");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("group-unread-app-whatsapp@soul")).toHaveTextContent("5");
+    expect(screen.getByTestId("group-count-app-whatsapp@soul")).toHaveTextContent("1,000");
+    expect(JSON.parse(localStorage.getItem("mono.sidebar.collapsedGroups") ?? "[]")).toEqual(["app-whatsapp@soul"]);
+    expect(within(screen.getByTestId("chats-app")).queryByTestId(/^session-row-/)).toBeNull();
+
+    view.unmount();
+    show({
+      conversations: [...HOUSE, ...appChats],
+      plugins: [{ id: "whatsapp", name: "whatsapp", display_name: "WhatsApp", enabled: true, status: "running" as const }],
+    });
+    expect(screen.getByTestId("group-toggle-app-whatsapp@soul")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("renders empty contact and pair groups only when topChatsExtra or peerAssistantsExtra are provided", () => {
+    const view = renderWithStore(<Sidebar />, { ...chatStoreState([]), souls: SOULS, conversations: [], sidebarCollapsed: false });
+    expect(screen.queryByTestId("chats-contact")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chats-pair")).not.toBeInTheDocument();
+    view.unmount();
+
+    renderWithStore(
+      <Sidebar
+        topChatsExtra={<div data-testid="dm-slot">DM Alice</div>}
+        peerAssistantsExtra={<div data-testid="peer-slot">Mono &lt;-&gt; Nadia</div>}
+      />,
+      { ...chatStoreState([]), souls: SOULS, conversations: [], sidebarCollapsed: false },
+    );
+    expect(within(screen.getByTestId("chats-contact")).getByTestId("dm-slot")).toHaveTextContent("DM Alice");
+    expect(within(screen.getByTestId("chats-pair")).getByTestId("peer-slot")).toHaveTextContent("Mono <-> Nadia");
+  });
 });

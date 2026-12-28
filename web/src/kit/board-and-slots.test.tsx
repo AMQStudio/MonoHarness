@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api/client";
 import { mockResetBoards } from "../api/mock";
 import { useStore } from "../store";
 import { BoardPanel, type BoardItem } from "./BoardPanel";
-import { resetBoards } from "./boardStore";
+import { resetBoards, useBoard } from "./boardStore";
 import { MonoApp } from "./MonoApp";
 import { SidePanelToggleButton } from "./SidePanel";
 
@@ -70,7 +71,7 @@ describe("MonoKitComposition host slots", () => {
     expect(screen.getByTestId("custom-main-view")).toHaveTextContent("Hosted Teamspace Canvas");
 
     const contacts = within(await screen.findByTestId("chats-contact"));
-    const buttons = contacts.getAllByRole("button");
+    const buttons = contacts.getAllByTestId(/^session-row-/).map((el) => within(el).getByRole("button"));
     expect(buttons.every((b) => b.getAttribute("aria-current") === null)).toBe(true);
     fireEvent.click(buttons[0]);
     expect(onSelectNativeChat).toHaveBeenCalledTimes(1);
@@ -266,11 +267,92 @@ describe("BoardPanel & single SidePanel toggle in ChatHeader", () => {
     expect(within(panel).getByRole("radio", { name: "Keputusan 1" })).toBeInTheDocument();
     expect(within(panel).getByRole("radio", { name: "Referensi 1" })).toBeInTheDocument();
 
-    const handle = within(panel).getByRole("separator", { name: "Ubah lebar panel board" });
+    const handle = within(panel).getByRole("separator", { name: "Ubah lebar panel papan" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     expect(onResize).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(panel, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders optional attribution badges and scopeFilter control", () => {
+    const onScopeChange = vi.fn();
+    const items: BoardItem[] = [
+      {
+        id: "brd_attr",
+        kind: "decision",
+        title: "Buka pukul 08.00",
+        body: "Setiap hari kerja",
+        created_at_ms: Date.now(),
+        updated_at_ms: Date.now(),
+        source_channel: "operasional",
+        author_name: "nadia",
+      },
+      {
+        id: "brd_plain",
+        kind: "note",
+        title: "Tanpa atribut",
+        body: "",
+        created_at_ms: Date.now(),
+        updated_at_ms: Date.now(),
+      },
+    ];
+    render(
+      <BoardPanel
+        items={items}
+        locale="id"
+        scopeFilter={{
+          value: "all",
+          channelLabel: "Channel ini",
+          allLabel: "Semua di Teamspace",
+          onChange: onScopeChange,
+        }}
+        onAdd={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    const panel = screen.getByTestId("board-panel");
+    expect(within(panel).getByText("Papan")).toBeInTheDocument();
+    expect(within(panel).getByText("Catatan & keputusan bersama")).toBeInTheDocument();
+    expect(within(panel).getByTestId("board-item-attribution")).toHaveTextContent("#operasional · @nadia");
+    fireEvent.click(within(panel).getByRole("radio", { name: "Channel ini" }));
+    expect(onScopeChange).toHaveBeenCalledWith("channel");
+  });
+
+  it("refreshes an open Board live when a board.changed SSE event arrives", async () => {
+    let emitEvent: ((ev: { type: string; [key: string]: unknown }) => void) | undefined;
+    const origSubscribe = api.subscribeEvents.bind(api);
+    const origListBoard = api.listBoard.bind(api);
+    const boardItems: BoardItem[] = [
+      { id: "brd_1", kind: "note", title: "Initial", body: "", created_at_ms: 1, updated_at_ms: 1 },
+    ];
+    vi.spyOn(api, "subscribeEvents").mockImplementation((cb) => {
+      emitEvent = cb;
+      return origSubscribe(() => undefined);
+    });
+    vi.spyOn(api, "listBoard").mockImplementation(async () => [...boardItems]);
+    function LiveBoard() {
+      const { items } = useBoard("soul", "web:soul");
+      return <BoardPanel items={items} onAdd={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} />;
+    }
+    try {
+      await useStore.getState().init();
+      render(<LiveBoard />);
+      expect(await screen.findByText("Initial")).toBeInTheDocument();
+      boardItems.unshift({
+        id: "brd_2",
+        kind: "decision",
+        title: "Added via chat",
+        body: "",
+        created_at_ms: 2,
+        updated_at_ms: 2,
+      });
+      emitEvent?.({ type: "board.changed", soul_id: "soul", place: "web:soul" });
+      expect(await screen.findByText("Added via chat")).toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+      vi.spyOn(api, "listBoard").mockImplementation(origListBoard);
+    }
   });
 });

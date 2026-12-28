@@ -99,7 +99,12 @@ pub async fn board_create_handler(
         &body.body,
         now_ms(&s.owner),
     ) {
-        Ok(item) => (StatusCode::CREATED, Json(json!({ "item": item }))).into_response(),
+        Ok(item) => {
+            s.owner
+                .handle()
+                .notify_board_changed(&soul_id, body.place.trim());
+            (StatusCode::CREATED, Json(json!({ "item": item }))).into_response()
+        }
         Err(e) => board_err(&e),
     }
 }
@@ -133,7 +138,12 @@ pub async fn board_update_handler(
         },
         now_ms(&s.owner),
     ) {
-        Ok(item) => ok_json(json!({ "item": item })),
+        Ok(item) => {
+            s.owner
+                .handle()
+                .notify_board_changed(&soul_id, body.place.trim());
+            ok_json(json!({ "item": item }))
+        }
         Err(e) => board_err(&e),
     }
 }
@@ -149,7 +159,12 @@ pub async fn board_delete_handler(
         Err((status, code)) => return err_json(status, code),
     };
     match delete_board_item(&s.data_dir, &soul_id, &q.place, &id) {
-        Ok(()) => ok_json(json!({ "ok": true, "deleted_id": id })),
+        Ok(()) => {
+            s.owner
+                .handle()
+                .notify_board_changed(&soul_id, q.place.trim());
+            ok_json(json!({ "ok": true, "deleted_id": id }))
+        }
         Err(e) => board_err(&e),
     }
 }

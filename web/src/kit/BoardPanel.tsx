@@ -13,11 +13,20 @@ import { useT } from "./useT";
 
 export type { BoardItem, BoardItemInput, BoardItemKind, BoardItemPatch };
 
+export interface BoardScopeFilter {
+  value: "channel" | "all";
+  channelLabel: string;
+  allLabel: string;
+  onChange: (value: "channel" | "all") => void;
+}
+
 export interface BoardPanelProps {
   items: BoardItem[];
   loading?: boolean;
   /** Words of the panel; without it the app's language. */
   locale?: "en" | "id";
+  /** Optional channel-vs-all filter rendered above the kind filter for shared host boards. */
+  scopeFilter?: BoardScopeFilter;
   onAdd: (input: BoardItemInput) => Promise<void> | void;
   onUpdate: (id: string, patch: BoardItemPatch) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
@@ -45,6 +54,21 @@ const MIN_WIDTH = 300;
 const TITLE_MAX = 120;
 const BODY_MAX = 2000;
 
+function stripLeading(raw: string, marker: string): string {
+  let out = raw.trim();
+  while (out.startsWith(marker)) out = out.slice(marker.length);
+  return out.trim();
+}
+
+function formatAttribution(sourceChannel?: string, authorName?: string): string | null {
+  const parts: string[] = [];
+  const channel = sourceChannel ? stripLeading(sourceChannel, "#") : "";
+  const author = authorName ? stripLeading(authorName, "@") : "";
+  if (channel) parts.push(`#${channel}`);
+  if (author) parts.push(`@${author}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function kindLabel(t: Dictionary, kind: BoardItemKind): string {
   return kind === "note" ? t.boardNote : kind === "decision" ? t.boardDecision : t.boardReference;
 }
@@ -54,7 +78,7 @@ function kindLabel(t: Dictionary, kind: BoardItemKind): string {
  * Not scheduled work; that is in Tasks. Controlled: the host keeps the items and saves changes.
  */
 export function BoardPanel({
-  items, loading = false, locale, onAdd, onUpdate, onDelete, onClose,
+  items, loading = false, locale, scopeFilter, onAdd, onUpdate, onDelete, onClose,
   width, onResize, keepFreeWidth = 400, embedded = false, className,
 }: BoardPanelProps) {
   const appT = useT();
@@ -79,12 +103,24 @@ export function BoardPanel({
         </IconButton>
         {onClose ? <IconButton label={t.boardClose} onClick={onClose} className="text-fg2 hover:text-fg"><X /></IconButton> : null}
       </div>
-      <div className="px-4 pb-3">
+      <div className="space-y-2 px-4 pb-3">
+        {scopeFilter ? (
+          <Segmented
+            label={t.boardScopeLabel}
+            value={scopeFilter.value}
+            onChange={scopeFilter.onChange}
+            className="w-full dark:bg-black/35"
+            items={[
+              { id: "channel", label: scopeFilter.channelLabel },
+              { id: "all", label: scopeFilter.allLabel },
+            ]}
+          />
+        ) : null}
         <Segmented
           label={t.boardFilterLabel}
           value={filter}
           onChange={setFilter}
-          className="w-full dark:bg-black/35"
+          className="no-scrollbar w-full flex-nowrap overflow-x-auto dark:bg-black/35 [&>button]:px-2 [&>button]:text-[13px]"
           items={[
             { id: "all", label: t.boardAll },
             ...KINDS.map((kind) => ({ id: kind, label: count(kind) ? `${kindLabel(t, kind)} ${count(kind)}` : kindLabel(t, kind) })),
@@ -166,6 +202,7 @@ function ItemCard({ t, item, onEdit, onDelete }: { t: Dictionary; item: BoardIte
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const locale = t === DICTS.id ? "id" : "en";
+  const attribution = formatAttribution(item.source_channel, item.author_name);
   const remove = async () => {
     setBusy(true);
     try { await onDelete(); } finally { setBusy(false); setConfirming(false); }
@@ -182,6 +219,11 @@ function ItemCard({ t, item, onEdit, onDelete }: { t: Dictionary; item: BoardIte
           <IconButton size="icon-sm" label={t.boardDelete} aria-expanded={confirming} onClick={() => setConfirming((x) => !x)}><Trash2 /></IconButton>
         </span>
       </div>
+      {attribution ? (
+        <p data-testid="board-item-attribution" className="mt-1 inline-flex max-w-full items-center truncate rounded-full border border-border bg-canvas px-2 py-0.5 text-xs font-medium text-mutedfg">
+          {attribution}
+        </p>
+      ) : null}
       <h3 className="mt-1.5 text-sm font-semibold break-words text-fg">{item.title}</h3>
       {item.body ? <p className="mt-1 text-sm break-words whitespace-pre-wrap text-fg2"><LinkedText text={item.body} /></p> : null}
       {confirming ? (
