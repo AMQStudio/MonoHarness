@@ -21,6 +21,7 @@ pub(super) struct RawValve {
     quiet_hours_start: Option<String>,
     quiet_hours_end: Option<String>,
     proactive_cap: Option<bool>,
+    owner_takeover_minutes: Option<i64>,
 }
 
 /// `[roles]`: a `fallback` role name, and one `[roles.<name>]` table per role.
@@ -83,6 +84,10 @@ pub(super) fn validate_valve(
     valve.chain_brake = raw.chain_brake.unwrap_or(valve.chain_brake);
     valve.quiet_hours = raw.quiet_hours.unwrap_or(valve.quiet_hours);
     valve.proactive_cap = raw.proactive_cap.unwrap_or(valve.proactive_cap);
+    if let Some(mins) = raw.owner_takeover_minutes {
+        valve.owner_takeover_minutes =
+            check_u64_range("valve.owner_takeover_minutes", mins, 1, 1_440, "1..=1440")? as u32;
+    }
     if let Some(s) = raw.quiet_hours_start {
         let trimmed = s.trim();
         if !trimmed.is_empty() {

@@ -1,0 +1,537 @@
+//! End-to-end tests for MN-0010 Owner Takeover: configurable timeout, explicit takeover/return,
+//! generic Waist-2 owner-reply delivery, conversation snapshots, and catch-up reading.
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use monoharness_core::MemStore;
+use monoharness_gateway::{
+    Clock, GatewayConfig, VirtualClock,
+    governance::{build_valve_config, build_valve_snapshot},
+    parse_config_str,
+};
+use monoharness_protocol::{
+    ActionExecuteParams, ActionExecuteResult, ActorId, Audience, BodyDiscoverResult, BodyId,
+    CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CapabilitySchemaHash, OpaquePayload, PlaceId, Receipt, ReceiptOutcome, Taint,
+    TerminationReason, Time,
+};
+use monoharness_reason::{
+    CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
+    ModelRequest, ParsedModelActs, TokenUsage,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tower::ServiceExt as _;
+
+use crate::common;
+
+const APP_PLACE: &str = "customchat:dm:alice";
+const APP_SYSTEM_PLACE: &str = "customchat:system";
+
+#[derive(Clone, Default)]
+struct CaptureProvider {
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl ModelProvider for CaptureProvider {
+    fn provider_name(&self) -> &str {
+        "capture"
+    }
+
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let joined = request
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.prompts.lock().unwrap().push(joined);
+        Ok(ModelCallSuccess {
+            record: ModelCallRecord {
+                request_id: request.request_id,
+                purpose: request.purpose,
+                provider: "capture".to_owned(),
+                model: request.model.clone(),
+                usage: Some(TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    cached_tokens: Some(0),
+                    reasoning_tokens: None,
+                    total_tokens: 110,
+                }),
+                latency_ms: 1,
+                outcome: CallOutcome::Success,
+                strict_schema: true,
+            },
+            output: ModelOutput::ThoughtActs(ParsedModelActs {
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                acts: Vec::new(),
+                rubrics: Vec::new(),
+                fallback_plain_text: false,
+            }),
+            raw_text: "NO_REPLY".to_owned(),
+        })
+    }
+}
+
+async fn send_json(
+    env: &common::Env,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf);
+    let req = if let Some(val) = body {
+        b = b.header("content-type", "application/json");
+        b.body(Body::from(val.to_string())).unwrap()
+    } else {
+        b.body(Body::empty()).unwrap()
+    };
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    let st = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (st, json)
+}
+
+fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, String)>>> {
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let delivered_clone = Arc::clone(&delivered);
+    let (body_end, gw_end) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_end);
+    let discover = BodyDiscoverResult {
+        body_id: BodyId::new("body-customchat"),
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        capabilities: vec![CapabilityDescriptor {
+            id: CapabilityId::new("chat.speak"),
+            description: "Send a chat message".to_owned(),
+            capability_schema_hash: CapabilitySchemaHash::new("customchat-speak-v1"),
+            places: vec![PlaceId::new(APP_SYSTEM_PLACE)],
+            typical_latency_ms: 10,
+            flags: CapabilityFlags {
+                communicative: true,
+                pin_static_core: true,
+                ..CapabilityFlags::default()
+            },
+            sensed_effect: None,
+            parameters: None,
+        }],
+        places: vec![PlaceId::new(APP_SYSTEM_PLACE)],
+    };
+    let _ = env.state.owner.register_inprocess_ndjson_body(
+        gw_read,
+        gw_write,
+        discover,
+        Some("CustomChat".to_owned()),
+    );
+    tokio::spawn(async move {
+        let (r, mut w) = tokio::io::split(body_end);
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Some(rpc_id) = req.get("id").cloned() else {
+                continue;
+            };
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let frame = match method {
+                "action/execute" => {
+                    let exec: ActionExecuteParams = serde_json::from_value(params).unwrap();
+                    let place = exec
+                        .places
+                        .first()
+                        .map(|p| p.as_str().to_owned())
+                        .unwrap_or_default();
+                    let text = String::from_utf8_lossy(exec.payload.as_bytes()).into_owned();
+                    delivered_clone.lock().unwrap().push((place, text));
+                    let result = ActionExecuteResult {
+                        accepted: true,
+                        receipt: Some(Receipt {
+                            action_id: exec.action_id,
+                            capability_id: exec.capability_id,
+                            outcome: ReceiptOutcome::Done,
+                            reason_code: None,
+                            detail: Some("sent".to_owned()),
+                            termination_reason: Some(TerminationReason::Normal),
+                            progress: None,
+                            delivered_units: Some(1),
+                            h_act: exec.h_act,
+                            timestamp_ms: Time::from_millis(1_700_000_000_000),
+                        }),
+                    };
+                    json!({ "jsonrpc": "2.0", "id": rpc_id, "result": result })
+                }
+                _ => json!({ "jsonrpc": "2.0", "id": rpc_id, "result": {} }),
+            };
+            let mut raw = frame.to_string();
+            raw.push('\n');
+            if w.write_all(raw.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    delivered
+}
+
+async fn boot_takeover_env(
+    t0_ms: u64,
+    provider: Arc<dyn ModelProvider>,
+) -> (common::Env, Arc<VirtualClock>) {
+    let dir = TempDir::new().unwrap();
+    let text = format!(
+        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\nanswer_everyone = true\n",
+        common::ollama_config("http://127.0.0.1:9", "")
+    );
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &text).unwrap();
+    std::fs::write(&secrets_path, "approval_attestation_key = \"test-mac\"\n").unwrap();
+    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(t0_ms)));
+    let mut snapshot = build_valve_snapshot(
+        cfg.policy_sections(),
+        &ActorId::new("per_owner"),
+        clock.now(),
+    );
+    snapshot.known_actors.insert(ActorId::new("soul"));
+    let valve_cfg = build_valve_config(cfg.policy_sections());
+    let valve = tokio::task::block_in_place(|| {
+        monoharness_valve::Valve::with_default_policies(valve_cfg, snapshot)
+    })
+    .expect("build valve");
+    let (rt, state, app) = common::boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        clock.clone(),
+        Some(provider),
+        monoharness_gateway::ValveDoorController::new(valve),
+        || Ok(MemStore::new()),
+    )
+    .await;
+    let csrf = state.auth.csrf_token().to_owned();
+    let cookie = state.auth.cookie_value_for(state.auth.session_id());
+    (
+        common::Env {
+            rt,
+            state,
+            app,
+            dir,
+            cookie,
+            csrf,
+        },
+        clock,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn takeover_lifecycle_owner_reply_and_catchup_work_generically() {
+    let t0 = 1_700_000_000_000u64;
+    let provider = Arc::new(CaptureProvider::default());
+    let (env, clock) = boot_takeover_env(t0, provider.clone()).await;
+    let delivered = connect_mock_messaging_body(&env);
+
+    // 1. Default timeout is 15 minutes and live-patchable via PATCH /api/config.
+    let (st, cfg) = send_json(&env, "GET", "/api/config", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cfg["valve"]["owner_takeover_minutes"], 15);
+    let (st, _) = send_json(
+        &env,
+        "PATCH",
+        "/api/config",
+        Some(json!({ "valve": { "owner_takeover_minutes": 20 } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, cfg) = send_json(&env, "GET", "/api/config", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cfg["valve"]["owner_takeover_minutes"], 20);
+
+    // 2. Non-app chats reject takeover mutations and report can_reply: false.
+    let (st, non_app) = send_json(&env, "GET", "/api/sessions/web%3Asoul/takeover", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(non_app["can_reply"], false);
+    let (st, err) = send_json(&env, "POST", "/api/sessions/web%3Asoul/takeover", None).await;
+    assert_eq!(
+        (st, &err["error"]),
+        (StatusCode::CONFLICT, &json!("not_connected_app"))
+    );
+
+    // 3. Connected app initially held by assistant with can_reply: true (plugin-agnostic).
+    let encoded = "customchat%3Adm%3Aalice";
+    let (st, initial) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{encoded}/takeover"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(initial["active"], false);
+    assert_eq!(initial["holder"], "assistant");
+    assert_eq!(initial["duration_minutes"], 20);
+    assert_eq!(initial["can_reply"], true);
+
+    // 4. Existing /chat stays read_only on connected apps; invalid takeover duration is 400.
+    let (st, err) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/chat"),
+        Some(json!({ "text": "hello" })),
+    )
+    .await;
+    assert_eq!(
+        (st, &err["error"]),
+        (StatusCode::CONFLICT, &json!("read_only"))
+    );
+    let (st, err) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({ "duration_minutes": 0 })),
+    )
+    .await;
+    assert_eq!(
+        (st, &err["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_duration_minutes"))
+    );
+
+    // 5. Explicit takeover activates owner control with remaining_seconds.
+    let (st, active) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(active["active"], true);
+    assert_eq!(active["holder"], "owner");
+    assert_eq!(active["source"], "explicit");
+    assert_eq!(active["duration_minutes"], 20);
+    assert_eq!(active["remaining_seconds"], 1200);
+
+    // 6. Owner reply delivers raw UTF-8 text over Waist-2 (no JSON quotes) and resets timer.
+    clock.advance_by(30_000);
+    let (st, reply) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/owner-reply"),
+        Some(json!({ "text": "Halo Alice, saya bantu langsung ya." })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "owner-reply failed: {reply}");
+    assert_eq!(reply["text"], "Halo Alice, saya bantu langsung ya.");
+    assert_eq!(reply["takeover"]["active"], true);
+    assert_eq!(reply["takeover"]["remaining_seconds"], 1200);
+    {
+        let sent = delivered.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, APP_PLACE);
+        assert_eq!(sent[0].1, "Halo Alice, saya bantu langsung ya.");
+    }
+
+    // 7. Customer follow-up during takeover is recorded with owner_is_talking and NOT answered.
+    clock.advance_by(10_000);
+    let mut inbound = monoharness_protocol::Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new(APP_PLACE),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        clock.now(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","sender_name":"Alice","text":"Oke kak, jam buka besok berapa?","message_id":"m-alice-1"}"#,
+        ),
+    );
+    inbound.taint = Taint::Untrusted;
+    let _ = env
+        .state
+        .owner
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(inbound)))
+        .await
+        .expect("customer percept");
+    assert!(
+        provider.prompts.lock().unwrap().is_empty(),
+        "assistant must stay silent during explicit takeover"
+    );
+
+    // 8. Conversation list projects takeover state on connected-app rows.
+    let (st, convs) = send_json(&env, "GET", "/api/conversations", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let row = convs["other"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["place"] == APP_PLACE)
+        .expect("connected app row in /api/conversations");
+    assert_eq!(row["takeover"]["active"], true);
+    assert_eq!(row["takeover"]["holder"], "owner");
+
+    // 9. Return to Mono clears takeover and triggers catch-up reading with BOTH owner reply and customer message.
+    clock.advance_by(5_000);
+    let (st, returned) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(returned["active"], false);
+    assert_eq!(returned["holder"], "assistant");
+    assert_eq!(returned["catchup_triggered"], true);
+
+    let mut caught_up = false;
+    for _ in 0..40 {
+        clock.advance_by(500);
+        let prompts = provider.prompts.lock().unwrap().clone();
+        if let Some(p) = prompts
+            .iter()
+            .find(|p| p.contains("Catch-up after owner takeover ended"))
+        {
+            assert!(
+                p.contains("Halo Alice, saya bantu langsung ya."),
+                "missing owner reply: {p}"
+            );
+            assert!(
+                p.contains("Oke kak, jam buka besok berapa?"),
+                "missing customer message: {p}"
+            );
+            caught_up = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    if !caught_up {
+        let prompts = provider.prompts.lock().unwrap().clone();
+        let events = env
+            .state
+            .owner
+            .handle()
+            .read_events()
+            .await
+            .unwrap_or_default();
+        panic!(
+            "expected catch-up turn prompt; got {} prompts: {:?}; events: {:?}",
+            prompts.len(),
+            prompts,
+            events
+                .iter()
+                .map(|e| format!(
+                    "{:?}:{} {:?} {}",
+                    e.kind,
+                    e.place,
+                    e.detail,
+                    String::from_utf8_lossy(e.payload.as_bytes())
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 10. Messages API hides internal catch-up prompt and tags owner reply with from_me/source.
+    let (st, msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{encoded}/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let items = msgs["messages"].as_array().unwrap();
+    assert!(
+        !items.iter().any(|m| m["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Catch-up after owner takeover")),
+        "catch-up prompt must not appear in user-facing transcript: {items:?}"
+    );
+    let owner_msg = items
+        .iter()
+        .find(|m| m["text"] == "Halo Alice, saya bantu langsung ya.")
+        .expect("owner reply in messages transcript");
+    assert_eq!(owner_msg["app"]["from_me"], true);
+    assert_eq!(owner_msg["app"]["source"], "webui_takeover");
+
+    // 11. Returning again when no takeover is active does not spuriously trigger catch-up.
+    let (st, ret2) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ret2["catchup_triggered"], false);
+
+    // 12. Timer auto-expiry clears takeover and triggers catch-up for unanswered messages.
+    let (st, _) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({ "duration_minutes": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let prompts_before = provider.prompts.lock().unwrap().len();
+    clock.advance_by(5_000);
+    let mut late_msg = monoharness_protocol::Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new(APP_PLACE),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        clock.now(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","sender_name":"Alice","text":"Auto-expiry follow-up question","message_id":"m-alice-2"}"#,
+        ),
+    );
+    late_msg.taint = Taint::Untrusted;
+    let _ = env
+        .state
+        .owner
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(late_msg)))
+        .await
+        .expect("late percept");
+    assert_eq!(provider.prompts.lock().unwrap().len(), prompts_before);
+    clock.advance_by(60_000);
+    let mut expired_catchup = false;
+    for _ in 0..40 {
+        clock.advance_by(500);
+        let prompts = provider.prompts.lock().unwrap().clone();
+        if prompts
+            .iter()
+            .skip(prompts_before)
+            .any(|p| p.contains("Auto-expiry follow-up question"))
+        {
+            expired_catchup = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(expired_catchup, "expected auto-expiry catch-up turn");
+    let (st, after_exp) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{encoded}/takeover"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(after_exp["active"], false);
+    assert_eq!(after_exp["holder"], "assistant");
+
+    env.rt.shutdown().await;
+}

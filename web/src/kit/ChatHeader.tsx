@@ -1,8 +1,9 @@
-import { ArrowLeft, MoreHorizontal, MoreVertical, PanelLeft, PanelRight } from "lucide-react";
+import { ArrowLeft, CornerUpLeft, Hand, MoreHorizontal, MoreVertical, PanelLeft, PanelRight } from "lucide-react";
 import { chatName } from "../lib/chats";
 import { chatsOf } from "../lib/requests";
+import { useTakeoverCountdown } from "../lib/takeover";
 import { PHONE, useMedia } from "../lib/useMedia";
-import { PROFILE_TAB, TASKS_TAB, chatAt, useStore } from "../store";
+import { PROFILE_TAB, TASKS_TAB, chatAt, takeoverAt, useStore } from "../store";
 import { countUnreadChats } from "./BottomNav";
 import { RenameChat, useChatMenu } from "./ChatMenu";
 import { ChatFace } from "./ChatRow";
@@ -27,22 +28,67 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
   const statusItems = useStore((s) => s.contributions?.status_bar);
   const panel = useStore((s) => s.panel);
   const openPanel = useStore((s) => s.openPanel);
+  const takeover = useStore((s) => (chat?.kind === "app" ? takeoverAt(s, chat.place) : undefined));
+  const takeoverPending = useStore((s) => Boolean(chat?.kind === "app" && s.takeoverPendingByPlace[chat.place]));
+  const loadTakeover = useStore((s) => s.loadTakeover);
+  const takeoverChat = useStore((s) => s.takeoverChat);
+  const returnToAssistant = useStore((s) => s.returnToAssistant);
+  const takeoverCountdown = useTakeoverCountdown(takeover, () => {
+    if (chat?.kind === "app") void loadTakeover(chat.place);
+  });
+  const assistantName = souls.find((x) => x.id === chat?.main)?.name ?? "Mono";
   const chatMenu = useChatMenu(canShare, {
     align: phone ? "end" : "start",
     extraItems: phone
       ? (close) => (
-          <MenuItem
-            icon={<PanelRight />}
-            onClick={() => { close(); openPanel(panel ? null : TASKS_TAB); }}
-          >
-            {t.sidePanel}
-          </MenuItem>
+          <>
+            {chat?.kind === "app" ? (
+              <MenuItem
+                icon={takeoverCountdown.active ? <CornerUpLeft /> : <Hand />}
+                disabled={takeoverPending}
+                onClick={() => {
+                  close();
+                  if (takeoverCountdown.active) void returnToAssistant(chat.place);
+                  else void takeoverChat(chat.place);
+                }}
+              >
+                {takeoverCountdown.active
+                  ? t.takeoverReturn.replace("{assistant}", assistantName)
+                  : t.takeoverStart}
+              </MenuItem>
+            ) : null}
+            <MenuItem
+              icon={<PanelRight />}
+              onClick={() => { close(); openPanel(panel ? null : TASKS_TAB); }}
+            >
+              {t.sidePanel}
+            </MenuItem>
+          </>
         )
       : undefined,
   });
   const name = chatName(chat, souls, t);
   const people = chat?.members.map((id) => souls.find((x) => x.id === id)?.name ?? id) ?? [];
-  const about = waiting ? t.waitingForYou : working ? `${t.chatWorking}…` : chat?.kind === "channel" ? people.join(", ") : chat?.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio : undefined;
+  const appAbout = chat?.kind === "app"
+    ? takeoverCountdown.active
+      ? phone
+        ? `${t.you}, ${t.takeoverRemaining.replace("{time}", takeoverCountdown.formatted)}`
+        : t.takeoverYouAnswering
+      : t.takeoverAssistantAnswering.replace("{assistant}", assistantName)
+    : undefined;
+  const about = chat?.kind === "app" && takeoverCountdown.active
+    ? appAbout
+    : waiting
+      ? t.waitingForYou
+      : working
+        ? `${t.chatWorking}…`
+        : chat?.kind === "app"
+          ? appAbout
+          : chat?.kind === "channel"
+            ? people.join(", ")
+            : chat?.kind === "contact"
+              ? souls.find((x) => x.id === chat.main)?.bio
+              : undefined;
 
   return (
     <header
@@ -93,7 +139,17 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
                 <ChatFace chat={chat} souls={souls} size={36} />
                 <span className="min-w-0">
                   <h1 className="truncate text-[15px] leading-tight font-semibold text-fg">{name}</h1>
-                  {about ? <span className="block truncate text-xs leading-tight text-fg2">{about}</span> : null}
+                  {about ? (
+                    <span
+                      data-testid={chat.kind === "app" ? "header-takeover-status" : undefined}
+                      className="flex min-w-0 items-center gap-1.5 text-xs leading-tight text-fg2"
+                    >
+                      {chat.kind === "app" && takeoverCountdown.active ? (
+                        <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />
+                      ) : null}
+                      <span className="truncate tabular-nums">{about}</span>
+                    </span>
+                  ) : null}
                 </span>
               </button>
               {phone ? null : (
@@ -126,6 +182,42 @@ export function ChatHeader({ canShare, displayPlace }: { canShare: boolean; disp
           ) : null
         ) : (
           <>
+            {chat?.kind === "app" && !chatMenu.renaming ? (
+              takeoverCountdown.active ? (
+                <div
+                  data-testid="header-takeover-pill"
+                  className="mono-glass pointer-events-auto flex h-10 items-center gap-2 rounded-full pr-1.5 pl-3 text-xs"
+                >
+                  <span className="size-2 shrink-0 rounded-full bg-warn" aria-hidden="true" />
+                  <span data-testid="header-takeover-countdown" className="font-medium text-fg tabular-nums">
+                    {t.takeoverRemaining.replace("{time}", takeoverCountdown.formatted)}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid="header-return-btn"
+                    disabled={takeoverPending}
+                    onClick={() => void returnToAssistant(chat.place)}
+                    className="h-7 px-2.5"
+                  >
+                    <CornerUpLeft aria-hidden="true" />
+                    <span>{takeoverPending ? t.takeoverReturning : t.takeoverReturn.replace("{assistant}", assistantName)}</span>
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="header-takeover-btn"
+                  disabled={takeoverPending}
+                  onClick={() => void takeoverChat(chat.place)}
+                  className="mono-glass pointer-events-auto h-10 px-3.5 text-fg hover:bg-hover"
+                >
+                  <Hand aria-hidden="true" />
+                  <span>{takeoverPending ? t.takeoverStarting : t.takeoverStart}</span>
+                </Button>
+              )
+            ) : null}
             {statusItems?.map((c) => (
               c.entry
                 ? <Button key={panelKey(c)} variant="ghost" size="sm" className="mono-glass pointer-events-auto max-w-40 text-fg2 hover:text-fg" onClick={() => openPanel(panelKey(c))}><span className="truncate">{c.title}</span></Button>

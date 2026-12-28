@@ -79,6 +79,7 @@ GatewayConfig {
         quiet_hours_start: None,
         quiet_hours_end: None,
         proactive_cap: true,
+        owner_takeover_minutes: 15,
     },
     identity: IdentityConfig {
         heuristic_merge_enabled: false,
@@ -150,7 +151,8 @@ GatewayConfig {
     "quiet_hours": false,
     "quiet_hours_start": null,
     "quiet_hours_end": null,
-    "proactive_cap": true
+    "proactive_cap": true,
+    "owner_takeover_minutes": 15
   },
   "embed": {
     "backend": "embeddinggemma2",

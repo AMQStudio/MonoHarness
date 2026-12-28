@@ -403,6 +403,31 @@ pub(crate) enum ControlCommand {
     LivePendingApprovalIds {
         reply: oneshot::Sender<Option<Vec<String>>>,
     },
+    TakeoverStatus {
+        soul_id: Option<String>,
+        place: String,
+        reply: oneshot::Sender<TakeoverSnapshot>,
+    },
+    TakeoverStart {
+        soul_id: String,
+        place: String,
+        duration_minutes: Option<u32>,
+        source: monoharness_valve::TakeoverSource,
+        reply: oneshot::Sender<Result<TakeoverSnapshot, GatewayError>>,
+    },
+    TakeoverReturn {
+        soul_id: String,
+        place: String,
+        reply: oneshot::Sender<Result<(TakeoverSnapshot, bool), GatewayError>>,
+    },
+    RecordOwnerReply {
+        soul_id: String,
+        place: String,
+        owner_actor: ActorId,
+        text: String,
+        timestamp_ms: u64,
+        reply: oneshot::Sender<Result<(u64, TakeoverSnapshot), GatewayError>>,
+    },
     ReloadValve {
         config: Box<GatewayConfig>,
         reply: oneshot::Sender<bool>,
@@ -410,6 +435,22 @@ pub(crate) enum ControlCommand {
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// Live owner-takeover snapshot for a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TakeoverSnapshot {
+    pub place: String,
+    pub active: bool,
+    /// Either `"owner"` or `"assistant"`.
+    pub holder: String,
+    pub expires_at_ms: Option<u64>,
+    pub remaining_seconds: u64,
+    pub duration_minutes: u32,
+    pub can_reply: bool,
+    pub started_at_ms: Option<u64>,
+    /// Either `"explicit"`, `"owner_reply"`, or `None` when inactive.
+    pub source: Option<String>,
 }
 
 /// One full-text message search hit across hot storage and archived shards.
@@ -1164,6 +1205,90 @@ impl GatewayHandle {
             return None;
         }
         rx.await.ok().flatten()
+    }
+
+    /// Reads the live takeover status for `place` under `soul_id`.
+    pub async fn takeover_status(
+        &self,
+        soul_id: Option<&str>,
+        place: &str,
+    ) -> Result<TakeoverSnapshot, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::TakeoverStatus {
+                soul_id: soul_id.map(str::to_owned),
+                place: place.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)
+    }
+
+    /// Activates or extends owner takeover on `place` under `soul_id`.
+    pub async fn takeover_start(
+        &self,
+        soul_id: &str,
+        place: &str,
+        duration_minutes: Option<u32>,
+        source: monoharness_valve::TakeoverSource,
+    ) -> Result<TakeoverSnapshot, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::TakeoverStart {
+                soul_id: soul_id.to_owned(),
+                place: place.to_owned(),
+                duration_minutes,
+                source,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Clears owner takeover on `place` immediately and triggers catch-up reading if needed.
+    /// Returns `(new_snapshot, catchup_triggered)`.
+    pub async fn takeover_return(
+        &self,
+        soul_id: &str,
+        place: &str,
+    ) -> Result<(TakeoverSnapshot, bool), GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::TakeoverReturn {
+                soul_id: soul_id.to_owned(),
+                place: place.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Persists an owner reply sent from the WebUI, cancels any active assistant turn at `place`,
+    /// and starts/extends takeover. Returns `(event_id, takeover_snapshot)`.
+    pub async fn record_owner_reply(
+        &self,
+        soul_id: &str,
+        place: &str,
+        owner_actor: ActorId,
+        text: &str,
+        timestamp_ms: u64,
+    ) -> Result<(u64, TakeoverSnapshot), GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::RecordOwnerReply {
+                soul_id: soul_id.to_owned(),
+                place: place.to_owned(),
+                owner_actor,
+                text: text.to_owned(),
+                timestamp_ms,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
 
     /// Returns the shared [`IngressQueue`].

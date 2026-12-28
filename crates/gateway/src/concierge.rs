@@ -229,7 +229,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_CONFIG_SET,
-            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"<setting>\": <value>, \"<setting>\": <value>}: everything that belongs together in one call, so that the person is asked once.",
+            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). Owner takeover timeout: valve.owner_takeover_minutes (integer 1..=1440, default 15). JSON payload: {\"<setting>\": <value>, \"<setting>\": <value>}: everything that belongs together in one call, so that the person is asked once.",
             true,
             150,
         ),

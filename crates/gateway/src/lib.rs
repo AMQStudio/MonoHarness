@@ -191,8 +191,8 @@ pub use readiness::{
 pub use runlog::{LogBuffer, LogEntry, LogLevel as RunLogLevel, RotatingLogFile, RunLog};
 pub use runtime::{
     BodyConnectOutcome, GatewayError, GatewayHandle, GatewayOptions, GatewayRuntime, IngressQueue,
-    OwnershipStats, PromiseListItem, SoulMemoryStats, TurnOutcome, apply_soul_config_overlay,
-    director_percept, promise_list_items,
+    OwnershipStats, PromiseListItem, SoulMemoryStats, TakeoverSnapshot, TurnOutcome,
+    apply_soul_config_overlay, director_percept, promise_list_items,
 };
 pub use seams::{
     AsyncGatewayHook, DoorController, DoorsAdapter, GatewaySeams, SeamError, ValveDoorController,

@@ -31,8 +31,8 @@ pub use approvals::{
     sign_approval_resolution, verify_approval_signature,
 };
 pub use config::{
-    DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, ValveConfig, ValveMode,
-    ValveRuleToggle,
+    DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, DEFAULT_OWNER_TAKEOVER_MINUTES,
+    ValveConfig, ValveMode, ValveRuleToggle,
 };
 pub use policy::{
     DEFAULT_POLICY_RULES, Decision, MemoryWritePolicyAttrs, PolicyBundle, PolicyEffect,
@@ -66,7 +66,7 @@ pub use taint::{
     is_cross_audience_action, is_memory_write_taint_blocked, join_compaction_taint,
 };
 pub use valve::{
-    AppMarks, NEVER_ANSWERED, ONLY_RECORDED, OWNER_IS_TALKING, Valve, chat_id_in, is_named,
-    names_chat,
+    AppMarks, NEVER_ANSWERED, ONLY_RECORDED, OWNER_IS_TALKING, PlaceTakeover, TAKEOVER_RULE,
+    TakeoverSource, Valve, chat_id_in, is_named, names_chat,
 };
 pub use verdict::{ValveAuditLog, ValveDoorKind, ValveVerdictRecord};

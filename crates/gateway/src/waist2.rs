@@ -2074,6 +2074,95 @@ impl BodyRouter {
             .await
     }
 
+    fn find_body_for_place(
+        &self,
+        soul_id: Option<&str>,
+        place: &PlaceId,
+        capability_id: &str,
+    ) -> Option<(BodyConnection, Vec<PlaceId>)> {
+        let cap_id = CapabilityId::new(capability_id);
+        let ns_sys = place
+            .as_str()
+            .split(':')
+            .next()
+            .map(|ns| format!("{ns}:system"));
+        let st = self.inner.lock_unpoisoned("router lock");
+        let supports = |conn: &BodyConnection| {
+            conn.is_alive() && conn.capabilities().iter().any(|c| c.id == cap_id)
+        };
+        let soul_ok = |conn: &BodyConnection| match soul_id {
+            None => true,
+            Some(s) => st
+                .body_soul
+                .get(&conn.body_id)
+                .is_none_or(|bound| bound.as_str() == s),
+        };
+        let mut bound_exact: Option<BodyConnection> = None;
+        let mut unbound_exact: Option<BodyConnection> = None;
+        for conn in st.bodies.values() {
+            if !supports(conn) || !soul_ok(conn) || !conn.places.iter().any(|p| p == place) {
+                continue;
+            }
+            match st.body_soul.get(&conn.body_id) {
+                Some(b) if soul_id == Some(b.as_str()) => bound_exact = Some(conn.clone()),
+                Some(_) => {}
+                None => {
+                    if unbound_exact.is_none() {
+                        unbound_exact = Some(conn.clone());
+                    }
+                }
+            }
+        }
+        if let Some(conn) = bound_exact.or(unbound_exact) {
+            return Some((conn, vec![place.clone()]));
+        }
+        let sys_place = ns_sys?;
+        let mut matches = st.bodies.values().filter(|conn| {
+            supports(conn) && soul_ok(conn) && conn.places.iter().any(|p| p.as_str() == sys_place)
+        });
+        let first = matches.next().cloned();
+        if first.is_some() && matches.next().is_none() {
+            return first.map(|conn| (conn, vec![place.clone()]));
+        }
+        None
+    }
+
+    /// Returns `true` when a live connected body owns `place` (or its namespace) and declares
+    /// `chat.speak`. Plugin-agnostic: relies only on Waist-2 capability & place declarations.
+    #[must_use]
+    pub fn can_reply_to_place(&self, soul_id: Option<&str>, place: &PlaceId) -> bool {
+        self.find_body_for_place(soul_id, place, "chat.speak")
+            .is_some()
+    }
+
+    /// Sends a plain-text `chat.speak` message directly to the live connected body that owns
+    /// `place`, returning its settled [`Receipt`] (`Ok(None)` when no live body owns `place`).
+    pub async fn send_chat_speak_to_place(
+        &self,
+        place: &PlaceId,
+        text: &str,
+        audience: monoharness_protocol::Audience,
+        soul_id: Option<&str>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
+        let Some((conn, places)) = self.find_body_for_place(soul_id, place, "chat.speak") else {
+            return Ok(None);
+        };
+        let context = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            plugin_of(&st, "chat.speak")
+                .and_then(|plugin| st.contexts.get(plugin, place.as_str()).cloned())
+        };
+        self.dispatch_raw_on_conn(
+            conn,
+            places,
+            "chat.speak",
+            monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
+            audience,
+            context,
+        )
+        .await
+    }
+
     async fn dispatch_direct_on_conn(
         &self,
         conn: BodyConnection,
@@ -2083,14 +2172,34 @@ impl BodyRouter {
         audience: monoharness_protocol::Audience,
         context: Option<crate::plugin_context::PluginContext>,
     ) -> Result<Option<Receipt>, BodyRpcError> {
+        let payload_bytes =
+            serde_json::to_vec(&payload).map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
+        self.dispatch_raw_on_conn(
+            conn,
+            places,
+            capability_id,
+            monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+            audience,
+            context,
+        )
+        .await
+    }
+
+    async fn dispatch_raw_on_conn(
+        &self,
+        conn: BodyConnection,
+        places: Vec<PlaceId>,
+        capability_id: &str,
+        payload: monoharness_protocol::OpaquePayload,
+        audience: monoharness_protocol::Audience,
+        context: Option<crate::plugin_context::PluginContext>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
         let n = self
             .next_capability_invoke_seq
             .fetch_add(1, Ordering::SeqCst);
         let id = format!("gwcap-{:016x}-{n}", self.run_nonce);
         let action_id = ActionId::new(id.clone());
         let timeout_ms = self.action_timeout_ms.max(1);
-        let payload_bytes =
-            serde_json::to_vec(&payload).map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
 
         let (tx, rx) = oneshot::channel();
         self.direct_waiters
@@ -2108,7 +2217,7 @@ impl BodyRouter {
             capability_id: CapabilityId::new(capability_id),
             places,
             audience,
-            payload: monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+            payload,
             timeout_ms: Some(timeout_ms),
             h_act: None,
         };

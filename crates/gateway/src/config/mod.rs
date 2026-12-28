@@ -441,6 +441,10 @@ pub struct ValveSectionConfig {
     /// Caps unsolicited proactive notifications per day.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub proactive_cap: bool,
+    /// # Owner Takeover Minutes
+    /// Minutes the assistant steps back when the owner replies or takes over a connected-app chat.
+    #[schemars(range(min = 1, max = 1_440), extend("x-subsection" = "Enforcement", "x-apply" = "live"))]
+    pub owner_takeover_minutes: u32,
 }
 
 impl ValveSectionConfig {
@@ -527,6 +531,7 @@ impl Default for ValveSectionConfig {
             quiet_hours_start: None,
             quiet_hours_end: None,
             proactive_cap: toggles.proactive_cap,
+            owner_takeover_minutes: monoharness_valve::DEFAULT_OWNER_TAKEOVER_MINUTES,
         }
     }
 }
@@ -1281,6 +1286,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     valve["max_chain_wakes"] = value(i64::from(cfg.valve.max_chain_wakes));
     valve["answer_everyone"] = value(cfg.valve.answer_everyone);
     valve["pending_approval"] = value(cfg.valve.pending_approval);
+    valve["owner_takeover_minutes"] = value(i64::from(cfg.valve.owner_takeover_minutes));
     doc["valve"] = Item::Table(valve);
 
     doc

@@ -1,7 +1,7 @@
 import type { RoleRule,
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TurnPart, UiMessage,
+  AliasModel, LearnedSkill, MarketplaceEntry, OwnerReplyResponse, PluginInfo,
+  ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TakeoverReturnResponse, TakeoverState, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -197,10 +197,116 @@ export const mockMessages: Record<string, UiMessage[]> = {
   ],
 };
 
+export const mockTakeovers: Record<string, TakeoverState> = {};
+
+function mockDefaultDurationMinutes(): number {
+  const valve = mockConfig.valve as { owner_takeover_minutes?: unknown } | undefined;
+  const mins = Number(valve?.owner_takeover_minutes);
+  return Number.isFinite(mins) && mins >= 1 ? Math.min(1440, Math.round(mins)) : 15;
+}
+
+export function mockGetTakeover(place: string): TakeoverState {
+  const now = Date.now();
+  const cur = mockTakeovers[place];
+  const duration = cur?.duration_minutes ?? mockDefaultDurationMinutes();
+  const chat = mockConversations.find((c) => c.place === place);
+  const canReply = cur?.can_reply ?? (chat ? chat.kind === "app" : true);
+  if (cur?.active && cur.expires_at_ms !== null && cur.expires_at_ms > now) {
+    return { ...cur, remaining_seconds: Math.max(0, Math.ceil((cur.expires_at_ms - now) / 1000)) };
+  }
+  const idle: TakeoverState = {
+    place,
+    active: false,
+    holder: "assistant",
+    expires_at_ms: null,
+    remaining_seconds: 0,
+    duration_minutes: duration,
+    can_reply: canReply,
+    started_at_ms: null,
+    source: null,
+  };
+  mockTakeovers[place] = idle;
+  return idle;
+}
+
+export function mockTakeoverChat(place: string, durationMinutes?: number): TakeoverState {
+  const now = Date.now();
+  const duration = durationMinutes && durationMinutes >= 1 ? Math.min(1440, Math.round(durationMinutes)) : mockDefaultDurationMinutes();
+  const next: TakeoverState = {
+    place,
+    active: true,
+    holder: "owner",
+    expires_at_ms: now + duration * 60_000,
+    remaining_seconds: duration * 60,
+    duration_minutes: duration,
+    can_reply: true,
+    started_at_ms: now,
+    source: "explicit",
+  };
+  mockTakeovers[place] = next;
+  const chat = mockConversations.find((c) => c.place === place);
+  if (chat) chat.takeover = next;
+  return next;
+}
+
+export function mockReturnToAssistant(place: string): TakeoverReturnResponse {
+  const duration = mockTakeovers[place]?.duration_minutes ?? mockDefaultDurationMinutes();
+  const next: TakeoverReturnResponse = {
+    place,
+    active: false,
+    holder: "assistant",
+    expires_at_ms: null,
+    remaining_seconds: 0,
+    duration_minutes: duration,
+    can_reply: true,
+    started_at_ms: null,
+    source: null,
+    catchup_triggered: false,
+  };
+  mockTakeovers[place] = next;
+  const chat = mockConversations.find((c) => c.place === place);
+  if (chat) chat.takeover = next;
+  return next;
+}
+
+export function mockSendOwnerReply(place: string, text: string): OwnerReplyResponse {
+  const now = Date.now();
+  const duration = mockTakeovers[place]?.duration_minutes ?? mockDefaultDurationMinutes();
+  const takeover: TakeoverState = {
+    place,
+    active: true,
+    holder: "owner",
+    expires_at_ms: now + duration * 60_000,
+    remaining_seconds: duration * 60,
+    duration_minutes: duration,
+    can_reply: true,
+    started_at_ms: mockTakeovers[place]?.started_at_ms ?? now,
+    source: "owner_reply",
+  };
+  mockTakeovers[place] = takeover;
+  const messageId = nextId("owner");
+  const msg: UiMessage = {
+    id: messageId,
+    role: "user",
+    text,
+    created_at: new Date(now).toISOString(),
+    sent_at: now,
+    app: { type: "text" },
+  };
+  mockMessages[place] = [...(mockMessages[place] ?? []), msg];
+  const chat = mockConversations.find((c) => c.place === place);
+  if (chat) {
+    chat.takeover = takeover;
+    chat.last_message = { text, from: "person", timestamp_ms: now };
+  }
+  return { place, message_id: messageId, text, timestamp_ms: now, takeover };
+}
+
 export function removeMockChat(place: string): void {
   const i = mockConversations.findIndex((c) => c.place === place);
   if (i >= 0) mockConversations.splice(i, 1);
   delete mockMessages[place];
+  delete mockTakeovers[place];
 }
 
 export const mockProviders: ProviderInfo[] = [
@@ -282,7 +388,7 @@ export const mockConfig: Record<string, unknown> = {
   valve: {
     mode: "partial", pending_approval: false, chain_brake: false,
     quiet_hours: false, quiet_hours_start: "22:00", quiet_hours_end: "07:00",
-    max_chain_wakes: 8, answer_everyone: true, cedar_abac: true, line2_scope: true,
+    max_chain_wakes: 8, owner_takeover_minutes: 15, answer_everyone: true, cedar_abac: true, line2_scope: true,
     taint_blocking: true, budget_guard: true, proactive_cap: true,
   },
   memory_events: 128, memory_facts: 42, memory_embeddings: 128,

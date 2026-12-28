@@ -14,6 +14,7 @@ fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value 
     let mut valve = json!({
         "mode": valve_cfg.mode,
         "max_chain_wakes": valve_cfg.max_chain_wakes,
+        "owner_takeover_minutes": valve_cfg.owner_takeover_minutes,
         "answer_everyone": valve_cfg.answer_everyone,
         "cedar_abac": valve_cfg.cedar_abac,
         "line2_scope": valve_cfg.line2_scope,

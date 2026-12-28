@@ -84,11 +84,18 @@ In a group that `[valve] always_answer` names, or that may ask something, the as
 - **AND** where the words of the owner fit both, it takes `guest_in`
 
 ### Requirement: The Assistant Leaves a Chat to the Owner
-When the owner writes in a chat of a connected app, an answer in progress there SHALL be dropped, and messages in that chat SHALL be recorded with reason `owner_is_talking` for one hour after the owner's last message, unless somebody calls the assistant by name. The owner's own messages and messages from before the app was connected SHALL be recorded and never answered.
+When the owner writes in a connected-app chat or explicitly takes over, an answer in progress there SHALL be dropped and inbound messages SHALL be recorded with `owner_is_talking` for `valve.owner_takeover_minutes` (default `15`, range `1..=1440`, live configurable). Implicit replies still answer direct mentions; explicit takeovers hold all replies until return or expiry. Owner replies and history messages SHALL be recorded and never answered.
 
 #### Scenario: The owner takes over
 - **WHEN** the owner answers a customer on their phone and the customer writes back two minutes later
-- **THEN** the assistant stays silent.
+- **THEN** the assistant stays silent until 15 minutes pass (or the configured `valve.owner_takeover_minutes`).
+
+### Requirement: Explicit Takeover APIs and Catch-Up Return
+The Gateway SHALL expose takeover state on conversation snapshots, SSE `takeover.changed` events, and `/api/sessions/{place}/takeover`, `/return`, and `/owner-reply` routed generically over Waist-2 `chat.speak`. When takeover ends by return or expiry, the assistant SHALL receive a catch-up turn with the takeover messages (including owner replies) and answer only unanswered items without repeating the owner.
+
+#### Scenario: Explicit WebUI takeover, reply, and catch-up return
+- **WHEN** the owner clicks Take over, sends a reply via `POST /api/sessions/{place}/owner-reply`, and clicks Return to Mono after the customer follows up
+- **THEN** the reply is delivered over Waist-2, resets the takeover timer, and returning triggers a catch-up turn carrying the owner reply and unanswered customer message.
 
 ### Requirement: Strangers Get Talk and a Word to the Owner
 For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*` SHALL be offered and allowed, unless a role grants more. `owner.tell` SHALL place what that person wants, with their name, in the owner's chat with the assistant, at most twelve times an hour for each chat. The owner's files, memory and other chats SHALL NOT be readable in such a turn.

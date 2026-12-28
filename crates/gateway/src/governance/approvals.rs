@@ -183,6 +183,7 @@ pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
         answer_everyone: cfg.valve.answer_everyone,
         never_answer: cfg.valve.never_answer.clone(),
         always_answer: cfg.valve.answered(),
+        owner_takeover_minutes: cfg.valve.owner_takeover_minutes,
         ..ValveConfig::default()
     }
 }

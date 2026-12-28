@@ -1,13 +1,14 @@
-import { ArrowUp, AtSign, Check, CornerUpLeft, FileText, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
+import { ArrowUp, AtSign, Check, CornerUpLeft, FileText, Hand, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
-import type { Conversation, PluginContribution, PluginInfo, UiMessage } from "../api/types";
+import type { Conversation, PluginContribution, PluginInfo, TakeoverState, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
+import { useTakeoverCountdown } from "../lib/takeover";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { cn } from "../lib/utils";
 import { chatName, isOnlyRead } from "../lib/chats";
 import { useShallow } from "zustand/react/shallow";
-import { chatAt, selectIsPlaceStreaming, useStore, pendingHere } from "../store";
+import { chatAt, selectIsPlaceStreaming, takeoverAt, useStore, pendingHere } from "../store";
 import { AssistantState } from "./AssistantState";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSuggestions, useSuggestions } from "./ComposerSuggestions";
@@ -18,6 +19,7 @@ import { EmojiPicker } from "./EmojiPicker";
 import { BotAvatar } from "./BotAvatar";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
+import { TakeoverComposer } from "./TakeoverComposer";
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
 import { QuotedWords } from "./MessageNotes";
@@ -50,6 +52,11 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const approvals = useStore((s) => s.approvals);
   const conversations = useStore((s) => s.conversations);
   const chat = useStore((s) => chatAt(s, s.activePlace));
+  const takeover = useStore((s) => (chat?.kind === "app" ? takeoverAt(s, chat.place) : undefined));
+  const loadTakeover = useStore((s) => s.loadTakeover);
+  const takeoverCountdown = useTakeoverCountdown(takeover, () => {
+    if (chat?.kind === "app") void loadTakeover(chat.place);
+  });
   const souls = useStore((s) => s.souls);
   const attachments = useStore(useShallow(pendingHere));
   const addPendingFiles = useStore((s) => s.addPendingFiles);
@@ -113,10 +120,27 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const placeholder = answering ? t.placeholderRequest.replace("{name}", main) : working ? t.placeholderWorking : t.messageTo.replace("{name}", chat?.kind === "channel" ? chatName(chat, souls, t) : main);
 
   if (chat && isOnlyRead(chat)) {
+    const approvalBanner = (
+      <Reveal>
+        {requests.length > 0 ? (
+          <div className="mb-2 rounded-3xl bg-surface2" data-testid={takeoverCountdown.active ? "approval-banner" : "composer"}>
+            <ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} />
+          </div>
+        ) : null}
+      </Reveal>
+    );
+    if (chat.kind === "app" && takeover && takeoverCountdown.active) {
+      return (
+        <>
+          {approvalBanner}
+          <TakeoverComposer chat={chat} takeover={takeover} countdown={takeoverCountdown} popover={popover} setPopover={setPopover} />
+        </>
+      );
+    }
     return (
       <>
-        <Reveal>{requests.length > 0 ? <div className="mb-2 rounded-3xl bg-surface2" data-testid="composer"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
-        <ReadOnlyFoot chat={chat} />
+        {approvalBanner}
+        <ReadOnlyFoot chat={chat} takeover={takeover} />
       </>
     );
   }
@@ -224,17 +248,54 @@ function Aim({ chat, open, onOpenChange }: { chat: Conversation; open: boolean; 
   );
 }
 
-/** The person reads along where two assistants talk or somebody writes from another app, and writes to an assistant in its own chat. */
-function ReadOnlyFoot({ chat }: { chat: Conversation }) {
+/** The person reads along where two assistants talk or somebody writes from another app, and can take over an app chat to reply directly. */
+function ReadOnlyFoot({ chat, takeover }: { chat: Conversation; takeover?: TakeoverState }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const selectSession = useStore((s) => s.selectSession);
+  const takeoverChat = useStore((s) => s.takeoverChat);
+  const pending = useStore((s) => Boolean(s.takeoverPendingByPlace[chat.place]));
   const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
   const cancelStream = useStore((s) => s.cancelStream);
   const two = chat.members.flatMap((id) => souls.find((x) => x.id === id) ?? []);
+  const assistant = two[0]?.name ?? "Mono";
+  const durationMinutes = takeover?.duration_minutes ?? 15;
+  if (chat.kind === "app") {
+    return (
+      <div data-testid="pair-foot" className="mono-glass flex flex-wrap items-center gap-2.5 rounded-3xl px-4 py-3 text-sm text-fg2">
+        <span className="min-w-0 flex-1 basis-52">
+          <span data-testid="takeover-holder" className="block font-medium text-fg">
+            {t.takeoverAssistantAnswering.replace("{assistant}", assistant)}
+          </span>
+          <span className="block text-xs text-mutedfg">
+            {t.takeoverFootHint.replace("{minutes}", String(durationMinutes))}
+          </span>
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {working ? <Button size="sm" variant="outline" onClick={() => void cancelStream()}>{t.stop}</Button> : null}
+          {two.map((soul) => (
+            <Button key={soul.id} size="sm" variant="outline" onClick={() => void selectSession(`web:${soul.id}`)}>
+              <BotAvatar soul={soul} size={18} />
+              {t.writeTo.replace("{name}", soul.name)}
+            </Button>
+          ))}
+          <Button
+            size="sm"
+            variant="default"
+            data-testid="takeover-start"
+            disabled={pending}
+            onClick={() => void takeoverChat(chat.place)}
+          >
+            <Hand aria-hidden="true" />
+            <span>{pending ? t.takeoverStarting : t.takeoverStart}</span>
+          </Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div data-testid="pair-foot" className="mono-glass flex flex-wrap items-center gap-2 rounded-3xl px-4 py-3 text-sm text-fg2">
-      <span className="min-w-0 flex-1 basis-48">{chat.kind === "app" ? t.appChatNote.replace("{name}", chat.title).replace("{assistant}", two[0]?.name ?? "Mono") : t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
+      <span className="min-w-0 flex-1 basis-48">{t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
       {working ? <Button size="sm" variant="outline" onClick={() => void cancelStream()}>{t.stop}</Button> : null}
       {two.map((soul) => <Button key={soul.id} size="sm" variant="outline" onClick={() => void selectSession(`web:${soul.id}`)}><BotAvatar soul={soul} size={18} />{t.writeTo.replace("{name}", soul.name)}</Button>)}
     </div>

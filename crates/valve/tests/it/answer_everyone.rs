@@ -559,7 +559,125 @@ fn old_messages_and_chats_where_the_owner_talks_are_left_alone() {
     assert_eq!(says(owner, 2, false).as_deref(), Some("only_recorded"));
     assert_eq!(says(asks, 3, false).as_deref(), Some("owner_is_talking"));
     assert_eq!(says(asks, 4, true), None);
-    assert_eq!(says(asks, 63, false), None);
+    assert_eq!(says(asks, 16, false).as_deref(), Some("owner_is_talking"));
+    assert_eq!(says(asks, 17, false), None);
+}
+
+#[test]
+fn explicit_takeover_holds_named_calls_respects_custom_duration_and_replays() {
+    use monoharness_core::{DoorKind, EventDetail, EventKind, EventRecord, NumericFeatures};
+    use monoharness_protocol::{OriginActor, Taint};
+    use monoharness_valve::{PlaceTakeover, TAKEOVER_RULE, TakeoverSource};
+
+    let mut v = valve(true, None);
+    let place = percept(WA).place;
+    let t0 = Time::from_millis(2_000_000);
+    let taken = v.set_takeover(place.clone(), t0, Some(20), TakeoverSource::Explicit);
+    assert_eq!(taken.duration_minutes, 20);
+    assert_eq!(taken.expires_at, t0.saturating_add_ms(20 * 60_000));
+
+    let check = |v: &mut Valve, minute: u64, named: bool| {
+        let mut snap = snapshot();
+        snap.t_now = t0.saturating_add_ms(minute * 60_000);
+        v.update_snapshot(snap);
+        let mut p = percept(WA);
+        p.payload = OpaquePayload::from_bytes(br#"{"type":"text","text":"halo"}"#);
+        if named {
+            p.named = vec![ActorId::new("soul")];
+        }
+        refusal(&v.inbound(&mut p)).map(str::to_owned)
+    };
+    // Explicit takeover pauses even direct @mentions until expiry or explicit return.
+    assert_eq!(check(&mut v, 1, true).as_deref(), Some("owner_is_talking"));
+    assert_eq!(
+        check(&mut v, 19, false).as_deref(),
+        Some("owner_is_talking")
+    );
+    assert_eq!(check(&mut v, 20, false), None);
+
+    // Clear returns immediately.
+    let _ = v.set_takeover(place.clone(), t0, Some(15), TakeoverSource::Explicit);
+    assert!(v.clear_takeover(&place).is_some());
+    assert_eq!(check(&mut v, 1, false), None);
+
+    // Replay restores active takeover and honors return verdict.
+    let start_ev = EventRecord::new_root(
+        EventKind::DoorVerdict,
+        t0,
+        ActorId::new("per_owner"),
+        place.clone(),
+        Audience::new([ActorId::new("per_owner")]),
+        OriginActor::new(ActorId::new("per_owner")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(
+            serde_json::to_vec(&serde_json::json!({
+                "action": "takeover",
+                "started_at_ms": t0.as_millis(),
+                "expires_at_ms": t0.saturating_add_ms(15 * 60_000).as_millis(),
+                "duration_minutes": 15,
+                "source": "explicit",
+            }))
+            .unwrap()
+            .as_slice(),
+        ),
+        Vec::new(),
+        Some(EventDetail::DoorVerdict {
+            door: DoorKind::Inbound,
+            target_event_id: None,
+            rule: TAKEOVER_RULE.to_owned(),
+            verdict: "takeover".to_owned(),
+            removed_ids: Vec::new(),
+        }),
+    );
+    let mut replayed = valve(true, None);
+    replayed.replay_from_events(std::slice::from_ref(&start_ev));
+    let active: PlaceTakeover = replayed
+        .takeover_for(&place, t0.saturating_add_ms(60_000))
+        .expect("replayed takeover");
+    assert_eq!(active.source, TakeoverSource::Explicit);
+    assert_eq!(active.duration_minutes, 15);
+
+    let mut return_ev = start_ev;
+    return_ev.timestamp_ms = t0.saturating_add_ms(120_000);
+    return_ev.payload = OpaquePayload::from_bytes(br#"{"action":"return"}"#);
+    replayed.replay_from_events(&[
+        EventRecord::new_root(
+            EventKind::DoorVerdict,
+            t0,
+            ActorId::new("per_owner"),
+            place.clone(),
+            Audience::new([ActorId::new("per_owner")]),
+            OriginActor::new(ActorId::new("per_owner")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                serde_json::to_vec(&serde_json::json!({
+                    "action": "takeover",
+                    "started_at_ms": t0.as_millis(),
+                    "expires_at_ms": t0.saturating_add_ms(15 * 60_000).as_millis(),
+                    "duration_minutes": 15,
+                    "source": "explicit",
+                }))
+                .unwrap()
+                .as_slice(),
+            ),
+            Vec::new(),
+            Some(EventDetail::DoorVerdict {
+                door: DoorKind::Inbound,
+                target_event_id: None,
+                rule: TAKEOVER_RULE.to_owned(),
+                verdict: "takeover".to_owned(),
+                removed_ids: Vec::new(),
+            }),
+        ),
+        return_ev,
+    ]);
+    assert!(
+        replayed
+            .takeover_for(&place, t0.saturating_add_ms(180_000))
+            .is_none()
+    );
 }
 
 #[test]
