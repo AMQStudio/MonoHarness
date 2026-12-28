@@ -5,6 +5,7 @@ struct EventsStream {
     owner: Arc<GatewayOwner>,
     turns: Arc<ActiveTurnRegistry>,
     global_rx: tokio::sync::broadcast::Receiver<Value>,
+    board_rx: tokio::sync::broadcast::Receiver<(String, String)>,
     souls_rx: tokio::sync::watch::Receiver<u64>,
     seq_rxs: BTreeMap<String, tokio::sync::watch::Receiver<u64>>,
     cursors: BTreeMap<String, u64>,
@@ -81,6 +82,7 @@ async fn wait_any_seq_changed(
 
 pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
     let global_rx = s.turns.subscribe_global();
+    let board_rx = s.owner.handle().subscribe_board_changed();
     let souls_rx = s.owner.handle().subscribe_souls_changed();
     let shutdown_rx = s.shutdown.subscribe();
     let stream = futures_util::stream::unfold(
@@ -88,6 +90,7 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
             owner: Arc::clone(&s.owner),
             turns: Arc::clone(&s.turns),
             global_rx,
+            board_rx,
             souls_rx,
             seq_rxs: BTreeMap::new(),
             cursors: BTreeMap::new(),
@@ -125,6 +128,16 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                     sync_soul_subscriptions(&mut st, false).await;
                     let kind = ev.get("type").and_then(Value::as_str).unwrap_or("event");
                     return Some((Ok::<Event, Infallible>(sse_event(kind, &ev)), st));
+                }
+
+                if let Ok((soul_id, place)) = st.board_rx.try_recv() {
+                    return Some((
+                        Ok::<Event, Infallible>(sse_event(
+                            "board.changed",
+                            &json!({ "type": "board.changed", "soul_id": soul_id, "place": place }),
+                        )),
+                        st,
+                    ));
                 }
 
                 // Drain any soul whose watch sequence is already ahead of our cursor
@@ -328,6 +341,7 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                 // advance. Idle tabs perform zero event-log reads; SSE keep-alive runs separately.
                 enum StreamWake {
                     Global(Option<Value>),
+                    BoardChanged(Option<(String, String)>),
                     SoulsChanged,
                     SeqChanged,
                     SeqDropped(String),
@@ -339,6 +353,11 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                     recv = st.global_rx.recv() => match recv {
                         Ok(v) => StreamWake::Global(Some(v)),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => StreamWake::Global(None),
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => StreamWake::Closed,
+                    },
+                    recv = st.board_rx.recv() => match recv {
+                        Ok(v) => StreamWake::BoardChanged(Some(v)),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => StreamWake::BoardChanged(None),
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => StreamWake::Closed,
                     },
                     ch = st.souls_rx.changed() => match ch {
@@ -358,6 +377,16 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                             return Some((Ok::<Event, Infallible>(sse_event(kind, &ev)), st));
                         }
                     }
+                    StreamWake::BoardChanged(Some((soul_id, place))) => {
+                        return Some((
+                            Ok::<Event, Infallible>(sse_event(
+                                "board.changed",
+                                &json!({ "type": "board.changed", "soul_id": soul_id, "place": place }),
+                            )),
+                            st,
+                        ));
+                    }
+                    StreamWake::BoardChanged(None) => {}
                     StreamWake::SoulsChanged => {
                         let _ = st.souls_rx.borrow_and_update();
                         sync_soul_subscriptions(&mut st, false).await;

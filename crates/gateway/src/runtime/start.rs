@@ -188,6 +188,7 @@ impl GatewayRuntime {
             Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>,
         > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let (souls_changed, _) = tokio::sync::watch::channel(0u64);
+        let (board_changed, _) = tokio::sync::broadcast::channel(64);
 
         let mut doors: Box<dyn DoorController> = Box::new(doors);
         doors.attach_router(router.clone());
@@ -280,6 +281,7 @@ impl GatewayRuntime {
             soul_budgets,
             event_seqs,
             souls_changed,
+            board_changed,
             channels,
             soul_health,
             forgets: Arc::default(),

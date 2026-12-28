@@ -160,3 +160,56 @@ test("living Board starts closed, manages items, resizes on desktop, and passes 
   expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test("floating Settings modal and collapsible sidebar groups persist and pass axe", async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith("mobile");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+
+  await openChat(page, boardTape(), () => installBoardRoutes(page, []));
+
+  if (!isMobile) {
+    // Collapse the top assistants group and confirm aria-expanded updates + persists in localStorage.
+    const toggle = page.getByTestId("group-toggle-contact");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const stored = await page.evaluate(() => localStorage.getItem("mono.sidebar.collapsedGroups"));
+    expect(JSON.parse(stored ?? "[]")).toContain("contact");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    // Open Settings via shortcut and verify centered floating dialog with search & Escape dismissal.
+    await page.keyboard.press("Control+Shift+,");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("data-testid", "settings-page");
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeLessThanOrEqual(1024);
+    expect(box!.height).toBeLessThanOrEqual(800);
+
+    const search = page.getByTestId("settings-search");
+    await search.fill("bahasa");
+    await expect(page.getByTestId("settings-general")).toBeVisible();
+    await search.fill("");
+
+    const axe = await new AxeBuilder({ page }).include('[data-testid="settings-page"]').analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  } else {
+    // Mobile: return to the chat list to reveal bottom nav, then open Settings -> General -> Back pill.
+    await page.getByRole("button", { name: /^Show chat list/ }).click();
+    await page.getByTestId("bottom-nav").getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByTestId("settings-page")).toBeVisible();
+    await page.getByTestId("settings-general").click();
+    await expect(page.getByRole("button", { name: "Back to settings" })).toContainText("Back");
+  }
+
+  expect(errors).toEqual([]);
+});

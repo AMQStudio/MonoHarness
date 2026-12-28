@@ -102,6 +102,23 @@ impl CapabilityText {
         let exact = match id {
             "system.plugin_manage" => action.and_then(plugin_activity),
             "system.schedule_manage" => action.and_then(schedule_activity),
+            "board.manage" => action.map(|act| {
+                activity(if act == "list" {
+                    [
+                        "Checking the board",
+                        "Checked the board",
+                        "Melihat papan",
+                        "Papan dilihat",
+                    ]
+                } else {
+                    [
+                        "Updating board",
+                        "Updated board",
+                        "Memperbarui papan",
+                        "Papan diperbarui",
+                    ]
+                })
+            }),
             "system.plugin_config" => Some(activity(if action == Some("set") {
                 [
                     "Changing how {subject} is set up",
@@ -124,7 +141,7 @@ impl CapabilityText {
         }
         // Looking something up with a tool that can also change it is no change.
         let looks = matches!(action, Some("list" | "status" | "discover" | "inspect"));
-        if looks && self.kind.is_some() && id.starts_with("system.") {
+        if looks && self.kind.is_some() && (id.starts_with("system.") || id == "board.manage") {
             self.kind = Some(CapabilityKind::Read);
         }
         self
@@ -319,6 +336,12 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Melihat catatan",
             "Catatan dilihat",
         ],
+        "board.manage" => [
+            "Updating board",
+            "Updated board",
+            "Memperbarui papan",
+            "Papan diperbarui",
+        ],
         "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",
             "Changed settings",
@@ -399,6 +422,7 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.people_manage" => "Manage People & Links",
         "system.soul_manage" => "Manage Assistants",
         "system.schedule_manage" => "Manage Schedules",
+        "board.manage" => "Manage Board",
         "system.subscription_info" => "View Plan & Usage",
         "skill.read" => "Read Skill SOP",
         "task.start" => "Start Task",
@@ -648,5 +672,41 @@ mod tests {
         // Corrupted JSON falls back cleanly without panicking.
         std::fs::write(CapabilityCache::cache_path(dir.path()), b"{not valid json").unwrap();
         assert!(CapabilityCache::load(dir.path()).plugins.is_empty());
+    }
+
+    #[test]
+    fn board_manage_status_chips_are_bilingual_and_list_is_read() {
+        let base = CapabilityText::new(
+            "board.manage",
+            None,
+            None,
+            PluginCapabilityMeta::default(),
+            BTreeMap::new(),
+        );
+        assert_eq!(base.label, "Manage Board");
+        assert_eq!(base.activity["en"].running, "Updating board");
+        assert_eq!(base.activity["id"].running, "Memperbarui papan");
+
+        let list_call = base.clone().for_call(
+            "board.manage",
+            Some(&serde_json::json!({ "action": "list" })),
+        );
+        assert_eq!(list_call.activity["en"].running, "Checking the board");
+        assert_eq!(list_call.activity["id"].running, "Melihat papan");
+        assert_eq!(
+            CapabilityText::new(
+                "board.manage",
+                Some(CapabilityKind::Write),
+                None,
+                PluginCapabilityMeta::default(),
+                BTreeMap::new(),
+            )
+            .for_call(
+                "board.manage",
+                Some(&serde_json::json!({ "action": "list" }))
+            )
+            .kind,
+            Some(CapabilityKind::Read)
+        );
     }
 }

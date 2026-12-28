@@ -1,4 +1,4 @@
-import { Hash, MoreVertical, PanelLeft, Plus, Search, UserPlus } from "lucide-react";
+import { ChevronDown, Hash, MoreVertical, PanelLeft, Plus, Search, UserPlus } from "lucide-react";
 import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Conversation, PluginContribution } from "../api/types";
 import { chatName, sortChats } from "../lib/chats";
@@ -35,6 +35,8 @@ export interface AddMenuItem {
 export function Sidebar({
   canShare = false,
   sidebarExtra,
+  topChatsExtra,
+  peerAssistantsExtra,
   sidebarFooterExtra,
   hasCustomMainView = false,
   addMenuItems,
@@ -42,6 +44,8 @@ export function Sidebar({
 }: {
   canShare?: boolean;
   sidebarExtra?: ReactNode;
+  topChatsExtra?: ReactNode;
+  peerAssistantsExtra?: ReactNode;
   sidebarFooterExtra?: ReactNode;
   hasCustomMainView?: boolean;
   addMenuItems?: AddMenuItem[];
@@ -101,6 +105,8 @@ export function Sidebar({
             canShare={canShare}
             phone={phone}
             sidebarExtra={sidebarExtra}
+            topChatsExtra={topChatsExtra}
+            peerAssistantsExtra={peerAssistantsExtra}
             hasFooterExtra={hasFooterExtra}
             hasCustomMainView={hasCustomMainView}
             onSelectNativeChat={onSelectNativeChat}
@@ -240,13 +246,37 @@ interface ChatGroup {
   chats: Conversation[];
 }
 
-function useChatGroups(chats: Conversation[]): ChatGroup[] {
+const COLLAPSED_GROUPS_KEY = "mono.sidebar.collapsedGroups";
+
+function readCollapsedGroups(): string[] {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_GROUPS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCollapsedGroups(keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(keys));
+  } catch {
+    /* private browsing or storage quota full */
+  }
+}
+
+function useChatGroups(chats: Conversation[], topChatsExtra: ReactNode, peerAssistantsExtra: ReactNode): ChatGroup[] {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const plugins = useStore((s) => s.plugins);
   return useMemo(() => SECTIONS.flatMap(([kind, title]): ChatGroup[] => {
     const here = chats.filter((c) => c.kind === kind);
-    if (kind !== "app") return here.length ? [{ key: kind, kind, title: t[title], chats: here }] : [];
+    if (kind !== "app") {
+      const keepEmpty = (kind === "contact" && topChatsExtra != null) || (kind === "pair" && peerAssistantsExtra != null);
+      return here.length || keepEmpty ? [{ key: kind, kind, title: t[title], chats: here }] : [];
+    }
     const links = [...new Set(here.map((c) => `${c.plugin ?? ""}@${c.main}`))];
     return links.map((link) => {
       const mine = here.filter((c) => `${c.plugin ?? ""}@${c.main}` === link);
@@ -258,10 +288,53 @@ function useChatGroups(chats: Conversation[]): ChatGroup[] {
         icon: plugin ? <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={16} /> : undefined,
       };
     });
-  }), [chats, plugins, souls, t]);
+  }), [chats, plugins, souls, t, topChatsExtra, peerAssistantsExtra]);
 }
 
-const SECTIONS = [["contact", "assistants"], ["channel", "channels"], ["app", "fromApps"], ["pair", "betweenAssistants"], ["other", "otherChats"]] as const;
+/** Leaf subscriber so collapsed unread counts update without re-rendering the whole chat list. */
+function CollapsedGroupBadge({ groupKey, chats }: { groupKey: string; chats: readonly Conversation[] }) {
+  const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
+  const unread = useStore((s) => {
+    let total = 0;
+    for (const c of chats) {
+      if (s.activePlace !== c.place) total += s.unreadPlaces[c.place] ?? 0;
+    }
+    return total;
+  });
+  const totalLabel = chats.length > 0 ? chats.length.toLocaleString(locale === "id" ? "id-ID" : "en-US") : null;
+  if (unread <= 0 && !totalLabel) return null;
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+      {unread > 0 ? (
+        <span
+          data-testid={`group-unread-${groupKey}`}
+          className="inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full bg-accent px-1.5 text-xs font-semibold text-accentfg tabular-nums"
+        >
+          <span className="size-1.5 rounded-full bg-accentfg" aria-hidden="true" />
+          {unread}
+          <span className="sr-only"> {t.unreadChats.replace("{n}", String(unread))}</span>
+        </span>
+      ) : null}
+      {totalLabel ? (
+        <span
+          data-testid={`group-count-${groupKey}`}
+          className="rounded-full bg-surface2 px-1.5 py-0.5 text-xs font-medium text-mutedfg tabular-nums"
+        >
+          {totalLabel}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+const SECTIONS = [
+  ["contact", "assistants"],
+  ["channel", "channels"],
+  ["pair", "betweenAssistants"],
+  ["app", "fromApps"],
+  ["other", "otherChats"],
+] as const;
 /** Earlier chats that are listed before "Show more". */
 const LISTED = { app: 12, other: 5 } as const;
 
@@ -270,6 +343,8 @@ const Chats = memo(function Chats({
   canShare,
   phone,
   sidebarExtra,
+  topChatsExtra,
+  peerAssistantsExtra,
   hasFooterExtra,
   hasCustomMainView,
   onSelectNativeChat,
@@ -277,6 +352,8 @@ const Chats = memo(function Chats({
   canShare: boolean;
   phone: boolean;
   sidebarExtra?: ReactNode;
+  topChatsExtra?: ReactNode;
+  peerAssistantsExtra?: ReactNode;
   hasFooterExtra: boolean;
   hasCustomMainView: boolean;
   onSelectNativeChat?: () => void;
@@ -298,14 +375,22 @@ const Chats = memo(function Chats({
   const [onRenamed] = useState(() => () => menuRef.current.stopRenaming());
   const [onSelectNative] = useState(() => () => selectNativeRef.current?.());
   const [all, setAll] = useState<readonly string[]>([]);
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>(() => readCollapsedGroups());
+  const toggleGroup = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      writeCollapsedGroups(next);
+      return next;
+    });
+  };
   const chats = useMemo(() => sortChats(conversations, pinned), [conversations, pinned]);
-  const groups = useChatGroups(chats);
+  const groups = useChatGroups(chats, topChatsExtra, peerAssistantsExtra);
   const waiting = useMemo(() => {
     const asked = new Set(approvals.flatMap(chatsOf));
     return new Set(chats.filter((c) => waitingPlaces[c.place] || asked.has(c.place)).map((c) => c.place));
   }, [chats, waitingPlaces, approvals]);
   const list = useRef<HTMLElement | null>(null);
-  useGlide(list, "y", `${chats.map((c) => c.place).join("|")} ${waiting.size} ${all.join()}`);
+  useGlide(list, "y", `${chats.map((c) => c.place).join("|")} ${waiting.size} ${all.join()} ${collapsedGroups.join()}`);
 
   return (
     <nav
@@ -327,20 +412,52 @@ const Chats = memo(function Chats({
           <AwayNote />
           <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} onSelectNativeChat={onSelectNative} />
           {groups.map(({ key, kind, title, icon, chats: here }) => {
+            const isCollapsed = collapsedGroups.includes(key);
             const shown = (kind === "other" || kind === "app") && !all.includes(key) ? here.slice(0, LISTED[kind]) : here;
+            const slotExtra = kind === "contact" ? topChatsExtra : kind === "pair" ? peerAssistantsExtra : null;
             return (
               <section key={key} aria-label={title} data-testid={`chats-${kind}`}>
-                <h2 data-glide={`title-${key}`} className="flex items-center gap-1.5 px-2.5 pt-3 pb-1 text-sm font-medium text-mutedfg">{icon}<span className="min-w-0 truncate">{title}</span></h2>
-                <ul>
-                  {shown.map((chat) => (
-                    <ChatRow
-                      key={chat.place} chat={chat} souls={souls} waiting={waiting.has(chat.place)} pinned={pinned.includes(chat.place)}
-                      renaming={chatMenu.renaming?.place === chat.place} phone={phone} hasCustomMainView={hasCustomMainView}
-                      onMenu={onMenu} onRenamed={onRenamed} onSelectNativeChat={onSelectNative}
+                <h2 data-glide={`title-${key}`} className="pt-2 pb-0.5">
+                  <button
+                    type="button"
+                    data-testid={`group-toggle-${key}`}
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleGroup(key)}
+                    className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-sm font-medium text-mutedfg transition-colors hover:bg-hover/60 hover:text-fg max-md:min-h-11"
+                  >
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={cn("size-3.5 shrink-0 transition-transform duration-150", isCollapsed && "-rotate-90")}
                     />
-                  ))}
-                </ul>
-                {(kind === "other" || kind === "app") && here.length > LISTED[kind] ? <Row className="text-mutedfg" onClick={() => setAll(all.includes(key) ? all.filter((k) => k !== key) : [...all, key])}>{all.includes(key) ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED[kind]))}</Row> : null}
+                    {icon}
+                    <span className="min-w-0 truncate">{title}</span>
+                    {isCollapsed ? <CollapsedGroupBadge groupKey={key} chats={here} /> : null}
+                  </button>
+                </h2>
+                {isCollapsed ? null : (
+                  <>
+                    {shown.length > 0 ? (
+                      <ul>
+                        {shown.map((chat) => (
+                          <ChatRow
+                            key={chat.place} chat={chat} souls={souls} waiting={waiting.has(chat.place)} pinned={pinned.includes(chat.place)}
+                            renaming={chatMenu.renaming?.place === chat.place} phone={phone} hasCustomMainView={hasCustomMainView}
+                            onMenu={onMenu} onRenamed={onRenamed} onSelectNativeChat={onSelectNative}
+                          />
+                        ))}
+                      </ul>
+                    ) : null}
+                    {slotExtra}
+                    {(kind === "other" || kind === "app") && here.length > LISTED[kind] ? (
+                      <Row
+                        className="min-h-11 text-[15px] text-mutedfg"
+                        onClick={() => setAll(all.includes(key) ? all.filter((k) => k !== key) : [...all, key])}
+                      >
+                        {all.includes(key) ? t.showLess : t.showMoreChats.replace("{n}", String(here.length - LISTED[kind]))}
+                      </Row>
+                    ) : null}
+                  </>
+                )}
               </section>
             );
           })}

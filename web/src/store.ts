@@ -2,6 +2,7 @@ import { inQuietHours } from "./lib/quietHours";
 import { create } from "zustand";
 import { ApiRequestError } from "./api/http";
 import { getMonoApiClient, type MonoApiClient } from "./kit/client";
+import { refreshBoardIfLoaded } from "./kit/boardStore";
 
 /**
  * Kit boundary: the store talks to the backend only through the injected
@@ -1158,6 +1159,9 @@ export const useStore = create<State>((set, get) => ({
         void get().loadAssistants();
       }
       if (evType === "channels_changed") void get().loadConversations();
+      if (evType === "board.changed" && typeof ev.soul_id === "string" && typeof ev.place === "string") {
+        refreshBoardIfLoaded(ev.soul_id, ev.place);
+      }
       // An assistant changed for the person what this page keeps itself.
       if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
       if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);

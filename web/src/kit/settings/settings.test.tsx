@@ -76,6 +76,71 @@ describe("sections", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useStore.getState().settingsOpen).toBe(false);
   });
+
+  it("renders a floating dialog on desktop with backdrop dismissal, X button, and bilingual search", async () => {
+    open("general");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveAttribute("data-testid", "settings-page");
+
+    const search = screen.getByTestId("settings-search");
+    fireEvent.change(search, { target: { value: "bahasa" } });
+    expect(screen.getByTestId("settings-general")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-advanced")).not.toBeInTheDocument();
+
+    // First Escape clears a non-empty search without dismissing the dialog.
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+    expect(useStore.getState().settingsOpen).toBe(true);
+
+    // Search matches installed plugin metadata and generic keywords, jumping to the matching section.
+    fireEvent.change(search, { target: { value: "aplikasi" } });
+    expect(screen.getByTestId("settings-plugins")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-general")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("settings-plugins"));
+    expect(useStore.getState().settingsSection).toBe("plugins");
+
+    // Non-matching query shows empty hint.
+    fireEvent.change(search, { target: { value: "zzzz-no-match" } });
+    expect(screen.getByTestId("settings-search-empty")).toBeInTheDocument();
+
+    // Clicking inside the dialog does not close it; clicking the dimmed backdrop does.
+    fireEvent.mouseDown(dialog);
+    fireEvent.click(dialog);
+    expect(useStore.getState().settingsOpen).toBe(true);
+    const backdrop = screen.getByTestId("settings-backdrop");
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(useStore.getState().settingsOpen).toBe(false);
+
+    // Re-open and dismiss with top-right Close button.
+    act(() => useStore.getState().setSettings(true, "general"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    expect(useStore.getState().settingsOpen).toBe(false);
+  });
+
+  it("shows a labelled Back pill on phone sub-pages", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("767px"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      open("general");
+      const backBtn = screen.getByRole("button", { name: "Back to settings" });
+      expect(backBtn).toHaveTextContent("Back");
+      fireEvent.click(backBtn);
+      expect(useStore.getState().settingsMenu).toBe(true);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
 
 it("the message director of all channels is chosen under Models", async () => {

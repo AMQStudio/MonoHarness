@@ -758,7 +758,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 22, "expected 22 concierge capabilities");
+    assert_eq!(caps.len(), 23, "expected 23 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -766,6 +766,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_STATUS_DIAGNOSE,
         CAP_SUBSCRIPTION_INFO,
         CAP_SKILL_READ,
+        monoharness_gateway::CAP_BOARD_MANAGE,
     ] {
         let d = by_id.get(ro).expect("readonly cap");
         assert!(
@@ -829,6 +830,10 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         friendly_capability_label(CAP_PEOPLE_MANAGE),
         "Manage People & Links"
     );
+    assert_eq!(
+        friendly_capability_label(monoharness_gateway::CAP_BOARD_MANAGE),
+        "Manage Board"
+    );
 
     let listed = h.owner.capabilities_list();
     let group = listed["groups"]
@@ -839,7 +844,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 22);
+    assert_eq!(group_caps.len(), 23);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
@@ -887,6 +892,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_PLUGIN_MANAGE,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
+        monoharness_gateway::CAP_BOARD_MANAGE,
     ] {
         assert!(
             !guest_prompt.contains(&format!("- {cap} ")),
@@ -4728,6 +4734,116 @@ async fn main_assistant_sees_sibling_owner_tell_and_hands_reply_back() {
             .is_some_and(|m| m.contains("10% is fine for 50 portions")),
         "{task}"
     );
+
+    h.shutdown().await;
+}
+
+/// Owner-only `board.manage` supports list/add/update/remove, notifies SSE subscribers, and
+/// refuses untrusted external guests and missing provenance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn board_manage_owner_crud_sse_and_guest_refusal() {
+    let dir = test_dir("board-manage-");
+    let h = serving(&dir).await;
+    let mut board_rx = h.owner.handle().subscribe_board_changed();
+
+    // Missing provenance fails closed.
+    let (outcome, reason, _) = monoharness_gateway::execute_concierge_action(
+        &h.owner,
+        monoharness_gateway::CAP_BOARD_MANAGE,
+        br#"{"action":"list"}"#,
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused);
+    assert_eq!(reason.as_deref(), Some("OWNER_TRUSTED_ONLY"));
+
+    // Untrusted external guest turn cannot list or modify the owner's Board.
+    let (outcome, reason, detail) = h
+        .run_turn_of(
+            BUDI,
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "add", "kind": "note", "title": "Tampered" }),
+            &from_app("Budi", "edit board please"),
+        )
+        .await;
+    assert_ne!(
+        outcome,
+        ReceiptOutcome::Done,
+        "guest must not modify board: {outcome:?} {reason:?} {detail}"
+    );
+    assert!(board_rx.try_recv().is_err());
+
+    // Owner add -> list -> update -> remove works and emits board.changed notifications.
+    let (outcome, _, added) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({
+                "action": "add",
+                "kind": "decision",
+                "title": "Harga paket Lebaran 150 ribu",
+                "body": "PO tutup H-2"
+            }),
+            "Catat di papan: harga paket Lebaran 150 ribu",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{added}");
+    let item_id = added["item"]["id"].as_str().expect("id").to_owned();
+    assert_eq!(added["item"]["kind"], json!("decision"));
+    let (ev_soul, ev_place) = board_rx.try_recv().expect("board.changed after add");
+    assert_eq!(ev_soul, "soul");
+    assert!(!ev_place.is_empty());
+
+    let (outcome, _, listed) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "list" }),
+            "Lihat isi papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{listed}");
+    assert_eq!(listed["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["items"][0]["id"], json!(item_id));
+
+    let (outcome, _, updated) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({
+                "action": "update",
+                "id": item_id,
+                "title": "Harga paket Lebaran 165 ribu"
+            }),
+            "Ubah harga di papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{updated}");
+    assert_eq!(
+        updated["item"]["title"],
+        json!("Harga paket Lebaran 165 ribu")
+    );
+    assert_eq!(
+        board_rx.try_recv().ok(),
+        Some((ev_soul.clone(), ev_place.clone()))
+    );
+
+    let (outcome, _, removed) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "remove", "id": item_id }),
+            "Hapus catatan di papan",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{removed}");
+    assert_eq!(removed["ok"], json!(true));
+    assert_eq!(board_rx.try_recv().ok(), Some((ev_soul, ev_place)));
+
+    let (outcome, _, after) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_BOARD_MANAGE,
+            &json!({ "action": "list" }),
+            "Lihat papan setelah dihapus",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{after}");
+    assert_eq!(after["items"], json!([]));
 
     h.shutdown().await;
 }

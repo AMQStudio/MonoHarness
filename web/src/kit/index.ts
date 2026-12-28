@@ -14,7 +14,7 @@ export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 export { MonoApp } from "./MonoApp";
 export { Sidebar, type AddMenuItem } from "./Sidebar";
 export { SidePanelToggleButton, type SidePanelToggleButtonProps, type CustomSidePanelTab } from "./SidePanel";
-export { BoardPanel, type BoardPanelProps } from "./BoardPanel";
+export { BoardPanel, type BoardPanelProps, type BoardScopeFilter } from "./BoardPanel";
 export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
@@ -98,6 +98,10 @@ export interface MonoKitComposition {
   hideAuthGate?: boolean;
   /** Extra section rendered inside the Left Sidebar right below the native assistants/chats list. */
   sidebarExtra?: ReactNode;
+  /** Extra 1-on-1 rows rendered directly inside the top Assistants/Chats group (`contact`). */
+  topChatsExtra?: ReactNode;
+  /** Extra assistant-to-assistant rows rendered directly inside the `pair` group. */
+  peerAssistantsExtra?: ReactNode;
   /** Quiet footer slot rendered inside the Left Sidebar right above the bottom nav / Settings area. */
   sidebarFooterExtra?: ReactNode;
   /** When non-null, rendered inside the Center Canvas shell instead of `<Chat />`. */
