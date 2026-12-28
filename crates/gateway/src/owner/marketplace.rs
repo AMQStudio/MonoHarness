@@ -49,15 +49,14 @@ impl GatewayOwner {
     }
 
     /// Reads the catalog once in the background, so that assistants know what can be installed.
+    /// Uses the bundled catalog locally when `plugin_catalog_url` is empty (zero network calls).
     pub fn look_at_catalog(self: &Arc<Self>) {
-        if !self.plugin_catalog_url().trim().is_empty() {
-            let owner = Arc::clone(self);
-            tokio::spawn(async move {
-                if let Err(e) = owner.load_plugin_catalog().await {
-                    owner.runlog().warn("marketplace", &e.message);
-                }
-            });
-        }
+        let owner = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(e) = owner.load_plugin_catalog().await {
+                owner.runlog().warn("marketplace", &e.message);
+            }
+        });
     }
 
     pub(crate) async fn is_in_catalog(&self, plugin_id: &str) -> bool {

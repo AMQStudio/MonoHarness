@@ -63,6 +63,33 @@ impl TurnError {
         obj
     }
 
+    /// Enriches daily budget exhaustion errors with the owner's language and UTC reset time.
+    pub(super) fn localize_for_owner(&mut self, owner: &GatewayOwner) {
+        if !matches!(
+            self.code.as_str(),
+            "daily_token_budget_exhausted" | "budget_exhausted"
+        ) {
+            return;
+        }
+        let cfg = owner.config_snapshot();
+        let now_ms = owner.handle().clock().now().as_millis();
+        let (used, limit) = owner
+            .handle()
+            .budget()
+            .snapshot(owner.handle().clock().now());
+        let (reset_iso, reset_local) =
+            monoharness_gateway::notices::format_budget_reset(now_ms, &cfg.soul.timezone);
+        self.message = monoharness_gateway::notices::render_budget_exhausted_owner(
+            &cfg.soul.language,
+            used,
+            limit.unwrap_or(used),
+            &reset_local,
+        );
+        if !self.detail.contains("reset_at ") {
+            self.detail = format!("{} reset_at {reset_iso}", self.detail);
+        }
+    }
+
     /// Records the failure in the runlog so System & Status mirrors it.
     pub(super) fn record(&self, owner: &GatewayOwner, place: &str) {
         owner.runlog().warn(

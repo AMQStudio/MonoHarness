@@ -72,12 +72,111 @@ pub(super) fn owe_what_was_not_sent(
     }
 }
 
+/// Whether `ev` reports daily token budget exhaustion (`TurnFailure` or `turn.failed` marker).
+pub(super) fn is_budget_exhausted_event(ev: &EventRecord) -> bool {
+    match (&ev.kind, &ev.detail) {
+        (EventKind::Failure, Some(monoharness_core::EventDetail::Failure { detail, .. })) => {
+            detail.to_ascii_lowercase().contains("budget")
+        }
+        (EventKind::Verdict, _) => turn_marker(ev, "turn.failed").is_some_and(|data| {
+            matches!(
+                data["reason"].as_str(),
+                Some("budget_exhausted" | "daily_token_budget_exhausted")
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Seeds a once-per-`(utc_day, limit)` owner notice into `web:{soul_id}` when daily token usage
+/// crosses 80% or 100%.
+pub(super) fn seed_budget_threshold_notice(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    owner_actor: &ActorId,
+    now: Time,
+) {
+    let Some(threshold) = soul.budget.take_threshold_notice(now) else {
+        return;
+    };
+    let tz = ctx.base_config.soul.timezone.as_str();
+    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
+    let text = match threshold {
+        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
+            crate::notices::render_budget_warning(&soul.language, used, limit, &reset_local)
+        }
+        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
+            crate::notices::render_budget_exhausted_owner(&soul.language, used, limit, &reset_local)
+        }
+    };
+    let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+    let place = format!("web:{soul_id}");
+    let item = SeedSessionMessage {
+        role: "assistant".to_owned(),
+        text,
+        timestamp_ms: now.as_millis(),
+        untrusted: false,
+        source: None,
+    };
+    let res = super::memory_admin::seed_session_messages_on_core(
+        &mut soul.core,
+        &soul_id,
+        &place,
+        owner_actor,
+        &[item],
+    );
+    if let Ok(written) = res
+        && written > 0
+    {
+        let seq = soul.core.state().last_seq.as_u64();
+        super::publish_soul_seq(&ctx.event_seqs, &ctx.souls_changed, &soul_id, seq);
+    }
+}
+
+/// Handles budget exhaustion on an external chat place without leaking internal token budget
+/// details to guests. Returns `Some(text)` when a notice should be sent to `ev.place`.
+fn budget_fallback_text(
+    ctx: &mut OwnerTaskContext,
+    (soul_id, soul_language): (&str, &str),
+    owner_actor: Option<&ActorId>,
+    budget: &DailyBudgetTracker,
+    place: &PlaceId,
+    target_actor: &ActorId,
+    now: Time,
+) -> Option<String> {
+    if owner_actor.is_some_and(|oa| oa == target_actor) {
+        let (used, limit) = budget.snapshot(now);
+        let (_, reset_local) =
+            crate::notices::format_budget_reset(now.as_millis(), &ctx.base_config.soul.timezone);
+        return Some(crate::notices::render_budget_exhausted_owner(
+            soul_language,
+            used,
+            limit.unwrap_or(used),
+            &reset_local,
+        ));
+    }
+    let reset_ms = crate::notices::next_utc_midnight_ms(now.as_millis());
+    match ctx.owed.hold_for_budget(soul_id, place, reset_ms) {
+        super::owed::Failed::StillWaiting => None,
+        super::owed::Failed::ComesLater | super::owed::Failed::GivenUp => Some(
+            crate::notices::render_notice(
+                soul_language,
+                crate::notices::GatewayNoticeKind::AnswersLater,
+            )
+            .to_owned(),
+        ),
+    }
+}
+
 /// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
 /// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
 /// door refuses `chat.speak` without any reply being dispatched in that turn.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn maybe_send_user_visible_fallbacks(
     ctx: &mut OwnerTaskContext,
     (soul_id, soul_language): (&str, &str),
+    owner_actor: Option<&ActorId>,
+    budget: &DailyBudgetTracker,
     last_error: Option<&str>,
     is_digest_turn: bool,
     new_events: &[EventRecord],
@@ -142,21 +241,29 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                     && notified_places.insert(ev.place.clone()) =>
             {
                 use super::owed::Failed;
-                let kind = if detail.to_ascii_lowercase().contains("budget") {
-                    crate::notices::GatewayNoticeKind::BudgetExhausted
+                let text = if detail.to_ascii_lowercase().contains("budget") {
+                    let Some(t) = budget_fallback_text(
+                        ctx,
+                        (soul_id, soul_language),
+                        owner_actor,
+                        budget,
+                        &ev.place,
+                        &target_actor,
+                        now,
+                    ) else {
+                        continue;
+                    };
+                    t
                 } else {
-                    match ctx.owed.failed(soul_id, &ev.place, now) {
+                    let kind = match ctx.owed.failed(soul_id, &ev.place, now) {
                         Failed::ComesLater => crate::notices::GatewayNoticeKind::AnswersLater,
                         Failed::StillWaiting => continue,
                         Failed::GivenUp => crate::notices::GatewayNoticeKind::ModelFailure,
-                    }
+                    };
+                    crate::notices::render_notice(soul_language, kind).to_owned()
                 };
-                ctx.router.spawn_direct_reply(
-                    Some(soul_id),
-                    ev.place.clone(),
-                    target_actor,
-                    crate::notices::render_notice(soul_language, kind).to_owned(),
-                );
+                ctx.router
+                    .spawn_direct_reply(Some(soul_id), ev.place.clone(), target_actor, text);
             }
             (
                 EventKind::Receipt,
@@ -199,11 +306,18 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                     )
                 });
                 let text = if is_budget {
-                    crate::notices::render_notice(
-                        soul_language,
-                        crate::notices::GatewayNoticeKind::BudgetExhausted,
-                    )
-                    .to_owned()
+                    let Some(t) = budget_fallback_text(
+                        ctx,
+                        (soul_id, soul_language),
+                        owner_actor,
+                        budget,
+                        &ev.place,
+                        &target_actor,
+                        now,
+                    ) else {
+                        continue;
+                    };
+                    t
                 } else {
                     crate::notices::render_gave_up(soul_language, last_error)
                 };
@@ -325,7 +439,13 @@ pub(super) fn persist_usage_to_bundles(
         .clone()
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
     match souls.get_mut(&sid) {
-        Some(soul) => persist_model_usage(&mut soul.core, ctx, usage),
+        Some(soul) => {
+            persist_model_usage(&mut soul.core, ctx, usage);
+            let now = ctx.clock.now();
+            if let Some(owner_actor) = soul.doors.owner() {
+                seed_budget_threshold_notice(soul, ctx, &owner_actor, now);
+            }
+        }
         None => {
             ctx.diagnostics.log(
                 ctx.clock.now(),

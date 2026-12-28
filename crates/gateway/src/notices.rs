@@ -101,6 +101,63 @@ pub fn render_unread_groups(language: &str, group: &str) -> String {
     }
 }
 
+/// Next UTC midnight strictly after `now_ms`, in epoch milliseconds.
+#[must_use]
+pub const fn next_utc_midnight_ms(now_ms: u64) -> u64 {
+    const DAY_MS: u64 = 86_400_000;
+    (now_ms / DAY_MS + 1).saturating_mul(DAY_MS)
+}
+
+/// Returns `(iso_utc, local_display)` for the next daily budget reset (next UTC midnight).
+#[must_use]
+pub fn format_budget_reset(now_ms: u64, timezone: &str) -> (String, String) {
+    let reset_ms = next_utc_midnight_ms(now_ms);
+    let ts = jiff::Timestamp::from_millisecond(i64::try_from(reset_ms).unwrap_or(i64::MAX))
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let iso_utc = ts.to_string();
+    let tz_name = timezone.trim();
+    let local = if !tz_name.is_empty()
+        && let Ok(zone) = jiff::tz::TimeZone::get(tz_name)
+    {
+        let zoned = ts.to_zoned(zone);
+        format!("{} {tz_name}", zoned.strftime("%Y-%m-%d %H:%M"))
+    } else {
+        format!("{} UTC", ts.strftime("%Y-%m-%d %H:%M"))
+    };
+    (iso_utc, local)
+}
+
+/// Owner-only warning emitted once when daily token usage crosses 80% of the configured limit.
+#[must_use]
+pub fn render_budget_warning(language: &str, used: u64, limit: u64, reset_local: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Pemakaian token harian sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya kapan saja lewat chat atau Pengaturan (`model.daily_token_budget`)."
+        ),
+        _ => format!(
+            "**Daily token usage is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise it anytime in chat or Settings (`model.daily_token_budget`)."
+        ),
+    }
+}
+
+/// Owner-only notice emitted once when daily token usage reaches the configured limit.
+#[must_use]
+pub fn render_budget_exhausted_owner(
+    language: &str,
+    used: u64,
+    limit: u64,
+    reset_local: &str,
+) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Batas token harian sudah tercapai ({used}/{limit}).** Pesan dari orang lain ditahan dulu dan akan dijawab otomatis setelah batas dimulai lagi pukul {reset_local}, atau segera setelah kamu menaikkan `model.daily_token_budget` di Pengaturan."
+        ),
+        _ => format!(
+            "**Daily token limit reached ({used}/{limit}).** Guest messages are queued and will be answered automatically when the limit resets at {reset_local}, or as soon as you raise `model.daily_token_budget` in Settings."
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]
@@ -283,6 +340,21 @@ mod tests {
             render_notice("fr", GatewayNoticeKind::DeliveryFailure),
             render_notice("en", GatewayNoticeKind::DeliveryFailure)
         );
+        let (iso, local) = format_budget_reset(1_000, "Asia/Jakarta");
+        assert!(iso.contains("T00:00:00Z"), "{iso}");
+        assert!(local.contains("Asia/Jakarta"), "{local}");
+        assert!(render_budget_warning("id", 800, 1_000, &local).contains("800/1000"));
+        assert!(render_budget_exhausted_owner("en", 1_000, 1_000, &local).contains(&local));
+        // Guest fallback notice used during budget exhaustion must never leak token/budget/owner.
+        for lang in ["en", "id"] {
+            let guest = render_notice(lang, GatewayNoticeKind::AnswersLater).to_ascii_lowercase();
+            for leak in ["token", "budget", "anggaran", "owner", "pemilik", "limit"] {
+                assert!(
+                    !guest.contains(leak),
+                    "guest notice leaked '{leak}': {guest}"
+                );
+            }
+        }
         assert!(render_provider_silent("en", "telegram:123").contains("stayed silent"));
         assert!(render_provider_silent("id", "telegram:123").contains("tidak menjawab"));
     }

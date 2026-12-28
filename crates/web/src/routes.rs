@@ -89,12 +89,35 @@ pub fn err_code_json(status: StatusCode, code: &str, msg: &str) -> Response {
 }
 
 pub fn admin_err(e: &AdminError) -> Response {
-    let status = match e.code {
-        -32602 => StatusCode::BAD_REQUEST,
-        -32601 => StatusCode::NOT_FOUND,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    use monoharness_gateway::souls::{
+        ERR_DEFAULT_UNDELETABLE, ERR_SOUL_BOUND, ERR_SOUL_FORBIDDEN, ERR_SOUL_NOT_FOUND,
+        ERR_TASK_NOT_FOUND, ERR_TENANT_MISMATCH,
     };
-    (status, Json(json!({ "error": e.message, "code": e.code }))).into_response()
+    let (status, error_code) = match e.code {
+        -32602 => (StatusCode::BAD_REQUEST, None),
+        -32601 | ERR_SOUL_NOT_FOUND | ERR_TASK_NOT_FOUND => (StatusCode::NOT_FOUND, None),
+        ERR_SOUL_FORBIDDEN | ERR_TENANT_MISMATCH => (StatusCode::FORBIDDEN, None),
+        ERR_DEFAULT_UNDELETABLE => (StatusCode::BAD_REQUEST, Some("DEFAULT_UNDELETABLE")),
+        ERR_SOUL_BOUND => {
+            let lower = e.message.to_ascii_lowercase();
+            if lower.contains("rate limit") || lower.contains("rate bound") {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Some("SOUL_CREATE_RATE_LIMITED"),
+                )
+            } else if lower.contains("maximum of") || lower.contains("max souls") {
+                (StatusCode::CONFLICT, Some("MAX_SOULS_REACHED"))
+            } else {
+                (StatusCode::CONFLICT, Some("SOUL_BOUND"))
+            }
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, None),
+    };
+    let body = match error_code {
+        Some(code) => json!({ "error": e.message, "code": code, "rpc_code": e.code }),
+        None => json!({ "error": e.message, "code": e.code }),
+    };
+    (status, Json(body)).into_response()
 }
 
 pub fn ok_json(v: Value) -> Response {
@@ -816,6 +839,52 @@ mod tests {
         ];
         let d_err = extract_turn_error(&doom, "web:soul").expect("doom error");
         assert_eq!(d_err.code, "doom_loop");
+    }
+
+    #[test]
+    fn admin_err_maps_soul_bounds_to_4xx_never_500() {
+        use monoharness_gateway::souls::{
+            ERR_DEFAULT_UNDELETABLE, ERR_SOUL_BOUND, ERR_SOUL_FORBIDDEN, ERR_SOUL_NOT_FOUND,
+            ERR_TASK_NOT_FOUND, ERR_TENANT_MISMATCH,
+        };
+        let rate = admin_err(&AdminError::new(
+            ERR_SOUL_BOUND,
+            "assistant creation rate limit reached (6 per hour); try again later",
+        ));
+        assert_eq!(rate.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let max = admin_err(&AdminError::new(
+            ERR_SOUL_BOUND,
+            "maximum of 8 assistants reached; delete an unused assistant before creating another",
+        ));
+        assert_eq!(max.status(), StatusCode::CONFLICT);
+
+        let dup = admin_err(&AdminError::new(
+            ERR_SOUL_BOUND,
+            "soul_id already exists: sales",
+        ));
+        assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+        assert_eq!(
+            admin_err(&AdminError::new(ERR_SOUL_NOT_FOUND, "missing")).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            admin_err(&AdminError::new(ERR_TASK_NOT_FOUND, "missing")).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            admin_err(&AdminError::new(ERR_SOUL_FORBIDDEN, "denied")).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            admin_err(&AdminError::new(ERR_TENANT_MISMATCH, "mismatch")).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            admin_err(&AdminError::new(ERR_DEFAULT_UNDELETABLE, "default")).status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[test]

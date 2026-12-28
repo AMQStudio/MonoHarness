@@ -2703,6 +2703,11 @@ impl GatewayOwner {
             || old.model != new_cfg.model
             || old.soul != new_cfg.soul
         {
+            if old.model.daily_token_budget != new_cfg.model.daily_token_budget {
+                self.handle
+                    .budget()
+                    .set_limit(new_cfg.model.daily_token_budget);
+            }
             report.valve = self
                 .handle
                 .reload_valve(&new_cfg)

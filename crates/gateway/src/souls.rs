@@ -1396,7 +1396,9 @@ impl SoulRegistry {
             )?;
             return Err(err(
                 ERR_SOUL_BOUND,
-                "max souls per tenant reached".to_owned(),
+                format!(
+                    "maximum of {MAX_SOULS_PER_TENANT} assistants reached; delete an unused assistant before creating another"
+                ),
             ));
         }
         let times = self.create_times.entry(requester.to_owned()).or_default();
@@ -1409,7 +1411,12 @@ impl SoulRegistry {
                 "refused_bound",
                 json!({ "reason": "create_rate" }),
             )?;
-            return Err(err(ERR_SOUL_BOUND, "create rate bound reached".to_owned()));
+            return Err(err(
+                ERR_SOUL_BOUND,
+                format!(
+                    "assistant creation rate limit reached ({CREATE_RATE_PER_HOUR} per hour); try again later"
+                ),
+            ));
         }
         let soul_id = match param_str(p, "soul_id") {
             Some(id) => id,

@@ -50,7 +50,7 @@ mod plugin_config;
 mod plugin_manage;
 pub(crate) mod plugin_write;
 mod rbac_manage;
-mod records;
+pub(crate) mod records;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
@@ -455,7 +455,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             &[],
             make_descriptor(
                 CAP_SUBSCRIPTION_INFO,
-                "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in MonoHarness for any subscription or billing changes.",
+                "Read-only plan, usage, and active model info. Explains current token usage, daily budget, and model setup. Billing/plans cannot be changed in chat; to change the daily token limit, use system.config_set with model.daily_token_budget.",
                 false,
                 50,
             ),

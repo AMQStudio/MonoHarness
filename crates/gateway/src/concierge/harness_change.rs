@@ -145,7 +145,17 @@ pub(super) async fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -
     }
     let mut now = serde_json::Map::new();
     if area_filter.is_none_or(|a| matches!(a, "assistants" | "channels" | "appearance")) {
-        now.insert("assistants".to_owned(), assistants_now(owner));
+        let assistants = assistants_now(owner);
+        let active = assistants.as_array().map_or(0, Vec::len);
+        now.insert("assistants".to_owned(), assistants);
+        now.insert(
+            "assistant_limits".to_owned(),
+            json!({
+                "active": active,
+                "max_assistants": crate::souls::MAX_SOULS_PER_TENANT,
+                "max_created_per_hour": crate::souls::CREATE_RATE_PER_HOUR,
+            }),
+        );
         let channels: Vec<Value> = owner
             .channels_list()
             .into_iter()
