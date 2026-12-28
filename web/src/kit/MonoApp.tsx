@@ -12,7 +12,7 @@ import type { MonoApiClient } from "./client";
 import { MonoClientProvider } from "./MonoClientProvider";
 import type { MonoKitComposition } from "./index";
 import { Sidebar } from "./Sidebar";
-import { DEFAULT_SIDEBAR_WIDTH, PANE_GAP, panelWidthPx, useSidePanelState } from "./SidePanel";
+import { DEFAULT_SIDEBAR_WIDTH, DefaultPanelTabContext, PANE_GAP, SidePanel, panelWidthPx, useSidePanelState } from "./SidePanel";
 import { Toasts } from "./Toasts";
 import { Guard } from "./ui/guard";
 import { Stay } from "./ui/stay";
@@ -40,6 +40,8 @@ export function MonoApp({
   sidebarExtra,
   sidebarFooterExtra,
   customMainView = null,
+  addMenuItems,
+  customSidePanelTabs,
   onSelectNativeChat,
 }: MonoKitComposition & { client?: MonoApiClient }) {
   setBrand(brandVariant);
@@ -101,24 +103,42 @@ export function MonoApp({
   const initialLoading = useStore((s) => s.initialLoading);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const paneWidths = useStore((s) => s.paneWidths);
+  const panel = useStore((s) => s.panel);
+  const openPanel = useStore((s) => s.openPanel);
   const phone = useMedia(PHONE);
   const wide = useMedia(WIDE);
-  const sidePanel = useSidePanelState();
+  const hasCustomMainView = customMainView != null;
+  const activeCustomTabs = hasCustomMainView && customSidePanelTabs && customSidePanelTabs.length > 0 ? customSidePanelTabs : undefined;
+  const sidePanel = useSidePanelState(activeCustomTabs);
+  const prevCustomTabIdsRef = useRef<Set<string>>(new Set());
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
   const [stageW, setStageW] = useState(() => (typeof window === "undefined" ? 1430 : window.innerWidth - PANE_GAP));
   const [still, setStill] = useState(true);
   const lastRightW = useRef(348);
 
-  const hasCustomMainView = customMainView != null;
   const phoneChatOpen = phone && (hasCustomMainView || Boolean(activePlace)) && !scheduled && !settingsOpen;
   const covered = !phone && settingsOpen;
   const leftOpen = !phone && !sidebarCollapsed;
-  const rightOpen = wide && !hasCustomMainView && sidePanel.open;
+  const rightOpen = wide && (!hasCustomMainView || Boolean(activeCustomTabs)) && sidePanel.open;
   const leftW = paneWidths.sidebar ?? DEFAULT_SIDEBAR_WIDTH;
   if (sidePanel.open) {
-    lastRightW.current = panelWidthPx(sidePanel.panel, stageW, leftOpen ? leftW : PANE_GAP, paneWidths.panel);
+    lastRightW.current = panelWidthPx(sidePanel.panel, stageW, leftOpen ? leftW : PANE_GAP, paneWidths.panel, Boolean(sidePanel.customTab));
   }
   const rightW = lastRightW.current;
+
+  // Keep panel state clean when entering a custom view without tabs or leaving one with a custom tab open.
+  useEffect(() => {
+    if (hasCustomMainView) {
+      prevCustomTabIdsRef.current = new Set(activeCustomTabs?.map((tab) => tab.id) ?? []);
+      if (!activeCustomTabs && panel) openPanel(null);
+      return;
+    }
+    const prev = prevCustomTabIdsRef.current;
+    if (prev.size > 0) {
+      prevCustomTabIdsRef.current = new Set();
+      if (panel && prev.has(panel)) openPanel(null);
+    }
+  }, [hasCustomMainView, activeCustomTabs, panel, openPanel]);
 
   // Resizing up from the phone list opens the home chat so desktop never shows a blank pane.
   useEffect(() => {
@@ -231,16 +251,23 @@ export function MonoApp({
           sidebarExtra={sidebarExtra}
           sidebarFooterExtra={sidebarFooterExtra}
           hasCustomMainView={hasCustomMainView}
+          addMenuItems={addMenuItems}
           onSelectNativeChat={onSelectNativeChat}
         />
         {hasCustomMainView ? (
-          <div
-            data-chat-stage=""
-            data-testid="custom-main-view"
-            className="mono-chat-stage pointer-events-auto relative h-full min-w-0 flex-1 overflow-hidden max-md:fixed max-md:inset-0 max-md:z-40"
-          >
-            {customMainView}
-          </div>
+          <DefaultPanelTabContext.Provider value={activeCustomTabs?.[0]?.id}>
+            <div className="relative h-full min-w-0 flex-1 max-md:pointer-events-none max-md:fixed max-md:inset-0 max-md:z-40">
+              <div
+                data-chat-stage=""
+                data-testid="custom-main-view"
+                inert={!wide && Boolean(activeCustomTabs) && sidePanel.open}
+                className="mono-chat-stage pointer-events-auto relative h-full w-full overflow-hidden max-md:fixed max-md:inset-0"
+              >
+                {customMainView}
+              </div>
+              {activeCustomTabs ? <SidePanel customTabs={activeCustomTabs} /> : null}
+            </div>
+          </DefaultPanelTabContext.Provider>
         ) : (
           <Guard of={activePlace ?? ""}><Chat onShare={onShare} /></Guard>
         )}

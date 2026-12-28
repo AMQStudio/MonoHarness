@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { BoardPanel, type BoardItem } from "./BoardPanel";
 import { resetBoards } from "./boardStore";
 import { MonoApp } from "./MonoApp";
+import { SidePanelToggleButton } from "./SidePanel";
 
 beforeEach(() => {
   localStorage.clear();
@@ -74,20 +75,133 @@ describe("MonoKitComposition host slots", () => {
     fireEvent.click(buttons[0]);
     expect(onSelectNativeChat).toHaveBeenCalledTimes(1);
   });
+
+  it("renders addMenuItems inside the single + popover and omits extras when absent", async () => {
+    const onChatById = vi.fn();
+    const onNewTeam = vi.fn();
+    const { rerender } = render(<MonoApp />);
+    await screen.findByTestId("chats-contact");
+    fireEvent.click(screen.getByRole("button", { name: "New assistant or channel" }));
+    let menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((x) => x.textContent)).toEqual(["New assistant", "New channel"]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    rerender(
+      <MonoApp
+        addMenuItems={[
+          { id: "mono-id", label: "Chat via Mono ID", onSelect: onChatById },
+          { id: "teamspace", label: "New Teamspace", onSelect: onNewTeam },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New assistant or channel" }));
+    menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((x) => x.textContent)).toEqual([
+      "New assistant",
+      "New channel",
+      "Chat via Mono ID",
+      "New Teamspace",
+    ]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Chat via Mono ID" }));
+    expect(onChatById).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("reuses the shared SidePanel for customMainView with customSidePanelTabs and resets cleanly on switch", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("1200px") ? true : false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const tabs = [
+        { id: "team:board", label: "Board", content: <div data-testid="custom-board-tab">Team Board</div> },
+        { id: "team:members", label: "Members", content: <div data-testid="custom-members-tab">Team Members</div> },
+      ];
+      const view = (
+        <div>
+          <header><SidePanelToggleButton /></header>
+          <div>Hosted Teamspace Canvas</div>
+        </div>
+      );
+      const { rerender } = render(<MonoApp customMainView={view} customSidePanelTabs={tabs} />);
+      await screen.findByTestId("custom-main-view");
+      const toggles = screen.getAllByTestId("side-panel-button");
+      expect(toggles).toHaveLength(1);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByTestId("side-panel")).not.toBeInTheDocument();
+
+      fireEvent.click(toggles[0]);
+      const sidePanel = await screen.findByTestId("side-panel");
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-right-open", "true");
+      expect(within(sidePanel).getAllByRole("tab").map((x) => x.textContent)).toEqual(["Board", "Members"]);
+      expect(within(sidePanel).getByTestId("custom-board-tab")).toHaveTextContent("Team Board");
+
+      fireEvent.click(within(sidePanel).getByRole("tab", { name: "Members" }));
+      expect(await within(sidePanel).findByTestId("custom-members-tab")).toHaveTextContent("Team Members");
+
+      const handle = within(sidePanel).getByRole("separator", { name: "Resize the side panel" });
+      Object.defineProperty(sidePanel, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 348, height: 800, top: 0, left: 0, right: 348, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }),
+      });
+      if (sidePanel.parentElement) {
+        Object.defineProperty(sidePanel.parentElement, "clientWidth", { configurable: true, value: 1400 });
+      }
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(useStore.getState().paneWidths.panel).toBe(364);
+
+      // Switching back to native chat clears the custom tab cleanly.
+      rerender(<MonoApp customMainView={null} customSidePanelTabs={tabs} />);
+      await waitFor(() => expect(useStore.getState().panel).toBeNull());
+      await waitFor(() => expect(screen.queryByTestId("side-panel")).not.toBeInTheDocument());
+
+      // Switching into a custom view with incompatible tabs resets the panel cleanly.
+      rerender(<MonoApp customMainView={view} customSidePanelTabs={tabs} />);
+      fireEvent.click(await screen.findByTestId("side-panel-button"));
+      await screen.findByTestId("side-panel");
+      rerender(
+        <MonoApp
+          customMainView={view}
+          customSidePanelTabs={[{ id: "other:info", label: "Info", content: <div>Other Info</div> }]}
+        />,
+      );
+      await waitFor(() => expect(useStore.getState().panel).toBeNull());
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
 
-describe("BoardPanel & native ChatHeader Board toggle", () => {
-  it("starts closed in MonoApp, adds/edits/filters/deletes items, and updates the header dot", async () => {
+describe("BoardPanel & single SidePanel toggle in ChatHeader", () => {
+  it("renders only one PanelRight toggle (no board-toggle-button) and manages Board inside SidePanel", async () => {
     render(<MonoApp />);
-    const toggle = await screen.findByTestId("board-toggle-button");
+    const toggle = await screen.findByTestId("side-panel-button");
+    expect(screen.getAllByTestId("side-panel-button")).toHaveLength(1);
+    expect(screen.queryByTestId("board-toggle-button")).not.toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("board-panel")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("board-count-dot")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("side-panel")).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
-    const panel = await screen.findByTestId("board-panel");
-    expect(panel).toBeInTheDocument();
+    const sidePanel = await screen.findByTestId("side-panel");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(sidePanel).getAllByRole("tab").map((x) => x.textContent)).toEqual([
+      "Tasks",
+      "Board",
+      "Files",
+      "Workspace Preview",
+      "Profile",
+    ]);
+
+    fireEvent.click(within(sidePanel).getByRole("tab", { name: "Board" }));
+    const panel = await within(sidePanel).findByTestId("board-panel");
+    expect(panel).toBeInTheDocument();
 
     // Empty state explains distinction from scheduled tasks.
     expect(within(panel).getByText(/distinct from scheduled tasks/i)).toBeInTheDocument();
@@ -108,7 +222,6 @@ describe("BoardPanel & native ChatHeader Board toggle", () => {
     expect(item).toHaveAttribute("data-kind", "decision");
     expect(within(item).getByText("Use calm tones")).toBeInTheDocument();
     expect(within(item).getByRole("link", { name: "https://example.com/spec" })).toHaveAttribute("href", "https://example.com/spec");
-    expect(await screen.findByTestId("board-count-dot")).toBeInTheDocument();
 
     // Edit item title.
     fireEvent.click(within(item).getByRole("button", { name: "Edit item" }));
@@ -126,7 +239,6 @@ describe("BoardPanel & native ChatHeader Board toggle", () => {
     fireEvent.click(within(edited).getByRole("button", { name: "Delete item" }));
     fireEvent.click(within(edited).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(within(panel).queryByTestId("board-item")).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.queryByTestId("board-count-dot")).not.toBeInTheDocument());
   });
 
   it("supports standalone resize, Escape close, and Indonesian labels", () => {

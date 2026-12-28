@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { openChat, type Tape } from "./harness";
+import { openSidePanel } from "./page";
 
 const PLACE = "web:soul:board";
 
@@ -103,16 +104,24 @@ test("living Board starts closed, manages items, resizes on desktop, and passes 
 
   await openChat(page, boardTape(), () => installBoardRoutes(page, items));
 
-  const toggle = page.getByTestId("board-toggle-button");
-  await expect(toggle).toBeVisible();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  // Only ONE right-sidebar toggle exists (no competing board-toggle-button).
+  await expect(page.getByTestId("board-toggle-button")).toHaveCount(0);
+  if (!isMobile) {
+    const toggle = page.getByTestId("side-panel-button");
+    await expect(toggle).toHaveCount(1);
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  }
+  await expect(page.getByTestId("side-panel")).toHaveCount(0);
   await expect(page.getByTestId("board-panel")).toHaveCount(0);
-  await expect(page.getByTestId("board-count-dot")).toBeVisible();
 
-  await toggle.click();
-  const panel = page.getByTestId("board-panel");
+  const sidePanel = await openSidePanel(page, "Board");
+  await expect(sidePanel.getByRole("tab").allTextContents()).resolves.toEqual(["Tasks", "Board", "Files", "Profile"]);
+  if (!isMobile) {
+    await expect(page.getByTestId("side-panel-button")).toHaveAttribute("aria-expanded", "true");
+  }
+  const panel = sidePanel.getByTestId("board-panel");
   await expect(panel).toBeVisible();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByTestId("board-item")).toHaveCount(2);
 
   // Add a Note item.
