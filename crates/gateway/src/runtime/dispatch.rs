@@ -675,8 +675,54 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
     }
 }
 
-/// Quotes the message a group turn answers when somebody else wrote since and the model omitted
-/// `reply_to_message_id`. Leaves explicit model choices, 1:1 chats, and non-quoting apps alone.
+const RECENT_OTHER_MS: u64 = 5 * 60 * 1_000;
+
+/// Returns whether an answer to `root` in a group should quote `root` by default:
+/// - somebody else wrote after `root`,
+/// - the assistant itself wrote (`chat.speak` or `from_me`) after `root`, or
+/// - somebody else (not a reaction) wrote within 5 minutes before `root`.
+fn should_default_group_reply_to(
+    tail: &[monoharness_core::EventRecord],
+    root: &monoharness_core::EventRecord,
+    soul_id: &str,
+    current_action_id: &monoharness_protocol::ActionId,
+) -> bool {
+    let root_ms = root.timestamp_ms.as_millis();
+    tail.iter().any(|ev| {
+        if ev.kind == EventKind::Action {
+            return ev.seq > root.seq
+                && matches!(
+                    &ev.detail,
+                    Some(monoharness_core::EventDetail::Action {
+                        action_id,
+                        capability_id,
+                        ..
+                    }) if capability_id.as_str() == "chat.speak" && action_id != current_action_id
+                );
+        }
+        if ev.kind != EventKind::Percept {
+            return false;
+        }
+        let parsed = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes()).ok();
+        let is_from_me = parsed.as_ref().is_some_and(|v| v["from_me"] == true);
+        let is_reaction = parsed.as_ref().is_some_and(|v| v["type"] == "reaction");
+        if ev.seq > root.seq {
+            (ev.actor != root.actor && ev.actor.as_str() != soul_id) || is_from_me
+        } else if ev.seq < root.seq {
+            ev.actor != root.actor
+                && ev.actor.as_str() != soul_id
+                && !is_from_me
+                && !is_reaction
+                && root_ms.saturating_sub(ev.timestamp_ms.as_millis()) <= RECENT_OTHER_MS
+        } else {
+            false
+        }
+    })
+}
+
+/// Quotes the message a group turn answers when others wrote nearby, or the assistant spoke since,
+/// and the model omitted `reply_to_message_id`. Leaves explicit model choices, 1:1 chats, and
+/// non-quoting apps alone.
 fn maybe_default_group_reply_to(
     action: &mut monoharness_protocol::Action,
     soul: &Soul,
@@ -706,16 +752,14 @@ fn maybe_default_group_reply_to(
     let tail = soul
         .core
         .store()
-        .read_place_tail(turn_place, &[EventKind::Percept], None, 64)
+        .read_place_tail(
+            turn_place,
+            &[EventKind::Percept, EventKind::Action],
+            None,
+            64,
+        )
         .unwrap_or_default();
-    let others_wrote_since = tail.iter().any(|ev| {
-        ev.seq > root.seq
-            && ev.actor != root.actor
-            && ev.actor.as_str() != soul_id
-            && serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
-                .map_or(true, |v| v["from_me"] != true)
-    });
-    if !others_wrote_since {
+    if !should_default_group_reply_to(&tail, &root, soul_id, &action.action_id) {
         return;
     }
     let quote_val = match kind {
@@ -1142,4 +1186,134 @@ pub(super) fn spawn_model_effect(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev_percept(
+        seq: u64,
+        actor: &str,
+        ts_ms: u64,
+        payload: serde_json::Value,
+    ) -> monoharness_core::EventRecord {
+        monoharness_core::EventRecord {
+            seq: monoharness_core::LogSeq::new(seq),
+            id: monoharness_protocol::EventId::new(seq),
+            kind: EventKind::Percept,
+            actor: monoharness_protocol::ActorId::new(actor),
+            place: monoharness_protocol::PlaceId::new("wa:group:1"),
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
+                actor,
+            )]),
+            timestamp_ms: Time::from_millis(ts_ms),
+            taint: monoharness_protocol::Taint::Untrusted,
+            payload: monoharness_protocol::OpaquePayload::from_bytes(
+                payload.to_string().as_bytes(),
+            ),
+            detail: None,
+            format_version: 1,
+            origin_actor: monoharness_protocol::OriginActor::new(
+                monoharness_protocol::ActorId::new(actor),
+            ),
+            caused_by: Vec::new(),
+            numeric_features: monoharness_core::NumericFeatures::default(),
+            attachments: Vec::new(),
+        }
+    }
+
+    fn ev_speak(seq: u64, action_id: &str, ts_ms: u64) -> monoharness_core::EventRecord {
+        monoharness_core::EventRecord {
+            seq: monoharness_core::LogSeq::new(seq),
+            id: monoharness_protocol::EventId::new(seq),
+            kind: EventKind::Action,
+            actor: monoharness_protocol::ActorId::new("soul"),
+            place: monoharness_protocol::PlaceId::new("wa:group:1"),
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
+                "soul",
+            )]),
+            timestamp_ms: Time::from_millis(ts_ms),
+            taint: monoharness_protocol::Taint::Trusted,
+            payload: monoharness_protocol::OpaquePayload::from_bytes(b"reply"),
+            detail: Some(monoharness_core::EventDetail::Action {
+                action_id: monoharness_protocol::ActionId::new(action_id),
+                capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+                h_act: None,
+                correlation_id: None,
+            }),
+            format_version: 1,
+            origin_actor: monoharness_protocol::OriginActor::new(
+                monoharness_protocol::ActorId::new("soul"),
+            ),
+            caused_by: Vec::new(),
+            numeric_features: monoharness_core::NumericFeatures::default(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn group_reply_quotes_when_other_wrote_within_5m_or_assistant_spoke_since() {
+        let cur = monoharness_protocol::ActionId::new("act-cur");
+        let base = 1_000_000_u64;
+        let root_b = ev_percept(
+            10,
+            "per_b",
+            base,
+            serde_json::json!({ "chat_kind": "group", "message_id": "B", "text": "book" }),
+        );
+        // Other wrote 1s before B (two people asking at once) -> quote B.
+        let a_recent = ev_percept(
+            9,
+            "per_a",
+            base - 1_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "book" }),
+        );
+        assert!(should_default_group_reply_to(&[a_recent, root_b.clone()], &root_b, "soul", &cur));
+
+        // Other wrote 6m before B -> no quote.
+        let a_old = ev_percept(
+            9,
+            "per_a",
+            base - RECENT_OTHER_MS - 60_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "hi" }),
+        );
+        assert!(!should_default_group_reply_to(&[a_old, root_b.clone()], &root_b, "soul", &cur));
+
+        // Assistant spoke AFTER B (excluding current action) -> quote B.
+        let other_speak = ev_speak(11, "act-other", base + 500);
+        assert!(should_default_group_reply_to(&[root_b.clone(), other_speak], &root_b, "soul", &cur));
+
+        // Current turn's own chat.speak action does not trigger self-quoting.
+        let own_speak = ev_speak(11, "act-cur", base + 500);
+        assert!(!should_default_group_reply_to(&[root_b.clone(), own_speak], &root_b, "soul", &cur));
+
+        // Single person talking to assistant (even after assistant replied earlier) -> no quote.
+        let prev_same = ev_percept(
+            7,
+            "per_b",
+            base - 10_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "B0", "text": "hi" }),
+        );
+        let prev_speak = ev_speak(8, "act-prev", base - 5_000);
+        assert!(!should_default_group_reply_to(&[prev_same, prev_speak, root_b.clone()], &root_b, "soul", &cur));
+
+        // Reaction from someone else before B does not trigger quoting.
+        let react = ev_percept(
+            9,
+            "per_a",
+            base - 1_000,
+            serde_json::json!({ "chat_kind": "group", "type": "reaction", "text": "👍" }),
+        );
+        assert!(!should_default_group_reply_to(&[react, root_b.clone()], &root_b, "soul", &cur));
+
+        // from_me percept after B triggers quoting.
+        let from_me_after = ev_percept(
+            11,
+            "owner",
+            base + 500,
+            serde_json::json!({ "chat_kind": "group", "from_me": true, "text": "ok" }),
+        );
+        assert!(should_default_group_reply_to(&[root_b.clone(), from_me_after], &root_b, "soul", &cur));
+    }
 }
