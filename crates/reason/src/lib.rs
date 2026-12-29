@@ -71,5 +71,5 @@ pub use render::{
 pub use secrets::{
     ConfigSourceKind, ENV_EMBED_API_KEY, ENV_EMBED_ENDPOINT, ENV_MODEL_API_KEY, ENV_MODEL_ENDPOINT,
     ENV_OPENAI_API_KEY, ENV_OPENAI_BASE_URL, ProviderSecrets, SecretError, SecretString,
-    redact_secrets, validate_no_secrets_in_json, validate_no_secrets_in_str,
+    redact_secrets, redact_secrets_prepared, validate_no_secrets_in_json, validate_no_secrets_in_str,
 };

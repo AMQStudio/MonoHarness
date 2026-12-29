@@ -4,7 +4,8 @@ use crate::sync_util::UnpoisonedMutexExt;
 use std::sync::{Arc, Mutex};
 
 use monoharness_protocol::Time;
-use monoharness_reason::{ModelCallRecord, ProviderSecrets, SecretString, redact_secrets};
+use monoharness_protocol::redact::PreparedRedactor;
+use monoharness_reason::{ModelCallRecord, ProviderSecrets, SecretString, redact_secrets_prepared};
 use serde::{Deserialize, Serialize};
 
 /// Severity level for Gateway diagnostic entries.
@@ -25,10 +26,45 @@ pub struct DiagnosticRecord {
     pub message: String,
 }
 
+struct DiagnosticSecrets {
+    list: Vec<SecretString>,
+    redactor: PreparedRedactor,
+}
+
+impl Default for DiagnosticSecrets {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            redactor: PreparedRedactor::default(),
+        }
+    }
+}
+
+impl DiagnosticSecrets {
+    fn new(list: Vec<SecretString>) -> Self {
+        let refs: Vec<&str> = list.iter().map(SecretString::expose).collect();
+        let redactor = PreparedRedactor::new(&refs);
+        Self { list, redactor }
+    }
+
+    fn push_if_new(&mut self, secret: SecretString) -> bool {
+        if secret.is_empty() || self.list.iter().any(|existing| existing == &secret) {
+            return false;
+        }
+        self.list.push(secret);
+        true
+    }
+
+    fn rebuild(&mut self) {
+        let refs: Vec<&str> = self.list.iter().map(SecretString::expose).collect();
+        self.redactor = PreparedRedactor::new(&refs);
+    }
+}
+
 /// Thread-safe Gateway diagnostic and audit sink that scrubs all secrets before recording.
 #[derive(Clone, Default)]
 pub struct DiagnosticSink {
-    secrets: Arc<Mutex<Vec<SecretString>>>,
+    secrets: Arc<Mutex<DiagnosticSecrets>>,
     records: Arc<Mutex<Vec<DiagnosticRecord>>>,
     model_calls: Arc<Mutex<Vec<ModelCallRecord>>>,
     emit_stderr: bool,
@@ -59,7 +95,7 @@ impl DiagnosticSink {
     pub fn new(secrets: &ProviderSecrets) -> Self {
         let cloned: Vec<SecretString> = secrets.all_secrets().into_iter().cloned().collect();
         Self {
-            secrets: Arc::new(Mutex::new(cloned)),
+            secrets: Arc::new(Mutex::new(DiagnosticSecrets::new(cloned))),
             records: Arc::new(Mutex::new(Vec::new())),
             model_calls: Arc::new(Mutex::new(Vec::new())),
             emit_stderr: false,
@@ -75,10 +111,12 @@ impl DiagnosticSink {
     /// Registers additional secrets to scrub from all future log lines.
     pub fn register_secrets(&self, secrets: &ProviderSecrets) {
         let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
+        let mut changed = false;
         for sec in secrets.all_secrets() {
-            if !sec.is_empty() && !guard.iter().any(|existing| existing == sec) {
-                guard.push(sec.clone());
-            }
+            changed |= guard.push_if_new(sec.clone());
+        }
+        if changed {
+            guard.rebuild();
         }
     }
 
@@ -88,22 +126,22 @@ impl DiagnosticSink {
             return;
         }
         let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
-        if !guard.iter().any(|existing| existing == secret) {
-            guard.push(secret.clone());
+        if guard.push_if_new(secret.clone()) {
+            guard.rebuild();
         }
     }
 
     /// Registers multiple raw secret string values (such as `[env]` plugin secrets) for output redaction.
     pub fn register_secret_values<'a>(&self, values: impl IntoIterator<Item = &'a str>) {
         let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
+        let mut changed = false;
         for raw in values {
-            if raw.is_empty() {
-                continue;
+            if !raw.is_empty() {
+                changed |= guard.push_if_new(SecretString::new(raw.to_owned()));
             }
-            let secret = SecretString::new(raw.to_owned());
-            if !guard.iter().any(|existing| existing == &secret) {
-                guard.push(secret);
-            }
+        }
+        if changed {
+            guard.rebuild();
         }
     }
 
@@ -111,8 +149,7 @@ impl DiagnosticSink {
     #[must_use]
     pub fn redact(&self, text: &str) -> String {
         let guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
-        let refs: Vec<&SecretString> = guard.iter().collect();
-        redact_secrets(text, &refs)
+        redact_secrets_prepared(text, &guard.redactor)
     }
 
     /// Records a diagnostic event after redacting any secret material.

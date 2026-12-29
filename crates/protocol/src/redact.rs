@@ -8,31 +8,84 @@ pub const MIN_REDACTED_SECRET_LEN: usize = 6;
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+/// Precomputed encoded secret variants sorted longest-first for fast repeated redaction.
+#[derive(Debug, Clone, Default)]
+pub struct PreparedRedactor {
+    /// Short secrets (< [`MIN_REDACTED_SECRET_LEN`]) matched only in exact form when requested.
+    exact_short: Vec<String>,
+    /// All plain and encoded variants for secrets >= [`MIN_REDACTED_SECRET_LEN`], longest first.
+    /// Second tuple element is `true` when the variant contains `%` and needs case-insensitive hex matching.
+    variants: Vec<(String, bool)>,
+}
+
+impl PreparedRedactor {
+    /// Builds a [`PreparedRedactor`] for `secrets` (precomputing all encoded forms once).
+    #[must_use]
+    pub fn new(secrets: &[&str]) -> Self {
+        let mut short_set = BTreeSet::new();
+        let mut set = BTreeSet::new();
+        for &raw in secrets {
+            if raw.is_empty() {
+                continue;
+            }
+            if raw.len() < MIN_REDACTED_SECRET_LEN {
+                short_set.insert(raw.to_owned());
+            } else {
+                collect_variants(raw, &mut set);
+            }
+        }
+        let mut exact_short: Vec<String> = short_set.into_iter().collect();
+        exact_short.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let mut ordered: Vec<String> = set.into_iter().collect();
+        ordered.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let variants = ordered
+            .into_iter()
+            .map(|v| {
+                let has_pct = v.contains('%');
+                (v, has_pct)
+            })
+            .collect();
+        Self {
+            exact_short,
+            variants,
+        }
+    }
+
+    /// Replaces encoded variants of secrets >= [`MIN_REDACTED_SECRET_LEN`] with `replacement`.
+    #[must_use]
+    pub fn redact(&self, text: &str, replacement: &str) -> String {
+        if self.variants.is_empty() {
+            return text.to_owned();
+        }
+        let mut out = text.to_owned();
+        for (variant, has_pct) in &self.variants {
+            out = if *has_pct {
+                replace_percent_hex_ci(&out, variant, replacement)
+            } else {
+                out.replace(variant.as_str(), replacement)
+            };
+        }
+        out
+    }
+
+    /// Replaces both short exact secrets (< [`MIN_REDACTED_SECRET_LEN`]) and all encoded forms
+    /// of longer secrets with `replacement`.
+    #[must_use]
+    pub fn redact_including_short(&self, text: &str, replacement: &str) -> String {
+        let mut out = self.redact(text, replacement);
+        for raw in &self.exact_short {
+            out = out.replace(raw.as_str(), replacement);
+        }
+        out
+    }
+}
+
 /// Replaces occurrences of every secret (of length >= [`MIN_REDACTED_SECRET_LEN`])
 /// and its percent-encoded, base64 (standard/URL-safe, padded/unpadded, and all
 /// 3 byte alignments), and JSON-escaped forms with `replacement`, longest first.
 #[must_use]
 pub fn redact_encoded(text: &str, secrets: &[&str], replacement: &str) -> String {
-    let mut variants = BTreeSet::new();
-    for &raw in secrets {
-        if raw.len() >= MIN_REDACTED_SECRET_LEN {
-            collect_variants(raw, &mut variants);
-        }
-    }
-    if variants.is_empty() {
-        return text.to_owned();
-    }
-    let mut ordered: Vec<String> = variants.into_iter().collect();
-    ordered.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    let mut out = text.to_owned();
-    for variant in &ordered {
-        out = if variant.contains('%') {
-            replace_percent_hex_ci(&out, variant, replacement)
-        } else {
-            out.replace(variant.as_str(), replacement)
-        };
-    }
-    out
+    PreparedRedactor::new(secrets).redact(text, replacement)
 }
 
 fn collect_variants(raw: &str, out: &mut BTreeSet<String>) {

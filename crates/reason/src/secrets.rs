@@ -555,18 +555,23 @@ pub fn validate_no_secrets_in_str(
 /// JSON-escaped forms for values >= 6 bytes) and `Bearer` / `sk-` token patterns from `text`.
 #[must_use]
 pub fn redact_secrets(text: &str, secrets: &[&SecretString]) -> String {
-    let mut out = text.to_owned();
-    let long: Vec<&str> = secrets
+    let refs: Vec<&str> = secrets
         .iter()
         .map(|s| s.expose())
         .filter(|raw| !raw.is_empty())
         .collect();
-    for raw in &long {
-        if raw.len() < monoharness_protocol::redact::MIN_REDACTED_SECRET_LEN {
-            out = out.replace(raw, "[REDACTED]");
-        }
-    }
-    out = monoharness_protocol::redact::redact_encoded(&out, &long, "[REDACTED]");
+    let prepared = monoharness_protocol::redact::PreparedRedactor::new(&refs);
+    redact_secrets_prepared(text, &prepared)
+}
+
+/// Fast path using a precomputed [`monoharness_protocol::redact::PreparedRedactor`] plus
+/// `Bearer` / `sk-` token scrubbing.
+#[must_use]
+pub fn redact_secrets_prepared(
+    text: &str,
+    redactor: &monoharness_protocol::redact::PreparedRedactor,
+) -> String {
+    let out = redactor.redact_including_short(text, "[REDACTED]");
     scrub_bearer_tokens(&out)
 }
 
@@ -811,5 +816,33 @@ mod tests {
         assert!(!out.contains(&b64), "{out}");
         assert!(!out.contains(&b64_url), "{out}");
         assert!(out.contains("keep=hello"), "{out}");
+    }
+
+    #[test]
+    fn bench_redact_secrets_20_keys_10kb() {
+        let keys: Vec<SecretString> = (0..20)
+            .map(|i| SecretString::new(format!("qa-key-{i:02}+a/b=c&d e?{i:04}")))
+            .collect();
+        let refs: Vec<&SecretString> = keys.iter().collect();
+        let text = "ordinary log line with status=200 and message=ok\n".repeat(210); // ~10.3 KB
+        let start = std::time::Instant::now();
+        let iters = 20u32;
+        for _ in 0..iters {
+            let _ = super::redact_secrets(&text, &refs);
+        }
+        let per_call = start.elapsed() / iters;
+        let prepared_refs: Vec<&str> = keys.iter().map(SecretString::expose).collect();
+        let prepared = monoharness_protocol::redact::PreparedRedactor::new(&prepared_refs);
+        let p_start = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = super::redact_secrets_prepared(&text, &prepared);
+        }
+        let p_per_call = p_start.elapsed() / iters;
+        eprintln!(
+            "BENCH redact_secrets 20 keys x {} bytes: unprepared={:.3} ms/call, prepared={:.3} ms/call",
+            text.len(),
+            per_call.as_secs_f64() * 1000.0,
+            p_per_call.as_secs_f64() * 1000.0
+        );
     }
 }
