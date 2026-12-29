@@ -2159,10 +2159,12 @@ async fn streaming_backup_keeps_outer_idle_deadline_alive_past_single_limit() {
             _on_activity: &mut dyn FnMut(Option<&str>),
         ) -> Result<ModelCallSuccess, ModelCallFailure> {
             // Streams 8 chunks 60ms apart (480ms total > 2x 200ms idle limit).
+            on_delta(r#"{"acts":[{"act":"act","capability_id":"chat.speak","places":["web:soul"],"payload":""#);
             for i in 0..8 {
                 std::thread::sleep(std::time::Duration::from_millis(60));
                 on_delta(&format!("chunk-{i} "));
             }
+            on_delta(r#""}]}"#);
             ok_outcome("backup-streaming", &req.model, 5)
         }
     }
@@ -2202,7 +2204,7 @@ async fn streaming_backup_keeps_outer_idle_deadline_alive_past_single_limit() {
     exec.set_silence_timeout_ms(200);
     let mut req = sample_request(1, "m");
     req.timeout_ms = effective_model_timeout_ms(0);
-    let _sub = exec.preview().subscribe();
+    let mut sub = exec.preview().subscribe();
     exec.preview()
         .mark_eligible_for(1, req.conversation_id.clone(), "web:soul");
     let out = exec
@@ -2212,6 +2214,17 @@ async fn streaming_backup_keeps_outer_idle_deadline_alive_past_single_limit() {
     assert!(
         matches!(out, Input::ModelResult { .. }),
         "actively streaming backup must not be cut off by outer idle deadline: {out:?}"
+    );
+    let mut saw_draft = false;
+    while sub.has_next() {
+        if let Some(crate::preview::PreviewEvent::Draft { .. }) = sub.recv().await {
+            saw_draft = true;
+            break;
+        }
+    }
+    assert!(
+        saw_draft,
+        "backup route must stream preview drafts after failover"
     );
 }
 

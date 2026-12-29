@@ -546,11 +546,7 @@ pub(super) fn execute_with_failover(
             let mut cand_req = req.clone();
             cand_req.model = cand_route.model.clone();
             cand_req.timeout_ms = remaining_ms;
-            let use_preview = if *is_primary && attempt == 0 {
-                preview
-            } else {
-                None
-            };
+            let use_preview = preview;
             if attempt > 0 || !is_primary {
                 let detail = format!("{} / {}", cand_route.label, cand_route.model);
                 publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
