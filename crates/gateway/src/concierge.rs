@@ -609,12 +609,19 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 "body?": "string: optional details, reasoning, or link",
             }),
             &[(&["add"], &["title"]), (&["update", "remove"], &["id"])],
-            make_descriptor(
-                CAP_BOARD_MANAGE,
-                "Manage the owner's living room Board for this conversation: list, add, update, or remove persistent notes, decisions, and references (distinct from scheduled tasks).",
-                false,
-                40,
-            ),
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    undoable: true,
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_BOARD_MANAGE,
+                    "Manage the owner's living room Board for this conversation: list, add, update, or remove persistent notes, decisions, and references (distinct from scheduled tasks).",
+                    false,
+                    40,
+                )
+            },
         ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
