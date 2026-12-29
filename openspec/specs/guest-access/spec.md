@@ -76,12 +76,19 @@ An internal channel's participation level SHALL be `called` (default, silent unl
 - **AND** an urgent message with a non-empty `say` wakes the main assistant
 
 ### Requirement: The Assistant Is a Guest or a Host in a Group
-In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows. A group in both lists SHALL be one in which it is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
+In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows.
 
 #### Scenario: The owner lets the assistant join a class group
 - **WHEN** the owner says "join in the class group, answer when you know it"
 - **THEN** the assistant puts that group into `guest_in` and says in one sentence what it is there
 - **AND** where the words of the owner fit both, it takes `guest_in`
+
+### Requirement: Group Role Precedence
+A group in both `always_answer` and `guest_in` SHALL be one in which the assistant is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
+
+#### Scenario: Precedence when a group appears in multiple lists
+- **WHEN** a group is in both `always_answer` and `guest_in`, or also in `never_answer`
+- **THEN** `never_answer` comes first; otherwise the assistant is a guest, and the turn that answers is told which of the two it is.
 
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a connected-app chat or explicitly takes over, an answer in progress there SHALL be dropped and inbound messages SHALL be recorded with `owner_is_talking` for `valve.owner_takeover_minutes` (default `15`, range `1..=1440`, live configurable). Implicit replies still answer direct mentions; explicit takeovers hold all replies until return or expiry. Owner replies and history messages SHALL be recorded and never answered.
@@ -105,23 +112,29 @@ For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*
 - **THEN** the assistant promises nothing, tells the customer that it was passed on, and the owner finds the complaint in their chat.
 
 ### Requirement: What Is Kept About One Customer Stays With Them
-`records.keep` SHALL store what an assistant keeps for somebody it serves, such as an order or an appointment, in the memory about people. Who it is for SHALL come from the turn and never from the call. Somebody who is not the owner SHALL see, change and cancel only what was kept for them in the chat they write in; of others they SHALL see only which thing is taken, and when. A record that names a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once. When a `thing` does not match an already-used name of that assistant (ignoring case, punctuation, spacing, and leading zeros in numbers) while other names exist, `records.keep` SHALL refuse with `UNKNOWN_THING` and list those names (without who or what) unless every current name is listed in `other_than`, and `records.read` for a person SHALL include those names in `things`. The owner SHALL see all records with the person and the chat, and SHALL be able to change and cancel them, in their chat with the assistant and in that with the main assistant.
+`records.keep` SHALL store what an assistant keeps for somebody it serves (such as an order or an appointment) in the memory about people. Who it is for SHALL come from the turn and never from the call. Non-owners SHALL see, change, and cancel only their own records from their chat; of others they SHALL see only which thing is taken, and when. The owner SHALL see, change, and cancel all records, with person and chat, in their chat with that assistant or the main one.
 
 #### Scenario: Nothing that was reported is missing
 - **WHEN** three people had something passed on with `owner.tell` and the owner asks what is open
 - **THEN** `records.read` holds all three, and one record for a matter that the same turn also kept with `records.keep`.
 
+#### Scenario: The owner corrects an order
+- **WHEN** the owner says in their own chat that the order is for three cakes, not two
+- **THEN** the same record says three, and the assistant is told where to write to the customer.
+
+### Requirement: Overlapping Bookings Are Refused With `TAKEN`
+A record naming a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once.
+
 #### Scenario: Two patients want the same hour
 - **WHEN** Budi has Dr. Ratna at 09:00 and Sari asks for Dr. Ratna at 09:15 in her own chat
 - **THEN** nothing is kept for Sari, and she learns that the time is taken, but not by whom or for what.
 
+### Requirement: Unrecognized Thing Names Are Refused With `UNKNOWN_THING`
+When a `thing` does not match an already-used name of that assistant (ignoring case, punctuation, spacing, and leading zeros in numbers) while other names exist, `records.keep` SHALL refuse with `UNKNOWN_THING` and list those names (without who or what) unless every current name is listed in `other_than`. `records.read` for a person SHALL include those names in `things`.
+
 #### Scenario: Two bookings use different spellings at once
 - **WHEN** Budi asks for `Rina` at 09:00 and Sari asks for `dr. Rina` at 09:00 at the same time
 - **THEN** only one record is kept, and the other call is refused with `UNKNOWN_THING` naming only the kept spelling (never the other customer), so retrying with that spelling hits `TAKEN`.
-
-#### Scenario: The owner corrects an order
-- **WHEN** the owner says in their own chat that the order is for three cakes, not two
-- **THEN** the same record says three, and the assistant is told where to write to the customer.
 
 ### Requirement: One Person May Do What the Owner Says
 The owner SHALL be able to tell an assistant what one person may ask, by name and phone number. The change SHALL wait on a card and SHALL be undoable. That person SHALL get talk, a word to the owner, and exactly the looks into the owner's files that the card names, also after a restart and whatever their role allows. Everything else SHALL be passed on to the owner.

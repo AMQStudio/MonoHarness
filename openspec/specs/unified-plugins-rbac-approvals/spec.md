@@ -63,8 +63,15 @@ Plugin manifests (`plugin-metadata.json` `schema: 2`, backward-compatible with `
 - **WHEN** a plugin declares `icon_svg`, `assistant_scope`, and `config_schema`
 - **THEN** Gateway validates `icon_svg` against XSS vectors and exposes all visual fields on `GET /api/plugins`
 
-### Requirement: Managed plugin locks and per-assistant scoping (`?soul_id=`)
-`[plugins.<id>]` SHALL expose `managed`, `runtime_managed_lifecycle`, `kind` (`"tool" | "link"`), `assistants`, `assistants_scope`, and `per_assistant` (with `inherited` per field, plus `account` and `answering_assistant` for links) on `GET /api/plugins`; `managed = true` SHALL block `stop`, `restart`, `disable`, `remove`, and `uninstall` with `403 { code: "plugin_managed" }` while allowing config updates. `GET /api/plugins`, `POST /api/plugins/{id}/{enable,disable}`, and `GET/PUT /api/plugins/{id}/config` SHALL support `?soul_id=`, rejecting global enable of `per_assistant` plugins with `400 { code: "plugin_scope_per_assistant_only" }`.
+### Requirement: Managed plugin locks on `GET /api/plugins` and lifecycle endpoints
+`[plugins.<id>]` SHALL expose `managed`, `runtime_managed_lifecycle`, `kind` (`"tool" | "link"`), `assistants`, `assistants_scope`, and `per_assistant` (with `inherited` per field, plus `account` and `answering_assistant` for links) on `GET /api/plugins`; `managed = true` SHALL block `stop`, `restart`, `disable`, `remove`, and `uninstall` with `403 { code: "plugin_managed" }` while allowing config updates.
+
+#### Scenario: Managed plugin blocks removal while allowing config updates
+- **WHEN** a client requests `DELETE /api/plugins/workspace` on a `managed = true` plugin
+- **THEN** Gateway refuses with `403 plugin_managed`, while allowing `GET/PUT /api/plugins/workspace/config`.
+
+### Requirement: Per-assistant plugin scoping (`?soul_id=`)
+`GET /api/plugins`, `POST /api/plugins/{id}/{enable,disable}`, and `GET/PUT /api/plugins/{id}/config` SHALL support `?soul_id=`, rejecting global enable of `per_assistant` plugins with `400 { code: "plugin_scope_per_assistant_only" }`.
 
 #### Scenario: Managed plugin blocks removal while per-assistant plugin enforces soul scoping
 - **WHEN** a client requests `DELETE /api/plugins/workspace` on a `managed = true` plugin, or `POST /api/plugins/telegram/enable` without `?soul_id=`

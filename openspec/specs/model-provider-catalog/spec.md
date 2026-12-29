@@ -81,8 +81,15 @@ The `generate_content_api` dialect SHALL send `POST {base}/models/{model}:genera
 - **WHEN** the Gemini endpoint returns HTTP 401/403, 429, or 5xx (including array-wrapped JSON error bodies)
 - **THEN** the returned failure carries the matching `ProviderFailureClass` (`Authentication`, `RateLimit`, or `Server`) and contains zero unredacted API key bytes
 
-### Requirement: Provider and Model Enable Switches in `models.toml`
-Providers SHALL expose `enabled` (default `true`) and `PATCH /api/providers/{id}` `{enabled}`; disabled providers are never routed and aliases served only by disabled providers disappear from `GET /api/models`. `GET /api/providers/{id}/models` SHALL list discovered models alongside registry aliases, and `PATCH /api/providers/{id}/models` `{model_id, enabled}` SHALL enable a model by writing a new immutable alias (updating `models.lock`) or disable it by setting `retired = true`. Old `POST /api/providers/{id}/toggle` and `PUT /api/models/preferences` routes are removed.
+### Requirement: Provider Enable Switches in `models.toml`
+Providers SHALL expose `enabled` (default `true`) and `PATCH /api/providers/{id}` `{enabled}`; disabled providers are never routed and aliases served only by disabled providers disappear from `GET /api/models`. Old `POST /api/providers/{id}/toggle` and `PUT /api/models/preferences` routes are removed.
+
+#### Scenario: Disabling a provider removes it from routing and model lists
+- **WHEN** a client sends `PATCH /api/providers/{id}` with `{enabled: false}`
+- **THEN** the provider is not routed and aliases served only by it disappear from `GET /api/models`.
+
+### Requirement: Model Enable Switches in `models.toml`
+`GET /api/providers/{id}/models` SHALL list discovered models alongside registry aliases, and `PATCH /api/providers/{id}/models` `{model_id, enabled}` SHALL enable a model by writing a new immutable alias (updating `models.lock`) or disable it by setting `retired = true`.
 
 #### Scenario: Disabling a model retires its alias without rewriting `models.lock`
 - **WHEN** a client sends `PATCH /api/providers/{id}/models` with `{model_id, enabled: false}`
