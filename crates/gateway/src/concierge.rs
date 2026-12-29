@@ -582,6 +582,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             CapabilityDescriptor {
                 flags: CapabilityFlags {
                     kind: Some(CapabilityKind::Write),
+                    undoable: true,
                     ..CapabilityFlags::default()
                 },
                 ..make_descriptor(
