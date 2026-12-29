@@ -1174,11 +1174,27 @@ impl GatewayModelExecutor {
                     .iter()
                     .map(|m| describe(m, m != soul_id))
                     .collect();
+                for m in &ch.members {
+                    if m != soul_id {
+                        let peer_actor = ActorId::new(m.as_str());
+                        let peer_name = reg.as_ref().map(|r| r.name_of(m));
+                        extras.peer_assistants.insert(peer_actor.clone());
+                        extras
+                            .actor_labels
+                            .entry(peer_actor)
+                            .or_insert_with(|| ActorRenderMeta {
+                                display_name: peer_name,
+                                role_label: Some("assistant".to_owned()),
+                                role_context: None,
+                                is_owner: false,
+                            });
+                    }
+                }
                 let kind_label = if ch.pair { "pair" } else { "channel" };
                 let ask_hint = if !ch.pair && ch.members.len() > 1 {
-                    "before saying something is not recorded or that you do not know, check whether another member's description covers it and ask them silently with assistant.ask (to: their soul_id or name, need: the question) so the person gets one complete answer (do not say you do not know first). Write @Name in your reply only when you want them to speak publicly; name them without @ otherwise, and do not repeat what was said"
+                    "before saying something is not recorded or that you do not know, check whether another member's description covers it and ask them silently with assistant.ask (to: their soul_id or name, need: the question) so the person gets one complete answer (do not say you do not know first). Write @Name in your reply only when you want them to speak publicly; name them without @ otherwise, and do not repeat what was said. A message marked already_answered_by another member is closed: do not answer it again unless the person asks about it."
                 } else {
-                    "write @Name with your question in your reply, only when you need their answer, since it wakes them; name them without @ otherwise, and do not repeat what was said"
+                    "write @Name with your question in your reply, only when you need their answer, since it wakes them; name them without @ otherwise, and do not repeat what was said. A message marked already_answered_by another member is closed: do not answer it again unless the person asks about it."
                 };
                 extras.channel_context = Some(format!(
                     "{kind_label}: \"{}\"; members: {}; you_are: {}; to_ask_a_member: {ask_hint}",

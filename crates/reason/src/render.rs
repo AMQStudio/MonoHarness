@@ -401,6 +401,8 @@ pub struct RenderExtras {
     pub runtime: Option<RuntimeRenderSnapshot>,
     /// Optional volatile channel/pair description rendered only in dynamic `[RUNTIME]`.
     pub channel_context: Option<String>,
+    /// Other assistant members in the current channel, so their replies close earlier questions.
+    pub peer_assistants: BTreeSet<ActorId>,
     /// True when the routed provider executes in native function tool-calling mode
     /// (`tools[]` offered). Suppresses legacy `ThoughtBatch` / `act="act"` / `[ACT:...]`
     /// serialization rules in Slot 0 so the model never suffers split-brain JSON leaks.
@@ -1568,12 +1570,56 @@ pub fn render_transcript_summary_block(raw: &str) -> String {
     block
 }
 
+fn format_actor_label(actor_id: &ActorId, extras: &RenderExtras) -> String {
+    extras
+        .actor_labels
+        .get(actor_id)
+        .and_then(|m| m.display_name.as_deref())
+        .map(sanitize_single_line)
+        .filter(|s| !s.is_empty())
+        .map(|name| format!("{} ({name})", sanitize_single_line(actor_id.as_str())))
+        .unwrap_or_else(|| sanitize_single_line(actor_id.as_str()))
+}
+
+fn insert_segment_header_tag(rendered: &mut String, tag: &str) {
+    if let Some(first_nl) = rendered.find('\n')
+        && let Some(rel_nl) = rendered[first_nl + 1..].find('\n')
+    {
+        rendered.insert_str(first_nl + 1 + rel_nl, tag);
+    }
+}
+
+fn answered_by_peer_at(
+    transcript: &[ContextSegment],
+    idx: usize,
+    peer_assistants: &BTreeSet<ActorId>,
+) -> Option<ActorId> {
+    if peer_assistants.is_empty() {
+        return None;
+    }
+    let seg = &transcript[idx];
+    if seg.label != "transcript_user" || peer_assistants.contains(seg.origin_actor.actor_id()) {
+        return None;
+    }
+    for next in &transcript[idx + 1..] {
+        match next.label.as_str() {
+            "transcript_tool_call" | "transcript_tool_result" => continue,
+            "transcript_user" => {
+                let actor = next.origin_actor.actor_id();
+                return peer_assistants.contains(actor).then(|| actor.clone());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn render_transcript_messages(
     sections: &ContextSections,
     extras: &RenderExtras,
 ) -> Vec<RenderedTranscriptMessage> {
     let mut out = Vec::with_capacity(sections.transcript.len());
-    for seg in &sections.transcript {
+    for (idx, seg) in sections.transcript.iter().enumerate() {
         let eid_meta = seg.event_id.and_then(|eid| extras.event_meta.get(&eid));
         let event_ids = seg.event_id.into_iter().collect();
         let prior_source_ids = eid_meta
@@ -1682,7 +1728,21 @@ fn render_transcript_messages(
                 header.push_str("[/TOOL_RESULT]");
                 (MessageRole::User, header)
             }
-            _ => (MessageRole::User, render_segment(seg, extras, None)),
+            _ => {
+                let mut rendered = render_segment(seg, extras, None);
+                if extras.peer_assistants.contains(seg.origin_actor.actor_id()) {
+                    insert_segment_header_tag(&mut rendered, " role=colleague_answer");
+                } else if let Some(peer_id) =
+                    answered_by_peer_at(&sections.transcript, idx, &extras.peer_assistants)
+                {
+                    let peer_label = format_actor_label(&peer_id, extras);
+                    insert_segment_header_tag(
+                        &mut rendered,
+                        &format!(" already_answered_by={peer_label}"),
+                    );
+                }
+                (MessageRole::User, rendered)
+            }
         };
         out.push(RenderedTranscriptMessage {
             role,
@@ -2336,19 +2396,7 @@ pub fn render_segment(
     };
 
     let origin_actor_id = seg.origin_actor.actor_id();
-    let by_label = extras
-        .actor_labels
-        .get(origin_actor_id)
-        .and_then(|m| m.display_name.as_deref())
-        .map(sanitize_single_line)
-        .filter(|s| !s.is_empty())
-        .map(|name| {
-            format!(
-                "{} ({name})",
-                sanitize_single_line(origin_actor_id.as_str())
-            )
-        })
-        .unwrap_or_else(|| sanitize_single_line(origin_actor_id.as_str()));
+    let by_label = format_actor_label(origin_actor_id, extras);
 
     let place_part = match &seg.place {
         Some(place) => {
@@ -2502,6 +2550,83 @@ mod tests {
             rendered.dynamic_context.contains("+07:00"),
             "dynamic context must include local ISO offset +07:00: {}",
             rendered.dynamic_context
+        );
+    }
+
+    #[test]
+    fn channel_transcript_marks_questions_answered_by_a_colleague() {
+        use monoharness_core::{ContextSegment, ContextSlotKind, TrustSegmentKind};
+        use monoharness_protocol::{ActorId, EventId, OriginActor, PlaceId, Taint};
+
+        let mut plan = ContextPlan::default();
+        plan.sections.now_ms = Time::from_millis(1_765_933_800_000);
+        let place = PlaceId::new("web:ch-seminar");
+        let make_seg = |id: u64, actor: &str, label: &str| ContextSegment {
+            slot: ContextSlotKind::Transcript,
+            segment_kind: TrustSegmentKind::UntrustedQuoted,
+            event_id: Some(EventId::new(id)),
+            place: Some(place.clone()),
+            origin_actor: OriginActor::new(ActorId::new(actor)),
+            taint: Taint::Untrusted,
+            timestamp_ms: Some(Time::from_millis(1_765_933_700_000 + id * 1_000)),
+            basis: Some(MemoryBasis::Told),
+            recollection: None,
+            is_gist: false,
+            superseded_by: None,
+            attachments: Vec::new(),
+            estimated_bytes: 64,
+            is_reference_only: false,
+            label: label.to_owned(),
+        };
+        plan.sections.transcript = vec![
+            make_seg(1, "per_owner", "transcript_user"),
+            make_seg(2, "info-peserta", "transcript_user"),
+            make_seg(3, "per_owner", "transcript_user"),
+        ];
+        let mut extras = RenderExtras::default();
+        extras.event_payloads.insert(
+            EventId::new(1),
+            "Berapa harga tiket umum untuk peserta seminar?".to_owned(),
+        );
+        extras.event_payloads.insert(
+            EventId::new(2),
+            "Harga tiket umumnya Rp50.000, gratis untuk 20 relawan pertama.".to_owned(),
+        );
+        extras.event_payloads.insert(
+            EventId::new(3),
+            "Maaf, tolong batalkan pemesanan Ruang A.".to_owned(),
+        );
+        extras.peer_assistants.insert(ActorId::new("info-peserta"));
+        extras.actor_labels.insert(
+            ActorId::new("info-peserta"),
+            ActorRenderMeta {
+                display_name: Some("Info Peserta".to_owned()),
+                role_label: Some("assistant".to_owned()),
+                role_context: None,
+                is_owner: false,
+            },
+        );
+        let rendered = render_context_plan_with(&plan, &extras);
+        assert!(
+            rendered.transcript[0]
+                .content
+                .contains("already_answered_by=info-peserta (Info Peserta)"),
+            "expected question 1 marked answered by colleague: {}",
+            rendered.transcript[0].content
+        );
+        assert!(
+            rendered.transcript[1]
+                .content
+                .contains("role=colleague_answer"),
+            "expected colleague reply marked: {}",
+            rendered.transcript[1].content
+        );
+        assert!(
+            !rendered.transcript[2]
+                .content
+                .contains("already_answered_by="),
+            "unanswered message 3 must not be marked: {}",
+            rendered.transcript[2].content
         );
     }
 }
