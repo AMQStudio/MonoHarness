@@ -713,7 +713,7 @@ export const id: Dictionary = {
   failUnanswered: "Ada pertanyaan yang belum kamu jawab",
   failUnansweredBody: "Asisten sudah beberapa kali minta izin dan belum dijawab. Lanjutkan kalau kamu siap menjawabnya.",
   failStuck: "Asisten tersendat",
-  failStuckBody: "Langkah yang sama terus dicoba tanpa hasil. Lanjutkan, atau jelaskan dengan cara lain.",
+  failStuckBody: "Asisten terus mengulang langkah yang sama tanpa hasil, jadi berhenti. Coba lagi, atau jelaskan dengan cara lain.",
   failUndelivered: "Jawaban tidak bisa dikirim",
   failUndeliveredBody: "Aplikasi tempat obrolan ini tidak menerimanya. Periksa koneksinya, lalu coba lagi.",
   failUnreachable: "{app} sedang tidak menjawab",

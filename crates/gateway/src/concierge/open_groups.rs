@@ -284,6 +284,29 @@ impl Habits {
     }
 }
 
+/// Records `weigh_unavailable` on the group's quiet log once per failed round (not per retry).
+fn note_weigh_failure(
+    channels: &std::sync::Arc<std::sync::Mutex<crate::channels::ChannelStore>>,
+    place: &PlaceId,
+    soul_id: &str,
+    failed_count: u32,
+    timestamp_ms: u64,
+) {
+    if failed_count != 1 {
+        return;
+    }
+    let mut ch_store = channels.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ch_store.push_quiet(
+        place.as_str(),
+        crate::channels::QuietRecord {
+            soul_id: soul_id.to_owned(),
+            reason: "weigh_unavailable".to_owned(),
+            kind: None,
+            timestamp_ms,
+        },
+    );
+}
+
 /// Weighs what is said in one group, in the order it was said.
 async fn listen(
     owner: GatewayOwner,
@@ -354,6 +377,13 @@ async fn listen(
                 (owner.runlog()).warn(
                     "groups",
                     &format!("{place}: could not be weighed, so nothing is answered yet"),
+                );
+                note_weigh_failure(
+                    owner.handle().channels(),
+                    place,
+                    &soul,
+                    habits.failed,
+                    owner.handle().clock().now().as_millis(),
                 );
                 let title = batch.iter().find_map(|held| words(&held.percept)?.2);
                 for item in batch.iter_mut().filter(|item| !item.is_recorded) {
@@ -891,5 +921,29 @@ mod tests {
         assert_eq!(to_pass.len(), 0);
         assert_eq!(to_record.len(), 1);
         assert_eq!(to_record[0].percept.addressees, vec![ActorId::new("sekretaris")]);
+    }
+
+    #[test]
+    fn record_weigh_unavailable_fires_once_per_failed_round_and_resets_after_success() {
+        let mut habits = Habits::default();
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::channels::ChannelStore::default(),
+        ));
+        let place = PlaceId::new("app:group:1");
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 1_000);
+        // Retry of the same failed round must not add another quiet record.
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 2_000);
+        assert_eq!(store.lock().unwrap().quiet_for_place(place.as_str()).len(), 1);
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str())[0].reason,
+            "weigh_unavailable"
+        );
+        // Recovery resets; a later failed round records once again.
+        habits.note(true);
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 3_000);
+        assert_eq!(store.lock().unwrap().quiet_for_place(place.as_str()).len(), 2);
     }
 }

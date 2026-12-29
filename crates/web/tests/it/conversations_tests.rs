@@ -3215,3 +3215,120 @@ async fn channel_failure_marks_channel_row_not_private_contact_row() {
     );
     env.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unsure_director_wake_does_not_record_weigh_unavailable() {
+    let weigh_hdr = (
+        monoharness_gateway::GROUP_WEIGH_HEADER.to_owned(),
+        monoharness_gateway::GROUP_WEIGH_HEADER_VALUE.to_owned(),
+    );
+    let weigh_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let weigh_calls_c = Arc::clone(&weigh_calls);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            if req.extra_headers.contains(&weigh_hdr) {
+                weigh_calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(monoharness_reason::ModelCallFailure {
+                    class: monoharness_reason::ProviderFailureClass::Server,
+                    record: Box::new(monoharness_reason::ModelCallRecord {
+                        request_id: req.request_id,
+                        purpose: req.purpose,
+                        provider: "mock".to_owned(),
+                        model: req.model.clone(),
+                        usage: None,
+                        latency_ms: 1,
+                        outcome: monoharness_reason::CallOutcome::Failed(
+                            monoharness_reason::ProviderFailureClass::Server,
+                        ),
+                        strict_schema: true,
+                    }),
+                    status_code: Some(500),
+                    failed_wake: None,
+                    detail: "HTTP 500".to_owned(),
+                    raw_text: None,
+                });
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"ambiguous"}"#,
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        make_speak_ok(req, json!({ "text": "Here is the answer." }))
+    }));
+    let dir = common::test_dir("conv-unsure-no-quiet-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Ops",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+    let _ = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/channels/{ch_place}"),
+        Some(json!({ "pause_ms": 50 })),
+    )
+    .await;
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "ticket price?" })).await;
+    let mut answered = false;
+    for _ in 0..50 {
+        let (_, msgs) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if msgs["messages"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|m| m["role"] == "assistant" && m["text"].as_str().is_some_and(|t| t.contains("Here is the answer"))))
+        {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(answered, "director wake must answer the question");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let (_, q) = send_json(&env, "GET", &format!("/api/places/{ch_place}/quiet"), None).await;
+    assert_eq!(
+        q["quiet"].as_array().map(Vec::len),
+        Some(0),
+        "answered question must not record quiet/weigh_unavailable: {q}"
+    );
+    assert_eq!(
+        weigh_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "pause weigher must not run when director already woke an assistant"
+    );
+    env.rt.shutdown().await;
+}

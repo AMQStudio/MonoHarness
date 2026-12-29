@@ -82,6 +82,7 @@ export const ChatRow = memo(function ChatRow({
   };
   useEffect(() => cancelPress, []);
   const last = chat.last_message;
+  const preview = last ? lastLine(chat, t).trim() : "";
   const troubled = Boolean(chat.trouble) || (chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble));
   const speaker = last?.from === "person" ? t.you : chat.kind === "app" ? souls.find((x) => x.id === last?.from)?.name : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
   const coloured = active && chat.kind === "contact";
@@ -140,7 +141,7 @@ export const ChatRow = memo(function ChatRow({
                 : takenOver ? <span data-testid="chat-state-takeover" className="inline-flex items-center gap-1.5"><span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />{t.takeoverYouAnswering}</span>
                 : troubled ? <span className={coloured ? "" : "text-err"}>{t.cannotAnswer}</span>
                 : draft ? <><span className="text-err">{t.draft}: </span>{draft}</>
-                : last ? <>{speaker ? `${speaker}: ` : ""}{lastLine(chat, t)}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
+                : preview ? <>{speaker ? `${speaker}: ` : ""}{preview}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
             </span>
             {unread > 0 || promise ? (
               <span data-testid="chat-state-new" className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-1.5 text-xs font-semibold text-accentfg">

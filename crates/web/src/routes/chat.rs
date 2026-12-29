@@ -1170,7 +1170,9 @@ pub async fn chat_handler(
                 if chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq {
                     return;
                 }
-                if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
+                let woke = (route.sure || route.why == monoharness_gateway::RouteWhy::Unsure)
+                    && !wake_targets.is_empty();
+                if woke {
                     for target in wake_targets {
                         spawn_director_wake(
                             state_bg.clone(),
@@ -1185,6 +1187,7 @@ pub async fn chat_handler(
                     }
                 }
                 if level_bg != monoharness_gateway::ChannelLevel::Called
+                    && !woke
                     && matches!(
                         route.why,
                         monoharness_gateway::RouteWhy::Unsure
@@ -1206,8 +1209,8 @@ pub async fn chat_handler(
             why: monoharness_gateway::RouteWhy::Off,
             note: None,
         });
-        needs_pause_check = ch.level != monoharness_gateway::ChannelLevel::Called
-            && route.why == monoharness_gateway::RouteWhy::Unsure;
+        // Primary is woken directly on this synchronous path; do not run the pause weigher over it.
+        needs_pause_check = false;
         let primary;
         {
             let mut ch_store = s

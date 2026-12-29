@@ -256,8 +256,8 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
         )
     } else if has("no_progress") {
         TurnError::new(
-            "turn_failed",
-            "The assistant could not make progress on the task.",
+            "no_progress",
+            "The assistant kept repeating the same step without making progress, so it stopped. Try again or explain it differently.",
             detail,
             status,
         )

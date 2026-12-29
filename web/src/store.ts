@@ -636,11 +636,12 @@ async function consumeChatStream(
       if (!reconnecting && !othersOpen) delete nextProcessing[place];
       const nextStreaming = { ...s.streamingByPlace };
       if (!othersOpen) delete nextStreaming[place];
+      const lastText = lineOf(messagesForPlace(s, place));
       return {
         streamingByPlace: nextStreaming,
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
-        ...patchChat(s, place, { last_message: { text: lineOf(messagesForPlace(s, place)), from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }),
+        ...(lastText ? patchChat(s, place, { last_message: { text: lastText, from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }) : {}),
         ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parked
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),

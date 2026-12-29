@@ -711,7 +711,7 @@ export const en = {
   failUnanswered: "Questions are waiting for you",
   failUnansweredBody: "The assistant asked for approval several times and got no answer. Continue when you are ready to answer.",
   failStuck: "The assistant got stuck",
-  failStuckBody: "It kept trying the same step without success. Continue, or explain it differently.",
+  failStuckBody: "It kept repeating the same step without progress, so it stopped. Try again, or explain it differently.",
   failUndelivered: "The answer could not be delivered",
   failUndeliveredBody: "The app this chat belongs to did not take it. Check its connection, then try again.",
   failUnreachable: "{app} does not answer right now",

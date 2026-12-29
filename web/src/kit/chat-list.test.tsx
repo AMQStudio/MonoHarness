@@ -228,6 +228,23 @@ describe("the list of conversations", () => {
     expect(screen.getByTestId("group-toggle-app-whatsapp@soul")).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("never renders a speaker name with nothing after it when last_message text is empty", () => {
+    show({
+      conversations: [
+        chat({
+          place: "web:ch-empty",
+          kind: "channel",
+          title: "Ops Room",
+          members: ["soul", "sushi"],
+          last_message: { text: "", from: "soul", timestamp_ms: Date.now() },
+        }),
+      ],
+    });
+    const row = screen.getByTestId("session-row-web:ch-empty");
+    expect(row).not.toHaveTextContent("Mono:");
+    expect(row).toHaveTextContent("No messages yet");
+  });
+
   it("renders empty contact and pair groups only when topChatsExtra or peerAssistantsExtra are provided", () => {
     const view = renderWithStore(<Sidebar />, { ...chatStoreState([]), souls: SOULS, conversations: [], sidebarCollapsed: false });
     expect(screen.queryByTestId("chats-contact")).not.toBeInTheDocument();

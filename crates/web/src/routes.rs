@@ -636,6 +636,10 @@ mod tests {
         let err = classify_turn_error("something odd happened");
         assert_eq!(err.code, "turn_failed");
         assert_eq!(err.detail, "something odd happened");
+
+        let err = classify_turn_error("no_progress: repeated workspace_list_dir 11 times");
+        assert_eq!(err.code, "no_progress");
+        assert!(err.detail.contains("no_progress"));
     }
 
     #[test]
