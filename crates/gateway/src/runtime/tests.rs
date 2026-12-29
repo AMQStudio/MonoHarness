@@ -566,9 +566,14 @@ fn silence_notice_fires_once_per_disruption_with_plain_name_and_resets_on_any_an
     use monoharness_protocol::{OpaquePayload, Taint};
 
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = GatewayConfig::default();
-    cfg.data_dir = Some(dir.path().to_path_buf());
-    cfg.model.model = "m".to_owned();
+    let cfg = GatewayConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        model: crate::config::ModelConfig {
+            model: "m".to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let ingress = IngressQueue::new();
     let (_c_tx, control_rx) = mpsc::channel(8);
     let (_u_tx, usage_rx) = mpsc::channel(8);
