@@ -553,6 +553,7 @@ impl LiveModel {
 
     /// Metered provider and model name for `purpose` (used by out-of-band callers such as the
     /// TUI titler so `Classify` calls are accounted in [`DailyBudgetTracker`] and persisted).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn metered_route_for(
         &self,
         purpose: ModelPurpose,

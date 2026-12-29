@@ -468,11 +468,13 @@ impl PreviewEvent {
     }
 }
 
+type EligibleKey = (u64, Option<String>, Option<String>);
+
 struct HubInner {
     place: String,
     next: AtomicU64,
     subs: Mutex<Vec<Subscriber>>,
-    eligible: Mutex<HashMap<(u64, Option<String>, Option<String>), String>>,
+    eligible: Mutex<HashMap<EligibleKey, String>>,
 }
 
 struct Subscriber {

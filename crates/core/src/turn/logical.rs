@@ -1643,7 +1643,7 @@ pub(super) fn settle<S: Store>(
     }
     if receipt.outcome == ReceiptOutcome::Done {
         let is_preliminary = progress.preliminary_speech.contains(action);
-        if !is_preliminary && replies_to_turn(core, &turn, event, &receipt.capability_id) {
+        if !is_preliminary && replies_to_turn(core, turn, event, &receipt.capability_id) {
             fields.push(("replies_here".into(), b(true)));
         } else if changes_state(core.state(), &receipt.capability_id) {
             fields.push(("changes_state".into(), b(true)));

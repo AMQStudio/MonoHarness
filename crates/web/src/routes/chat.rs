@@ -551,9 +551,11 @@ fn snapshot_member_costs(
     }
 }
 
+type PendingWakeBatch = Vec<(u64, String, bool)>;
+
 #[derive(Default)]
 struct WakeQueueState {
-    pending: std::collections::HashMap<(String, String), Vec<(u64, String, bool)>>,
+    pending: std::collections::HashMap<(String, String), PendingWakeBatch>,
     draining: std::collections::HashSet<(String, String)>,
 }
 
