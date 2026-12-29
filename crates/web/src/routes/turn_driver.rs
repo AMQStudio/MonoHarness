@@ -136,6 +136,8 @@ pub(super) struct TurnDriver {
     turns_by_event: HashMap<u64, Option<String>>,
     final_spoken: bool,
     completed: bool,
+    /// When true, completing with no spoken text and no error succeeds silently (open-group wake).
+    allow_silent: bool,
     failure: Option<TurnError>,
     /// The turn was cancelled in Core: it ends as interrupted, whatever the model call said.
     cancelled: bool,
@@ -193,6 +195,7 @@ impl TurnDriver {
             turns_by_event: HashMap::new(),
             final_spoken: false,
             completed: false,
+            allow_silent: false,
             failure: None,
             cancelled: false,
             emitted_media_keys: Default::default(),
@@ -1175,7 +1178,10 @@ impl TurnDriver {
         if !self.completed && error.is_none() {
             return false;
         }
-        if self.completed && self.final_spoken && self.pending_tool_ids.is_empty() {
+        if self.completed
+            && (self.final_spoken || (self.allow_silent && error.is_none()))
+            && self.pending_tool_ids.is_empty()
+        {
             self.drain_model_calls().await;
             self.publish(TurnEvent::Done { ok: true });
             self.spawn_titler_if_needed();
@@ -1645,6 +1651,48 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     driver.place_guard = Some(place_guard);
     tokio::spawn(run_turn_driver(driver));
     (turn_id, rx)
+}
+
+/// Starts a director-woken turn through the standard turn driver so live thinking, failure
+/// cards, retry, and reload parity match direct turns.
+pub(super) async fn spawn_director_turn(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    mut percept: monoharness_protocol::Percept,
+    allow_silent: bool,
+) {
+    let owner = Arc::clone(&state.owner);
+    let place_guard = state.turns.place_gate(&soul_id, &place).lock_owned().await;
+    let started_ms = now_ms(&owner);
+    let (turn_id, _rx) = state.turns.start_turn_with_prompt(
+        soul_id.clone(),
+        place.clone(),
+        started_ms,
+        None,
+        String::new(),
+    );
+    let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
+    let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
+    let preview = owner.handle().preview().subscribe_for_place(&place);
+    percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(turn_id.clone()));
+    let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
+    let owner_t = Arc::clone(&owner);
+    let soul_t = soul_id.clone();
+    tokio::spawn(async move {
+        let res = owner_t
+            .turn_submit_percept_to_soul(percept, &soul_t)
+            .await;
+        let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
+    });
+    let mut driver = TurnDriver::new(&state, turn_id, soul_id, place, String::new());
+    driver.preview = Some(preview);
+    driver.result_rx = Some(result_rx);
+    driver.cursor_seq = start_seq;
+    driver.seq_rx = seq_rx;
+    driver.allow_silent = allow_silent;
+    driver.place_guard = Some(place_guard);
+    tokio::spawn(run_turn_driver(driver));
 }
 
 /// Shows `turn`, which the runtime continued after a restart, like any running turn. Its parts

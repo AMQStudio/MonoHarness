@@ -545,8 +545,22 @@ fn snapshot_member_costs(
     }
 }
 
+struct PendingRouteGuard {
+    pending: Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
+    key: (String, String),
+}
+
+impl Drop for PendingRouteGuard {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
 fn spawn_director_wake(
-    owner: Arc<GatewayOwner>,
+    state: AppState,
     place: String,
     target_soul: String,
     members: Vec<String>,
@@ -554,6 +568,7 @@ fn spawn_director_wake(
     taint: monoharness_protocol::Taint,
 ) {
     tokio::spawn(async move {
+        let owner = Arc::clone(&state.owner);
         let audience = members.iter().map(monoharness_protocol::ActorId::new);
         let mut percept = monoharness_gateway::director_percept(
             monoharness_protocol::PlaceId::new(&place),
@@ -569,8 +584,8 @@ fn spawn_director_wake(
             ));
         }
         percept.taint = taint;
-        let _ = owner
-            .turn_submit_percept_to_soul(percept, &target_soul)
+        let allow_silent = taint == monoharness_protocol::Taint::Untrusted;
+        super::turn_driver::spawn_director_turn(state, place, target_soul, percept, allow_silent)
             .await;
     });
 }
@@ -642,7 +657,7 @@ fn channel_weigh_instructions(
 }
 
 fn spawn_channel_pause_check(
-    owner: Arc<GatewayOwner>,
+    state: AppState,
     place: String,
     title: String,
     main_soul: String,
@@ -650,6 +665,7 @@ fn spawn_channel_pause_check(
     routing_members: Vec<monoharness_gateway::RoutingMember>,
     level: monoharness_gateway::ChannelLevel,
 ) {
+    let owner = Arc::clone(&state.owner);
     if level == monoharness_gateway::ChannelLevel::Called {
         return;
     }
@@ -709,7 +725,7 @@ fn spawn_channel_pause_check(
             Some(ref v) if is_quiet_hours && !v.has_urgent() => "quiet_hours",
             Some(_) => {
                 spawn_director_wake(
-                    owner,
+                    state,
                     place,
                     main_soul,
                     members,
@@ -939,6 +955,9 @@ pub async fn chat_handler(
                 ex.reset_for_person_message();
                 snapshot_member_costs(&s.owner, &ch.members, ex);
             }
+            let send_gate = s.turns.send_gate(&ch.main, &place);
+            let send_guard = send_gate.lock().await;
+            let prev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
             for member in &ch.members {
                 let _ = s
                     .owner
@@ -953,7 +972,30 @@ pub async fn chat_handler(
                     )
                     .await;
             }
-            let main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            let mut main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            if main_ev_seq <= prev_seq {
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+                    if main_ev_seq > prev_seq {
+                        break;
+                    }
+                }
+            }
+            drop(send_guard);
+            let pending_guard = if main_ev_seq > 0 {
+                let key = (place.clone(), main_ev_seq.to_string());
+                s.pending_routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone());
+                Some(PendingRouteGuard {
+                    pending: Arc::clone(&s.pending_routes),
+                    key,
+                })
+            } else {
+                None
+            };
             if let Some(ref rref) = resolved_reply_ref
                 && main_ev_seq > 0
             {
@@ -965,6 +1007,7 @@ pub async fn chat_handler(
                     .unwrap_or_else(|e| e.into_inner())
                     .set_reply_ref(&place, &main_ev_seq.to_string(), rref.clone());
             }
+            let state_bg = s.clone();
             let owner_bg = Arc::clone(&s.owner);
             let place_bg = place.clone();
             let members_bg = ch.members.clone();
@@ -975,6 +1018,7 @@ pub async fn chat_handler(
             let raw_text_bg = raw_text.clone();
             let rm_bg = routing_members.clone();
             tokio::spawn(async move {
+                let _pending_guard = pending_guard;
                 let owner_dir = Arc::clone(&owner_bg);
                 let place_dir = place_bg.clone();
                 let main_dir = main_bg.clone();
@@ -1028,17 +1072,16 @@ pub async fn chat_handler(
                     let asked_by = owner_bg.owner_actor().as_str();
                     wake_targets = ex.round.start(&route, &main_bg, asked_by);
                 }
+                drop(_pending_guard);
                 owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
                 // The person wrote on. Whoever answers the newer message reads this one too.
-                if route.why == monoharness_gateway::RouteWhy::Unsure
-                    && chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
-                {
+                if chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq {
                     return;
                 }
                 if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
                     for target in wake_targets {
                         spawn_director_wake(
-                            Arc::clone(&owner_bg),
+                            state_bg.clone(),
                             place_bg.clone(),
                             target,
                             members_bg.clone(),
@@ -1056,7 +1099,7 @@ pub async fn chat_handler(
                     )
                 {
                     spawn_channel_pause_check(
-                        owner_bg, place_bg, title_bg, main_bg, members_bg, rm_bg, level_bg,
+                        state_bg, place_bg, title_bg, main_bg, members_bg, rm_bg, level_bg,
                     );
                 }
             });
@@ -1066,7 +1109,7 @@ pub async fn chat_handler(
         let route = det_route.unwrap_or_else(|| monoharness_gateway::RouteInfo {
             to: vec![ch.main.clone()],
             in_turn: false,
-            sure: false,
+            sure: true,
             why: monoharness_gateway::RouteWhy::Off,
             note: None,
         });
@@ -1262,7 +1305,7 @@ pub async fn chat_handler(
             .notify_message_changed(&place, &notify_id.to_string());
         if needs_pause_check && let Some(ref ch) = ch_opt {
             spawn_channel_pause_check(
-                Arc::clone(&s.owner),
+                s.clone(),
                 place.clone(),
                 ch.title.clone(),
                 ch.main.clone(),

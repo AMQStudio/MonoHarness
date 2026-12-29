@@ -920,26 +920,34 @@ pub(crate) fn show_ended_turn(
     view: &Value,
     id: &Value,
     place: &str,
+    soul_id: &str,
 ) {
     let Some(events) = view["events"].as_array() else {
         return;
     };
     drop_joined_messages(out, turn_id);
     let of_turn = |m: &Value, role: &str| m["role"] == role && m["turn_id"] == turn_id;
-    let Some(asked) = out.iter().rposition(|m| of_turn(m, "user")) else {
-        return;
-    };
+    let asked = out.iter().rposition(|m| of_turn(m, "user"));
     let answer = out.iter().position(|m| of_turn(m, "assistant"));
+    let text = events
+        .iter()
+        .map(|e| &e["ev"]["part"])
+        .filter(|p| p["kind"] == "speech" && p["incomplete_reason"] != "retried")
+        .filter_map(|p| p["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let has_error = events.iter().any(|e| e["ev"].get("error").is_some());
+    // Director-woken turns have no visible user message with `turn_id` because the wake percept
+    // is hidden. Keep failed or spoken ones; drop silent ones.
+    if asked.is_none()
+        && answer.is_none()
+        && (!monoharness_gateway::is_group_place(place) || (!has_error && text.is_empty()))
+    {
+        return;
+    }
     let mut message = answer.map_or_else(
         || {
-            let text = events
-                .iter()
-                .map(|e| &e["ev"]["part"])
-                .filter(|p| p["kind"] == "speech" && p["incomplete_reason"] != "retried")
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            json!({
+            let mut msg = json!({
                 "id": id,
                 "role": "assistant",
                 "text": text,
@@ -948,7 +956,11 @@ pub(crate) fn show_ended_turn(
                 "place": place,
                 "turn_id": turn_id,
                 "timestamp_ms": view["finished_at_ms"],
-            })
+            });
+            if !soul_id.is_empty() {
+                msg["soul_id"] = json!(soul_id);
+            }
+            msg
         },
         |at| out[at].clone(),
     );
@@ -972,13 +984,22 @@ pub(crate) fn show_ended_turn(
         meta["error"] = error.clone();
     }
     message["meta"] = meta;
-    let late = view["waited"] == true
-        && quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"]);
+    let late = asked.is_some_and(|asked| {
+        view["waited"] == true
+            && quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"])
+    });
     out.retain(|m| !of_turn(m, "assistant"));
     let at = if late {
         out.len()
+    } else if let Some(at) = answer {
+        at.min(out.len())
+    } else if let Some(asked) = asked {
+        asked + 1
     } else {
-        answer.unwrap_or(asked + 1)
+        let started_ms = view["started_at_ms"].as_u64().unwrap_or(u64::MAX);
+        out.iter()
+            .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= started_ms))
+            .map_or(out.len(), |i| i + 1)
     };
     out.insert(at, message);
 }
@@ -1059,7 +1080,7 @@ pub fn messages_from_events_for_soul(
         {
             let (data, view) = turn_marker_data(ev);
             if let Some(id) = data["turn_id"].as_str() {
-                show_ended_turn(&mut out, id, &view, &ev["seq"], place);
+                show_ended_turn(&mut out, id, &view, &ev["seq"], place, viewing_soul_id);
             }
             (group_trigger, last_speak_segment, group_preamble_thought) = (None, None, None);
             continue;

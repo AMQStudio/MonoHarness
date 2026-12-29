@@ -59,6 +59,8 @@ pub struct AppState {
     pub(crate) attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
     /// Backend-owned active turn registry for disconnect resilience and SSE re-attach.
     pub turns: Arc<turn_registry::ActiveTurnRegistry>,
+    /// Channel `(place, message_id)` pairs currently being classified by the director.
+    pub(crate) pending_routes: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
     /// Approvals observed as expired or settled/unknown by the runtime so they
     /// are never re-surfaced by `GET /api/approvals`.
     pub(crate) stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -125,6 +127,7 @@ impl AppState {
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
             turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
+            pending_routes: Arc::new(Mutex::new(std::collections::HashSet::new())),
             stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
             shutdown: tokio::sync::watch::channel(false).0,
         }

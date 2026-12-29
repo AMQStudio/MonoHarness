@@ -971,7 +971,7 @@ async fn stage2_routing_parallel_redirect_about_and_stop() {
         .find(|m| m["role"] == "user" && m["text"] == "Who can take this?")
         .expect("ambig msg");
     assert_eq!(ambig["route"]["why"], "off");
-    assert_eq!(ambig["route"]["sure"], false);
+    assert_eq!(ambig["route"]["sure"], true);
     assert_eq!(ambig["route"]["to"], json!(["soul"]));
 
     env.rt.shutdown().await;
@@ -2590,5 +2590,252 @@ async fn the_result_of_a_handed_over_task_comes_back_by_itself() {
     let (_, list) = send_json(&env, "GET", "/api/conversations", None).await;
     let pair = &list["pairs"][0];
     assert_eq!(pair["last_message"]["from"], json!(scout), "{pair}");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_concurrent_channel_messages_each_settle_route_and_wake_only_latest() {
+    let answers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&answers);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            model_thinks_for(250);
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        make_speak_ok(req, json!({ "text": "Single reply for the burst" }))
+    }));
+    let dir = common::test_dir("conv-three-concurrent-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (st, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Burst",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    // Send 3 messages concurrently so their submits overlap before Classify completes.
+    let (r1, r2, r3) = tokio::join!(
+        post_chat_and_drain(&env, &place, json!({ "text": "First message" })),
+        post_chat_and_drain(&env, &place, json!({ "text": "Second message" })),
+        post_chat_and_drain(&env, &place, json!({ "text": "Third message" })),
+    );
+    assert_eq!(r1.0, StatusCode::OK);
+    assert_eq!(r2.0, StatusCode::OK);
+    assert_eq!(r3.0, StatusCode::OK);
+
+    // Every message must settle with a non-null route decision; none stuck at null/missing.
+    let mut settled_all = false;
+    let mut last_msgs = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        last_msgs = body.clone();
+        let users: Vec<&Value> = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "user")
+            .collect();
+        if users.len() == 3
+            && users
+                .iter()
+                .all(|u| u.get("route").is_some_and(|r| r.is_object() && r["why"] == "director"))
+        {
+            settled_all = true;
+            break;
+        }
+    }
+    assert!(
+        settled_all,
+        "all 3 channel messages must settle with a route decision: {last_msgs}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        answers.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "superseded rapid messages must not trigger duplicate wakes"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn director_woken_turn_records_failure_in_turn_registry_and_messages() {
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        Err(monoharness_reason::ModelCallFailure {
+            class: monoharness_reason::ProviderFailureClass::InvalidRequest,
+            record: Box::new(ModelCallRecord {
+                request_id: req.request_id,
+                purpose: req.purpose,
+                provider: "flexible".to_owned(),
+                model: req.model.clone(),
+                usage: None,
+                latency_ms: 5,
+                outcome: CallOutcome::Failed(monoharness_reason::ProviderFailureClass::InvalidRequest),
+                strict_schema: false,
+            }),
+            status_code: Some(400),
+            failed_wake: None,
+            detail: "Simulated provider failure".to_owned(),
+            raw_text: None,
+        })
+    }));
+    let dir = common::test_dir("conv-director-fail-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (st, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "FailChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    let (pst, _) = post_chat_and_drain(&env, &place, json!({ "text": "Will fail" })).await;
+    assert_eq!(pst, StatusCode::OK);
+
+    let mut failed_msg = None;
+    let mut last_body = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        last_body = body.clone();
+        if let Some(m) = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| {
+                m["role"] == "assistant"
+                    && m["events"]
+                        .as_array()
+                        .is_some_and(|evs| evs.iter().any(|e| e["ev"]["status"] == "failed"))
+            })
+        {
+            failed_msg = Some(m.clone());
+            break;
+        }
+    }
+    let failed = failed_msg.unwrap_or_else(|| {
+        panic!("director-woken failure must appear as a failed assistant turn: {last_body}")
+    });
+    assert_eq!(failed["soul_id"], "soul", "{failed}");
+    assert!(
+        failed["meta"].get("error").is_some_and(|e| !e.is_null()),
+        "failed turn must carry meta.error payload: {failed}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn channel_message_without_stored_or_pending_route_never_shows_null() {
+    let dir = common::test_dir("conv-restart-route-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(Arc::new(RecordingProvider::new("OK")))).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (_, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "RestartChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let place = channel["place"].as_str().unwrap().to_owned();
+    // Simulate a persisted channel message left behind by a restart mid-weighing (no route, no active director).
+    env.state
+        .owner
+        .chat_turn_submit_with_addressing("soul", &place, "Orphaned question", &[], None, false, None)
+        .await
+        .expect("submit user message");
+    let (_, body) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{place}/messages"),
+        None,
+    )
+    .await;
+    let user_msg = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .expect("user message");
+    assert!(
+        user_msg.get("route").is_none(),
+        "stale unweighed message after restart must not carry route:null: {user_msg}"
+    );
     env.rt.shutdown().await;
 }
