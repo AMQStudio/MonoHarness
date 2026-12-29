@@ -780,8 +780,13 @@ impl GatewayModelExecutor {
                     let price = self.live.price_of(&used.alias)?;
                     Some(price.cost(u.input_tokens, cached, u.output_tokens))
                 });
-                self.soul_health
-                    .record_success(sid, now.as_millis(), tokens, cost_usd);
+                if purpose == ModelPurpose::Reason {
+                    self.soul_health
+                        .record_success(sid, now.as_millis(), tokens, cost_usd);
+                } else {
+                    self.soul_health
+                        .record_usage(sid, now.as_millis(), tokens, cost_usd);
+                }
                 let (_used, _limit) =
                     self.budget
                         .record_call(now, purpose, &used, success.record.usage);
@@ -856,12 +861,17 @@ impl GatewayModelExecutor {
                 self.diagnostics.record_model_call(record);
                 let redacted_reason = self.diagnostics.redact(&failure.to_string());
                 let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-                self.soul_health.record_failure(
-                    sid,
-                    &used.provider,
-                    failure.class,
-                    &redacted_reason,
-                );
+                let trouble_code = SoulHealthTracker::classify_trouble(failure.class, &redacted_reason);
+                if purpose == ModelPurpose::Reason
+                    || matches!(trouble_code, "key_refused" | "quota_used")
+                {
+                    self.soul_health.record_failure(
+                        sid,
+                        &used.provider,
+                        failure.class,
+                        &redacted_reason,
+                    );
+                }
                 self.diagnostics
                     .log(now, LogLevel::Warn, "gateway.model", &redacted_reason);
                 Input::ModelFailure {

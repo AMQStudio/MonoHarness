@@ -1780,3 +1780,220 @@ async fn silent_primary_fails_over_to_fallback_under_unlimited_timeout() {
     stop.store(true, Ordering::Relaxed);
     let _ = srv.join();
 }
+
+#[tokio::test]
+async fn only_reason_calls_set_or_clear_trouble_except_key_and_quota_failures() {
+    use monoharness_reason::{CallOutcome, ModelCallFailure, ProviderFailureClass, TokenUsage};
+
+    let mut cfg = GatewayConfig::default();
+    cfg.model.model = "m".to_owned();
+    let make_exec = |reply: Result<ModelCallSuccess, ModelCallFailure>| {
+        let provider: Arc<dyn ModelProvider> =
+            Arc::new(SingleOutcomeProvider(Mutex::new(Some(reply))));
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+        let diag = DiagnosticSink::new(&ProviderSecrets::default());
+        let routes = ModelRoutes::single(provider, &cfg);
+        GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), None),
+            diag,
+            CueRecorder::new(),
+            clock,
+        )
+    };
+
+    struct SingleOutcomeProvider(Mutex<Option<Result<ModelCallSuccess, ModelCallFailure>>>);
+    impl ModelProvider for SingleOutcomeProvider {
+        fn provider_name(&self) -> &str {
+            "mock"
+        }
+        fn invoke(
+            &self,
+            _req: &monoharness_reason::ModelRequest,
+        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.0.lock().unwrap().take().expect("one reply")
+        }
+    }
+
+    let make_fail = |purpose, class, detail: &str| {
+        Err(ModelCallFailure {
+            class,
+            record: Box::new(ModelCallRecord {
+                request_id: EventId::new(1),
+                purpose,
+                provider: "mock".to_owned(),
+                model: "m".to_owned(),
+                usage: None,
+                latency_ms: 1,
+                outcome: CallOutcome::Failed(class),
+                strict_schema: true,
+            }),
+            status_code: Some(400),
+            failed_wake: None,
+            detail: detail.to_owned(),
+            raw_text: None,
+        })
+    };
+
+    let make_ok = |purpose| {
+        let output = ModelOutput::ThoughtActs(
+            monoharness_reason::parse_thought_output(r#"{"acts":[]}"#).expect("acts"),
+        );
+        Ok(ModelCallSuccess {
+            output,
+            raw_text: r#"{"label":"ok"}"#.to_owned(),
+            record: ModelCallRecord {
+                request_id: EventId::new(1),
+                purpose,
+                provider: "mock".to_owned(),
+                model: "m".to_owned(),
+                usage: Some(TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 5,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    total_tokens: 10,
+                }),
+                latency_ms: 1,
+                outcome: CallOutcome::Success,
+                strict_schema: true,
+            },
+        })
+    };
+
+    // 1. Background Consolidate 400 failure must NOT set trouble.
+    let exec = make_exec(make_fail(
+        ModelPurpose::Consolidate,
+        ProviderFailureClass::InvalidRequest,
+        "HTTP 400 response_format unsupported",
+    ));
+    let req = monoharness_reason::ModelRequest::text(
+        EventId::new(1),
+        ModelPurpose::Consolidate,
+        "m".to_owned(),
+        "sys",
+        "sum",
+    );
+    let _ = exec.execute_prepared_cancellable(req).await;
+    assert_eq!(exec.soul_health.snapshot("soul", 10_000).0, None);
+
+    // 2. Background Consolidate 401 key_refused DOES set trouble.
+    let exec2 = make_exec(make_fail(
+        ModelPurpose::Consolidate,
+        ProviderFailureClass::Authentication,
+        "HTTP 401 invalid api key",
+    ));
+    let req2 = monoharness_reason::ModelRequest::text(
+        EventId::new(1),
+        ModelPurpose::Consolidate,
+        "m".to_owned(),
+        "sys",
+        "sum",
+    );
+    let _ = exec2.execute_prepared_cancellable(req2).await;
+    assert_eq!(
+        exec2.soul_health.snapshot("soul", 10_000).0.map(|t| t.code),
+        Some("key_refused".to_owned())
+    );
+
+    // 3. Background Consolidate success must NOT clear existing trouble, while Reason success DOES.
+    let provider_seq: Arc<dyn ModelProvider> = Arc::new(SeqOutcomeProvider(Mutex::new(
+        std::collections::VecDeque::from([
+            make_fail(
+                ModelPurpose::Consolidate,
+                ProviderFailureClass::RateLimit,
+                "HTTP 429 quota exceeded",
+            ),
+            make_ok(ModelPurpose::Consolidate),
+            make_ok(ModelPurpose::Reason),
+        ]),
+    )));
+    struct SeqOutcomeProvider(
+        Mutex<std::collections::VecDeque<Result<ModelCallSuccess, ModelCallFailure>>>,
+    );
+    impl ModelProvider for SeqOutcomeProvider {
+        fn provider_name(&self) -> &str {
+            "mock"
+        }
+        fn invoke(
+            &self,
+            _req: &monoharness_reason::ModelRequest,
+        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.0.lock().unwrap().pop_front().expect("next reply")
+        }
+    }
+    let clock_seq = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+    let exec_seq = GatewayModelExecutor::with_routes(
+        ModelRoutes::single(provider_seq, &cfg),
+        &cfg,
+        DailyBudgetTracker::new(clock_seq.now(), None),
+        DiagnosticSink::new(&ProviderSecrets::default()),
+        CueRecorder::new(),
+        clock_seq,
+    );
+    let _ = exec_seq
+        .execute_prepared_cancellable(monoharness_reason::ModelRequest::text(
+            EventId::new(1),
+            ModelPurpose::Consolidate,
+            "m".to_owned(),
+            "sys",
+            "sum",
+        ))
+        .await;
+    assert_eq!(
+        exec_seq
+            .soul_health
+            .snapshot("soul", 10_000)
+            .0
+            .map(|t| t.code),
+        Some("quota_used".to_owned())
+    );
+    let _ = exec_seq
+        .execute_prepared_cancellable(monoharness_reason::ModelRequest::text(
+            EventId::new(2),
+            ModelPurpose::Consolidate,
+            "m".to_owned(),
+            "sys",
+            "sum",
+        ))
+        .await;
+    assert_eq!(
+        exec_seq
+            .soul_health
+            .snapshot("soul", 10_000)
+            .0
+            .map(|t| t.code),
+        Some("quota_used".to_owned()),
+        "background success must not clear trouble"
+    );
+    let _ = exec_seq
+        .execute_prepared_cancellable(monoharness_reason::ModelRequest::text(
+            EventId::new(3),
+            ModelPurpose::Reason,
+            "m".to_owned(),
+            "sys",
+            "hi",
+        ))
+        .await;
+    assert_eq!(exec_seq.soul_health.snapshot("soul", 10_000).0, None);
+
+    // 4. Reason failure sets trouble even for non-auth errors.
+    let exec3 = make_exec(make_fail(
+        ModelPurpose::Reason,
+        ProviderFailureClass::Server,
+        "HTTP 503 overloaded",
+    ));
+    let req3 = monoharness_reason::ModelRequest::text(
+        EventId::new(1),
+        ModelPurpose::Reason,
+        "m".to_owned(),
+        "sys",
+        "hi",
+    );
+    let _ = exec3.execute_prepared_cancellable(req3).await;
+    assert_eq!(
+        exec3.soul_health.snapshot("soul", 10_000).0.map(|t| t.code),
+        Some("other".to_owned())
+    );
+}

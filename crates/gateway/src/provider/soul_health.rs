@@ -147,8 +147,26 @@ impl SoulHealthTracker {
     /// Clears any recorded trouble and adds what a call used. `cost_usd` is `None` when the
     /// price of the model is not known.
     pub fn record_success(&self, soul_id: &str, now_ms: u64, tokens: u64, cost_usd: Option<f64>) {
+        self.record_outcome_usage(soul_id, now_ms, tokens, cost_usd, true);
+    }
+
+    /// Adds what a non-answering (background) call used without clearing recorded trouble.
+    pub fn record_usage(&self, soul_id: &str, now_ms: u64, tokens: u64, cost_usd: Option<f64>) {
+        self.record_outcome_usage(soul_id, now_ms, tokens, cost_usd, false);
+    }
+
+    fn record_outcome_usage(
+        &self,
+        soul_id: &str,
+        now_ms: u64,
+        tokens: u64,
+        cost_usd: Option<f64>,
+        clear_trouble: bool,
+    ) {
         let mut inner = self.inner.lock_unpoisoned("soul health lock");
-        inner.trouble.remove(soul_id);
+        if clear_trouble {
+            inner.trouble.remove(soul_id);
+        }
         if tokens == 0 {
             return;
         }
