@@ -219,6 +219,31 @@ impl UserMemoryStore {
             .collect())
     }
 
+    /// Every `KEPT_FOR_PEOPLE` fact that was deleted (cancelled), with its id and cancellation timestamp.
+    pub fn cancelled_kept(&self) -> Result<Vec<(u64, UserFact, u64)>, String> {
+        let store = self.inner.lock().map_err(|_| "lock poisoned".to_owned())?;
+        let events = store
+            .read_in_order(None, usize::MAX)
+            .map_err(|e| e.to_string())?;
+        let facts = || (events.iter()).filter(|ev| ev.kind == EventKind::ActorFacts);
+        let mut deleted_at: BTreeMap<u64, u64> = BTreeMap::new();
+        for ev in facts() {
+            if let Ok(change) = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                && let Some(id) = change.get("deleted_fact_id").and_then(serde_json::Value::as_u64)
+            {
+                deleted_at.entry(id).or_insert(ev.timestamp_ms.as_millis());
+            }
+        }
+        Ok(facts()
+            .filter_map(|ev| {
+                let cancelled_ms = *deleted_at.get(&ev.id.as_u64())?;
+                let fact: UserFact = serde_json::from_slice(ev.payload.as_bytes()).ok()?;
+                (fact.category == KEPT_FOR_PEOPLE && !fact.text.contains('\0'))
+                    .then_some((ev.id.as_u64(), fact, cancelled_ms))
+            })
+            .collect())
+    }
+
     fn collect_facts(
         &self,
         persons: Option<&[String]>,

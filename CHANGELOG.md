@@ -61,6 +61,9 @@
   joining a running turn render outside the assistant header block; empty completed turns leave
   nothing behind; action toolbars stay in normal flow without overlapping the next message; and
   channel route labels no longer collide across assistant sequence numbers (AMQ-55).
+- `records.read` now reports cancelled entries of the current chat in `cancelled_in_this_chat`
+  (never leaking other chats) with `status: "cancelled"` and `cancelled_at`, so assistants do not
+  mistake a cancelled booking for an active one (AMQ-56).
 
 ### Groups
 

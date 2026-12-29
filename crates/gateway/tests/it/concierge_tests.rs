@@ -3587,6 +3587,52 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
     assert!(asked[1].contains(lesson), "{}", asked[1]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn records_read_reports_cancelled_entries_of_this_chat_only() {
+    let dir = test_dir("records-cancelled-");
+    let h = serving(&dir).await;
+    let book_a = json!({ "what": "Sound check Yoga", "thing": "Ruang A", "from": "2027-01-16 10:00", "until": "2027-01-16 11:00" });
+    let (o1, _, res_a) = h
+        .run_turn_of(BUDI, "records.keep", &book_a, &from_app("Budi", "book A"))
+        .await;
+    assert_eq!(o1, ReceiptOutcome::Done, "{res_a}");
+    let id_a = res_a["id"].as_u64().expect("id_a");
+
+    let book_b = json!({ "what": "Secret SARI booking", "thing": "Ruang B", "other_than": ["Ruang A"], "from": "2027-01-16 12:00", "until": "2027-01-16 13:00" });
+    let (o2, _, res_b) = h
+        .run_turn_of(SARI, "records.keep", &book_b, &from_app("Sari", "book B"))
+        .await;
+    assert_eq!(o2, ReceiptOutcome::Done, "{res_b}");
+    let id_b = res_b["id"].as_u64().expect("id_b");
+
+    // Owner cancels both bookings.
+    for id in [id_a, id_b] {
+        let cancel = json!({ "id": id, "cancel": true });
+        let (oc, _, cres) = h
+            .run_turn_of(OWNER_CHAT, "records.keep", &cancel, "cancel")
+            .await;
+        assert_eq!(oc, ReceiptOutcome::Done, "{cres}");
+    }
+
+    // Reading from BUDI's chat shows BUDI's cancelled booking, NEVER SARI's.
+    let (or, _, read_a) = h
+        .run_turn_of(BUDI, "records.read", &json!({}), &from_app("Budi", "check"))
+        .await;
+    assert_eq!(or, ReceiptOutcome::Done, "{read_a}");
+    assert_eq!(read_a["of_this_chat"], json!([]));
+    let cancelled = read_a["cancelled_in_this_chat"]
+        .as_array()
+        .expect("cancelled_in_this_chat array");
+    assert_eq!(cancelled.len(), 1, "{read_a}");
+    assert_eq!(cancelled[0]["id"], id_a);
+    assert_eq!(cancelled[0]["status"], "cancelled");
+    assert_eq!(cancelled[0]["thing"], "Ruang A");
+    assert!(cancelled[0]["cancelled_at"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!read_a.to_string().contains("Secret SARI"));
+    assert!(read_a["next"].as_str().unwrap_or("").contains("CANCELLED"));
+    h.shutdown().await;
+}
+
 /// The model found that message `number` waits for the assistant.
 fn is_open_for_it(number: usize) -> String {
     json!({
