@@ -446,6 +446,9 @@ export const id: Dictionary = {
   statusActionNeeded: "Perlu diatur",
   totalTokens: "Total token",
   estimatedCost: "Perkiraan biaya",
+  usagePurposeReason: "Jawaban",
+  usagePurposeClassify: "Penentuan & cek",
+  usagePurposeConsolidate: "Perapian ingatan",
   noPeopleYet: "Belum ada kontak atau akun terhubung.",
   noActivityYet: "Belum ada aktivitas terbaru.",
   inspectTrace: "Periksa",
@@ -994,4 +997,5 @@ export const SETTING_GROUPS: Record<string, string> = {
 export const SETTING_LABELS: Record<string, string> = {
   "Embeddings Key": "Kunci Pencarian Makna",
   "Embeddings API Key": "Kunci API Pencarian Makna",
+  "Daily Token Budget": "Batas Token Harian",
 };

@@ -2672,6 +2672,7 @@ async fn drain_pending_peer_forwards(
                 ModelPurpose::Classify,
                 budget.clone(),
                 default_budget.clone(),
+                ctx.soul_health.clone(),
                 diag.clone(),
                 Arc::clone(&clock),
                 usage_tx.clone(),

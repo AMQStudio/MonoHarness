@@ -447,3 +447,24 @@ describe("the search", () => {
     expect(matchScore("", "anything")).toBe(0);
   });
 });
+
+describe("usage breakdown", () => {
+  it("tells rows with the same model and provider apart by purpose in EN and ID", async () => {
+    mockApi({
+      getUsage: {
+        total_tokens: 11220,
+        purposes: [
+          { purpose: "classify", provider: "qa", model: "qa-default", input_tokens: 400, output_tokens: 20 },
+          { purpose: "reason", provider: "qa", model: "qa-default", input_tokens: 10000, output_tokens: 800 },
+        ],
+      },
+    });
+    open("advanced");
+    fireEvent.click(await screen.findByRole("tab", { name: DICTS.en.usage }));
+    const usage = await screen.findByTestId("usage");
+    expect(usage).toHaveTextContent("Routing & checks · qa");
+    expect(usage).toHaveTextContent("Answers · qa");
+    expect(usage).toHaveTextContent("420");
+    expect(usage).toHaveTextContent("10,800");
+  });
+});

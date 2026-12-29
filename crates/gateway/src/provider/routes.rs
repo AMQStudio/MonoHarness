@@ -558,6 +558,7 @@ impl LiveModel {
         purpose: ModelPurpose,
         budget: DailyBudgetTracker,
         soul_budget: DailyBudgetTracker,
+        soul_health: SoulHealthTracker,
         diagnostics: DiagnosticSink,
         clock: Arc<dyn Clock>,
         usage_tx: Option<UsageSink>,
@@ -567,6 +568,7 @@ impl LiveModel {
             purpose,
             budget,
             soul_budget,
+            soul_health,
             diagnostics,
             clock,
             usage_tx,
@@ -583,11 +585,13 @@ impl LiveModel {
         purpose: ModelPurpose,
         budget: DailyBudgetTracker,
         soul_budget: DailyBudgetTracker,
+        soul_health: SoulHealthTracker,
         diagnostics: DiagnosticSink,
         clock: Arc<dyn Clock>,
         usage_tx: Option<UsageSink>,
     ) -> Option<(Arc<dyn ModelProvider>, String)> {
         let r = self.route_for_soul(soul_id, purpose)?;
+        let price = self.price_of(&r.used().alias);
         let inner = Arc::clone(
             r.provider
                 .0
@@ -599,8 +603,10 @@ impl LiveModel {
             inner,
             soul_id: soul_id.to_owned(),
             used: r.used(),
+            price,
             budget,
             soul_budget,
+            soul_health,
             diagnostics,
             clock,
             usage_tx,
@@ -613,14 +619,27 @@ pub(super) struct MeteredModelProvider {
     inner: Arc<dyn ModelProvider>,
     soul_id: String,
     used: UsedRoute,
+    price: Option<Price>,
     budget: DailyBudgetTracker,
     soul_budget: DailyBudgetTracker,
+    soul_health: SoulHealthTracker,
     diagnostics: DiagnosticSink,
     clock: Arc<dyn Clock>,
     usage_tx: Option<UsageSink>,
 }
 
 impl MeteredModelProvider {
+    fn record_usage_in_soul_health(&self, now: Time, usage: Option<monoharness_reason::TokenUsage>) {
+        let Some(u) = usage else {
+            return;
+        };
+        let cost = self
+            .price
+            .map(|p| p.cost(u.input_tokens, u.cached_tokens.unwrap_or(0), u.output_tokens));
+        self.soul_health
+            .record_usage(&self.soul_id, now.as_millis(), u.total_tokens, cost);
+    }
+
     fn record_outcome(
         &self,
         request: &monoharness_reason::ModelRequest,
@@ -629,6 +648,7 @@ impl MeteredModelProvider {
         let now = self.clock.now();
         match res {
             Ok(success) => {
+                self.record_usage_in_soul_health(now, success.record.usage);
                 let _ =
                     self.budget
                         .record_call(now, request.purpose, &self.used, success.record.usage);
@@ -650,6 +670,7 @@ impl MeteredModelProvider {
             }
             Err(failure) => {
                 if failure.record.usage.is_some() {
+                    self.record_usage_in_soul_health(now, failure.record.usage);
                     let _ = self.budget.record_call(
                         now,
                         request.purpose,
