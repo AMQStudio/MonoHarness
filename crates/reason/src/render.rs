@@ -401,8 +401,11 @@ pub struct RenderExtras {
     pub runtime: Option<RuntimeRenderSnapshot>,
     /// Optional volatile channel/pair description rendered only in dynamic `[RUNTIME]`.
     pub channel_context: Option<String>,
-    /// Other assistant members in the current channel, so their replies close earlier questions.
+    /// Other assistant members in the current channel, so their replies can be labeled accurately.
     pub peer_assistants: BTreeSet<ActorId>,
+    /// This assistant's own identifiers/names in a channel, so addressed or handed-over messages
+    /// are never marked as already handled by a colleague.
+    pub self_mentions: Vec<String>,
     /// True when the routed provider executes in native function tool-calling mode
     /// (`tools[]` offered). Suppresses legacy `ThoughtBatch` / `act="act"` / `[ACT:...]`
     /// serialization rules in Slot 0 so the model never suffers split-brain JSON leaks.
@@ -1589,24 +1592,73 @@ fn insert_segment_header_tag(rendered: &mut String, tag: &str) {
     }
 }
 
-fn answered_by_peer_at(
-    transcript: &[ContextSegment],
+fn mentions_self(text: &str, self_mentions: &[String]) -> bool {
+    if self_mentions.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    self_mentions.iter().any(|name| {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let needle = format!("@{}", trimmed.to_ascii_lowercase());
+        lower.match_indices(&needle).any(|(pos, _)| {
+            let after = lower[pos + needle.len()..].chars().next();
+            after.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
+        })
+    })
+}
+
+fn ends_with_question_mark(text: &str) -> bool {
+    text.trim_end_matches(|c: char| c.is_whitespace() || "*_`\"')".contains(c))
+        .ends_with(['?', '？'])
+}
+
+fn colleague_replied_at(
+    sections: &ContextSections,
     idx: usize,
-    peer_assistants: &BTreeSet<ActorId>,
+    extras: &RenderExtras,
 ) -> Option<ActorId> {
-    if peer_assistants.is_empty() {
+    if extras.peer_assistants.is_empty() {
         return None;
     }
-    let seg = &transcript[idx];
-    if seg.label != "transcript_user" || peer_assistants.contains(seg.origin_actor.actor_id()) {
+    let seg = &sections.transcript[idx];
+    if seg.label != "transcript_user"
+        || extras.peer_assistants.contains(seg.origin_actor.actor_id())
+    {
         return None;
     }
-    for next in &transcript[idx + 1..] {
+    // Never mark the message that wakes the current turn.
+    if let Some(eid) = seg.event_id {
+        if sections.trigger.as_ref().and_then(|t| t.event_id) == Some(eid)
+            || sections.running_turn_message_ids.contains(&eid)
+            || sections.turn_root_ids.contains(&eid)
+        {
+            return None;
+        }
+        if let Some(payload) = extras.event_payloads.get(&eid)
+            && mentions_self(payload, &extras.self_mentions)
+        {
+            return None;
+        }
+    }
+    for next in &sections.transcript[idx + 1..] {
         match next.label.as_str() {
             "transcript_tool_call" | "transcript_tool_result" => continue,
             "transcript_user" => {
                 let actor = next.origin_actor.actor_id();
-                return peer_assistants.contains(actor).then(|| actor.clone());
+                if !extras.peer_assistants.contains(actor) {
+                    return None;
+                }
+                if let Some(eid) = next.event_id
+                    && let Some(payload) = extras.event_payloads.get(&eid)
+                    && (mentions_self(payload, &extras.self_mentions)
+                        || ends_with_question_mark(payload))
+                {
+                    return None;
+                }
+                return Some(actor.clone());
             }
             _ => return None,
         }
@@ -1732,13 +1784,11 @@ fn render_transcript_messages(
                 let mut rendered = render_segment(seg, extras, None);
                 if extras.peer_assistants.contains(seg.origin_actor.actor_id()) {
                     insert_segment_header_tag(&mut rendered, " role=colleague_answer");
-                } else if let Some(peer_id) =
-                    answered_by_peer_at(&sections.transcript, idx, &extras.peer_assistants)
-                {
+                } else if let Some(peer_id) = colleague_replied_at(sections, idx, extras) {
                     let peer_label = format_actor_label(&peer_id, extras);
                     insert_segment_header_tag(
                         &mut rendered,
-                        &format!(" already_answered_by={peer_label}"),
+                        &format!(" colleague_replied={peer_label}"),
                     );
                 }
                 (MessageRole::User, rendered)
@@ -2610,8 +2660,15 @@ mod tests {
         assert!(
             rendered.transcript[0]
                 .content
-                .contains("already_answered_by=info-peserta (Info Peserta)"),
-            "expected question 1 marked answered by colleague: {}",
+                .contains("colleague_replied=info-peserta (Info Peserta)"),
+            "expected question 1 marked with colleague_replied: {}",
+            rendered.transcript[0].content
+        );
+        assert!(
+            !rendered.transcript[0]
+                .content
+                .contains("already_answered_by="),
+            "must not claim closed/already_answered_by: {}",
             rendered.transcript[0].content
         );
         assert!(
@@ -2622,11 +2679,92 @@ mod tests {
             rendered.transcript[1].content
         );
         assert!(
-            !rendered.transcript[2]
-                .content
-                .contains("already_answered_by="),
+            !rendered.transcript[2].content.contains("colleague_replied="),
             "unanswered message 3 must not be marked: {}",
             rendered.transcript[2].content
         );
+    }
+
+    #[test]
+    fn channel_transcript_never_marks_trigger_both_handoff_or_question_back() {
+        use monoharness_core::{ContextSegment, ContextSlotKind, TrustSegmentKind};
+        use monoharness_protocol::{ActorId, EventId, OriginActor, PlaceId, Taint};
+
+        let place = PlaceId::new("web:ch-seminar");
+        let make_seg = |id: u64, actor: &str| ContextSegment {
+            slot: ContextSlotKind::Transcript,
+            segment_kind: TrustSegmentKind::UntrustedQuoted,
+            event_id: Some(EventId::new(id)),
+            place: Some(place.clone()),
+            origin_actor: OriginActor::new(ActorId::new(actor)),
+            taint: Taint::Untrusted,
+            timestamp_ms: Some(Time::from_millis(1_765_933_700_000 + id * 1_000)),
+            basis: Some(MemoryBasis::Told),
+            recollection: None,
+            is_gist: false,
+            superseded_by: None,
+            attachments: Vec::new(),
+            estimated_bytes: 64,
+            is_reference_only: false,
+            label: "transcript_user".to_owned(),
+        };
+        let base_extras = |pairs: &[(u64, &str)]| {
+            let mut extras = RenderExtras::default();
+            for &(id, txt) in pairs {
+                extras.event_payloads.insert(EventId::new(id), txt.to_owned());
+            }
+            extras.peer_assistants.insert(ActorId::new("info-peserta"));
+            extras.self_mentions = vec![
+                "sekretaris-panitia".to_owned(),
+                "Sekretaris Panitia".to_owned(),
+            ];
+            extras
+        };
+
+        // (a1) Triggering message of current turn is never marked.
+        let mut plan_a1 = ContextPlan::default();
+        plan_a1.sections.transcript = vec![make_seg(1, "per_owner"), make_seg(2, "info-peserta")];
+        plan_a1.sections.trigger = Some(make_seg(1, "per_owner"));
+        let r_a1 = render_context_plan_with(
+            &plan_a1,
+            &base_extras(&[(1, "Pesan ini untuk dua asisten."), (2, "Tiket Rp50.000.")]),
+        );
+        assert!(!r_a1.transcript[0].content.contains("colleague_replied="));
+
+        // (a2) Message mentioning this assistant with @ is never marked.
+        let mut plan_a2 = ContextPlan::default();
+        plan_a2.sections.transcript = vec![make_seg(1, "per_owner"), make_seg(2, "info-peserta")];
+        let r_a2 = render_context_plan_with(
+            &plan_a2,
+            &base_extras(&[
+                (1, "@Info Peserta @Sekretaris Panitia cek harga tiket dan pesan Ruang A"),
+                (2, "Harga tiket Rp50.000."),
+            ]),
+        );
+        assert!(!r_a2.transcript[0].content.contains("colleague_replied="));
+
+        // (b) Colleague handing over via @Name never marks the message.
+        let mut plan_b = ContextPlan::default();
+        plan_b.sections.transcript = vec![make_seg(1, "per_owner"), make_seg(2, "info-peserta")];
+        let r_b = render_context_plan_with(
+            &plan_b,
+            &base_extras(&[
+                (1, "Tolong pesan Ruang B jam 09.00."),
+                (2, "@Sekretaris Panitia, bisa bantu?"),
+            ]),
+        );
+        assert!(!r_b.transcript[0].content.contains("colleague_replied="));
+
+        // (c) Colleague asking a question back never marks the message.
+        let mut plan_c = ContextPlan::default();
+        plan_c.sections.transcript = vec![make_seg(1, "per_owner"), make_seg(2, "info-peserta")];
+        let r_c = render_context_plan_with(
+            &plan_c,
+            &base_extras(&[
+                (1, "Apakah ruangan sudah disiapkan?"),
+                (2, "Ruangan yang mana yang dimaksud?"),
+            ]),
+        );
+        assert!(!r_c.transcript[0].content.contains("colleague_replied="));
     }
 }
