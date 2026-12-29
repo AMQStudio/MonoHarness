@@ -494,19 +494,24 @@ fn note(places: &mut BTreeMap<String, ChatState>, ev: &Value, soul_id: &str, per
     if place.is_empty() || is_internal_place(&place) {
         return;
     }
+    let kind = event_kind(ev);
+    let percept_actor = (kind == "percept")
+        .then(|| asker(ev, &place, person).map_or_else(|| event_actor(ev), ToOwned::to_owned));
+    if percept_actor.as_deref() == Some("director") {
+        return;
+    }
     let ts = event_timestamp_ms(ev);
     let chat = places.entry(place.clone()).or_default();
     chat.last_activity_ms = chat.last_activity_ms.max(ts);
     chat.heard = chat.heard || event_audience(ev).iter().any(|actor| actor == soul_id);
-    let (from, text) = match event_kind(ev).as_str() {
+    let (from, text) = match kind.as_str() {
         "percept" => {
+            let actor = percept_actor.unwrap_or_default();
             let txt = ev.get("payload").map_or_else(String::new, value_text);
             chat.in_scheduled_turn = monoharness_gateway::fired_schedule(&txt).is_some();
             if chat.in_scheduled_turn {
                 return;
             }
-            let actor =
-                asker(ev, &place, person).map_or_else(|| event_actor(ev), ToOwned::to_owned);
             let by_person = actor.is_empty() || actor == person;
             if let Some(title) = crate::sse::app_message(ev, &place).and_then(|said| said.chat) {
                 chat.title = Some(title);
@@ -572,5 +577,35 @@ mod tests {
         meta.mark_read_event("web:soul", 4);
         assert_eq!(chat.unread(&meta, "web:soul"), 0);
         assert!(!chat.has_promise_alert(&meta, "web:soul"));
+    }
+
+    #[test]
+    fn director_wake_percept_never_becomes_sidebar_preview() {
+        let mut places = BTreeMap::new();
+        let owner_msg = json!({
+            "id": 1,
+            "place": "web:ch-1",
+            "kind": "percept",
+            "actor": "per_owner",
+            "payload": "Berapa harga tiket?",
+            "timestamp_ms": 100
+        });
+        let wake = json!({
+            "id": 2,
+            "place": "web:ch-1",
+            "kind": "percept",
+            "actor": "director",
+            "origin_actor": "per_owner",
+            "payload": "Please respond to the latest message from the person above.",
+            "timestamp_ms": 200
+        });
+        note(&mut places, &owner_msg, "soul", "per_owner");
+        note(&mut places, &wake, "soul", "per_owner");
+        let chat = places.get("web:ch-1").expect("chat");
+        assert_eq!(
+            chat.last_message.as_ref().and_then(|m| m["text"].as_str()),
+            Some("Berapa harga tiket?")
+        );
+        assert_eq!(chat.last_activity_ms, 100);
     }
 }

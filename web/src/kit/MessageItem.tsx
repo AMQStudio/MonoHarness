@@ -3,7 +3,7 @@ import { FolderOpen, Hash } from "lucide-react";
 import { createContext, memo, useContext, useMemo, useState, type FC, type ReactNode } from "react";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { hasChanges } from "../lib/steps";
-import { isTurnActive } from "../lib/turnParts";
+import { hasTurnBody, isTurnActive, isVisibleSpeech, splitTurnSegments } from "../lib/turnParts";
 import { tint } from "../lib/look";
 import { chatAt, useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
@@ -13,7 +13,7 @@ import { AppMessage, Reactions } from "./AppMessage";
 import { BotAvatar } from "./BotAvatar";
 import { AboutNote, AskedNote, KeptNote, ProposalCard, quoteOf, QuoteLine, Reaction, RouteNote } from "./MessageNotes";
 import { MessageToolbar } from "./MessageToolbar";
-import { BUBBLE, Turn } from "./Turn";
+import { BUBBLE, JoinedMessage, Turn } from "./Turn";
 import { ScheduleLine } from "./ScheduleLine";
 import { TurnFailure } from "./TurnFailure";
 import { Button } from "./ui/button";
@@ -206,24 +206,10 @@ const OneMessage: FC = memo(function OneMessage() {
   }
 
   const isLast = actions.isLastAssistant(String(message.id));
-  return (
-    <Spoken id={String(message.id)} by={raw?.soul_id}>
-      {raw?.reply_to ? <QuoteLine quoted={raw.reply_to} /> : null}
-      {raw?.parts || raw?.pending ? (
-        <Turn
-          message={raw}
-          contentLength={Array.isArray(message.content) ? message.content.length : 0}
-          isInlineHtmlActive={actions.isInlineHtmlActive}
-        />
-      ) : null}
-      {!raw?.parts && text ? (
-        <div
-          className={cn(BUBBLE, "text-base text-fg")}
-          data-streaming={raw?.pending ? "true" : undefined}
-        >
-          <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-        </div>
-      ) : null}
+  const contentLength = Array.isArray(message.content) ? message.content.length : 0;
+  if (raw && !hasTurnBody(raw)) return null;
+  const tailExtras = (
+    <>
       {raw?.asked_in ? <AskedIn place={raw.asked_in} /> : null}
       {raw?.status === "interrupted" ? (
         <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-mutedfg" data-testid="turn-stopped">
@@ -242,7 +228,7 @@ const OneMessage: FC = memo(function OneMessage() {
       {raw?.react ? <div className="pl-3"><Reaction react={raw.react} /></div> : null}
       {raw ? <Reactions message={raw} /> : null}
       {raw ? <Notes message={raw} /> : null}
-      {raw && (text || raw.parts) && !isTurnActive(raw) ? (
+      {raw && (text || raw.parts) && !isTurnActive(raw) && (text.trim() || raw.media?.length || raw.parts?.some((p) => p.kind !== "message" && p.kind !== "notice" && p.kind !== "metrics")) ? (
         <MessageToolbar
           text={text}
           onReply={onReply(text)}
@@ -256,6 +242,70 @@ const OneMessage: FC = memo(function OneMessage() {
           revealOnHover={!isLast}
         />
       ) : null}
+    </>
+  );
+
+  // Split around joined person messages so a person's message never sits between an assistant's
+  // name and its own state (live or after reload).
+  if (raw?.parts?.some((p) => p.kind === "message")) {
+    const segments = splitTurnSegments(raw.parts);
+    let textOffset = 0;
+    let firstAssistant = true;
+    return (
+      <>
+        {segments.map((seg, i) => {
+          if (seg.type === "message") {
+            return <JoinedMessage key={seg.part.id} part={seg.part} />;
+          }
+          const start = textOffset;
+          textOffset += seg.parts.filter(isVisibleSpeech).length;
+          const isFirst = firstAssistant;
+          firstAssistant = false;
+          const hasTail = seg.tail && (
+            isTurnActive(raw) || Boolean(raw.error) || raw.status === "interrupted"
+            || Boolean(raw.asked_in) || Boolean(raw.asked?.length) || Boolean(raw.proposal)
+            || Boolean(raw.kept) || Boolean(raw.preview_text) || Boolean(raw.media?.length)
+            || seg.parts.some((p) => p.kind !== "notice" && p.kind !== "metrics")
+          );
+          if (!hasTail && seg.parts.length === 0) return null;
+          return (
+            <Spoken key={`${message.id}-seg-${i}`} id={String(message.id)} by={raw.soul_id}>
+              {isFirst && raw.reply_to ? <QuoteLine quoted={raw.reply_to} /> : null}
+              <Turn
+                message={raw}
+                parts={seg.parts}
+                showTail={seg.tail}
+                textOffset={start}
+                contentLength={contentLength}
+                isInlineHtmlActive={actions.isInlineHtmlActive}
+              />
+              {seg.tail ? tailExtras : null}
+            </Spoken>
+          );
+        })}
+      </>
+    );
+  }
+
+  return (
+    <Spoken id={String(message.id)} by={raw?.soul_id}>
+      {raw?.reply_to ? <QuoteLine quoted={raw.reply_to} /> : null}
+      {raw?.parts || raw?.pending ? (
+        <Turn
+          message={raw}
+          contentLength={contentLength}
+          isInlineHtmlActive={actions.isInlineHtmlActive}
+        />
+      ) : null}
+      {!raw?.parts && text ? (
+        <div
+          className={cn(BUBBLE, "text-base text-fg")}
+          data-streaming={raw?.pending ? "true" : undefined}
+        >
+          <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        </div>
+      ) : null}
+      {tailExtras}
     </Spoken>
   );
 });

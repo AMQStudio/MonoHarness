@@ -64,3 +64,45 @@ describe("fold semantics", () => {
     expect(view).toMatchObject({ status: "running", parts: [], last_seq: 3 });
   });
 });
+
+import { hasTurnBody, splitTurnSegments } from "./turnParts";
+
+describe("channel waiting state and joined person messages", () => {
+  it("puts a person message that joined before anything visible above the assistant block", () => {
+    const segments = splitTurnSegments([
+      { id: "message:1", seq: 1, step: 0, status: "done", t0: 1, kind: "message", text: "Follow up" },
+      { id: "reasoning:2", seq: 2, step: 0, status: "running", t0: 2, kind: "reasoning", text: "Thinking" },
+    ]);
+    expect(segments.map((s) => s.type)).toEqual(["message", "assistant"]);
+    expect(segments[1]).toMatchObject({ type: "assistant", tail: true });
+  });
+
+  it("ends the assistant block before a mid-turn person message and resumes under the name after it", () => {
+    const segments = splitTurnSegments([
+      { id: "speech:1", seq: 1, step: 1, status: "done", t0: 1, kind: "speech", role: "progress", text: "Checking" },
+      { id: "message:2", seq: 2, step: 1, status: "done", t0: 2, kind: "message", text: "Also check Room B" },
+      { id: "speech:3", seq: 3, step: 2, status: "done", t0: 3, kind: "speech", role: "final", text: "Done." },
+    ]);
+    expect(segments.map((s) => s.type)).toEqual(["assistant", "message", "assistant"]);
+    expect(segments[0]).toMatchObject({ tail: false });
+    expect(segments[2]).toMatchObject({ tail: true });
+  });
+
+  it("leaves nothing behind for a completed turn without visible words or work", () => {
+    expect(hasTurnBody({ status: "completed", parts: [], text: "", pending: false })).toBe(false);
+    expect(hasTurnBody({
+      status: "completed",
+      parts: [{ id: "notice:1", seq: 1, step: 0, status: "done", t0: 1, kind: "notice", level: "info", text: "ok" }],
+      text: "",
+      pending: false,
+    })).toBe(false);
+    expect(hasTurnBody({ status: "running", parts: [], text: "", pending: true })).toBe(true);
+    expect(hasTurnBody({
+      status: "failed",
+      parts: [],
+      text: "",
+      pending: false,
+      error: "Could not reach provider",
+    })).toBe(true);
+  });
+});

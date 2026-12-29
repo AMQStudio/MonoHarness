@@ -139,6 +139,63 @@ export function committedTurnText(parts: readonly TurnPart[]): string {
   return parts.flatMap((part) => (isVisibleSpeech(part) ? [part.text] : [])).join("\n\n");
 }
 
+/** Splits a turn's parts around joined person messages so a person's message never sits
+ * between an assistant's name and its own state. */
+export type TurnSegment =
+  | { type: "message"; part: Extract<TurnPart, { kind: "message" }> }
+  | { type: "assistant"; parts: TurnPart[]; tail: boolean };
+
+export function hasVisibleTurnPart(part: TurnPart): boolean {
+  switch (part.kind) {
+    case "speech": return isVisibleSpeech(part);
+    case "tool":
+    case "job":
+    case "question":
+    case "approval":
+    case "retry":
+    case "media":
+    case "plugin_part":
+    case "artifact": return true;
+    case "tasks": return part.tasks.length > 0;
+    default: return false;
+  }
+}
+
+export function splitTurnSegments(parts: readonly TurnPart[]): TurnSegment[] {
+  const segments: TurnSegment[] = [];
+  let bucket: TurnPart[] = [];
+  const flush = () => {
+    if (bucket.some(hasVisibleTurnPart)) {
+      segments.push({ type: "assistant", parts: bucket, tail: false });
+    }
+    bucket = [];
+  };
+  for (const part of parts) {
+    if (part.kind === "message") {
+      flush();
+      segments.push({ type: "message", part });
+    } else {
+      bucket.push(part);
+    }
+  }
+  if (bucket.length > 0) {
+    segments.push({ type: "assistant", parts: bucket, tail: true });
+  } else {
+    segments.push({ type: "assistant", parts: [], tail: true });
+  }
+  return segments;
+}
+
+/** Whether a turn has anything worth rendering under the assistant's name. */
+export function hasTurnBody(message: Pick<UiMessage, "parts" | "text" | "pending" | "status" | "error" | "media" | "asked_in" | "asked" | "proposal" | "kept" | "reply_to" | "preview_text">): boolean {
+  if (isTurnActive(message)) return true;
+  if (message.error || message.status === "interrupted" || message.asked_in) return true;
+  if (message.asked?.length || message.proposal || message.kept || message.reply_to) return true;
+  if (message.preview_text || message.media?.length) return true;
+  if (message.parts) return message.parts.some((p) => p.kind === "message" || hasVisibleTurnPart(p));
+  return Boolean(message.text?.trim());
+}
+
 /** A turn is active while it streams or is parked on approval/question/background. */
 export function isTurnActive(message: Pick<UiMessage, "status" | "pending">): boolean {
   return message.status ? !isTerminalStatus(message.status) : Boolean(message.pending);

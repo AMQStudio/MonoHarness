@@ -1178,6 +1178,10 @@ pub async fn chat_handler(
     if let Some(ref rref) = resolved_reply_ref {
         text.insert_str(0, &format_reply_quote_prefix(&s.owner, rref));
     }
+    let prev_main_asked = match ch_opt.as_ref() {
+        Some(ch) => chat_log::last_asked(&s.owner, &ch.main, &place).await,
+        None => 0,
+    };
     let response = chat_sse_response(
         &s,
         place.clone(),
@@ -1210,8 +1214,20 @@ pub async fn chat_handler(
     }
     let primary_seq = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     if let Some(ref route) = resolved_route {
+        // In a channel, messages are keyed by the main assistant's event sequence (or turn_id).
+        // Never write under another member's raw seq, which collides with `ch.main`'s sequence space.
         let main_ev_seq = if let Some(ref ch) = ch_opt {
-            chat_log::last_asked(&s.owner, &ch.main, &place).await
+            let mut seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            if seq <= prev_main_asked {
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+                    if seq > prev_main_asked {
+                        break;
+                    }
+                }
+            }
+            seq
         } else {
             0
         };
@@ -1221,7 +1237,7 @@ pub async fn chat_handler(
             .channels()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if primary_seq > 0 {
+        if ch_opt.is_none() && primary_seq > 0 {
             let _ = ch_store.set_route(&place, &primary_seq.to_string(), route.clone());
         }
         if main_ev_seq > 0 {

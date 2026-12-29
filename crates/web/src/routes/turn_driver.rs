@@ -888,12 +888,12 @@ impl TurnDriver {
         turn.is_none_or(|turn| turn == self.turn_id)
     }
 
-    /// Shows a message that joined the running turn.
+    /// Shows a message that joined the running turn (never internal director wake prompts).
     async fn message(&mut self, event_id: u64) {
         let Some(event) = self.event(event_id).await else {
             return;
         };
-        if event_kind(&event) != "percept" {
+        if event_kind(&event) != "percept" || crate::sse::event_actor(&event) == "director" {
             return;
         }
         let (text, attachments) = crate::sse::user_message(&event, &self.place);

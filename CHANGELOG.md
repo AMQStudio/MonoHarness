@@ -57,6 +57,10 @@
   reading (AMQ-50).
 - Group weigher now answers every open request in a batch (each once) while keeping chatter
   unanswered and handling mixed urgent/anyone/me requests separately in one model call (AMQ-54).
+- Director wake prompts are filtered out of live turn parts and sidebar previews; person messages
+  joining a running turn render outside the assistant header block; empty completed turns leave
+  nothing behind; action toolbars stay in normal flow without overlapping the next message; and
+  channel route labels no longer collide across assistant sequence numbers (AMQ-55).
 
 ### Groups
 
