@@ -188,7 +188,7 @@ export const mockMessages: Record<string, UiMessage[]> = {
   "web:ch-home": [
     { id: "m4", role: "user", text: "How much rice for four people?", route: { to: ["sushi"], in_turn: false, sure: true, why: "director" } },
     { id: "m5", role: "assistant", soul_id: "sushi", text: "320 g, or a little more if somebody is hungry.", asked: [{ pair_place: "web:pair-soul+sushi", to: "soul", message_ids: ["p1", "p2"], reused: false, cost_usd: 0.0021, state: "done" }], kept: { id: "k1", text: "Four people eat on Saturday" } },
-    { id: "m6", role: "assistant", soul_id: "soul", text: "Shall I tidy up here?", proposal: { proposal_id: "pr1", title: "Change this channel", risk: "normal", rows: [{ name: "Name", from: "Weekend at home", to: "Weekend" }, { name: "They speak", from: "Only when called", to: "As host" }], state: "open" } },
+    { id: "m6", role: "assistant", soul_id: "soul", text: "Shall I tidy up here?", proposal: { proposal_id: "pr1", title: "Change this channel", risk: "normal", rows: [{ name: "Name", from: "Weekend at home", to: "Weekend" }, { name: "They speak", from: "When asked", to: "As host" }], state: "open" } },
     { id: "m7", role: "user", text: "Soup on Saturday, then.", route: { to: ["soul"], in_turn: false, sure: false, why: "unsure" } },
   ],
   "web:pair-soul+sushi": [

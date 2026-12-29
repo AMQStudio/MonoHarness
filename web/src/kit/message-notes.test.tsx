@@ -128,7 +128,7 @@ describe("a suggested change", () => {
     const card = screen.getByTestId("proposal-card");
     expect(card).toHaveTextContent("Name: Kitchen");
     expect(card).toHaveTextContent("Members: Koki, Mono");
-    expect(card).toHaveTextContent("When to speak: Only when called");
+    expect(card).toHaveTextContent("When to speak: When asked");
     expect(card).not.toHaveTextContent("folder");
   });
 

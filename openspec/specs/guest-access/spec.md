@@ -65,7 +65,7 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **AND** relays that do not recognize the version forward the request to the model unchanged
 
 ### Requirement: Internal Channels Share the Group Weigher
-An internal channel's participation level SHALL be `called` (default, silent unless addressed) or `host` (unaddressed messages paused for `pause_ms` and weighed by the group weigher and `parse_group_output`). The assistant selector (director) remains separate.
+An internal channel's participation level SHALL be `called` (default, labelled "When asked" / "Kalau ditanya") or `host` ("As host" / "Sebagai tuan rumah"). The director runs first for the owner's unaddressed messages in a channel: a question of the owner is answered without a name at every level and also during quiet hours, while ordinary talk stays unanswered. The group weigher (`parse_group_output`) runs only at `host` for what the director gave to nobody or was unsure about; quiet hours hold back only what the weigher found (except urgent answers with a concrete reply), never the answer to a question of the owner.
 
 #### Scenario: Internal channel at host fails closed
 - **WHEN** an internal channel has `level = "host"` and the weigh request fails, times out, or returns unreadable output
@@ -73,8 +73,9 @@ An internal channel's participation level SHALL be `called` (default, silent unl
 
 #### Scenario: Internal channel at host waits for urgent during quiet hours
 - **WHEN** an internal channel has `level = "host"` and quiet hours are active
-- **THEN** a non-urgent open question stays silent with quiet reason `quiet_hours`
+- **THEN** a non-urgent open question found by the weigher stays silent with quiet reason `quiet_hours`
 - **AND** an urgent message with a non-empty `say` wakes the main assistant
+- **AND** a direct question from the owner routed by the director is still answered during quiet hours
 
 ### Requirement: The Assistant Is a Guest or a Host in a Group
 In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows.

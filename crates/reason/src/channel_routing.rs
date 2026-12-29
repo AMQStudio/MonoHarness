@@ -420,8 +420,8 @@ pub fn build_director_request(
         "You decide which assistants of a group chat answer the new message, as the people in the group would understand it. Return JSON ONLY matching {{\"to\":[\"<soul_id>\"],\"mode\":\"parallel\"|\"sequential\",\"sure\":true|false,\"reason\":\"<short>\",\"task_id\":null|\"<id>\"}}.\n\
          Read the recent messages first: the new message is often an answer to one of them.\n\
          - \"to\" is one, several or all members, or empty when nobody of them should answer.\n\
-         - Empty: people talk to each other, or tell each other what an assistant said or did, or say something that needs no answer. A name alone does not make a message a request.\n\
-         - All: a greeting, a call or a question to the whole group, whatever words it uses (\"you all\", \"kalian\"). People often leave out the question mark and names.\n\
+         - Empty: casual remarks, jokes, cheers, encouragement, thanks, closing acknowledgments (saying you will check back later), small talk, people talking to each other, or telling each other what an assistant said or did. Anything that asks no question and makes no request expecting an assistant reply gets empty \"to\" with \"sure\": true. A name alone does not make a message a request.\n\
+         - All: only when a question, a call for help, or a concrete request is directed at all assistants together (whatever words it uses, such as \"you all\" or \"kalian\"). Casual greetings, cheers, or encouragement to teammates are NOT for all — they get empty \"to\".\n\
          - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it, else the member whose field it is.\n\
          - A message that corrects who is meant (\"not A, B\") is for B. A message that stops or changes work is for the one who does it.\n\
          - When the message asks one member to ask or tell another, only the one that acts.\n\
