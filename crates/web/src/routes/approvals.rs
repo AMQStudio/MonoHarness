@@ -318,7 +318,7 @@ pub async fn approval_resolve_handler(
         && let Some((chat, _)) = chat_log::chat_of_action(&s.owner, &soul_id, &id).await
     {
         place = chat;
-        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
+        if let Some(resolved_soul) = resolve_soul_for_task_place(&s.owner, &place).await {
             soul_id = resolved_soul;
         }
     }

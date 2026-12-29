@@ -5,7 +5,7 @@ pub async fn takeover_get_handler(
     State(s): State<AppState>,
     Path(place): Path<String>,
 ) -> Response {
-    let soul_id = resolve_soul_for_place(&s.owner, &place);
+    let soul_id = resolve_soul_for_task_place(&s.owner, &place).await;
     match s.owner.takeover_status(soul_id.as_deref(), &place).await {
         Ok(mut snap) => {
             if !monoharness_gateway::concierge::chats::is_connected_app(&place) {
@@ -25,7 +25,7 @@ pub async fn takeover_start_handler(
     if !monoharness_gateway::concierge::chats::is_connected_app(&place) {
         return err_json(StatusCode::CONFLICT, "not_connected_app");
     }
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let duration_minutes = match body
@@ -58,7 +58,7 @@ pub async fn takeover_return_handler(
     if !monoharness_gateway::concierge::chats::is_connected_app(&place) {
         return err_json(StatusCode::CONFLICT, "not_connected_app");
     }
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     match s.owner.takeover_return(&soul_id, &place).await {
@@ -92,7 +92,7 @@ pub async fn owner_reply_handler(
     else {
         return err_json(StatusCode::BAD_REQUEST, "missing_text");
     };
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     s.turns

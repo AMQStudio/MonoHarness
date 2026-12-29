@@ -238,7 +238,7 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
 /// Finds the assistant whose log has `place`. A chat of a connected app and a task do not name it;
 /// the one that wrote there last counts, because an app can move to another assistant.
 async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Option<String> {
-    if place.starts_with("web:") {
+    if place.starts_with("web:") || place == CONCIERGE_PLACE {
         return resolve_soul_for_place(owner, place);
     }
     // In the order of the list of chats, so that both choose the same one of two that are alike.
@@ -248,7 +248,7 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
     souls.extend(rows.filter_map(|row| row["soul_id"].as_str().map(str::to_owned)));
     let router = owner.handle().router();
     let id = monoharness_protocol::PlaceId::new(place);
-    let mut last: Option<((bool, _), String)> = None;
+    let mut last: Option<((bool, Option<monoharness_protocol::Time>), String)> = None;
     for soul in souls {
         // The one that has the app now comes before one that had it.
         let has_app = owner.has_app_of(Some(&soul), &id);
@@ -258,9 +258,10 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
             let last = router.archive()?.before(&soul, place, end, 1).pop()?;
             Some(monoharness_protocol::Time::from_millis(last.at_ms))
         };
-        let Some(at) = at.max(old()) else {
+        let at = at.max(old());
+        if !has_app && at.is_none() {
             continue;
-        };
+        }
         let rank = (has_app, at);
         if last.as_ref().is_none_or(|(best, _)| rank > *best) {
             last = Some((rank, soul));

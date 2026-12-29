@@ -1413,7 +1413,9 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
         }
         return ok_json(json!({ "cancelled": any_cancelled }));
     }
-    let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
+    let soul = resolve_soul_for_task_place(&s.owner, &place)
+        .await
+        .unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
         ok_json(json!({ "cancelled": cancel_turns_at(&s, &soul, &place).await }))
     } else {

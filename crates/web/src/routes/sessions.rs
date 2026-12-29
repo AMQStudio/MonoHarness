@@ -610,7 +610,7 @@ pub async fn channels_from_message_handler(
     let Some(target_msg_id) = body.get("message_id").filter(|v| !v.is_null()) else {
         return err_json(StatusCode::BAD_REQUEST, "missing_message_id");
     };
-    let Some(source_soul) = resolve_soul_for_place(&s.owner, source_place) else {
+    let Some(source_soul) = resolve_soul_for_task_place(&s.owner, source_place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let events = chat_log::whole_chat(&s.owner, &source_soul, source_place).await;
@@ -940,7 +940,7 @@ pub async fn all_sessions_list_handler(
 }
 
 pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let chats = s.chats.lock().await.chats(&s.owner, &soul_id).await;
@@ -1018,7 +1018,7 @@ pub async fn session_fork_handler(
     Path(source_place): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &source_place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &source_place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let payload = body.map_or(Value::Null, |Json(v)| v);

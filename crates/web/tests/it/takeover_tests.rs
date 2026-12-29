@@ -19,13 +19,16 @@ use crate::common::{self, CaptureProvider, send_json};
 const APP_PLACE: &str = "customchat:dm:alice";
 const APP_SYSTEM_PLACE: &str = "customchat:system";
 
-fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, String)>>> {
+async fn connect_mock_messaging_body_for(
+    env: &common::Env,
+    body_id: &str,
+) -> Arc<Mutex<Vec<(String, String)>>> {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let delivered_clone = Arc::clone(&delivered);
     let (body_end, gw_end) = tokio::io::duplex(64 * 1024);
     let (gw_read, gw_write) = tokio::io::split(gw_end);
     let discover = BodyDiscoverResult {
-        body_id: BodyId::new("body-customchat"),
+        body_id: BodyId::new(body_id),
         protocol_version: CURRENT_PROTOCOL_VERSION,
         capabilities: vec![CapabilityDescriptor {
             id: CapabilityId::new("chat.speak"),
@@ -43,12 +46,7 @@ fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, Stri
         }],
         places: vec![PlaceId::new(APP_SYSTEM_PLACE)],
     };
-    let _ = env.state.owner.register_inprocess_ndjson_body(
-        gw_read,
-        gw_write,
-        discover,
-        Some("CustomChat".to_owned()),
-    );
+    let discover_for_loop = discover.clone();
     tokio::spawn(async move {
         let (r, mut w) = tokio::io::split(body_end);
         let mut lines = tokio::io::BufReader::new(r).lines();
@@ -62,6 +60,9 @@ fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, Stri
             let method = req.get("method").and_then(Value::as_str).unwrap_or("");
             let params = req.get("params").cloned().unwrap_or(Value::Null);
             let frame = match method {
+                "body/discover" => {
+                    json!({ "jsonrpc": "2.0", "id": rpc_id, "result": discover_for_loop })
+                }
                 "action/execute" => {
                     let exec: ActionExecuteParams = serde_json::from_value(params).unwrap();
                     let place = exec
@@ -97,7 +98,26 @@ fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, Stri
             }
         }
     });
+    if body_id.contains('@') {
+        env.state
+            .owner
+            .handle()
+            .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new(body_id)))
+            .await
+            .expect("connect per-soul body");
+    } else {
+        let _ = env.state.owner.register_inprocess_ndjson_body(
+            gw_read,
+            gw_write,
+            discover,
+            Some("CustomChat".to_owned()),
+        );
+    }
     delivered
+}
+
+async fn connect_mock_messaging_body(env: &common::Env) -> Arc<Mutex<Vec<(String, String)>>> {
+    connect_mock_messaging_body_for(env, "body-customchat").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -105,7 +125,7 @@ async fn takeover_lifecycle_owner_reply_and_catchup_work_generically() {
     let t0 = 1_700_000_000_000u64;
     let provider = Arc::new(CaptureProvider::default());
     let (env, clock) = common::boot_valve_env(t0, provider.clone(), true, false).await;
-    let delivered = connect_mock_messaging_body(&env);
+    let delivered = connect_mock_messaging_body(&env).await;
 
     // 1. Default timeout is 15 minutes and live-patchable via PATCH /api/config.
     let (st, cfg) = send_json(&env, "GET", "/api/config", None).await;
@@ -394,6 +414,103 @@ async fn takeover_lifecycle_owner_reply_and_catchup_work_generically() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(after_exp["active"], false);
     assert_eq!(after_exp["holder"], "assistant");
+
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn takeover_on_second_assistant_routes_all_handlers_and_stops_in_flight() {
+    let t0 = 1_700_000_000_000u64;
+    let provider = Arc::new(CaptureProvider::default());
+    let (env, clock) = common::boot_valve_env(t0, provider.clone(), true, true).await;
+
+    // Create a second assistant and connect the messaging app to it (`body-customchat@clinic`).
+    let (st, created) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "soul_id": "clinic", "display_name": "Clinic" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let delivered = connect_mock_messaging_body_for(&env, "body-customchat@clinic").await;
+
+    let encoded = "customchat%3Adm%3Aalice";
+    // Seed an inbound customer message on `clinic` so the chat exists under `clinic`.
+    let mut incoming = monoharness_protocol::Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new(APP_PLACE),
+        Audience::new([ActorId::new("alice"), ActorId::new("clinic")]),
+        clock.now(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","text":"Hi clinic","message_id":"m-1"}"#.to_vec(),
+        ),
+    );
+    incoming.taint = Taint::Untrusted;
+    let _ = env
+        .state
+        .owner
+        .handle()
+        .submit_and_wait_to_soul(
+            "clinic",
+            monoharness_core::Input::Percept(Box::new(incoming)),
+        )
+        .await
+        .expect("seed percept on clinic");
+
+    // 1. GET status must find `clinic` and report `can_reply: true`.
+    let (st, initial) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{encoded}/takeover"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{initial}");
+    assert_eq!(initial["can_reply"], true, "must resolve clinic: {initial}");
+    assert_eq!(initial["active"], false);
+
+    // 2. Explicit takeover starts on `clinic` (not default `soul`).
+    let (st, active) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{active}");
+    assert_eq!(active["active"], true);
+    assert_eq!(active["can_reply"], true, "{active}");
+
+    // 3. `GET /api/sessions/{place}` must reflect the active takeover on `clinic`.
+    let (st, sess) = send_json(&env, "GET", &format!("/api/sessions/{encoded}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{sess}");
+    assert_eq!(sess["takeover"]["active"], true, "{sess}");
+
+    // 4. Owner reply delivers through `clinic`'s app body.
+    let (st, reply) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/owner-reply"),
+        Some(json!({ "text": "Owner speaking from web" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        delivered.lock().unwrap().as_slice(),
+        &[(APP_PLACE.to_owned(), "Owner speaking from web".to_owned())]
+    );
+
+    // 5. Return clears takeover on `clinic`.
+    let (st, returned) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{returned}");
+    assert_eq!(returned["active"], false);
 
     env.rt.shutdown().await;
 }
