@@ -69,6 +69,19 @@ pub struct BoardItem {
     pub body: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    /// Channel title when the item was added from a channel (omitted for non-channel chats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_channel: Option<String>,
+    /// Display name of the assistant or owner who added the item in a channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+}
+
+/// Optional attribution attached when creating a Board item in a channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardItemOrigin<'a> {
+    pub source_channel: Option<&'a str>,
+    pub author_name: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -282,7 +295,22 @@ pub fn list_board_items(
     Ok(file.items)
 }
 
-/// Adds a new item to the `(soul_id, place)` Board.
+fn clean_origin_label(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let normalized: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = collapsed.chars().take(BOARD_MAX_TITLE_CHARS).collect();
+    let final_text = clipped.trim();
+    (!final_text.is_empty()).then(|| final_text.to_owned())
+}
+
+/// Adds a new item to the `(soul_id, place)` Board without channel attribution.
 pub fn add_board_item(
     data_dir: &Path,
     soul_id: &str,
@@ -290,6 +318,30 @@ pub fn add_board_item(
     kind: BoardItemKind,
     title: &str,
     body: &str,
+    now_ms: u64,
+) -> Result<BoardItem, BoardError> {
+    add_board_item_with_origin(
+        data_dir,
+        soul_id,
+        place,
+        kind,
+        title,
+        body,
+        BoardItemOrigin::default(),
+        now_ms,
+    )
+}
+
+/// Adds a new item to the `(soul_id, place)` Board with optional channel origin and author.
+#[allow(clippy::too_many_arguments)]
+pub fn add_board_item_with_origin(
+    data_dir: &Path,
+    soul_id: &str,
+    place: &str,
+    kind: BoardItemKind,
+    title: &str,
+    body: &str,
+    origin: BoardItemOrigin<'_>,
     now_ms: u64,
 ) -> Result<BoardItem, BoardError> {
     let soul_id = validate_soul_id(soul_id)?;
@@ -313,6 +365,8 @@ pub fn add_board_item(
         body,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
+        source_channel: clean_origin_label(origin.source_channel),
+        author_name: clean_origin_label(origin.author_name),
     };
     file.items.push(item.clone());
     write_board_file_atomic(&path, &file)?;
@@ -606,6 +660,8 @@ mod tests {
                 body: "https://example.com/spec".to_owned(),
                 created_at_ms: 1,
                 updated_at_ms: 10,
+                source_channel: None,
+                author_name: None,
             },
             BoardItem {
                 id: "brd_2".to_owned(),
@@ -614,6 +670,8 @@ mod tests {
                 body: "Simpler ops\nfor v1".to_owned(),
                 created_at_ms: 2,
                 updated_at_ms: 5,
+                source_channel: None,
+                author_name: None,
             },
             BoardItem {
                 id: "brd_3".to_owned(),
@@ -622,6 +680,8 @@ mod tests {
                 body: "Keep UI calm".to_owned(),
                 created_at_ms: 3,
                 updated_at_ms: 8,
+                source_channel: None,
+                author_name: None,
             },
         ];
         let block = format_board_block(&items);
@@ -643,10 +703,63 @@ mod tests {
                 body: "x".repeat(250),
                 created_at_ms: i,
                 updated_at_ms: i,
+                source_channel: None,
+                author_name: None,
             })
             .collect();
         let bounded = format_board_block(&many);
         assert!(bounded.contains("more board item(s) omitted"));
         assert!(bounded.chars().count() <= BOARD_CONTEXT_MAX_CHARS + 80);
+    }
+
+    #[test]
+    fn channel_origin_and_author_are_persisted_and_kept_across_updates() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let added = add_board_item_with_origin(
+            dir.path(),
+            "sekretaris",
+            "web:ch-123",
+            BoardItemKind::Note,
+            "Check banner",
+            "Before 07:00",
+            BoardItemOrigin {
+                source_channel: Some("  Panitia Seminar  "),
+                author_name: Some("Sekretaris Panitia"),
+            },
+            100,
+        )
+        .expect("add");
+        assert_eq!(added.source_channel.as_deref(), Some("Panitia Seminar"));
+        assert_eq!(added.author_name.as_deref(), Some("Sekretaris Panitia"));
+
+        let updated = update_board_item(
+            dir.path(),
+            "sekretaris",
+            "web:ch-123",
+            &added.id,
+            BoardItemPatch {
+                kind: Some(BoardItemKind::Decision),
+                title: Some("Check banner early"),
+                body: Some("At 06:30"),
+            },
+            200,
+        )
+        .expect("update");
+        assert_eq!(updated.source_channel.as_deref(), Some("Panitia Seminar"));
+        assert_eq!(updated.author_name.as_deref(), Some("Sekretaris Panitia"));
+
+        let dm = add_board_item(
+            dir.path(),
+            "sekretaris",
+            "web:sekretaris",
+            BoardItemKind::Note,
+            "Private",
+            "",
+            300,
+        )
+        .expect("dm add");
+        let dm_json = serde_json::to_value(&dm).expect("json");
+        assert!(dm_json.get("source_channel").is_none());
+        assert!(dm_json.get("author_name").is_none());
     }
 }

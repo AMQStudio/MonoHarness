@@ -2,8 +2,8 @@
 
 use super::*;
 use monoharness_gateway::board::{
-    BoardError, BoardItemKind, BoardItemPatch, add_board_item, delete_board_item, list_board_items,
-    update_board_item,
+    BoardError, BoardItemKind, BoardItemOrigin, BoardItemPatch, add_board_item_with_origin,
+    delete_board_item, list_board_items, update_board_item,
 };
 use serde::Deserialize;
 
@@ -90,13 +90,21 @@ pub async fn board_create_handler(
         Ok(k) => k,
         Err(e) => return board_err(&e),
     };
-    match add_board_item(
+    let origin_channel = s.owner.channel_by_place(body.place.trim()).map(|ch| ch.title);
+    let origin_author = origin_channel
+        .as_ref()
+        .map(|_| s.owner.owner_display_name());
+    match add_board_item_with_origin(
         &s.data_dir,
         &soul_id,
         &body.place,
         kind,
         &body.title,
         &body.body,
+        BoardItemOrigin {
+            source_channel: origin_channel.as_deref(),
+            author_name: origin_author.as_deref(),
+        },
         now_ms(&s.owner),
     ) {
         Ok(item) => {

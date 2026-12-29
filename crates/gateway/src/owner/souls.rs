@@ -75,6 +75,20 @@ impl GatewayOwner {
         self.approval_soul_identity(soul_id).1
     }
 
+    /// Display name for the owner account (from `persons` config when named, else `"Owner"`).
+    #[must_use]
+    pub fn owner_display_name(&self) -> String {
+        self.config_snapshot()
+            .persons
+            .iter()
+            .find(|p| p.actor_id == self.owner_actor)
+            .and_then(|p| p.name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Owner")
+            .to_owned()
+    }
+
     /// The assistant that `named` means: its id, or its name without regard to case.
     #[must_use]
     pub fn soul_named(&self, named: &str) -> Option<String> {

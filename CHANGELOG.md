@@ -64,6 +64,9 @@
 - `records.read` now reports cancelled entries of the current chat in `cancelled_in_this_chat`
   (never leaking other chats) with `status: "cancelled"` and `cancelled_at`, so assistants do not
   mistake a cancelled booking for an active one (AMQ-56).
+- Board items added in a channel (by an assistant via `board.manage` or by the owner in the web app)
+  now store and return `source_channel` and `author_name`, keeping them across edits and omitting
+  them on non-channel chats (AMQ-57).
 
 ### Groups
 
