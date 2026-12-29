@@ -545,12 +545,18 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                     "description": "One to three short sentences in the owner's language, as you would say it to them: what is wanted, where and when, and what you need to know from the owner."
                 } }
             })),
-            ..make_descriptor(
-                CAP_OWNER_TELL,
-                "Pass something on to the owner, who reads it in your own chat with them. Above it stands who wrote and when; do not repeat the name, the number or the time, and name no files.",
-                false,
-                60,
-            )
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_OWNER_TELL,
+                    "Pass something on to the owner, who reads it in your own chat with them. Above it stands who wrote and when; do not repeat the name, the number or the time, and name no files.",
+                    false,
+                    60,
+                )
+            }
         },
         with_arguments(
             json!({
@@ -579,12 +585,18 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 "assistant?": "string: id of the assistant that keeps it, when that is not you; only for the owner",
             }),
             &[],
-            make_descriptor(
-                CAP_RECORDS_KEEP,
-                "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
-                false,
-                60,
-            ),
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_RECORDS_KEEP,
+                    "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
+                    false,
+                    60,
+                )
+            },
         ),
         with_arguments(
             json!({

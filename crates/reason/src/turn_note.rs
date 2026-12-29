@@ -96,6 +96,18 @@ pub(crate) fn render_turn_note(note: &TurnNote, extras: &RenderExtras) -> String
         if end.announced {
             out.push_str("\n- You announced work, but called no tool.");
         }
+        if !end.changed_without_reply.is_empty() {
+            let done = end
+                .changed_without_reply
+                .iter()
+                .map(|c| format!("`{}`", sanitize_single_line(c.as_str())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(
+                out,
+                "\n- You carried out {done}, and the person has not been told yet. Tell them briefly what was done."
+            );
+        }
         out.push_str(
             "\nFinish it now if you can. Otherwise write the complete final reply and say \
              plainly what is not done. Your next reply is final.",
@@ -156,6 +168,23 @@ mod tests {
         );
         assert!(
             rendered.contains(r#"- "Edit file" waits for an approval."#),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn renders_changed_without_reply_before_end() {
+        let extras = RenderExtras::default();
+        let note = TurnNote {
+            before_end: Some(monoharness_core::BeforeEnd {
+                changed_without_reply: vec![CapabilityId::new("records.keep")],
+                ..monoharness_core::BeforeEnd::default()
+            }),
+            ..TurnNote::default()
+        };
+        let rendered = render_turn_note(&note, &extras);
+        assert!(
+            rendered.contains("`records.keep`") && rendered.contains("not been told yet"),
             "{rendered}"
         );
     }

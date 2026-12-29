@@ -2496,6 +2496,7 @@ fn progress_note_tells_what_failed_how_often_and_why() {
             plan_open: true,
             announced: false,
             reply_held_back: true,
+            changed_without_reply: Vec::new(),
         }),
         ..TurnNote::default()
     });

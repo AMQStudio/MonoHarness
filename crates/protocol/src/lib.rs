@@ -26,6 +26,9 @@ pub const CONTEXT_MEMBER: &str = "mono:context";
 /// `host` or `guest`. The gateway sets it where a model weighs whether the assistant answers.
 pub const UNCALLED_MEMBER: &str = "uncalled";
 
+/// Prefix on the payload of a turn started by a recurring schedule.
+pub const SCHEDULED_FIRED_PREFIX: &str = "[Scheduled: ";
+
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,
     CapabilityKind, CatchupPolicy, DeclassToken, DomainFactKind, HAct, HistoryStart, OriginActor,

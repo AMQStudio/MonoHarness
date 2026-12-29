@@ -5,7 +5,7 @@ use monoharness_core::ExpectationLifecycleState;
 use monoharness_protocol::{EventId, ExpectKind, PlaceId, Taint, Time};
 
 const SCHEDULE_CONDITION_PREFIX: &str = "schedule:";
-const FIRED_PREFIX: &str = "[Scheduled: ";
+const FIRED_PREFIX: &str = monoharness_protocol::SCHEDULED_FIRED_PREFIX;
 /// A watch starts when a chat has been quiet this long, or when its first new message is that old.
 const WATCH_QUIET_MS: u64 = 60_000;
 const WATCH_AT_MOST_MS: u64 = 300_000;
