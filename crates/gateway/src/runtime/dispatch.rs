@@ -37,9 +37,15 @@ pub(super) fn app_was_away(event: &EventRecord, new_events: &[EventRecord]) -> b
         (reason.starts_with("repeated_refusal") && not_sent(reason))
             || (reason == "final_delivery_failed"
                 && new_events.iter().any(|receipt| {
-                    matches!(&receipt.detail, Some(monoharness_core::EventDetail::Receipt { action_id, .. })
-                        if data["action_id"] == action_id.as_str())
-                        && not_sent(&String::from_utf8_lossy(receipt.payload.as_bytes()))
+                    matches!(
+                        &receipt.detail,
+                        Some(monoharness_core::EventDetail::Receipt {
+                            action_id,
+                            delivered_units,
+                            ..
+                        }) if data["action_id"] == action_id.as_str()
+                            && delivered_units.unwrap_or(0) == 0
+                    ) && not_sent(&String::from_utf8_lossy(receipt.payload.as_bytes()))
                 }))
     })
 }

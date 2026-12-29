@@ -748,3 +748,85 @@ fn silence_notice_fires_once_per_disruption_with_plain_name_and_resets_on_any_an
         "unnamed chat must be omitted: {notice2}"
     );
 }
+
+#[test]
+fn app_was_away_rejects_partial_multi_bubble_receipt() {
+    use monoharness_core::{EventDetail, EventKind};
+    use monoharness_protocol::{ActionId, CapabilityId, OpaquePayload, ReceiptOutcome, Taint};
+
+    let make_turn_failed = |action_id: &str| {
+        let mut ev = EventRecord::new_root(
+            EventKind::Verdict,
+            Time::from_millis(1_000),
+            ActorId::new("core"),
+            PlaceId::new("customchat:dm:1"),
+            Audience::new([ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            Default::default(),
+            OpaquePayload::from_bytes(
+                serde_json::json!({
+                    "turn_id": "t1",
+                    "reason": "final_delivery_failed",
+                    "action_id": action_id,
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+            vec![],
+            None,
+        );
+        ev.detail = Some(EventDetail::Verdict {
+            target_event_id: monoharness_protocol::EventId::new(1),
+            label: "turn.failed".to_owned(),
+        });
+        ev
+    };
+
+    let make_receipt = |action_id: &str, delivered_units: Option<u64>, detail: &str| {
+        let mut rec = EventRecord::new_root(
+            EventKind::Receipt,
+            Time::from_millis(1_001),
+            ActorId::new("body"),
+            PlaceId::new("customchat:dm:1"),
+            Audience::new([ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("body")),
+            Taint::Trusted,
+            Default::default(),
+            OpaquePayload::from_bytes(detail.as_bytes().to_vec()),
+            vec![],
+            None,
+        );
+        rec.detail = Some(EventDetail::Receipt {
+            action_id: ActionId::new(action_id),
+            capability_id: CapabilityId::new("chat.speak"),
+            outcome: ReceiptOutcome::Failed,
+            reason_code: Some("bubble_send_failed".to_owned()),
+            detail: Some(detail.to_owned()),
+            termination_reason: None,
+            progress: delivered_units.map(|d| d as f32 / 2.0),
+            delivered_units,
+            h_act: None,
+        });
+        rec
+    };
+
+    let failed = make_turn_failed("act-1");
+    let zero_sent = make_receipt("act-1", Some(0), "nothing was sent: disconnected");
+    assert!(
+        dispatch::app_was_away(&failed, &[failed.clone(), zero_sent]),
+        "zero delivered units with not-sent prefix must be owed again"
+    );
+
+    let partial = make_receipt("act-1", Some(1), "nothing was sent: bubble 2 failed");
+    assert!(
+        !dispatch::app_was_away(&failed, &[failed.clone(), partial]),
+        "partial multi-bubble delivery must never be owed again"
+    );
+
+    let uncertain = make_receipt("act-1", Some(0), "the phone is off: Broken pipe");
+    assert!(
+        !dispatch::app_was_away(&failed, &[failed.clone(), uncertain]),
+        "uncertain failure without not-sent prefix must stay a plain failure"
+    );
+}
