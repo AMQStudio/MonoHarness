@@ -339,6 +339,7 @@ pub struct BodyConnection {
     /// Per capability, the JSON pointer to what it works on in its payload.
     resources: BTreeMap<String, String>,
     outbound_tx: mpsc::Sender<String>,
+    close_writer: tokio::sync::watch::Sender<bool>,
     pending_rpcs: PendingRpcMap,
     next_rpc_id: Arc<AtomicI64>,
     alive: Arc<AtomicBool>,
@@ -481,6 +482,7 @@ impl BodyConnection {
             };
         }
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.close_writer.send(true);
     }
 }
 
@@ -3111,6 +3113,7 @@ mod tests {
             concurrent: false,
             resources: BTreeMap::new(),
             outbound_tx: mpsc::channel(1).0,
+            close_writer: tokio::sync::watch::channel(false).0,
             pending_rpcs: PendingRpcMap::default(),
             next_rpc_id: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
@@ -3183,5 +3186,89 @@ mod tests {
         }
         assert_eq!(notes.get(&ActionId::new("1")), None);
         assert_eq!(notes.remove(&ActionId::new("3")), Some(3));
+    }
+
+    #[tokio::test]
+    async fn body_shutdown_closes_writer_after_reply() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (gw_read, mut body_write) = tokio::io::duplex(4096);
+        let (body_read, gw_write) = tokio::io::duplex(4096);
+
+        let body_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(body_read);
+            let mut line = String::new();
+            let mut saw_shutdown = false;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.expect("body read");
+                if n == 0 {
+                    return saw_shutdown;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                if req["method"] == "body/shutdown" {
+                    saw_shutdown = true;
+                }
+                let reply = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": { "accepted": true },
+                });
+                body_write
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .expect("body write");
+                body_write.flush().await.expect("body flush");
+            }
+        });
+
+        let (outbound_tx, outbound_rx) = mpsc::channel::<String>(4);
+        let (close_writer, close_rx) = tokio::sync::watch::channel(false);
+        let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let next_rpc_id = Arc::new(AtomicI64::new(1));
+        connect::spawn_ndjson_writer(gw_write, outbound_rx, Arc::clone(&alive), close_rx);
+
+        let pending_r = Arc::clone(&pending_rpcs);
+        let reader_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(gw_read);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.expect("gw read") > 0 {
+                let resp: monoharness_protocol::Waist2Response<serde_json::Value> =
+                    serde_json::from_str(line.trim()).expect("resp json");
+                if let Some(monoharness_protocol::RpcId::Int(id)) = resp.id
+                    && let Some(tx) = pending_r
+                        .lock_unpoisoned("pending")
+                        .remove(&RpcKey::Int(id))
+                {
+                    let _ = tx.send(Ok(resp.result.unwrap_or(serde_json::Value::Null)));
+                }
+                line.clear();
+            }
+        });
+
+        let conn = BodyConnection {
+            body_id: BodyId::new("test-body"),
+            run_nonce: 1,
+            places: Vec::new(),
+            capabilities: Vec::new(),
+            concurrent: false,
+            resources: BTreeMap::new(),
+            outbound_tx,
+            close_writer,
+            pending_rpcs,
+            next_rpc_id,
+            alive,
+        };
+        let clock = crate::SystemClock;
+        conn.shutdown(Some("test".to_owned()), 1_000, &clock).await;
+
+        let saw_shutdown = tokio::time::timeout(std::time::Duration::from_secs(1), body_task)
+            .await
+            .expect("writer half must reach EOF right after body/shutdown reply")
+            .expect("body task join");
+        assert!(saw_shutdown);
+        drop(conn);
+        reader_task.abort();
     }
 }

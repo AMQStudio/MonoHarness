@@ -111,6 +111,11 @@
 
 ### Fixed
 
+- Stopping MonoHarness is no longer held up for seconds when the built-in workspace is running or
+  while the memory model is still loading. The workspace now exits by itself after answering
+  `body/shutdown`, Gateway closes a plugin's input right after `body/shutdown` so plugins that wait
+  for end of input also exit without being killed after two seconds, and `web` and `serve` finish
+  without waiting for a background model load whose result is no longer needed.
 - A model that repeats the same successful call with the same result (three times or more in a row)
   now counts as a step without progress, so the turn ends like other stuck turns instead of running
   until somebody presses Stop. Polling a background job that still runs is not counted.

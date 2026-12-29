@@ -87,7 +87,7 @@ pub(crate) fn cmd_web(
     let web_port = args.port;
     let dev_proxy = args.dev_proxy.clone();
 
-    rt.block_on(async move {
+    let result = rt.block_on(async move {
         let BootedGateway {
             runtime,
             store_dir,
@@ -173,5 +173,9 @@ pub(crate) fn cmd_web(
             let _ = err.flush();
         }
         Ok(0)
-    })
+    });
+    // Web, supervisor, admin, runtime, and WAL checkpoints have already finished above; do not
+    // block exit on detached blocking work such as an in-flight local embedder load.
+    rt.shutdown_background();
+    result
 }

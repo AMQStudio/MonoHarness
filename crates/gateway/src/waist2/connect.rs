@@ -67,11 +67,12 @@ impl BodyRouter {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (outbound_tx, outbound_rx) = mpsc::channel::<String>(DEFAULT_BOUNDED_QUEUE_CAP);
+        let (close_writer, close_rx) = tokio::sync::watch::channel(false);
         let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let next_rpc_id = Arc::new(AtomicI64::new(1));
 
-        spawn_ndjson_writer(writer, outbound_rx, Arc::clone(&alive));
+        spawn_ndjson_writer(writer, outbound_rx, Arc::clone(&alive), close_rx);
 
         let body_slot: Arc<Mutex<Option<BodyId>>> = Arc::new(Mutex::new(expected_body_id.clone()));
 
@@ -142,6 +143,7 @@ impl BodyRouter {
             concurrent: false,
             resources: BTreeMap::new(),
             outbound_tx: outbound_tx.clone(),
+            close_writer: close_writer.clone(),
             pending_rpcs: Arc::clone(&pending_rpcs),
             next_rpc_id: Arc::clone(&next_rpc_id),
             alive: Arc::clone(&alive),
@@ -245,6 +247,7 @@ impl BodyRouter {
             concurrent: discover_val["_meta"]["concurrent"] == true,
             resources: BTreeMap::new(),
             outbound_tx,
+            close_writer,
             pending_rpcs,
             next_rpc_id,
             alive: Arc::clone(&alive),
@@ -324,11 +327,12 @@ impl BodyRouter {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (outbound_tx, outbound_rx) = mpsc::channel::<String>(DEFAULT_BOUNDED_QUEUE_CAP);
+        let (close_writer, close_rx) = tokio::sync::watch::channel(false);
         let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let next_rpc_id = Arc::new(AtomicI64::new(1));
 
-        spawn_ndjson_writer(writer, outbound_rx, Arc::clone(&alive));
+        spawn_ndjson_writer(writer, outbound_rx, Arc::clone(&alive), close_rx);
 
         let mut caps = discover.capabilities;
         sort_capabilities(&mut caps);
@@ -387,6 +391,7 @@ impl BodyRouter {
             concurrent: false,
             resources: BTreeMap::new(),
             outbound_tx,
+            close_writer,
             pending_rpcs,
             next_rpc_id,
             alive,
@@ -447,21 +452,38 @@ fn drop_pending_rpcs(pending: &PendingRpcMap) {
 
 /// Writes each outbound line to the body, newline-terminated; a write failure marks the
 /// connection dead.
-fn spawn_ndjson_writer<W>(
+pub(super) fn spawn_ndjson_writer<W>(
     mut writer: W,
     mut outbound_rx: mpsc::Receiver<String>,
     alive: Arc<AtomicBool>,
+    mut close_rx: tokio::sync::watch::Receiver<bool>,
 ) where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        while let Some(line) = outbound_rx.recv().await {
-            if writer.write_all(line.as_bytes()).await.is_err()
-                || writer.write_all(b"\n").await.is_err()
-                || writer.flush().await.is_err()
-            {
-                alive.store(false, Ordering::SeqCst);
-                break;
+        if *close_rx.borrow() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                biased;
+                changed = close_rx.changed() => {
+                    if changed.is_err() || *close_rx.borrow() {
+                        break;
+                    }
+                }
+                maybe_line = outbound_rx.recv() => {
+                    let Some(line) = maybe_line else {
+                        break;
+                    };
+                    if writer.write_all(line.as_bytes()).await.is_err()
+                        || writer.write_all(b"\n").await.is_err()
+                        || writer.flush().await.is_err()
+                    {
+                        alive.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
             }
         }
     });

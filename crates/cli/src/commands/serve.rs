@@ -149,7 +149,7 @@ pub fn run_serve_with_provider(
         load_plugin_env_secrets(&loaded.paths.secrets_path).map_err(|e| e.to_string())?;
     let exit_after_ms = args.exit_after_ms;
 
-    rt.block_on(async move {
+    let result = rt.block_on(async move {
         let BootedGateway {
             runtime,
             store_dir,
@@ -420,5 +420,9 @@ pub fn run_serve_with_provider(
             let _ = err.flush();
         }
         Ok(0)
-    })
+    });
+    // Supervisor, admin, runtime, and WAL checkpoints have already finished above; do not
+    // block exit on detached blocking work such as an in-flight local embedder load.
+    rt.shutdown_background();
+    result
 }
