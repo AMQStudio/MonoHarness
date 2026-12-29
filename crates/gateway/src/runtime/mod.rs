@@ -2202,13 +2202,64 @@ fn maybe_trigger_takeover_catchup(
     let end_ms = now.as_millis();
     let Ok(events) = soul.core.store().read_place_tail(
         place,
-        &[EventKind::Percept, EventKind::Action],
+        &[
+            EventKind::Percept,
+            EventKind::Action,
+            EventKind::Receipt,
+            EventKind::Failure,
+        ],
         None,
-        250,
+        500,
     ) else {
         return false;
     };
+    let mut done_speak_actions: std::collections::HashSet<ActionId> =
+        std::collections::HashSet::new();
+    let mut stopped_for_owner = false;
+    for ev in &events {
+        match (&ev.kind, &ev.detail) {
+            (
+                EventKind::Receipt,
+                Some(monoharness_core::EventDetail::Receipt {
+                    action_id,
+                    capability_id,
+                    outcome,
+                    reason_code,
+                    ..
+                }),
+            ) => {
+                if capability_id.as_str() == "chat.speak"
+                    && *outcome == monoharness_protocol::ReceiptOutcome::Done
+                {
+                    done_speak_actions.insert(action_id.clone());
+                }
+                if reason_code.as_deref() == Some("owner_is_talking") {
+                    stopped_for_owner = true;
+                }
+            }
+            (EventKind::Failure, Some(monoharness_core::EventDetail::Failure { detail, .. }))
+                if detail == crate::provider::CANCELLED_BY_OWNER =>
+            {
+                stopped_for_owner = true;
+            }
+            _ => {}
+        }
+    }
     let mut last_assistant_speak_ms = 0u64;
+    for ev in &events {
+        if ev.kind == EventKind::Action
+            && let Some(monoharness_core::EventDetail::Action {
+                action_id,
+                capability_id,
+                ..
+            }) = &ev.detail
+            && capability_id.as_str() == "chat.speak"
+            && done_speak_actions.contains(action_id)
+        {
+            last_assistant_speak_ms = last_assistant_speak_ms.max(ev.timestamp_ms.as_millis());
+        }
+    }
+
     let mut window_messages: Vec<(bool, String, String)> = Vec::new();
     let mut latest_inbound: Option<EventRecord> = None;
     let mut latest_inbound_ms = 0u64;
@@ -2216,20 +2267,10 @@ fn maybe_trigger_takeover_catchup(
     let mut chat_title: Option<String> = None;
 
     for ev in &events {
+        if ev.kind != EventKind::Percept {
+            continue;
+        }
         let ts = ev.timestamp_ms.as_millis();
-        if ev.kind == EventKind::Action {
-            if matches!(
-                &ev.detail,
-                Some(monoharness_core::EventDetail::Action { capability_id, .. })
-                    if capability_id.as_str() == "chat.speak"
-            ) {
-                last_assistant_speak_ms = last_assistant_speak_ms.max(ts);
-            }
-            continue;
-        }
-        if ts < start_ms || ts > end_ms {
-            continue;
-        }
         let parsed: serde_json::Value =
             serde_json::from_slice(ev.payload.as_bytes()).unwrap_or_default();
         if parsed["history"].as_bool() == Some(true)
@@ -2238,13 +2279,19 @@ fn maybe_trigger_takeover_catchup(
         {
             continue;
         }
+        let from_me =
+            monoharness_valve::AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
+                .from_me;
+        let in_window = ts >= start_ms && ts <= end_ms;
+        let dropped_before_takeover =
+            !from_me && stopped_for_owner && ts > last_assistant_speak_ms && ts < start_ms;
+        if !in_window && !dropped_before_takeover {
+            continue;
+        }
         let text = extract_plain_message_text(ev.payload.as_bytes());
         if text.is_empty() {
             continue;
         }
-        let from_me =
-            monoharness_valve::AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
-                .from_me;
         let sender = if from_me {
             "Owner".to_owned()
         } else {

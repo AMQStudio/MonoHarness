@@ -780,13 +780,38 @@ pub(super) fn dispatch_step_effects(
                 }
             }
             Effect::Dispatch(action) => {
-                // Drop any assistant reply that raced with the owner taking over the chat.
+                // Drop any assistant reply that raced with the owner taking over the chat, and
+                // settle it with a refusal receipt so no turn stays open and catch-up can answer.
                 if action.capability_id.as_str() == "chat.speak"
                     && action.places.iter().any(|p| {
                         crate::concierge::chats::is_connected_app(p.as_str())
                             && soul.doors.takeover_for(p, now).is_some()
                     })
                 {
+                    let refusal = crate::seams::refusal(
+                        &action.action_id,
+                        &action.capability_id,
+                        "owner_is_talking",
+                        "owner holds this conversation".to_owned(),
+                        action.h_act.clone(),
+                        now,
+                    );
+                    let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
+                    if let Err(err) = ctx.ingress.try_submit_for_soul(
+                        Some(origin_soul),
+                        Input::Receipt(refusal),
+                        None,
+                    ) {
+                        ctx.diagnostics.log(
+                            now,
+                            LogLevel::Warn,
+                            "gateway.takeover",
+                            &format!(
+                                "failed to settle dropped reply {}: {err}",
+                                action.action_id
+                            ),
+                        );
+                    }
                     ctx.diagnostics.log(
                         now,
                         LogLevel::Info,

@@ -368,3 +368,194 @@ fn a_daily_schedule_runs_once_on_a_day_whose_clock_is_changed() {
         at("2026-03-30T00:30:00Z")
     );
 }
+
+#[test]
+fn dropped_chat_speak_receipt_triggers_catchup_and_done_receipt_does_not() {
+    use monoharness_core::{EventDetail, EventKind};
+    use monoharness_protocol::{CapabilityId, OpaquePayload, ReceiptOutcome, Taint};
+
+    let make_soul = || {
+        let core = Core::open(Box::new(monoharness_core::MemStore::new()) as Box<dyn Store + Send>, CoreConfig::default())
+            .expect("core");
+        let doors = Box::new(monoharness_core::NoopDoors);
+        Soul {
+            core,
+            doors,
+            language: "en".to_owned(),
+            budget: DailyBudgetTracker::new(Time::from_millis(0), None),
+            epoch: None,
+        }
+    };
+    let make_ctx = || {
+        let ingress = IngressQueue::new();
+        let (_c_tx, control_rx) = mpsc::channel(4);
+        let (_u_tx, usage_rx) = mpsc::channel(4);
+        let diag = DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default());
+        let cues = CueRecorder::new();
+        let clock: Arc<dyn Clock> = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(20_000)));
+        let router = BodyRouter::new(
+            ingress.clone(),
+            GatewaySeams::default(),
+            diag.clone(),
+            cues.clone(),
+            Arc::clone(&clock),
+            500,
+            500,
+            500,
+            500,
+        );
+        let mut cfg = GatewayConfig::default();
+        cfg.model.model = "m".to_owned();
+        struct DummyProvider;
+        impl ModelProvider for DummyProvider {
+            fn provider_name(&self) -> &str {
+                "dummy"
+            }
+            fn invoke(
+                &self,
+                _req: &monoharness_reason::ModelRequest,
+            ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
+            {
+                unreachable!("not invoked")
+            }
+        }
+        let provider: Arc<dyn ModelProvider> = Arc::new(DummyProvider);
+        let model_exec = GatewayModelExecutor::with_routes(
+            crate::provider::ModelRoutes::single(provider, &cfg),
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), None),
+            diag.clone(),
+            cues,
+            Arc::clone(&clock),
+        );
+        OwnerTaskContext {
+            ingress,
+            control_rx,
+            usage_rx,
+            router,
+            model_exec,
+            budget: DailyBudgetTracker::new(clock.now(), None),
+            diagnostics: diag,
+            clock,
+            stats: OwnershipStats::default(),
+            pre_queue_service: None,
+            guest_notice_cooldown: Default::default(),
+            owed: owed::Owed::default(),
+            burst_debounce_ms: 0,
+            burst_max_wait_ms: 0,
+            soul_data_root: std::path::PathBuf::new(),
+            soul_budgets: Default::default(),
+            base_config: cfg,
+            provider_secrets: Arc::new(std::sync::RwLock::new(Default::default())),
+            main_provider_override: None,
+            promises_snapshot: Arc::new(Mutex::new(Vec::new())),
+            action_owners: Default::default(),
+            written_elsewhere: Default::default(),
+            user_memory: None,
+            plugin_configs: Vec::new(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+            plugin_rbac_enabled: false,
+            soul_supervisors: Default::default(),
+            event_seqs: Arc::new(Mutex::new(Default::default())),
+            souls_changed: tokio::sync::watch::channel(0).0,
+            channels: Arc::new(Mutex::new(crate::channels::ChannelStore::default())),
+            pending_peer_forwards: Vec::new(),
+            soul_health: crate::provider::SoulHealthTracker::default(),
+            pending_progress_checks: Vec::new(),
+            silent_notified_places: Default::default(),
+            pending_owner_notices: Vec::new(),
+        }
+    };
+
+    let place = PlaceId::new("customchat:dm:6281100001");
+    let ended = monoharness_valve::PlaceTakeover {
+        started_at: Time::from_millis(10_000),
+        expires_at: Time::from_millis(900_000),
+        duration_minutes: 15,
+        source: monoharness_valve::TakeoverSource::Explicit,
+    };
+
+    let append_turn = |soul: &mut Soul, outcome: ReceiptOutcome, reason: Option<&str>| {
+        let mut msg = EventRecord::new_root(
+            EventKind::Percept,
+            Time::from_millis(5_000),
+            ActorId::new("guest"),
+            place.clone(),
+            Audience::new([ActorId::new("guest"), ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("guest")),
+            Taint::Untrusted,
+            Default::default(),
+            OpaquePayload::from_bytes(br#"{"type":"text","text":"Halo?"}"#.to_vec()),
+            vec![],
+            None,
+        );
+        msg.detail = None;
+        soul.core.store_mut().append(msg).unwrap();
+
+        let mut act = EventRecord::new_root(
+            EventKind::Action,
+            Time::from_millis(11_000),
+            ActorId::new("soul"),
+            place.clone(),
+            Audience::new([ActorId::new("guest"), ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("soul")),
+            Taint::Trusted,
+            Default::default(),
+            OpaquePayload::from_bytes(b"hi".to_vec()),
+            vec![],
+            None,
+        );
+        act.detail = Some(EventDetail::Action {
+            action_id: ActionId::new("act-1"),
+            capability_id: CapabilityId::new("chat.speak"),
+            correlation_id: None,
+            h_act: None,
+        });
+        soul.core.store_mut().append(act).unwrap();
+
+        let mut rec = EventRecord::new_root(
+            EventKind::Receipt,
+            Time::from_millis(11_001),
+            ActorId::new("gateway"),
+            place.clone(),
+            Audience::new([ActorId::new("guest"), ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("gateway")),
+            Taint::Trusted,
+            Default::default(),
+            OpaquePayload::from_bytes(Vec::new()),
+            vec![],
+            None,
+        );
+        rec.detail = Some(EventDetail::Receipt {
+            action_id: ActionId::new("act-1"),
+            capability_id: CapabilityId::new("chat.speak"),
+            outcome,
+            reason_code: reason.map(str::to_owned),
+            detail: None,
+            termination_reason: None,
+            progress: None,
+            delivered_units: None,
+            h_act: None,
+        });
+        soul.core.store_mut().append(rec).unwrap();
+    };
+
+    // Case A: Dropped reply (Refused / owner_is_talking) MUST trigger catch-up for pre-takeover msg.
+    let mut soul_dropped = make_soul();
+    append_turn(&mut soul_dropped, ReceiptOutcome::Refused, Some("owner_is_talking"));
+    let ctx = make_ctx();
+    assert!(
+        maybe_trigger_takeover_catchup(&mut soul_dropped, &ctx, &place, &ended, Time::from_millis(20_000)),
+        "dropped chat.speak must not suppress catch-up"
+    );
+
+    // Case B: Delivered reply (Done) MUST suppress catch-up.
+    let mut soul_done = make_soul();
+    append_turn(&mut soul_done, ReceiptOutcome::Done, None);
+    let ctx2 = make_ctx();
+    assert!(
+        !maybe_trigger_takeover_catchup(&mut soul_done, &ctx2, &place, &ended, Time::from_millis(20_000)),
+        "delivered chat.speak must suppress catch-up"
+    );
+}

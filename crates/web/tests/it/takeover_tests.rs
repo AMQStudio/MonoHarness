@@ -514,3 +514,280 @@ async fn takeover_on_second_assistant_routes_all_handlers_and_stops_in_flight() 
 
     env.rt.shutdown().await;
 }
+
+/// A model provider that blocks the first call until released, letting a test take over mid-flight.
+struct HoldingProvider {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    prompts: Arc<Mutex<Vec<String>>>,
+    hold_next: Arc<std::sync::atomic::AtomicBool>,
+    reply_text: String,
+}
+
+impl monoharness_reason::ModelProvider for HoldingProvider {
+    fn provider_name(&self) -> &str {
+        "holding"
+    }
+
+    fn invoke(
+        &self,
+        req: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        let prompt = format!("{:?}", req.messages);
+        self.prompts.lock().unwrap().push(prompt);
+        if self
+            .hold_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.entered.notify_waiters();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
+            rt.block_on(self.release.notified());
+        }
+        let body = json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": "chat.speak",
+                "places": [APP_PLACE],
+                "people": [],
+                "motivation": 4,
+                "confidence_0_20": 15,
+                "used_ids": [],
+                "payload": self.reply_text,
+            }]
+        })
+        .to_string();
+        let parsed = monoharness_reason::parse_thought_output(&body).expect("parse acts");
+        Ok(monoharness_reason::ModelCallSuccess {
+            output: monoharness_reason::ModelOutput::ThoughtActs(parsed),
+            raw_text: body,
+            record: monoharness_reason::ModelCallRecord {
+                request_id: req.request_id,
+                purpose: req.purpose,
+                provider: "holding".to_owned(),
+                model: req.model.clone(),
+                usage: Some(monoharness_reason::TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    total_tokens: 15,
+                }),
+                latency_ms: 1,
+                outcome: monoharness_reason::CallOutcome::Success,
+                strict_schema: true,
+            },
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn cancelled_in_flight_reply_triggers_catchup_once_and_respects_owner_answer() {
+    let t0 = 1_700_000_000_000u64;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let hold_next = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let provider = Arc::new(HoldingProvider {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+        prompts: Arc::clone(&prompts),
+        hold_next: Arc::clone(&hold_next),
+        reply_text: "Catch-up answer".to_owned(),
+    });
+    let (env, clock) = common::boot_valve_env(t0, provider, true, false).await;
+    let delivered = connect_mock_messaging_body(&env).await;
+    let encoded = "customchat%3Adm%3Aalice";
+
+    // Customer writes BEFORE takeover; assistant starts composing (held inside HoldingProvider).
+    let mut msg1 = monoharness_protocol::Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new(APP_PLACE),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        clock.now(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","text":"Jam berapa buka?","message_id":"m-10"}"#.to_vec(),
+        ),
+    );
+    msg1.taint = Taint::Untrusted;
+    msg1.addressees = vec![ActorId::new("soul")];
+    env.state
+        .owner
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(msg1)))
+        .await
+        .expect("submit m1");
+    let mut started = false;
+    for _ in 0..80 {
+        clock.advance_by(500);
+        if !prompts.lock().unwrap().is_empty() {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(started, "model call 1 must start");
+
+    // Owner takes over while model is still working; release model afterwards.
+    clock.advance_by(1_000);
+    let (st, tk) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tk}");
+    assert_eq!(tk["active"], true);
+    release.notify_waiters();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "in-flight reply must NOT be delivered after takeover"
+    );
+
+    // Owner writes nothing and returns: customer message MUST be answered by catch-up!
+    clock.advance_by(2_000);
+    let (st, ret) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ret}");
+    assert_eq!(
+        ret["catchup_triggered"], true,
+        "dropped/cancelled pre-takeover message must trigger catch-up: {ret}"
+    );
+    let mut got_catchup = false;
+    for _ in 0..80 {
+        clock.advance_by(500);
+        if prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("Catch-up after owner takeover ended") && p.contains("Jam berapa buka?"))
+        {
+            got_catchup = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(got_catchup, "catch-up prompt must include pre-takeover message");
+    for _ in 0..80 {
+        if !delivered.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(delivered.lock().unwrap().len(), 1, "expected 1 catch-up reply");
+
+    // Now test Case 2: reply already delivered -> takeover with nothing written -> NO catch-up!
+    clock.advance_by(5_000);
+    let (st, _) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    clock.advance_by(5_000);
+    let (st, ret2) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ret2}");
+    assert_eq!(
+        ret2["catchup_triggered"], false,
+        "already-answered message must not trigger catch-up again: {ret2}"
+    );
+
+    // Case 3: pre-takeover message dropped while owner answers it during takeover -> catch-up
+    // includes owner answer and NO_REPLY guidance so the assistant stays silent.
+    delivered.lock().unwrap().clear();
+    hold_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    clock.advance_by(5_000);
+    let mut msg2 = monoharness_protocol::Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new(APP_PLACE),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        clock.now(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","text":"Biaya berapa?","message_id":"m-11"}"#.to_vec(),
+        ),
+    );
+    msg2.taint = Taint::Untrusted;
+    msg2.addressees = vec![ActorId::new("soul")];
+    env.state
+        .owner
+        .handle()
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(msg2)))
+        .await
+        .expect("submit m2");
+    let prompts_before_m2 = prompts.lock().unwrap().len();
+    let mut started2 = false;
+    for _ in 0..80 {
+        clock.advance_by(500);
+        if prompts.lock().unwrap().len() > prompts_before_m2 {
+            started2 = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(started2, "model call 2 must start");
+    clock.advance_by(1_000);
+    let (st, _) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/takeover"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    release.notify_waiters();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (st, _) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/owner-reply"),
+        Some(json!({ "text": "Biaya 75 ribu ya." })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    clock.advance_by(2_000);
+    let (st, ret3) = send_json(
+        &env,
+        "POST",
+        &format!("/api/sessions/{encoded}/return"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ret3}");
+    assert_eq!(ret3["catchup_triggered"], true);
+    let mut saw_both = false;
+    for _ in 0..80 {
+        clock.advance_by(500);
+        if prompts.lock().unwrap().iter().any(|p| {
+            p.contains("Biaya berapa?")
+                && p.contains("Owner (answered during takeover): Biaya 75 ribu ya.")
+                && p.contains("NO_REPLY")
+        }) {
+            saw_both = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        saw_both,
+        "catch-up must carry both the pre-takeover question and the owner answer"
+    );
+
+    env.rt.shutdown().await;
+}
