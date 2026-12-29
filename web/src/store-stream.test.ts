@@ -478,6 +478,24 @@ describe("a message that changes while an answer is written", () => {
       await sent;
     }
   });
+
+  it("sends a follow-up in a channel instead of dropping it when one turn finishes while another is still streaming", async () => {
+    streamImpl = () => eventsOf([{ v: 2, turn_id: "", seq: 0, ts: 1, ev: { type: "route_pending", place: "web:test-place", message_id: "99" } } as unknown as StreamEvent]);
+    installFakeClient();
+    const prevConversations = useStore.getState().conversations;
+    useStore.setState({
+      activePlace: "web:test-place",
+      streamingByPlace: { "web:test-place": true },
+      isStreaming: true,
+      conversations: [{ place: "web:test-place", kind: "channel", title: "Panitia", members: ["soul", "nara"], main: "soul", last_message: null, unread_count: 0, active_schedule_count: 0, running: [] }],
+    });
+    try {
+      await useStore.getState().submit("Follow up while Nara still runs");
+      expect(useStore.getState().messages.at(-1)).toMatchObject({ id: "99", role: "user", text: "Follow up while Nara still runs", route: null });
+    } finally {
+      useStore.setState({ conversations: prevConversations, streamingByPlace: {}, isStreaming: false });
+    }
+  });
 });
 
 describe("an app that goes away while a message is sent", () => {

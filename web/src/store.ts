@@ -1714,7 +1714,7 @@ export const useStore = create<State>((set, get) => ({
     const [request] = requestsOf(approvals, place);
     if (request) {
       await get().resolveApproval(request.id, "denied", trimmed);
-    } else if (place && abortControllersByPlace.has(place)) {
+    } else if (place && (abortControllersByPlace.has(place) || selectIsPlaceStreaming(get(), place))) {
       set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
       await sendToOpenTurn(place, trimmed, pending.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
     } else {
