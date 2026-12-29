@@ -158,6 +158,44 @@ pub fn render_budget_exhausted_owner(
     }
 }
 
+/// Owner-only warning emitted once when one assistant reaches 80% of its own daily token limit.
+#[must_use]
+pub fn render_assistant_budget_warning(
+    language: &str,
+    assistant: &str,
+    used: u64,
+    limit: u64,
+    reset_local: &str,
+) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Pemakaian token harian asisten {assistant} sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya di Pengaturan asisten tersebut (`limits.daily_token_budget`)."
+        ),
+        _ => format!(
+            "**Daily token usage for assistant {assistant} is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise that assistant's limit (`limits.daily_token_budget`)."
+        ),
+    }
+}
+
+/// Owner-only notice emitted once when one assistant reaches its own daily token limit.
+#[must_use]
+pub fn render_assistant_budget_exhausted_owner(
+    language: &str,
+    assistant: &str,
+    used: u64,
+    limit: u64,
+    reset_local: &str,
+) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Batas token harian asisten {assistant} sudah tercapai ({used}/{limit}).** Pesan untuk asisten ini ditahan dulu sampai pukul {reset_local}, atau segera setelah kamu menaikkan `limits.daily_token_budget` untuk asisten ini."
+        ),
+        _ => format!(
+            "**Daily token limit reached for assistant {assistant} ({used}/{limit}).** Messages for this assistant are queued until {reset_local}, or until you raise its `limits.daily_token_budget`."
+        ),
+    }
+}
+
 /// Renders a concise user-visible gateway notice in the configured language (`"id"` or `"en"`,
 /// falling back cleanly to `"en"` for any unknown value).
 #[must_use]

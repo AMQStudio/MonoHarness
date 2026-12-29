@@ -35,6 +35,22 @@
 - What assistants share about you no longer holds unreadable bytes. They were added when two assistants
   spoke with each other, and every answer paid for them.
 
+### Fixes
+
+- Taking over a connected-app chat from the web (status, start, owner reply, return, session view,
+  cancel, fork, approvals, and plugin context) now finds the assistant that holds the app instead
+  of falling back to the default assistant, and drops any in-flight reply that raced with takeover
+  (AMQ-51).
+- `model.daily_token_budget` now counts all assistants together in one tracker seeded from every
+  assistant log at startup, while each assistant tracks its own calls against its own
+  `limits.daily_token_budget` (including the default assistant on `/api/usage?soul_id=`). Every call
+  (answers, summaries, classify, and late results) counts once in each tracker, 80% and 100%
+  notices fire once per limit, task quarter shares follow the smaller remainder, and the raise
+  button lifts whichever limit was reached (AMQ-52).
+- `board.manage` now counts `add`, `update`, and `remove` as changes and `list` as reading in the
+  work summary; reading a draft with `system.plugin_write` without `code` or `edits` counts as
+  reading (AMQ-50).
+
 ### Groups
 
 - In a group that an assistant may answer, it stays silent while the model cannot say who is meant.

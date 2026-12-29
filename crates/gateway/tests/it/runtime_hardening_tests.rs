@@ -1229,3 +1229,361 @@ fn gateway_sync_util_recovers_poisoned_locks_without_panicking() {
     *write_unpoisoned(&rw, "it.rw.write") = 30;
     assert_eq!(*read_unpoisoned(&rw, "it.rw.read2"), 30);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn daily_token_budget_tracks_whole_app_and_per_assistant_across_live_and_restart() {
+    let tmp = TempDir::new().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let day1_ts = 100 * 86_400_000 + 10_000;
+
+    let mut cfg = mock_config("budget-multi");
+    cfg.data_dir = Some(data_dir.clone());
+    cfg.model.daily_token_budget = Some(1_000);
+
+    let make_reply = |text: &str, total: u64| ScriptedReply::RawText {
+        text: think_reply_json(text),
+        usage: TokenUsage {
+            input_tokens: total - 10,
+            output_tokens: 10,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            total_tokens: total,
+        },
+        latency_ms: 1,
+    };
+
+    let make_owner = |handle: monoharness_gateway::GatewayHandle,
+                      cfg: monoharness_gateway::GatewayConfig,
+                      data_dir: &std::path::Path| {
+        let log = monoharness_gateway::RunLog::new(
+            Arc::clone(handle.clock()),
+            handle.diagnostics().clone(),
+            None,
+        );
+        let sup = monoharness_gateway::PluginSupervisor::new(
+            handle.clone(),
+            monoharness_gateway::PluginEnvContext {
+                config_dir: None,
+                data_dir: Some(data_dir.to_path_buf()),
+                rbac_enabled: false,
+                plugin_env: Default::default(),
+            },
+            Arc::clone(handle.clock()),
+            log.clone(),
+            monoharness_gateway::RestartPolicy::default(),
+            vec![],
+        );
+        monoharness_gateway::GatewayOwner::new(monoharness_gateway::OwnerParams {
+            handle,
+            supervisor: sup,
+            runlog: log,
+            mode: monoharness_gateway::OwnerMode::Serve,
+            config: cfg,
+            config_path: data_dir.join("monoharness.toml"),
+            secrets_path: data_dir.join("secrets.toml"),
+            data_dir: data_dir.to_path_buf(),
+            owner_actor: ActorId::new("per_owner"),
+        })
+    };
+
+    let make_doors = |cfg: &monoharness_gateway::GatewayConfig, now: Time| {
+        let owner_actor = ActorId::new("per_owner");
+        let mut snap = monoharness_gateway::build_valve_snapshot(
+            cfg.policy_sections(),
+            &owner_actor,
+            now,
+        );
+        snap.known_actors.insert(ActorId::new("soul"));
+        let valve_cfg = monoharness_gateway::build_valve_config(cfg.policy_sections());
+        monoharness_gateway::ValveDoorController::new(
+            monoharness_valve::Valve::with_default_policies(valve_cfg, snap).expect("valve"),
+        )
+    };
+
+    // Boot #1: default soul uses 300, second soul ("clinic") uses 400 + 100 classify live -> app 800, soul 300, clinic 500.
+    {
+        let provider = Arc::new(ScriptedModelProvider::from_replies([
+            make_reply("default-1", 300),
+            make_reply("clinic-1", 400),
+            ScriptedReply::RawText {
+                text: json!({ "label": "weigh" }).to_string(),
+                usage: TokenUsage {
+                    input_tokens: 90,
+                    output_tokens: 10,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    total_tokens: 100,
+                },
+                latency_ms: 1,
+            },
+        ]));
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(day1_ts)));
+        let rt = GatewayRuntime::start_segmented(
+            cfg.clone(),
+            &ProviderSecrets::default(),
+            data_dir.clone(),
+            CoreConfig::default(),
+            make_doors(&cfg, clock.now()),
+            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(provider)),
+        )
+        .await
+        .expect("start boot 1");
+
+        let owner = make_owner(rt.handle(), cfg.clone(), &data_dir);
+        owner
+            .souls_create(&json!({
+                "idempotency_key": "create-clinic-1",
+                "soul_id": "clinic",
+                "display_name": "Clinic",
+                "config_patch": { "limits": { "daily_token_budget": 600 } }
+            }))
+            .expect("create clinic");
+
+        // Turn on default soul (300 tokens).
+        let p_default = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts,
+            "hello default",
+        );
+        rt.handle()
+            .submit_and_wait(Input::Percept(Box::new(p_default)))
+            .await
+            .expect("default turn");
+        for _ in 0..200 {
+            if owner.usage_get()["budget"]["used"].as_u64() == Some(300) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Turn on clinic soul (400 tokens).
+        let mut p_clinic = make_chat_percept(
+            "web:clinic",
+            "per_owner",
+            &["per_owner", "clinic"],
+            day1_ts + 1_000,
+            "hello clinic",
+        );
+        p_clinic.addressees = vec![ActorId::new("clinic")];
+        let clinic_outcome = rt
+            .handle()
+            .submit_and_wait_to_soul("clinic", Input::Percept(Box::new(p_clinic)))
+            .await
+            .expect("clinic turn");
+        for _ in 0..200 {
+            if owner.usage_get()["budget"]["used"].as_u64() == Some(700) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            owner.usage_get()["budget"]["used"],
+            json!(700),
+            "clinic outcome={clinic_outcome:?}, clinic_events={:?}",
+            rt.handle().read_events_for_soul(Some("clinic")).await
+        );
+
+        // Classify call on clinic soul (100 tokens).
+        let (cls_prov, cls_model) = rt
+            .handle()
+            .metered_classify_route_for_soul(Some("clinic"))
+            .expect("clinic classify route");
+        cls_prov
+            .invoke(&ModelRequest::text(
+                EventId::new(0),
+                ModelPurpose::Classify,
+                cls_model,
+                "sys",
+                "weigh",
+            ))
+            .expect("classify call");
+
+        for _ in 0..200 {
+            if owner.usage_get()["budget"]["used"].as_u64() == Some(800) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Whole app: 300 + 400 + 100 = 800 / 1000.
+        assert_eq!(owner.usage_get()["budget"]["used"], json!(800));
+        assert_eq!(owner.usage_get()["budget"]["limit"], json!(1_000));
+        // Default soul alone: 300 (NOT 800!), no own limit.
+        let default_usage = owner.usage_get_soul(Some("soul")).expect("default usage");
+        assert_eq!(default_usage["budget"]["used"], json!(300));
+        assert_eq!(default_usage["budget"]["limit"], serde_json::Value::Null);
+        // Clinic soul alone: 400 + 100 = 500 / 600 (83% -> >= 80%).
+        let clinic_usage = owner.usage_get_soul(Some("clinic")).expect("clinic usage");
+        assert_eq!(clinic_usage["budget"]["used"], json!(500));
+        assert_eq!(clinic_usage["budget"]["limit"], json!(600));
+
+        // 80% warning must fire ONCE for whole-app cap (on default soul), NOT on clinic for the app cap.
+        let mut clinic_events = Vec::new();
+        let mut app_warnings_on_default = 0;
+        let mut own_warnings_on_clinic = 0;
+        for _ in 0..200 {
+            let default_events = rt
+                .handle()
+                .read_events_for_soul(Some("soul"))
+                .await
+                .expect("soul events");
+            clinic_events = rt
+                .handle()
+                .read_events_for_soul(Some("clinic"))
+                .await
+                .expect("clinic events");
+            app_warnings_on_default = default_events
+                .iter()
+                .filter(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains("800/1000"))
+                .count();
+            own_warnings_on_clinic = clinic_events
+                .iter()
+                .filter(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains("500/600"))
+                .count();
+            if app_warnings_on_default == 1 && own_warnings_on_clinic == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let app_warnings_on_clinic = clinic_events
+            .iter()
+            .filter(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains("800/1000"))
+            .count();
+        assert_eq!(app_warnings_on_default, 1, "expected 1 app 80% warning on default");
+        assert_eq!(own_warnings_on_clinic, 1, "expected 1 own 80% warning on clinic");
+        assert_eq!(app_warnings_on_clinic, 0, "app warning must not repeat on clinic");
+
+        rt.shutdown().await;
+    }
+
+    // Boot #2 on same UTC day: numbers must be identical after restart (no loss, no double-count).
+    {
+        let provider2 = Arc::new(ScriptedModelProvider::from_replies([
+            make_reply("clinic-2", 120),
+            make_reply("default-still-open", 10),
+            make_reply("clinic-after-raise", 50),
+        ]));
+        let clock2 = Arc::new(VirtualClock::new(Time::from_millis(day1_ts + 10_000)));
+        let rt2 = GatewayRuntime::start_segmented(
+            cfg.clone(),
+            &ProviderSecrets::default(),
+            data_dir.clone(),
+            CoreConfig::default(),
+            make_doors(&cfg, clock2.now()),
+            runtime_options(&ProviderSecrets::default(), clock2.clone(), Some(provider2)),
+        )
+        .await
+        .expect("start boot 2");
+
+        let owner2 = make_owner(rt2.handle(), cfg.clone(), &data_dir);
+        assert_eq!(owner2.usage_get()["budget"]["used"], json!(800));
+        assert_eq!(owner2.usage_get()["budget"]["limit"], json!(1_000));
+        let default2 = owner2.usage_get_soul(Some("soul")).expect("default usage 2");
+        assert_eq!(default2["budget"]["used"], json!(300));
+        let clinic2 = owner2.usage_get_soul(Some("clinic")).expect("clinic usage 2");
+        assert_eq!(clinic2["budget"]["used"], json!(500));
+        assert_eq!(clinic2["budget"]["limit"], json!(600));
+
+        // Clinic uses 120 -> clinic hits 620/600 (exhausted!), app hits 920/1000 (still open).
+        let mut p_clinic2 = make_chat_percept(
+            "web:clinic",
+            "per_owner",
+            &["per_owner", "clinic"],
+            day1_ts + 11_000,
+            "another clinic turn",
+        );
+        p_clinic2.addressees = vec![ActorId::new("clinic")];
+        rt2.handle()
+            .submit_and_wait_to_soul("clinic", Input::Percept(Box::new(p_clinic2)))
+            .await
+            .expect("clinic turn 2");
+        for _ in 0..200 {
+            if owner2.usage_get()["budget"]["used"].as_u64() == Some(920) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(owner2.usage_get()["budget"]["used"], json!(920));
+        assert_eq!(
+            owner2.usage_get_soul(Some("clinic")).unwrap()["budget"]["used"],
+            json!(620)
+        );
+
+        // Clinic is now blocked by its own 600 cap, so a further message makes NO model call.
+        let mut p_clinic_blocked = make_chat_percept(
+            "web:clinic",
+            "per_owner",
+            &["per_owner", "clinic"],
+            day1_ts + 12_000,
+            "blocked clinic turn",
+        );
+        p_clinic_blocked.addressees = vec![ActorId::new("clinic")];
+        let blocked_out = rt2
+            .handle()
+            .submit_and_wait_to_soul("clinic", Input::Percept(Box::new(p_clinic_blocked)))
+            .await
+            .expect("clinic blocked turn");
+        assert_eq!(blocked_out.effects_spawned, 0, "clinic must stop at 620/600");
+
+        // Default soul is still under the whole-app 1000 cap (920/1000) and answers normally.
+        let p_default2 = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 13_000,
+            "default still open",
+        );
+        rt2.handle()
+            .submit_and_wait(Input::Percept(Box::new(p_default2)))
+            .await
+            .expect("default turn 2");
+        for _ in 0..200 {
+            if owner2.usage_get()["budget"]["used"].as_u64() == Some(930) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(owner2.usage_get()["budget"]["used"], json!(930));
+
+        // Raising clinic's own limit resumes clinic answering immediately.
+        let clinic_epoch = owner2
+            .souls_get(&json!({ "soul_id": "clinic" }))
+            .expect("get clinic")["epoch"]
+            .as_u64()
+            .expect("epoch");
+        owner2
+            .souls_update(&json!({
+                "soul_id": "clinic",
+                "expected_epoch": clinic_epoch,
+                "config_patch": { "limits": { "daily_token_budget": 1_000 } }
+            }))
+            .await
+            .expect("raise clinic limit");
+        let mut p_clinic_resumed = make_chat_percept(
+            "web:clinic",
+            "per_owner",
+            &["per_owner", "clinic"],
+            day1_ts + 14_000,
+            "resumed clinic turn",
+        );
+        p_clinic_resumed.addressees = vec![ActorId::new("clinic")];
+        rt2.handle()
+            .submit_and_wait_to_soul("clinic", Input::Percept(Box::new(p_clinic_resumed)))
+            .await
+            .expect("clinic resumed turn");
+        for _ in 0..200 {
+            if owner2.usage_get()["budget"]["used"].as_u64() == Some(980) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(owner2.usage_get()["budget"]["used"], json!(980));
+        assert_eq!(
+            owner2.usage_get_soul(Some("clinic")).unwrap()["budget"]["used"],
+            json!(670)
+        );
+        rt2.shutdown().await;
+    }
+}

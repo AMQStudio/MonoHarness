@@ -468,6 +468,8 @@ impl GatewayOwner {
             }
         }
         let changed = self.update_soul_record(&params)?;
+        let cfg = self.config.lock_unpoisoned("config lock").clone();
+        let _ = self.handle.reload_valve(&cfg).await;
         let name = changed["display_name"].as_str().unwrap_or_default();
         self.note_change(Did::Changed, Thing::Assistant, name, &about);
         Ok(changed)

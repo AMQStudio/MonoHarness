@@ -81,6 +81,25 @@ fn capability_pattern_covers(cover: &str, entry: &str) -> bool {
     }
 }
 
+/// An assistant's own daily token cap (`limits.daily_token_budget`, capped by its own
+/// `model.daily_token_budget` if set). `None` means it is held only by the whole-app cap.
+pub(super) fn soul_own_daily_token_budget(rec: &crate::souls::SoulRecord) -> Option<u64> {
+    let from_model = rec
+        .config_redacted
+        .get("model")
+        .and_then(|m| m.get("daily_token_budget"))
+        .and_then(serde_json::Value::as_u64);
+    let from_limits = rec
+        .config_redacted
+        .get("limits")
+        .and_then(|l| l.get("daily_token_budget"))
+        .and_then(serde_json::Value::as_u64);
+    match (from_model, from_limits) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Applies per-soul `rbac.allow`/`rbac.deny` as a strictly narrowing layer:
 /// role allows survive only when covered by a soul allow pattern; soul deny
 /// patterns are unioned (deny is evaluated before allow/tier grants in Valve).
@@ -748,14 +767,15 @@ pub(super) async fn ensure_soul_bundle(
     doors.replay_from_store_events(&existing_events);
     doors.sync_state_epoch(core.state().epoch);
     args.model_exec.set_soul_render_config(target, &eff_cfg);
+    let own_limit = soul_own_daily_token_budget(&rec);
     let budget = {
         let mut guard = args.soul_budgets.lock_unpoisoned("soul budgets lock");
         let tracker = guard.entry(target.to_owned()).or_insert_with(|| {
-            let t = DailyBudgetTracker::new(args.now, eff_cfg.model.daily_token_budget);
-            seed_budget_from_events(&t, &existing_events, args.now);
+            let t = DailyBudgetTracker::new(args.now, own_limit);
+            super::dispatch::seed_budget_from_events(&t, &existing_events, args.now);
             t
         });
-        tracker.set_limit(eff_cfg.model.daily_token_budget);
+        tracker.set_limit(own_limit);
         tracker.clone()
     };
     souls.insert(

@@ -88,27 +88,66 @@ pub(super) fn is_budget_exhausted_event(ev: &EventRecord) -> bool {
     }
 }
 
-/// Seeds a once-per-`(utc_day, limit)` owner notice into `web:{soul_id}` when daily token usage
-/// crosses 80% or 100%.
-pub(super) fn seed_budget_threshold_notice(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BudgetScope {
+    App,
+    Assistant,
+}
+
+/// Picks whichever daily token cap is tighter: exhausted first, otherwise smaller headroom.
+pub(super) fn effective_budget(
+    app: &DailyBudgetTracker,
+    own: &DailyBudgetTracker,
+    now: Time,
+) -> (u64, Option<u64>, BudgetScope) {
+    let (app_used, app_limit) = app.snapshot(now);
+    let (own_used, own_limit) = own.snapshot(now);
+    match (app_limit, own_limit) {
+        (None, None) => (app_used, None, BudgetScope::App),
+        (Some(_), None) => (app_used, app_limit, BudgetScope::App),
+        (None, Some(_)) => (own_used, own_limit, BudgetScope::Assistant),
+        (Some(al), Some(ol)) => {
+            let app_out = app_used >= al;
+            let own_out = own_used >= ol;
+            if own_out && !app_out {
+                (own_used, Some(ol), BudgetScope::Assistant)
+            } else if app_out {
+                (app_used, Some(al), BudgetScope::App)
+            } else if ol.saturating_sub(own_used) < al.saturating_sub(app_used) {
+                (own_used, Some(ol), BudgetScope::Assistant)
+            } else {
+                (app_used, Some(al), BudgetScope::App)
+            }
+        }
+    }
+}
+
+/// Maps `(app, own)` onto Valve's single `daily_tokens_used` input so Valve blocks iff either
+/// the whole-app cap or the assistant's own cap is reached.
+pub(super) fn valve_budget_used(
+    app: &DailyBudgetTracker,
+    own: &DailyBudgetTracker,
+    valve_limit: Option<u64>,
+    now: Time,
+) -> u64 {
+    let (eff_used, eff_limit, _) = effective_budget(app, own, now);
+    let Some(vl) = valve_limit else {
+        return eff_used;
+    };
+    if eff_limit.is_some_and(|l| eff_used >= l) {
+        vl.max(eff_used)
+    } else {
+        eff_used.min(vl.saturating_sub(1))
+    }
+}
+
+fn post_owner_budget_notice(
     soul: &mut Soul,
     ctx: &OwnerTaskContext,
     owner_actor: &ActorId,
+    text: String,
     now: Time,
 ) {
-    let Some(threshold) = soul.budget.take_threshold_notice(now) else {
-        return;
-    };
-    let tz = ctx.base_config.soul.timezone.as_str();
-    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
-    let text = match threshold {
-        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
-            crate::notices::render_budget_warning(&soul.language, used, limit, &reset_local)
-        }
-        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
-            crate::notices::render_budget_exhausted_owner(&soul.language, used, limit, &reset_local)
-        }
-    };
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let place = format!("web:{soul_id}");
     let item = SeedSessionMessage {
@@ -133,6 +172,67 @@ pub(super) fn seed_budget_threshold_notice(
     }
 }
 
+/// Seeds a once-per-`(utc_day, limit)` notice into `web:{default_soul}` when the whole-app
+/// daily token cap crosses 80% or 100%.
+pub(super) fn seed_app_budget_threshold_notice(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    owner_actor: &ActorId,
+    now: Time,
+) {
+    let Some(threshold) = ctx.budget.take_threshold_notice(now) else {
+        return;
+    };
+    let tz = ctx.base_config.soul.timezone.as_str();
+    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
+    let text = match threshold {
+        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
+            crate::notices::render_budget_warning(&soul.language, used, limit, &reset_local)
+        }
+        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
+            crate::notices::render_budget_exhausted_owner(&soul.language, used, limit, &reset_local)
+        }
+    };
+    post_owner_budget_notice(soul, ctx, owner_actor, text, now);
+}
+
+/// Seeds a once-per-`(utc_day, limit)` notice into `web:{soul_id}` when that assistant's own
+/// `limits.daily_token_budget` crosses 80% or 100%.
+pub(super) fn seed_budget_threshold_notice(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    owner_actor: &ActorId,
+    now: Time,
+) {
+    let Some(threshold) = soul.budget.take_threshold_notice(now) else {
+        return;
+    };
+    let assistant = soul.core.state().soul_actor_id.as_str().to_owned();
+    let tz = ctx.base_config.soul.timezone.as_str();
+    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
+    let text = match threshold {
+        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
+            crate::notices::render_assistant_budget_warning(
+                &soul.language,
+                &assistant,
+                used,
+                limit,
+                &reset_local,
+            )
+        }
+        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
+            crate::notices::render_assistant_budget_exhausted_owner(
+                &soul.language,
+                &assistant,
+                used,
+                limit,
+                &reset_local,
+            )
+        }
+    };
+    post_owner_budget_notice(soul, ctx, owner_actor, text, now);
+}
+
 /// Handles budget exhaustion on an external chat place without leaking internal token budget
 /// details to guests. Returns `Some(text)` when a notice should be sent to `ev.place`.
 fn budget_fallback_text(
@@ -145,15 +245,24 @@ fn budget_fallback_text(
     now: Time,
 ) -> Option<String> {
     if owner_actor.is_some_and(|oa| oa == target_actor) {
-        let (used, limit) = budget.snapshot(now);
+        let (used, limit, scope) = effective_budget(&ctx.budget, budget, now);
         let (_, reset_local) =
             crate::notices::format_budget_reset(now.as_millis(), &ctx.base_config.soul.timezone);
-        return Some(crate::notices::render_budget_exhausted_owner(
-            soul_language,
-            used,
-            limit.unwrap_or(used),
-            &reset_local,
-        ));
+        return Some(match scope {
+            BudgetScope::App => crate::notices::render_budget_exhausted_owner(
+                soul_language,
+                used,
+                limit.unwrap_or(used),
+                &reset_local,
+            ),
+            BudgetScope::Assistant => crate::notices::render_assistant_budget_exhausted_owner(
+                soul_language,
+                soul_id,
+                used,
+                limit.unwrap_or(used),
+                &reset_local,
+            ),
+        });
     }
     let reset_ms = crate::notices::next_utc_midnight_ms(now.as_millis());
     match ctx.owed.hold_for_budget(soul_id, place, reset_ms) {
@@ -377,6 +486,72 @@ pub(super) fn seed_budget_from_events(
     }
 }
 
+/// Seeds the whole-app tracker and every assistant's own tracker once at startup from all
+/// assistant event logs on disk (including tombstoned directories so deleted assistants' usage
+/// today does not vanish on restart).
+pub(super) fn seed_app_and_soul_budgets(
+    app: &DailyBudgetTracker,
+    soul_budgets: &SoulBudgets,
+    default_events: &[EventRecord],
+    data_root: &std::path::Path,
+    now: Time,
+) -> DailyBudgetTracker {
+    let reg = (!data_root.as_os_str().is_empty())
+        .then(|| crate::souls::SoulRegistry::load_readonly(data_root));
+    let own_limit = |sid: &str| {
+        reg.as_ref()
+            .and_then(|r| r.soul_record(sid))
+            .filter(|rec| rec.state != "tombstoned")
+            .and_then(|rec| super::soul::soul_own_daily_token_budget(&rec))
+    };
+    let default_id = crate::souls::DEFAULT_SOUL_ID;
+    let default_budget = {
+        let mut guard = soul_budgets.lock_unpoisoned("soul budgets lock");
+        guard
+            .entry(default_id.to_owned())
+            .or_insert_with(|| DailyBudgetTracker::new(now, None))
+            .clone()
+    };
+    default_budget.set_limit(own_limit(default_id));
+    seed_budget_from_events(&default_budget, default_events, now);
+    seed_budget_from_events(app, default_events, now);
+
+    let souls_dir = data_root.join("souls");
+    if !data_root.as_os_str().is_empty()
+        && let Ok(entries) = std::fs::read_dir(&souls_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(sid) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            if sid.is_empty() || sid == default_id {
+                continue;
+            }
+            let Ok(store) =
+                monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(path))
+            else {
+                continue;
+            };
+            let events = store.read_in_order(None, usize::MAX).unwrap_or_default();
+            seed_budget_from_events(app, &events, now);
+            let sb = {
+                let mut guard = soul_budgets.lock_unpoisoned("soul budgets lock");
+                guard
+                    .entry(sid.clone())
+                    .or_insert_with(|| DailyBudgetTracker::new(now, None))
+                    .clone()
+            };
+            sb.set_limit(own_limit(&sid));
+            seed_budget_from_events(&sb, &events, now);
+        }
+    }
+    default_budget
+}
+
 pub(super) fn persist_model_usage(
     core: &mut SoulCore,
     ctx: &OwnerTaskContext,
@@ -393,7 +568,9 @@ pub(super) fn persist_model_usage(
             budgets.get(&soul).cloned()
         };
         let at = Time::from_millis(usage.timestamp_ms);
-        if budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens))
+        let app_used_up = ctx.budget.charge_task(at, &task, usage.total_tokens);
+        let own_used_up = budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens));
+        if (app_used_up || own_used_up)
             && let Err(err) =
                 ctx.ingress
                     .try_submit_for_soul(Some(soul), Input::AskForReport { task }, None)
@@ -438,22 +615,27 @@ pub(super) fn persist_usage_to_bundles(
         .soul_id
         .clone()
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+    let now = ctx.clock.now();
     match souls.get_mut(&sid) {
         Some(soul) => {
             persist_model_usage(&mut soul.core, ctx, usage);
-            let now = ctx.clock.now();
             if let Some(owner_actor) = soul.doors.owner() {
                 seed_budget_threshold_notice(soul, ctx, &owner_actor, now);
             }
         }
         None => {
             ctx.diagnostics.log(
-                ctx.clock.now(),
+                now,
                 LogLevel::Warn,
                 "gateway.budget",
                 &format!("discarding model usage for unknown soul {sid}"),
             );
         }
+    }
+    if let Some(default_soul) = souls.get_mut(crate::souls::DEFAULT_SOUL_ID)
+        && let Some(owner_actor) = default_soul.doors.owner()
+    {
+        seed_app_budget_threshold_notice(default_soul, ctx, &owner_actor, now);
     }
 }
 
@@ -598,6 +780,24 @@ pub(super) fn dispatch_step_effects(
                 }
             }
             Effect::Dispatch(action) => {
+                // Drop any assistant reply that raced with the owner taking over the chat.
+                if action.capability_id.as_str() == "chat.speak"
+                    && action.places.iter().any(|p| {
+                        crate::concierge::chats::is_connected_app(p.as_str())
+                            && soul.doors.takeover_for(p, now).is_some()
+                    })
+                {
+                    ctx.diagnostics.log(
+                        now,
+                        LogLevel::Info,
+                        "gateway.takeover",
+                        &format!(
+                            "dropped in-flight reply {} while owner holds chat",
+                            action.action_id
+                        ),
+                    );
+                    continue;
+                }
                 index_insert(
                     &mut ctx.action_owners,
                     action.action_id.clone(),

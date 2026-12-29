@@ -549,9 +549,10 @@ export const api = {
     if (isMockApi()) return mockDoctor;
     return rec(await request<Raw>("/api/doctor"));
   },
-  async getUsage(): Promise<Record<string, unknown>> {
+  async getUsage(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return mockUsage;
-    return rec(await request<Raw>("/api/usage"));
+    const qs = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    return rec(await request<Raw>(`/api/usage${qs}`));
   },
   async getPeople(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockPeople;

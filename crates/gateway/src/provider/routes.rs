@@ -557,6 +557,7 @@ impl LiveModel {
         &self,
         purpose: ModelPurpose,
         budget: DailyBudgetTracker,
+        soul_budget: DailyBudgetTracker,
         diagnostics: DiagnosticSink,
         clock: Arc<dyn Clock>,
         usage_tx: Option<UsageSink>,
@@ -565,6 +566,7 @@ impl LiveModel {
             crate::souls::DEFAULT_SOUL_ID,
             purpose,
             budget,
+            soul_budget,
             diagnostics,
             clock,
             usage_tx,
@@ -574,11 +576,13 @@ impl LiveModel {
 
     /// Fail-closed metered route for `soul_id` (`None` when a non-default soul has no
     /// registered route).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn metered_route_for_soul(
         &self,
         soul_id: &str,
         purpose: ModelPurpose,
         budget: DailyBudgetTracker,
+        soul_budget: DailyBudgetTracker,
         diagnostics: DiagnosticSink,
         clock: Arc<dyn Clock>,
         usage_tx: Option<UsageSink>,
@@ -593,8 +597,10 @@ impl LiveModel {
         );
         let metered: Arc<dyn ModelProvider> = Arc::new(MeteredModelProvider {
             inner,
+            soul_id: soul_id.to_owned(),
             used: r.used(),
             budget,
+            soul_budget,
             diagnostics,
             clock,
             usage_tx,
@@ -605,8 +611,10 @@ impl LiveModel {
 
 pub(super) struct MeteredModelProvider {
     inner: Arc<dyn ModelProvider>,
+    soul_id: String,
     used: UsedRoute,
     budget: DailyBudgetTracker,
+    soul_budget: DailyBudgetTracker,
     diagnostics: DiagnosticSink,
     clock: Arc<dyn Clock>,
     usage_tx: Option<UsageSink>,
@@ -624,9 +632,15 @@ impl MeteredModelProvider {
                 let _ =
                     self.budget
                         .record_call(now, request.purpose, &self.used, success.record.usage);
+                let _ = self.soul_budget.record_call(
+                    now,
+                    request.purpose,
+                    &self.used,
+                    success.record.usage,
+                );
                 emit_persisted_usage(
                     self.usage_tx.as_ref(),
-                    None,
+                    Some(self.soul_id.as_str()),
                     now,
                     request.purpose,
                     &self.used,
@@ -642,10 +656,16 @@ impl MeteredModelProvider {
                         &self.used,
                         failure.record.usage,
                     );
+                    let _ = self.soul_budget.record_call(
+                        now,
+                        request.purpose,
+                        &self.used,
+                        failure.record.usage,
+                    );
                 }
                 emit_persisted_usage(
                     self.usage_tx.as_ref(),
-                    None,
+                    Some(self.soul_id.as_str()),
                     now,
                     request.purpose,
                     &self.used,

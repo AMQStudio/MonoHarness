@@ -79,6 +79,7 @@ pub struct GatewayModelExecutor {
     working_cue_ms: u64,
     progress_note_ms: u64,
     budget: DailyBudgetTracker,
+    soul_budgets: crate::runtime::SoulBudgets,
     usage_tx: Option<UsageSink>,
     diagnostics: DiagnosticSink,
     cues: CueRecorder,

@@ -39,7 +39,7 @@ export interface Quoted { id: string; from: string; text: string }
 export interface FoundMessage { place: string; message_id: string; soul_id: string; text: string; timestamp_ms: number }
 
 /** What a person writes about an assistant; `null` takes a value away. */
-export type SoulBody = Partial<Omit<Soul, "bio" | "avatar_url">> & { bio?: string | null; avatar_url?: string | null };
+export type SoulBody = Partial<Omit<Soul, "bio" | "avatar_url">> & { bio?: string | null; avatar_url?: string | null; config_patch?: Record<string, unknown> };
 
 export interface Usage { today: number; month: number; limit: number | null; tokens_today?: number; tokens_month?: number; unpriced?: boolean }
 

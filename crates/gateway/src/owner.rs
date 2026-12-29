@@ -1173,15 +1173,16 @@ impl GatewayOwner {
 
     /// `usage.get`: `{day_utc, budget:{used,limit,left}, cost_usd, purposes:[{purpose,
     /// provider, model, calls, input_tokens, output_tokens, cost_usd}]}` for today (UTC).
-    /// `usage.get` with additive `soul_id`: an extra soul reports its own per-soul budget
-    /// and usage rows (cost is computed with the gateway price table).
+    /// Without `soul_id`, reports the whole-app tracker (`model.daily_token_budget`).
+    /// With `soul_id` (including the default assistant), reports that assistant's own calls and
+    /// own limit (`limits.daily_token_budget`), plus `app_budget` for the whole-app cap.
     pub fn usage_get_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
-        self.require_soul_known(soul_id)?;
-        let sid = match soul_id {
-            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.usage_get()),
-            Some(s) => s,
+        let Some(sid) = soul_id.filter(|s| !s.is_empty()) else {
+            return Ok(self.usage_get());
         };
+        self.require_soul_known(Some(sid))?;
         let now = self.handle.clock().now();
+        let (app_used, app_limit) = self.handle.budget().snapshot(now);
         let tracker = self.handle.budget_for_soul(Some(sid));
         let (used, limit) = tracker.snapshot(now);
         let rows = tracker.usage_snapshot(now);
@@ -1209,6 +1210,7 @@ impl GatewayOwner {
         Ok(json!({
             "day_utc": now.as_millis() / 86_400_000,
             "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
+            "app_budget": { "used": app_used, "limit": app_limit, "left": app_limit.map(|l| l.saturating_sub(app_used)) },
             "cost_usd": total,
             "purposes": purposes,
             "soul_id": sid,

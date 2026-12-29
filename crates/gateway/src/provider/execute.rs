@@ -356,6 +356,14 @@ impl GatewayModelExecutor {
         let diagnostics = self.diagnostics.clone();
         let clock = Arc::clone(&self.clock);
         let budget_for_worker = self.budget.clone();
+        let soul_budget_for_worker = {
+            let sid = soul_id.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let mut guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
+            guard
+                .entry(sid.to_owned())
+                .or_insert_with(|| DailyBudgetTracker::new(self.clock.now(), None))
+                .clone()
+        };
         let usage_tx_for_worker = self.usage_tx.clone();
         let circuit_breakers = self.circuit_breakers.clone();
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
@@ -431,6 +439,7 @@ impl GatewayModelExecutor {
                 purpose,
                 clock: &clock,
                 budget: &budget_for_worker,
+                soul_budget: Some(&soul_budget_for_worker),
                 usage_tx: usage_tx_for_worker.as_ref(),
                 soul_id: soul_id_for_worker.as_deref(),
                 diagnostics: &diagnostics,
@@ -477,6 +486,12 @@ impl GatewayModelExecutor {
                 };
                 if usage.is_some() {
                     let _ = budget_for_worker.record_call(
+                        late_now,
+                        purpose,
+                        &worker_outcome.used,
+                        usage,
+                    );
+                    let _ = soul_budget_for_worker.record_call(
                         late_now,
                         purpose,
                         &worker_outcome.used,
@@ -770,6 +785,13 @@ impl GatewayModelExecutor {
                 let (_used, _limit) =
                     self.budget
                         .record_call(now, purpose, &used, success.record.usage);
+                {
+                    let mut guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
+                    let sb = guard
+                        .entry(sid.to_owned())
+                        .or_insert_with(|| DailyBudgetTracker::new(now, None));
+                    let _ = sb.record_call(now, purpose, &used, success.record.usage);
+                }
                 let effort = wire_effort(effort_enum, &used);
                 emit_persisted_usage(
                     self.usage_tx.as_ref(),
@@ -812,6 +834,12 @@ impl GatewayModelExecutor {
                     let _ = self
                         .budget
                         .record_call(now, purpose, &used, failure.record.usage);
+                    let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+                    let mut guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
+                    let sb = guard
+                        .entry(sid.to_owned())
+                        .or_insert_with(|| DailyBudgetTracker::new(now, None));
+                    let _ = sb.record_call(now, purpose, &used, failure.record.usage);
                 }
                 let effort = wire_effort(effort_enum, &used);
                 emit_persisted_usage(
@@ -947,6 +975,7 @@ fn call_with_compaction(
             purpose: ModelPurpose::Consolidate,
             clock: meter.clock,
             budget: meter.budget,
+            soul_budget: meter.soul_budget,
             usage_tx: meter.usage_tx,
             soul_id: meter.soul_id,
             diagnostics: meter.diagnostics,
@@ -970,12 +999,7 @@ fn call_with_compaction(
             Ok(s) => (&s.record, true),
             Err(f) => (&*f.record, false),
         };
-        let _ = summary_meter.budget.record_call(
-            sum_now,
-            ModelPurpose::Consolidate,
-            &sum_outcome.used,
-            rec.usage,
-        );
+        summary_meter.record_call(sum_now, ModelPurpose::Consolidate, &sum_outcome.used, rec.usage);
         emit_persisted_usage(
             summary_meter.usage_tx,
             summary_meter.soul_id,
@@ -1169,9 +1193,25 @@ pub(super) struct AttemptMeterCtx<'a> {
     pub(super) purpose: ModelPurpose,
     pub(super) clock: &'a Arc<dyn Clock>,
     pub(super) budget: &'a DailyBudgetTracker,
+    pub(super) soul_budget: Option<&'a DailyBudgetTracker>,
     pub(super) usage_tx: Option<&'a UsageSink>,
     pub(super) soul_id: Option<&'a str>,
     pub(super) diagnostics: &'a DiagnosticSink,
+}
+
+impl AttemptMeterCtx<'_> {
+    pub(super) fn record_call(
+        &self,
+        now: Time,
+        purpose: ModelPurpose,
+        used: &UsedRoute,
+        usage: Option<monoharness_reason::TokenUsage>,
+    ) {
+        let _ = self.budget.record_call(now, purpose, used, usage);
+        if let Some(sb) = self.soul_budget {
+            let _ = sb.record_call(now, purpose, used, usage);
+        }
+    }
 }
 
 /// Selects the lowest reasoning effort level declared in `efforts`, or `None` when unknown.

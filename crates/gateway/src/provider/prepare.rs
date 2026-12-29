@@ -269,6 +269,7 @@ impl GatewayModelExecutor {
             working_cue_ms: config.runtime.working_cue_ms,
             progress_note_ms: config.runtime.progress_note_ms,
             budget,
+            soul_budgets: Default::default(),
             usage_tx: None,
             diagnostics,
             cues,
@@ -1414,10 +1415,23 @@ impl GatewayModelExecutor {
         names.into_iter().collect()
     }
 
-    /// Returns the shared [`DailyBudgetTracker`].
+    /// Wires the shared per-soul [`DailyBudgetTracker`] map so every call counts once in the
+    /// whole-app tracker and once in the calling assistant's own tracker.
+    #[must_use]
+    pub(crate) fn with_soul_budgets(mut self, soul_budgets: crate::runtime::SoulBudgets) -> Self {
+        self.soul_budgets = soul_budgets;
+        self
+    }
+
+    /// Returns the shared whole-app [`DailyBudgetTracker`].
     #[must_use]
     pub fn budget(&self) -> &DailyBudgetTracker {
         &self.budget
+    }
+
+    /// Returns a clone of the usage persistence sink, when configured.
+    pub(crate) fn usage_sink(&self) -> Option<UsageSink> {
+        self.usage_tx.clone()
     }
 }
 

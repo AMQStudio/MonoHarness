@@ -123,9 +123,7 @@ fn meter_failed_repair_attempt(
     first_err: &ModelCallFailure,
 ) -> String {
     let attempt1_now = meter.clock.now();
-    let _ = meter
-        .budget
-        .record_call(attempt1_now, meter.purpose, used, first_err.record.usage);
+    meter.record_call(attempt1_now, meter.purpose, used, first_err.record.usage);
     emit_persisted_usage(
         meter.usage_tx,
         meter.soul_id,

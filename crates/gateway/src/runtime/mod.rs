@@ -48,7 +48,7 @@ use self::approvals::{handle_resolve_approval, persist_door_approval_events, set
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
     last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
-    refresh_waiting_plan, seed_budget_from_events, spawn_model_effect,
+    refresh_waiting_plan, seed_app_and_soul_budgets, spawn_model_effect,
 };
 use self::handle::CommitmentOp;
 pub(crate) use self::handle::ControlCommand;
@@ -69,14 +69,14 @@ pub use self::soul::apply_soul_config_overlay;
 use self::soul::{
     Soul, SoulBundleArgs, SoulCore, ensure_soul_bundle, offer_capabilities, place_bound_soul,
     revalidate_soul_bundle, seed_bundle_owners, soul_capability_view, spoofed_addressee,
-    start_soul_plugins,
+    start_soul_plugins, soul_own_daily_token_budget,
 };
 pub(crate) use self::soul::{
     capabilities_for_soul_view, soul_effective_gateway_config, soul_plugin_env, soul_secrets_path,
 };
-pub(crate) use self::start::SoulSupervisors;
+pub(crate) use self::start::{SoulBudgets, SoulSupervisors};
 pub use self::start::{GatewayOptions, GatewayRuntime};
-use self::start::{SoulBudgets, shutdown_all_soul_supervisors};
+use self::start::shutdown_all_soul_supervisors;
 use self::wake::{WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan};
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
@@ -448,9 +448,15 @@ async fn run_core_owner_task<S, F>(
         .store()
         .read_in_order(None, usize::MAX)
         .unwrap_or_default();
-    seed_budget_from_events(&ctx.budget, &startup_events, startup_now);
+    let default_budget = seed_app_and_soul_budgets(
+        &ctx.budget,
+        &ctx.soul_budgets,
+        &startup_events,
+        &ctx.soul_data_root,
+        startup_now,
+    );
 
-    let (used, limit) = ctx.budget.snapshot(startup_now);
+    let (used, limit, _) = dispatch::effective_budget(&ctx.budget, &default_budget, startup_now);
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
 
     doors.replay_from_store_events(&startup_events);
@@ -483,7 +489,7 @@ async fn run_core_owner_task<S, F>(
         core,
         doors,
         language: ctx.base_config.soul.language.clone(),
-        budget: ctx.budget.clone(),
+        budget: default_budget,
         epoch: None,
     };
     if default_soul.core.state().startup_recovery_pending {
@@ -949,7 +955,15 @@ fn process_one(
     last_fired_due: &mut Option<Time>,
 ) {
     let now = ctx.clock.now();
-    let (used, limit) = soul.budget.snapshot(now);
+    let (used, limit, _) = dispatch::effective_budget(&ctx.budget, &soul.budget, now);
+    let valve_limit = ctx
+        .base_config
+        .model
+        .daily_token_budget
+        .into_iter()
+        .chain(soul.budget.snapshot(now).1)
+        .min();
+    let valve_used = dispatch::valve_budget_used(&ctx.budget, &soul.budget, valve_limit, now);
     let core = &mut soul.core;
     let doors = &mut *soul.doors;
     if let Input::Percept(message) = &env.input
@@ -969,7 +983,7 @@ fn process_one(
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
     let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
     offer_capabilities(core, ctx, &soul_caps, settled);
-    doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
+    doors.sync_runtime_state(core.state().last_seq, now, valve_used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
     sync_peer_loop_state(core.state(), doors);
     if let Input::Percept(message) = &env.input {
@@ -1335,6 +1349,9 @@ fn process_one(
                 && new_events.iter().any(dispatch::is_budget_exhausted_event)
             {
                 dispatch::seed_budget_threshold_notice(soul, ctx, owner_actor, now);
+                if soul.core.state().soul_actor_id.as_str() == crate::souls::DEFAULT_SOUL_ID {
+                    dispatch::seed_app_budget_threshold_notice(soul, ctx, owner_actor, now);
+                }
             }
             if !is_tick {
                 *last_fired_due = None;
@@ -1661,24 +1678,34 @@ async fn handle_control_command(
             ctx.plugin_rbac_enabled = config.rbac.is_some();
             let reload_now = ctx.clock.now();
             ctx.budget.set_limit(config.model.daily_token_budget);
-            let (used, limit) = ctx.budget.snapshot(reload_now);
-            if limit.is_none_or(|l| used < l) {
-                ctx.owed.wake_budget_waiters(default_id, reload_now);
-            }
+            let (app_used, app_limit) = ctx.budget.snapshot(reload_now);
+            let app_open = app_limit.is_none_or(|l| app_used < l);
+            let reg_opt = (!ctx.soul_data_root.as_os_str().is_empty())
+                .then(|| crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root));
             if let Some(default_soul) = souls.get_mut(default_id) {
+                let own_limit = reg_opt
+                    .as_ref()
+                    .and_then(|r| r.soul_record(default_id))
+                    .and_then(|rec| soul_own_daily_token_budget(&rec));
+                default_soul.budget.set_limit(own_limit);
+                let (d_used, d_limit) = default_soul.budget.snapshot(reload_now);
+                let (eff_used, eff_limit, _) =
+                    dispatch::effective_budget(&ctx.budget, &default_soul.budget, reload_now);
+                if app_open && d_limit.is_none_or(|l| d_used < l) {
+                    ctx.owed.wake_budget_waiters(default_id, reload_now);
+                }
                 applied = default_soul.doors.reload_valve(config.policy_sections());
                 default_soul.language.clone_from(&config.soul.language);
                 default_soul
                     .core
-                    .set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
+                    .set_daily_budget(eff_used as f64, eff_limit.unwrap_or(0) as f64);
                 default_soul.core.set_soul_timezone(
                     &config.soul.timezone,
                     Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                 );
             }
 
-            if !ctx.soul_data_root.as_os_str().is_empty() {
-                let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
+            if let Some(reg) = reg_opt {
                 for (sid, soul) in souls.iter_mut() {
                     if sid == default_id {
                         continue;
@@ -1687,11 +1714,13 @@ async fn handle_control_command(
                         && rec.state != "tombstoned"
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
-                        soul.budget.set_limit(eff_cfg.model.daily_token_budget);
+                        soul.budget.set_limit(soul_own_daily_token_budget(&rec));
                         let (s_used, s_limit) = soul.budget.snapshot(reload_now);
+                        let (eff_used, eff_limit, _) =
+                            dispatch::effective_budget(&ctx.budget, &soul.budget, reload_now);
                         soul.core
-                            .set_daily_budget(s_used as f64, s_limit.unwrap_or(0) as f64);
-                        if s_limit.is_none_or(|l| s_used < l) {
+                            .set_daily_budget(eff_used as f64, eff_limit.unwrap_or(0) as f64);
+                        if app_open && s_limit.is_none_or(|l| s_used < l) {
                             ctx.owed.wake_budget_waiters(sid, reload_now);
                         }
                         soul.core.set_soul_timezone(
@@ -2508,8 +2537,16 @@ async fn drain_pending_peer_forwards(
         let checks = std::mem::take(&mut ctx.pending_progress_checks);
         let live = ctx.model_exec.live_model().clone();
         let budget = ctx.budget.clone();
+        let default_budget = {
+            let mut guard = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
+            guard
+                .entry(crate::souls::DEFAULT_SOUL_ID.to_owned())
+                .or_insert_with(|| DailyBudgetTracker::new(ctx.clock.now(), None))
+                .clone()
+        };
         let diag = ctx.diagnostics.clone();
         let clock = Arc::clone(&ctx.clock);
+        let usage_tx = ctx.model_exec.usage_sink();
         for PendingProgressCheck {
             place,
             main_soul,
@@ -2520,9 +2557,10 @@ async fn drain_pending_peer_forwards(
             let (provider, model) = live.metered_route_for(
                 ModelPurpose::Classify,
                 budget.clone(),
+                default_budget.clone(),
                 diag.clone(),
                 Arc::clone(&clock),
-                None,
+                usage_tx.clone(),
             );
             let mut req = crate::channel_routing::build_exchange_progress_request(&model, &recent);
             req.reasoning_effort = live.lowest_side_call_effort_for_soul(
