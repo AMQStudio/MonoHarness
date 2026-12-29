@@ -283,6 +283,15 @@ run_e2e() {
   bash -n scripts/e2e-cli.sh
   bash -n scripts/ci-local.sh
   bash scripts/install-fixtures.sh
+  if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -NonInteractive -File scripts/install-fixtures.ps1
+  elif command -v powershell.exe >/dev/null 2>&1; then
+    local win_script
+    win_script="$(wslpath -w "$PWD/scripts/install-fixtures.ps1")"
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$win_script" < /dev/null
+  else
+    echo "SKIP: scripts/install-fixtures.ps1 (no pwsh or powershell.exe found)"
+  fi
 
   cargo build --locked -p monoharness-cli
   bash scripts/e2e-cli.sh "$TARGET_DIR/debug/monoharness"
