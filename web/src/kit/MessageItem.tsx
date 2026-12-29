@@ -3,7 +3,7 @@ import { FolderOpen, Hash } from "lucide-react";
 import { createContext, memo, useContext, useMemo, useState, type FC, type ReactNode } from "react";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { hasChanges } from "../lib/steps";
-import { hasTurnBody, isTurnActive, isVisibleSpeech, splitTurnSegments } from "../lib/turnParts";
+import { hasActiveTurnBody, hasTurnBody, isTurnActive, isVisibleSpeech, splitTurnSegments } from "../lib/turnParts";
 import { tint } from "../lib/look";
 import { chatAt, useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
@@ -207,7 +207,7 @@ const OneMessage: FC = memo(function OneMessage() {
 
   const isLast = actions.isLastAssistant(String(message.id));
   const contentLength = Array.isArray(message.content) ? message.content.length : 0;
-  if (raw && !hasTurnBody(raw)) return null;
+  if (raw ? !hasTurnBody(raw) : !text.trim()) return null;
   const tailExtras = (
     <>
       {raw?.asked_in ? <AskedIn place={raw.asked_in} /> : null}
@@ -262,7 +262,7 @@ const OneMessage: FC = memo(function OneMessage() {
           const isFirst = firstAssistant;
           firstAssistant = false;
           const hasTail = seg.tail && (
-            isTurnActive(raw) || Boolean(raw.error) || raw.status === "interrupted"
+            hasActiveTurnBody(raw) || Boolean(raw.error) || raw.status === "interrupted"
             || Boolean(raw.asked_in) || Boolean(raw.asked?.length) || Boolean(raw.proposal)
             || Boolean(raw.kept) || Boolean(raw.preview_text) || Boolean(raw.media?.length)
             || seg.parts.some((p) => p.kind !== "notice" && p.kind !== "metrics")
@@ -290,7 +290,7 @@ const OneMessage: FC = memo(function OneMessage() {
   return (
     <Spoken id={String(message.id)} by={raw?.soul_id}>
       {raw?.reply_to ? <QuoteLine quoted={raw.reply_to} /> : null}
-      {raw?.parts || raw?.pending ? (
+      {raw?.parts || (raw && hasActiveTurnBody(raw)) ? (
         <Turn
           message={raw}
           contentLength={contentLength}

@@ -358,6 +358,7 @@ async function consumeChatStream(
   get: () => State,
   startedMs = Date.now(),
   reattachAttempts = 2,
+  userId?: string,
 ) {
   const controller = new AbortController();
   abortControllersByPlace.set(place, controller);
@@ -491,7 +492,7 @@ async function consumeChatStream(
         routing = true;
         // The answer comes as a turn of its own; the place that was kept for it goes.
         set((s) => patchPlaceMessagesState(s, place, (msgs) => {
-          const asked = msgs.findLastIndex((m) => m.role === "user");
+          const asked = userId ? msgs.findIndex((m) => m.id === userId) : msgs.findLastIndex((m) => m.role === "user");
           return msgs.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]));
         }));
         placeAssistantCache.delete(place);
@@ -502,6 +503,16 @@ async function consumeChatStream(
         if (!turnId) {
           turnId = env.turn_id;
           openTurnStreams.add(turnId);
+          if (!getAssistantMsg()) {
+            placeAssistantCache.set(place, {
+              id: assistantId,
+              role: "assistant",
+              text: "",
+              turn_id: turnId,
+              pending: true,
+              started_at: new Date().toISOString(),
+            });
+          }
           if (pageAsleep()) restStreams(get);
         }
       }
@@ -687,7 +698,9 @@ async function sendToOpenTurn(
 ) {
   const id = nextMsgId("user");
   const controller = new AbortController();
-  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
+  const chat = chatAt(get(), place);
+  const choosingInChannel = chat?.kind === "channel" && chat.director !== "off";
+  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(choosingInChannel ? { route: null } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
   const settle = (keep: boolean) => set((s) => patchPlaceMessagesState(s, place, (msgs) =>
     msgs.flatMap((m) => (m.id !== id ? [m] : keep ? [{ ...m, joining: undefined }] : []))));
   const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...(to ? { to } : {}), ...(replyTo ? { reply_to: replyTo.id } : {}), ...nextTurnModel(get()) }, controller.signal);
@@ -744,6 +757,7 @@ async function streamAssistantTurn(
   body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; reply_to?: string; replaces_turn?: string },
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
+  userId?: string,
 ) {
   return consumeChatStream(
     place,
@@ -751,6 +765,9 @@ async function streamAssistantTurn(
     (signal) => api.streamChat(place, body, signal),
     set,
     get,
+    undefined,
+    undefined,
+    userId,
   );
 }
 
@@ -1668,6 +1685,8 @@ export const useStore = create<State>((set, get) => ({
     if (!opts?.place) set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
+    const chat = chatAt(get(), place);
+    const choosingInChannel = !opts?.place && chat?.kind === "channel" && chat.director !== "off";
     const userMsg: UiMessage = {
       id: userId,
       role: "user",
@@ -1675,11 +1694,16 @@ export const useStore = create<State>((set, get) => ({
       sent_at: Date.now(),
       attachments: uploaded.length ? uploaded : undefined,
       ...(replyTo ? { reply_to: replyTo } : {}),
+      ...(choosingInChannel ? { route: null } : {}),
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
-    placeAssistantCache.set(place, assistantMsg);
+    if (choosingInChannel) {
+      placeAssistantCache.delete(place);
+    } else {
+      placeAssistantCache.set(place, assistantMsg);
+    }
     set((s) => ({
-      ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, userMsg, assistantMsg]),
+      ...patchPlaceMessagesState(s, place, (msgs) => (choosingInChannel ? [...msgs, userMsg] : [...msgs, userMsg, assistantMsg])),
       streamingByPlace: { ...s.streamingByPlace, [place]: true },
       ...(s.activePlace === place ? { isStreaming: true, loadingSessionPlace: null, error: null } : {}),
       processingPlaces: { ...s.processingPlaces, [place]: true },
@@ -1692,7 +1716,7 @@ export const useStore = create<State>((set, get) => ({
       ...(replyTo ? { reply_to: replyTo.id } : {}),
       ...nextTurnModel(get()),
     };
-    const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
+    const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get, userId);
     // Transient 401 right after (re)start: before any content arrived, one
     // automatic retry after the runtime had a moment to finish booting.
     // Never after content (duplicate answers) and never for delivery_refused.
@@ -1717,7 +1741,7 @@ export const useStore = create<State>((set, get) => ({
       await retryDelay;
       // The failed turn is on record; the retry takes its place, so the message is there once.
       const replaces = turnResult.turnId ? { replaces_turn: turnResult.turnId } : {};
-      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get);
+      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get, userId);
     }
   },
 

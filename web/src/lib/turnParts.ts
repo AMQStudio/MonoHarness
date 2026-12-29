@@ -186,12 +186,20 @@ export function splitTurnSegments(parts: readonly TurnPart[]): TurnSegment[] {
   return segments;
 }
 
+/** Whether an active turn currently has something visible to show below the assistant's name. */
+export function hasActiveTurnBody(message: Pick<UiMessage, "parts" | "pending" | "status" | "preview_text" | "activity">): boolean {
+  if (!isTurnActive(message)) return false;
+  if (message.pending || message.status === "running" || message.status === "requires_action") return true;
+  if (message.preview_text || message.activity) return true;
+  return Boolean(message.parts?.some(hasVisibleTurnPart));
+}
+
 /** Whether a turn has anything worth rendering under the assistant's name. */
-export function hasTurnBody(message: Pick<UiMessage, "parts" | "text" | "pending" | "status" | "error" | "media" | "asked_in" | "asked" | "proposal" | "kept" | "reply_to" | "preview_text">): boolean {
-  if (isTurnActive(message)) return true;
+export function hasTurnBody(message: Pick<UiMessage, "parts" | "text" | "pending" | "status" | "error" | "media" | "asked_in" | "asked" | "proposal" | "kept" | "reply_to" | "preview_text" | "activity">): boolean {
   if (message.error || message.status === "interrupted" || message.asked_in) return true;
   if (message.asked?.length || message.proposal || message.kept || message.reply_to) return true;
   if (message.preview_text || message.media?.length) return true;
+  if (isTurnActive(message)) return hasActiveTurnBody(message);
   if (message.parts) return message.parts.some((p) => p.kind === "message" || hasVisibleTurnPart(p));
   return Boolean(message.text?.trim());
 }

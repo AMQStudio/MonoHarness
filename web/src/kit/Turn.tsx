@@ -4,8 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { TurnPart, UiMessage } from "../api/types";
 import { fileChanges } from "../lib/display";
 import { noteName, outcomeText, sentenceText, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
-/** What a message was before the turn ended, and how a person's joined message stands between blocks. */
-import { hasTurnBody, hasVisibleTurnPart, isTurnActive, isTurnHalted, questionOf, splitTurnSegments } from "../lib/turnParts";
+import { isTurnActive, isTurnHalted, questionOf } from "../lib/turnParts";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn, focusRing, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
 import { useStore } from "../store";
@@ -281,5 +280,3 @@ export function JoinedMessage({ part }: { part: Extract<TurnPart, { kind: "messa
     </div>
   );
 }
-
-export { hasTurnBody, hasVisibleTurnPart, splitTurnSegments };

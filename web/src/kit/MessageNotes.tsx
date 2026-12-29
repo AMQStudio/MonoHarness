@@ -79,8 +79,14 @@ export function RouteNote({ message }: { message: UiMessage }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const { route } = message;
+  const isLatestFinding = useStore((s) => {
+    if (route !== null) return false;
+    const at = s.messages.findIndex((m) => m.id === message.id);
+    if (at < 0) return true;
+    return !s.messages.slice(at + 1).some((m) => m.role === "user" && m.route === null);
+  });
   if (route === undefined || !chat || chat.kind !== "channel") return null;
-  if (route === null) return <p className={cn(NOTE, "mono-late")}>{t.routeFinding}</p>;
+  if (route === null) return isLatestFinding ? <p className={cn(NOTE, "mono-late")} data-testid="route-finding">{t.routeFinding}</p> : null;
   const soulOf = (id: string) => souls.find((x) => x.id === id);
   const everyone = route.to.length > 1 && route.to.length === chat.members.length;
   const send = (to: string[]) => {
