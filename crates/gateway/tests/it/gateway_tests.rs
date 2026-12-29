@@ -272,8 +272,14 @@ pub(crate) fn spawn_ndjson_mock_body(
                                         reason_code: None,
                                         detail: Some(detail.to_owned()),
                                         termination_reason: Some(TerminationReason::Normal),
-                                        progress: Some(1.0),
-                                        delivered_units: Some(1),
+                                        progress: Some(if outcome == ReceiptOutcome::Done {
+                                            1.0
+                                        } else {
+                                            0.0
+                                        }),
+                                        delivered_units: Some(u64::from(
+                                            outcome == ReceiptOutcome::Done,
+                                        )),
                                         h_act: params.h_act.clone(),
                                         timestamp_ms: Time::from_millis(1_000_050),
                                     };
