@@ -450,11 +450,11 @@ pub fn build_director_request(
                     .is_some_and(|s| !s.is_empty())
         })
         .count();
-    let per_member_cap = if excerpt_count == 0 {
-        DIRECTOR_INSTRUCTIONS_MAX_CHARS
-    } else {
-        (DIRECTOR_INSTRUCTIONS_TOTAL_CHARS / excerpt_count).min(DIRECTOR_INSTRUCTIONS_MAX_CHARS)
-    };
+    let per_member_cap = DIRECTOR_INSTRUCTIONS_TOTAL_CHARS
+        .checked_div(excerpt_count)
+        .map_or(DIRECTOR_INSTRUCTIONS_MAX_CHARS, |share| {
+            share.min(DIRECTOR_INSTRUCTIONS_MAX_CHARS)
+        });
     let mut member_lines = String::new();
     for m in members {
         let bio = m.bio.as_deref().map(str::trim).filter(|s| !s.is_empty());
