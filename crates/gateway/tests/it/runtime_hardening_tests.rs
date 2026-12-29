@@ -1587,3 +1587,355 @@ async fn daily_token_budget_tracks_whole_app_and_per_assistant_across_live_and_r
         rt2.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn main_assistant_own_daily_token_budget_holds_live_and_after_restart() {
+    let tmp = TempDir::new().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    std::fs::write(
+        data_dir.join("monoharness.toml"),
+        "version = 1\n[valve]\nanswer_everyone = true\n",
+    )
+    .expect("write config");
+    let day1_ts = 100 * 86_400_000 + 20_000;
+
+    // No whole-app daily_token_budget: only the main assistant's own limit applies.
+    let mut cfg = mock_config("budget-main-own");
+    cfg.data_dir = Some(data_dir.clone());
+    cfg.model.daily_token_budget = None;
+    cfg.valve.answer_everyone = true;
+
+    let make_reply = |text: &str, total: u64| ScriptedReply::RawText {
+        text: think_reply_json(text),
+        usage: TokenUsage {
+            input_tokens: total - 10,
+            output_tokens: 10,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            total_tokens: total,
+        },
+        latency_ms: 1,
+    };
+
+    let make_owner = |handle: monoharness_gateway::GatewayHandle,
+                      cfg: monoharness_gateway::GatewayConfig,
+                      data_dir: &std::path::Path| {
+        let log = monoharness_gateway::RunLog::new(
+            Arc::clone(handle.clock()),
+            handle.diagnostics().clone(),
+            None,
+        );
+        let sup = monoharness_gateway::PluginSupervisor::new(
+            handle.clone(),
+            monoharness_gateway::PluginEnvContext {
+                config_dir: None,
+                data_dir: Some(data_dir.to_path_buf()),
+                rbac_enabled: false,
+                plugin_env: Default::default(),
+            },
+            Arc::clone(handle.clock()),
+            log.clone(),
+            monoharness_gateway::RestartPolicy::default(),
+            vec![],
+        );
+        monoharness_gateway::GatewayOwner::new(monoharness_gateway::OwnerParams {
+            handle,
+            supervisor: sup,
+            runlog: log,
+            mode: monoharness_gateway::OwnerMode::Serve,
+            config: cfg,
+            config_path: data_dir.join("monoharness.toml"),
+            secrets_path: data_dir.join("secrets.toml"),
+            data_dir: data_dir.to_path_buf(),
+            owner_actor: ActorId::new("per_owner"),
+        })
+    };
+
+    let make_doors = |cfg: &monoharness_gateway::GatewayConfig, now: Time| {
+        let owner_actor = ActorId::new("per_owner");
+        let mut snap = monoharness_gateway::build_valve_snapshot(
+            cfg.policy_sections(),
+            &owner_actor,
+            now,
+        );
+        snap.known_actors.insert(ActorId::new("soul"));
+        let valve_cfg = monoharness_gateway::build_valve_config(cfg.policy_sections());
+        monoharness_gateway::ValveDoorController::new(
+            monoharness_valve::Valve::with_default_policies(valve_cfg, snap).expect("valve"),
+        )
+    };
+
+    // Boot #1: set main assistant ("soul") own limit = 200 live (no general limit).
+    {
+        let provider = Arc::new(ScriptedModelProvider::from_replies([
+            make_reply("main-1", 250),
+            make_reply("helper-still-open", 30),
+        ]));
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(day1_ts)));
+        let rt = GatewayRuntime::start_segmented(
+            cfg.clone(),
+            &ProviderSecrets::default(),
+            data_dir.clone(),
+            CoreConfig::default(),
+            make_doors(&cfg, clock.now()),
+            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(provider)),
+        )
+        .await
+        .expect("start boot 1");
+
+        let owner = make_owner(rt.handle(), cfg.clone(), &data_dir);
+        owner
+            .souls_create(&json!({
+                "idempotency_key": "create-helper-1",
+                "soul_id": "helper",
+                "display_name": "Helper"
+            }))
+            .expect("create helper");
+        let main_epoch = owner
+            .souls_get(&json!({ "soul_id": "soul" }))
+            .expect("get soul")["epoch"]
+            .as_u64()
+            .expect("soul epoch");
+        owner
+            .souls_update(&json!({
+                "soul_id": "soul",
+                "expected_epoch": main_epoch,
+                "config_patch": {
+                    "limits": { "daily_token_budget": 200 },
+                    "rbac": {
+                        "fallback_role": "guest",
+                        "roles": { "guest": { "base": "guest", "allow": [], "deny": ["tool.shell"] } }
+                    }
+                }
+            }))
+            .await
+            .expect("set main own budget and rbac");
+
+        // Main soul uses 250 -> 250/200 exhausted.
+        let p_main = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts,
+            "hello main",
+        );
+        rt.handle()
+            .submit_and_wait(Input::Percept(Box::new(p_main)))
+            .await
+            .expect("main turn 1");
+        let mut notice_seen = false;
+        for _ in 0..200 {
+            let usage = owner.usage_get_soul(Some("soul")).expect("soul usage");
+            let events = rt
+                .handle()
+                .read_events_for_soul(Some("soul"))
+                .await
+                .unwrap_or_default();
+            notice_seen = events
+                .iter()
+                .any(|e| String::from_utf8_lossy(e.payload.as_bytes()).contains("250/200"));
+            if usage["budget"]["used"].as_u64() == Some(250) && notice_seen {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(notice_seen, "main exhausted notice 250/200 must be emitted");
+
+        // Main soul MUST stop now (Valve enforces its own daily_token_budget).
+        let p_main_blocked = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 1_000,
+            "should be blocked live",
+        );
+        let blocked = rt
+            .handle()
+            .submit_and_wait(Input::Percept(Box::new(p_main_blocked)))
+            .await
+            .expect("main blocked turn");
+        assert_eq!(
+            blocked.effects_spawned, 0,
+            "main assistant must stop at 250/200 live"
+        );
+
+        // Additional assistant with no limit keeps answering.
+        let mut p_helper = make_chat_percept(
+            "web:helper",
+            "per_owner",
+            &["per_owner", "helper"],
+            day1_ts + 2_000,
+            "helper still open",
+        );
+        p_helper.addressees = vec![ActorId::new("helper")];
+        rt.handle()
+            .submit_and_wait_to_soul("helper", Input::Percept(Box::new(p_helper)))
+            .await
+            .expect("helper turn");
+        for _ in 0..200 {
+            if owner.usage_get_soul(Some("helper")).unwrap()["budget"]["used"].as_u64() == Some(30)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            owner.usage_get_soul(Some("helper")).unwrap()["budget"]["used"],
+            json!(30)
+        );
+        rt.shutdown().await;
+    }
+
+    // Boot #2: restart without calling souls_update. Main soul's own 200 cap MUST still hold.
+    {
+        let provider2 = Arc::new(ScriptedModelProvider::from_replies([
+            make_reply("main-after-raise", 40),
+            make_reply("helper-after-restart", 20),
+            make_reply("main-after-app-raise", 15),
+        ]));
+        let clock2 = Arc::new(VirtualClock::new(Time::from_millis(day1_ts + 10_000)));
+        let rt2 = GatewayRuntime::start_segmented(
+            cfg.clone(),
+            &ProviderSecrets::default(),
+            data_dir.clone(),
+            CoreConfig::default(),
+            make_doors(&cfg, clock2.now()),
+            runtime_options(&ProviderSecrets::default(), clock2.clone(), Some(provider2)),
+        )
+        .await
+        .expect("start boot 2");
+
+        let owner2 = make_owner(rt2.handle(), cfg.clone(), &data_dir);
+        let p_main_blocked2 = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 11_000,
+            "should still be blocked after restart",
+        );
+        let blocked2 = rt2
+            .handle()
+            .submit_and_wait(Input::Percept(Box::new(p_main_blocked2)))
+            .await
+            .expect("main blocked after restart");
+        assert_eq!(
+            blocked2.effects_spawned, 0,
+            "main assistant must stay blocked at 250/200 after restart"
+        );
+
+        // Raising main's own limit unblocks main immediately.
+        let main_epoch2 = owner2
+            .souls_get(&json!({ "soul_id": "soul" }))
+            .expect("get soul 2")["epoch"]
+            .as_u64()
+            .expect("soul epoch 2");
+        owner2
+            .souls_update(&json!({
+                "soul_id": "soul",
+                "expected_epoch": main_epoch2,
+                "config_patch": { "limits": { "daily_token_budget": 1_000 } }
+            }))
+            .await
+            .expect("raise main limit");
+
+        let p_main_resumed = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 12_000,
+            "main resumed after raise",
+        );
+        rt2.handle()
+            .submit_and_wait(Input::Percept(Box::new(p_main_resumed)))
+            .await
+            .expect("main resumed");
+        for _ in 0..200 {
+            if owner2.usage_get_soul(Some("soul")).unwrap()["budget"]["used"].as_u64() == Some(290)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            owner2.usage_get_soul(Some("soul")).unwrap()["budget"]["used"],
+            json!(290)
+        );
+
+        // Helper still answers.
+        let mut p_helper2 = make_chat_percept(
+            "web:helper",
+            "per_owner",
+            &["per_owner", "helper"],
+            day1_ts + 13_000,
+            "helper after restart",
+        );
+        p_helper2.addressees = vec![ActorId::new("helper")];
+        rt2.handle()
+            .submit_and_wait_to_soul("helper", Input::Percept(Box::new(p_helper2)))
+            .await
+            .expect("helper turn 2");
+        for _ in 0..200 {
+            if owner2.usage_get_soul(Some("helper")).unwrap()["budget"]["used"].as_u64() == Some(50)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            owner2.usage_get_soul(Some("helper")).unwrap()["budget"]["used"],
+            json!(50)
+        );
+
+        // General limit tightened below total (290 + 50 = 340) blocks main even though own limit is 1000.
+        owner2
+            .config_apply(&json!({ "model": { "daily_token_budget": 300 } }))
+            .await
+            .expect("tighten general limit");
+        let p_blocked_general = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 14_000,
+            "blocked by general limit",
+        );
+        let blocked_gen = rt2
+            .handle()
+            .submit_and_wait(Input::Percept(Box::new(p_blocked_general)))
+            .await
+            .expect("blocked by general");
+        assert_eq!(
+            blocked_gen.effects_spawned, 0,
+            "general limit 300 must block main even when own limit is 1000"
+        );
+
+        // Raising general limit resumes main.
+        owner2
+            .config_apply(&json!({ "model": { "daily_token_budget": 2_000 } }))
+            .await
+            .expect("raise general limit");
+        let p_resumed_general = make_chat_percept(
+            "web:soul",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts + 15_000,
+            "resumed after general raise",
+        );
+        rt2.handle()
+            .submit_and_wait(Input::Percept(Box::new(p_resumed_general)))
+            .await
+            .expect("resumed after general raise");
+        for _ in 0..200 {
+            if owner2.usage_get_soul(Some("soul")).unwrap()["budget"]["used"].as_u64() == Some(305)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            owner2.usage_get_soul(Some("soul")).unwrap()["budget"]["used"],
+            json!(305)
+        );
+        rt2.shutdown().await;
+    }
+}

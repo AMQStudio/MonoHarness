@@ -410,6 +410,20 @@ pub(crate) fn jiff_cron_mapper(
     })
 }
 
+fn effective_soul_config(
+    base: &GatewayConfig,
+    reg: Option<&crate::souls::SoulRegistry>,
+    soul_id: &str,
+) -> Option<GatewayConfig> {
+    let rec = reg?.soul_record(soul_id)?;
+    if rec.state == "tombstoned" {
+        return None;
+    }
+    soul_effective_gateway_config(base, &rec)
+        .ok()
+        .map(|(eff, _)| eff)
+}
+
 async fn run_core_owner_task<S, F>(
     open_store: F,
     core_config: CoreConfig,
@@ -458,6 +472,20 @@ async fn run_core_owner_task<S, F>(
 
     let (used, limit, _) = dispatch::effective_budget(&ctx.budget, &default_budget, startup_now);
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
+    let startup_reg = (!ctx.soul_data_root.as_os_str().is_empty())
+        .then(|| crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root));
+    let default_eff_cfg = effective_soul_config(
+        &ctx.base_config,
+        startup_reg.as_ref(),
+        crate::souls::DEFAULT_SOUL_ID,
+    );
+    if let Some(ref eff) = default_eff_cfg {
+        doors.reload_valve(eff.policy_sections());
+        core.set_soul_timezone(
+            &eff.soul.timezone,
+            Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+        );
+    }
 
     doors.replay_from_store_events(&startup_events);
     for (action_id, h_act) in doors.pending_approvals() {
@@ -488,7 +516,9 @@ async fn run_core_owner_task<S, F>(
     let mut default_soul = Soul {
         core,
         doors,
-        language: ctx.base_config.soul.language.clone(),
+        language: default_eff_cfg
+            .as_ref()
+            .map_or_else(|| ctx.base_config.soul.language.clone(), |eff| eff.soul.language.clone()),
         budget: default_budget,
         epoch: None,
     };
@@ -1719,6 +1749,7 @@ async fn handle_control_command(
                 let own_limit = reg_opt
                     .as_ref()
                     .and_then(|r| r.soul_record(default_id))
+                    .filter(|rec| rec.state != "tombstoned")
                     .and_then(|rec| soul_own_daily_token_budget(&rec));
                 default_soul.budget.set_limit(own_limit);
                 let (d_used, d_limit) = default_soul.budget.snapshot(reload_now);
@@ -1727,13 +1758,15 @@ async fn handle_control_command(
                 if app_open && d_limit.is_none_or(|l| d_used < l) {
                     ctx.owed.wake_budget_waiters(default_id, reload_now);
                 }
-                applied = default_soul.doors.reload_valve(config.policy_sections());
-                default_soul.language.clone_from(&config.soul.language);
+                let default_eff_cfg = effective_soul_config(&config, reg_opt.as_ref(), default_id);
+                let eff = default_eff_cfg.as_ref().unwrap_or(&*config);
+                applied = default_soul.doors.reload_valve(eff.policy_sections());
+                default_soul.language.clone_from(&eff.soul.language);
                 default_soul
                     .core
                     .set_daily_budget(eff_used as f64, eff_limit.unwrap_or(0) as f64);
                 default_soul.core.set_soul_timezone(
-                    &config.soul.timezone,
+                    &eff.soul.timezone,
                     Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                 );
             }
