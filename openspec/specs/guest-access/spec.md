@@ -34,17 +34,18 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 #### Scenario: A question in a named group needs no call
 - **WHEN** `always_answer` names the group and somebody asks there without calling the assistant
 - **THEN** the gateway sends what was written together in one classify request, with the instructions of the assistant, what it is in that group and the recent messages
-- **AND** the model says what was heard, whether something is still open, in which message, who can settle it (`me`, `anyone`, `person`), what the assistant would answer, and whether somebody can be harmed within minutes; the gateway decides by the table below
-- **AND** only the message that is decided to be answered is addressed to the assistant; the others are recorded, and so are all of them when the request fails
+- **AND** the model says what was heard, whether anything is still open, and returns `messages`: one entry per unsettled message with its number, who can settle it (`me`, `anyone`, `person`), what the assistant would answer, and whether somebody can be harmed within minutes; the gateway decides per message by the table below
+- **AND** every message in `messages` that is decided to be answered is addressed to the assistant once (or held for 30 seconds if `anyone` and not urgent); chatter and messages for another person are recorded unanswered, and so are all of them when the request fails
 - **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
 - **AND** the request says which message each message quotes, and the assistant is told that nobody called it
 
 #### Scenario: Who is left waiting
 - **WHEN** the model has read a group
-- **THEN** nothing is answered when nothing is open, when a certain person is asked, or when anybody is asked and the assistant has no answer
+- **THEN** nothing is answered for a message when nothing is open, when a certain person is asked, or when anybody is asked and the assistant has no answer
 - **AND** what is open for the assistant itself is answered at once, also without an answer to give
 - **AND** what anybody can settle and the assistant can too is weighed once more after 30 seconds, and answered if it is still open then
 - **AND** what is urgent and the assistant can answer is answered at once, whoever was asked
+- **AND** numbers outside the batch are ignored, duplicate numbers count once, and when `open` is true with no `messages` entries the last message is treated as waiting
 
 #### Scenario: A quote of the assistant in a named group
 - **WHEN** somebody quotes the assistant in a group that `always_answer` names, without calling it otherwise

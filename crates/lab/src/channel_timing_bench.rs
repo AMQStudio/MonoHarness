@@ -369,7 +369,7 @@ pub fn run_channel_timing_with_provider(
                     .invoke(&req)
                     .ok()
                     .and_then(|ok| parse_group_output(&ok.raw_text, last));
-                verdict.is_some_and(|v| v.answer.is_some())
+                verdict.is_some_and(|v| !v.answers.is_empty())
             } else {
                 false
             }

@@ -1966,7 +1966,7 @@ async fn round2_item10_channel_pause_resets_and_records_quiet_with_weigh_header(
                 weigh_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return make_classify_ok(
                     req,
-                    r#"{"heard":"they are joking","open":false,"message":null,"from":"person","say":null,"urgent":false,"lesson":null}"#,
+                    r#"{"heard":"they are joking","open":false,"messages":[],"lesson":null}"#,
                 );
             }
             return make_classify_ok(
@@ -2162,14 +2162,14 @@ async fn host_channel_weigh_fails_closed_and_lets_only_urgent_through_quiet_hour
     assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Non-urgent open question waits during quiet hours.
-    *reply.lock().unwrap() = r#"{"heard":"deadline question","open":true,"message":0,"from":"me","say":"Due Friday.","urgent":false,"lesson":null}"#.to_owned();
+    *reply.lock().unwrap() = r#"{"heard":"deadline question","open":true,"messages":[{"message":0,"from":"me","say":"Due Friday.","urgent":false}],"lesson":null}"#.to_owned();
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "when is it due?" })).await;
     let q2 = wait_quiet_len(2).await;
     assert_eq!(q2["quiet"][1]["reason"], "quiet_hours", "q2: {q2}");
     assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Urgent answer bypasses quiet hours.
-    *reply.lock().unwrap() = r#"{"heard":"gas leak","open":true,"message":0,"from":"anyone","say":"Leave the room and shut the valve.","urgent":true,"lesson":null}"#.to_owned();
+    *reply.lock().unwrap() = r#"{"heard":"gas leak","open":true,"messages":[{"message":0,"from":"anyone","say":"Leave the room and shut the valve.","urgent":true}],"lesson":null}"#.to_owned();
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "it smells like gas" })).await;
     for _ in 0..50 {
         if woke.load(std::sync::atomic::Ordering::SeqCst) > 0 {

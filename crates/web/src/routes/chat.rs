@@ -705,8 +705,8 @@ fn spawn_channel_pause_check(
         let is_quiet_hours = owner.soul_is_quiet_hours(&main_soul, now);
         let quiet_reason = match verdict {
             None => "weigh_unavailable",
-            Some(ref v) if v.answer.is_none() => "nothing_open",
-            Some(ref v) if is_quiet_hours && !v.is_urgent => "quiet_hours",
+            Some(ref v) if v.answers.is_empty() => "nothing_open",
+            Some(ref v) if is_quiet_hours && !v.has_urgent() => "quiet_hours",
             Some(_) => {
                 spawn_director_wake(
                     owner,

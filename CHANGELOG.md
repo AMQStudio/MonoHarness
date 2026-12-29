@@ -9,6 +9,11 @@
   types and helpers (`SpeakKind`, `SpeakCheckOutput`, `build_speak_check_request`,
   `parse_speak_check_output`, `should_speak_at_level`) are removed; internal channels share the
   group weigher (`build_group_request`, `parse_group_output`).
+- Group weigher JSON answers now return a per-message list (`messages: [{message, from, say, urgent}]`)
+  instead of a single `message` field, and `GroupVerdict` exposes `answers: Vec<GroupAnswer>`
+  (`has_urgent`, `answer_for`). The HTTP header stays `x-mono-purpose: group-weigh;v=2` because the
+  request layout that MonoSaaS's small-talk filter parses did not change and its `open: false` reply
+  still parses as nobody waiting (AMQ-54).
 - A plugin starts only with the keys of `secrets.toml` that it names: a secret setting, an argument such
   as `--token-env NAME`, or what its `status --json` says is missing. The official plugins name theirs.
   A plugin of your own that reads a key without naming it has to name it.
@@ -50,6 +55,8 @@
 - `board.manage` now counts `add`, `update`, and `remove` as changes and `list` as reading in the
   work summary; reading a draft with `system.plugin_write` without `code` or `edits` counts as
   reading (AMQ-50).
+- Group weigher now answers every open request in a batch (each once) while keeping chatter
+  unanswered and handling mixed urgent/anyone/me requests separately in one model call (AMQ-54).
 
 ### Groups
 

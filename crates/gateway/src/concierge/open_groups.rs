@@ -375,39 +375,64 @@ async fn listen(
             &format!(
                 "{place}: {name} weighed {} new, and {}",
                 batch.len(),
-                match (verdict.answer, verdict.is_for_anyone) {
-                    (None, _) => "nobody waits for it",
-                    (Some(_), true) => "can answer one if nobody else does",
-                    (Some(_), false) => "answers one",
+                if verdict.answers.is_empty() {
+                    "nobody waits for it".to_owned()
+                } else {
+                    let immediate = verdict.answers.iter().filter(|a| !a.is_for_anyone).count();
+                    let waiting = verdict.answers.len() - immediate;
+                    format!("answers {immediate}, waits on {waiting} for anyone")
                 }
             ),
         );
         if let Some(lesson) = &verdict.lesson {
             Lessons::of(&owner).learn(place, lesson);
         }
-        for (i, mut item) in batch.into_iter().enumerate() {
-            if verdict.answer == Some(i) {
-                if verdict.is_for_anyone && !item.has_waited {
-                    item.has_waited = true;
-                    item.since = Instant::now();
-                    item.need = Some(Need::Later);
-                    held.push(item);
-                    continue;
-                }
-                item.percept.addressees = vec![ActorId::new(&soul)];
-            } else if !is_wordless(&item) {
-                passed
-                    .lock_unpoisoned("messages passed over lock")
-                    .push(Passed {
-                        percept: item.percept.clone(),
-                        since: item.since,
-                        linked: linked.clone(),
-                        rules: Some(rules(&soul, role, &instructions)),
-                    });
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, &soul, is_wordless);
+        held.extend(to_hold);
+        if !to_pass.is_empty() {
+            let mut passed_guard = passed.lock_unpoisoned("messages passed over lock");
+            for (percept, since) in to_pass {
+                passed_guard.push(Passed {
+                    percept,
+                    since,
+                    linked: linked.clone(),
+                    rules: Some(rules(&soul, role, &instructions)),
+                });
             }
+        }
+        for item in to_record {
             record(&owner, linked.clone(), item).await;
         }
     }
+}
+
+/// Splits a weighed batch into `(to_record, to_hold, to_pass)`. Every message matched by
+/// `verdict.answers` is addressed once (or held once if `is_for_anyone` and not yet waited).
+fn partition_verdict(
+    batch: Vec<Held>,
+    verdict: &GroupVerdict,
+    soul: &str,
+    is_wordless: impl Fn(&Held) -> bool,
+) -> (Vec<Held>, Vec<Held>, Vec<(Percept, Instant)>) {
+    let mut to_record = Vec::new();
+    let mut to_hold = Vec::new();
+    let mut to_pass = Vec::new();
+    for (i, mut item) in batch.into_iter().enumerate() {
+        if let Some(ans) = verdict.answer_for(i) {
+            if ans.is_for_anyone && !item.has_waited {
+                item.has_waited = true;
+                item.since = Instant::now();
+                item.need = Some(Need::Later);
+                to_hold.push(item);
+                continue;
+            }
+            item.percept.addressees = vec![ActorId::new(soul)];
+        } else if !is_wordless(&item) {
+            to_pass.push((item.percept.clone(), item.since));
+        }
+        to_record.push(item);
+    }
+    (to_record, to_hold, to_pass)
 }
 
 /// What people of each group did not want answered, kept in one file.
@@ -800,5 +825,71 @@ mod tests {
         assert_eq!(need("see you there", true), Need::Later);
         assert_eq!(need("see you there", false), Need::Soon);
         assert_eq!(need("👍👍", false), Need::Never);
+    }
+
+    #[test]
+    fn two_requests_and_chatter_in_one_batch_answer_both_requests_and_pass_chatter() {
+        use monoharness_reason::channel_routing::GroupAnswer;
+        let batch = vec![
+            held(Need::Soon, 2, false),
+            held(Need::Soon, 1, false),
+            held(Need::Later, 1, false),
+            held(Need::Never, 1, false),
+        ];
+        let verdict = GroupVerdict {
+            answers: vec![
+                GroupAnswer {
+                    message: 0,
+                    is_for_anyone: false,
+                    is_urgent: false,
+                },
+                GroupAnswer {
+                    message: 1,
+                    is_for_anyone: false,
+                    is_urgent: false,
+                },
+            ],
+            lesson: None,
+        };
+        let (to_record, to_hold, to_pass) =
+            partition_verdict(batch, &verdict, "sekretaris", |h| h.need == Some(Need::Never));
+        assert_eq!(to_hold.len(), 0);
+        assert_eq!(to_pass.len(), 1, "only chatter (not wordless) goes to passed");
+        assert_eq!(to_record.len(), 4);
+        assert_eq!(to_record[0].percept.addressees, vec![ActorId::new("sekretaris")]);
+        assert_eq!(to_record[1].percept.addressees, vec![ActorId::new("sekretaris")]);
+        assert!(to_record[2].percept.addressees.is_empty());
+        assert!(to_record[3].percept.addressees.is_empty());
+    }
+
+    #[test]
+    fn mixed_batch_holds_for_anyone_while_answering_urgent_immediately() {
+        use monoharness_reason::channel_routing::GroupAnswer;
+        let batch = vec![
+            held(Need::Soon, 2, false),
+            held(Need::Soon, 1, false),
+        ];
+        let verdict = GroupVerdict {
+            answers: vec![
+                GroupAnswer {
+                    message: 0,
+                    is_for_anyone: true,
+                    is_urgent: false,
+                },
+                GroupAnswer {
+                    message: 1,
+                    is_for_anyone: false,
+                    is_urgent: true,
+                },
+            ],
+            lesson: None,
+        };
+        let (to_record, to_hold, to_pass) =
+            partition_verdict(batch, &verdict, "sekretaris", |h| h.need == Some(Need::Never));
+        assert_eq!(to_hold.len(), 1);
+        assert!(to_hold[0].has_waited);
+        assert_eq!(to_pass.len(), 0);
+        assert_eq!(to_record.len(), 1);
+        assert_eq!(to_record[0].percept.addressees, vec![ActorId::new("sekretaris")]);
     }
 }

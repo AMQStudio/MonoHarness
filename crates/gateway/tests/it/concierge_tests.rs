@@ -3589,8 +3589,12 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
 
 /// The model found that message `number` waits for the assistant.
 fn is_open_for_it(number: usize) -> String {
-    json!({ "heard": "a question", "open": true, "message": number, "from": "me", "say": null, "urgent": false })
-        .to_string()
+    json!({
+        "heard": "a question",
+        "open": true,
+        "messages": [{ "message": number, "from": "me", "say": null, "urgent": false }]
+    })
+    .to_string()
 }
 
 /// Somebody writes `message` in a group; `calls` when the app says that it is for the assistant.
