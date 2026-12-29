@@ -3491,17 +3491,31 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
                     _ => None,
                 })
                 .collect();
-        if called.len() == said.len() {
+        let weighed_once = h
+            .captured
+            .lock()
+            .expect("captured")
+            .iter()
+            .filter(|request| request.purpose == ModelPurpose::Classify)
+            .any(|request| {
+                flatten_prompt(request).contains("You speak only when somebody is left waiting")
+            });
+        if called.len() == said.len() && weighed_once && has_answered_at(&events, named) {
             break;
         }
     }
-    called.sort_by_key(|(place, _, _)| place.clone());
+    called.sort_by_key(|(place, text, _)| (place.clone(), text.to_string()));
     let is_called = |i: usize| (called[i].1.as_str().unwrap_or_default(), called[i].2);
     assert_eq!(called.len(), 4, "{called:?}");
     assert_eq!(is_called(0), ("iuran berapa", false));
-    assert_eq!(is_called(1), ("seru ya kemarin", false));
-    assert_eq!(is_called(2), ("rapat jam berapa", true));
+    // Stored before weighing (AMQ-63): the log event stays append-only with empty addressees,
+    // while `recorded_unaddressed` starts the turn for "rapat jam berapa" without duplicating it.
+    assert_eq!(is_called(1), ("rapat jam berapa", false));
+    assert_eq!(is_called(2), ("seru ya kemarin", false));
     assert_eq!(is_called(3), ("rapat jam berapa", false));
+    let events = handle.read_events().await.expect("log");
+    assert!(has_answered_at(&events, named), "named group question must be answered");
+    assert!(!has_answered_at(&events, other), "unnamed group must stay quiet");
     {
         let captured = h.captured.lock().expect("captured");
         let weigh_reqs: Vec<_> = (captured.iter())
