@@ -537,9 +537,9 @@ pub(super) async fn handle_harness_change(
         .map(|p| p.soul_id.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-    let mut names: Vec<String> = pending
+    let mut names: Vec<String> = rows
         .iter()
-        .filter_map(|change| find_action(&change.id).map(|e| e.title))
+        .filter_map(|row| row["name"].as_str().map(ToOwned::to_owned))
         .collect();
     names.dedup();
     let title = names.join(", ");

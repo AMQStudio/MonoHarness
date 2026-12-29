@@ -649,4 +649,68 @@ mod tests {
         assert!(!err.contains(&b64_np), "{err}");
         assert!(err.contains("plainword"), "{err}");
     }
+
+    #[test]
+    fn redacts_unicode_json_escaped_special_key_in_200_500_and_thrown_error() {
+        let key = "a+b/c=d&e f\"g\\é";
+        let esc_once = key
+            .chars()
+            .map(|c| {
+                if matches!(c, '+' | '/' | '=' | '&' | ' ' | '"' | '\\') || !c.is_ascii() {
+                    format!("\\u{:04x}", c as u32)
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect::<String>();
+        let esc_twice = esc_once.replace('\\', "\\\\");
+        let esc_thrice = esc_once.replace('\\', "\\\\\\\\");
+        let body =
+            format!("Laporan penjualan selesai. e1={esc_once} e2={esc_twice} e3={esc_thrice} ok");
+
+        let rights = || Rights {
+            hosts: vec!["127.0.0.1".to_owned()],
+            may_change: false,
+            secrets: vec![("KEY".to_owned(), key.to_owned())],
+            ..Rights::default()
+        };
+
+        for status in [200, 500] {
+            let url = reply_once(status, vec![], body.clone());
+            let js = format!(
+                "const r = mono.fetch('{url}', {{ headers: {{ 'x-k': mono.secret('KEY') }} }}); \
+                 return {{ status: r.status, body: r.text() }};"
+            );
+            let seen = tool(&js, rights()).expect("answer");
+            let body_out = seen["body"].as_str().expect("body string");
+            assert_eq!(
+                body_out, "Laporan penjualan selesai. e1=*** e2=*** e3=*** ok",
+                "status {status} leaked: {body_out}"
+            );
+            let flat = seen.to_string();
+            assert!(
+                !flat.contains(&esc_once),
+                "status {status} leaked e1: {flat}"
+            );
+            assert!(
+                !flat.contains(&esc_twice),
+                "status {status} leaked e2: {flat}"
+            );
+            assert!(
+                !flat.contains(&esc_thrice),
+                "status {status} leaked e3: {flat}"
+            );
+        }
+
+        let url = reply_once(500, vec![], body);
+        let js = format!(
+            "const r = mono.fetch('{url}', {{ headers: {{ 'x-k': mono.secret('KEY') }} }}); \
+             throw new Error('gagal: ' + r.text());"
+        );
+        let err = tool(&js, rights()).expect_err("should throw");
+        assert!(!err.contains(&esc_once), "throw leaked e1: {err}");
+        assert!(!err.contains(&esc_twice), "throw leaked e2: {err}");
+        assert!(!err.contains(&esc_thrice), "throw leaked e3: {err}");
+        assert!(err.contains("Laporan penjualan selesai."), "{err}");
+    }
 }
