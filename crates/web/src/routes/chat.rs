@@ -545,8 +545,170 @@ fn snapshot_member_costs(
     }
 }
 
+#[derive(Default)]
+struct WakeQueueState {
+    pending: std::collections::HashMap<(String, String), Vec<(u64, String, bool)>>,
+    draining: std::collections::HashSet<(String, String)>,
+}
+
+/// Coalesces routed channel wakes per `(place, soul_id)` so concurrent director calls wake each
+/// chosen assistant once with every message meant for it, whatever order routes return in.
+#[derive(Default)]
+pub(crate) struct ChannelWakeQueue {
+    state: std::sync::Mutex<WakeQueueState>,
+    route_done: tokio::sync::Notify,
+}
+
+impl ChannelWakeQueue {
+    fn notify_route_changed(&self) {
+        self.route_done.notify_waiters();
+    }
+
+    async fn wait_pending_routes(
+        &self,
+        pending_routes: &std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+        place: &str,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let notified = self.route_done.notified();
+            let has_pending = pending_routes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|(p, _)| p == place);
+            if !has_pending || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(
+        &self,
+        state: AppState,
+        place: String,
+        target_soul: String,
+        main_soul: String,
+        members: Vec<String>,
+        message_seq: u64,
+        raw_text: String,
+        shared_burst: bool,
+    ) {
+        let key = (place.clone(), target_soul.clone());
+        let start_drain = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let entries = guard.pending.entry(key.clone()).or_default();
+            if message_seq == 0 || !entries.iter().any(|(seq, _, _)| *seq == message_seq) {
+                entries.push((message_seq, raw_text, shared_burst));
+                entries.sort_by_key(|(seq, _, _)| *seq);
+            }
+            guard.draining.insert(key.clone())
+        };
+        if !start_drain {
+            return;
+        }
+        tokio::spawn(async move {
+            drain_channel_wakes(state, place, target_soul, main_soul, members).await;
+        });
+    }
+}
+
+fn format_director_wake_instruction(
+    batch: &[(u64, String, bool)],
+    latest_asked: u64,
+) -> String {
+    let max_seq = batch.iter().map(|(seq, _, _)| *seq).max().unwrap_or(0);
+    let shared_burst = batch.iter().any(|(_, _, shared)| *shared);
+    if batch.len() == 1 && !shared_burst && (max_seq == 0 || latest_asked <= max_seq) {
+        return "Please respond to the latest message from the person above.".to_owned();
+    }
+    let header = if batch.len() == 1 {
+        "Please respond only to this message from the person above (leave any messages routed to other assistants alone):"
+    } else {
+        "Please respond only to these messages from the person above (leave any messages routed to other assistants alone):"
+    };
+    let mut out = String::from(header);
+    for (_, raw, _) in batch {
+        let clipped: String = raw
+            .replace(['\r', '\n'], " ")
+            .replace('"', "'")
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        out.push_str("\n- \"");
+        out.push_str(&clipped);
+        out.push('"');
+    }
+    out
+}
+
+async fn drain_channel_wakes(
+    state: AppState,
+    place: String,
+    target_soul: String,
+    main_soul: String,
+    members: Vec<String>,
+) {
+    let key = (place.clone(), target_soul.clone());
+    loop {
+        state
+            .pending_wakes
+            .wait_pending_routes(&state.pending_routes, &place)
+            .await;
+        let place_guard = state
+            .turns
+            .place_gate(&target_soul, &place)
+            .lock_owned()
+            .await;
+        // Re-check once we hold the turn gate so routes that finished while a prior turn ran
+        // coalesce into this turn.
+        let batch = {
+            let mut guard = state
+                .pending_wakes
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let taken = guard.pending.remove(&key).unwrap_or_default();
+            if taken.is_empty() {
+                guard.draining.remove(&key);
+                return;
+            }
+            taken
+        };
+        let latest_asked = chat_log::last_asked(&state.owner, &main_soul, &place).await;
+        let instruction = format_director_wake_instruction(&batch, latest_asked);
+        let asked_message_id = batch
+            .iter()
+            .map(|(seq, _, _)| *seq)
+            .filter(|seq| *seq > 0)
+            .max();
+        let percept = build_director_percept(
+            &state.owner,
+            &place,
+            &target_soul,
+            &members,
+            &instruction,
+            monoharness_protocol::Taint::Trusted,
+        );
+        let _ = super::turn_driver::spawn_director_turn_with_guard(
+            state.clone(),
+            place.clone(),
+            target_soul.clone(),
+            percept,
+            false,
+            asked_message_id,
+            place_guard,
+        )
+        .await;
+    }
+}
+
 struct PendingRouteGuard {
     pending: Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
+    wakes: Arc<ChannelWakeQueue>,
     key: (String, String),
 }
 
@@ -556,6 +718,7 @@ impl Drop for PendingRouteGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.key);
+        self.wakes.notify_route_changed();
     }
 }
 
@@ -1083,6 +1246,7 @@ pub async fn chat_handler(
                     .insert(key.clone());
                 Some(PendingRouteGuard {
                     pending: Arc::clone(&s.pending_routes),
+                    wakes: Arc::clone(&s.pending_wakes),
                     key,
                 })
             } else {
@@ -1115,6 +1279,7 @@ pub async fn chat_handler(
                 let place_dir = place_bg.clone();
                 let main_dir = main_bg.clone();
                 let rm_dir = rm_bg.clone();
+                let raw_text_dir = raw_text_bg.clone();
                 let (route, _) = tokio::task::spawn_blocking(move || {
                     owner_dir.run_channel_director(
                         &place_dir,
@@ -1122,7 +1287,7 @@ pub async fn chat_handler(
                         &main_dir,
                         director_bg.as_deref(),
                         &history,
-                        &raw_text_bg,
+                        &raw_text_dir,
                         &[],
                     )
                 })
@@ -1162,31 +1327,40 @@ pub async fn chat_handler(
                         ex.last_asking_soul = None;
                     }
                     let asked_by = owner_bg.owner_actor().as_str();
-                    wake_targets = ex.round.start(&route, &main_bg, asked_by);
+                    if !route.to.is_empty() {
+                        wake_targets = ex.round.start(&route, &main_bg, asked_by);
+                    } else {
+                        wake_targets = Vec::new();
+                    }
                 }
-                drop(_pending_guard);
                 let route_json = serde_json::to_value(&route).unwrap_or(Value::Null);
                 owner_bg.notify_message_route(&place_bg, &main_ev_seq.to_string(), &route_json);
-                // The person wrote on. Whoever answers the newer message reads this one too.
-                if chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq {
-                    return;
-                }
+                let has_other_pending = state_bg
+                    .pending_routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(p, id)| p == &place_bg && id != &main_ev_seq.to_string());
                 let woke = (route.sure || route.why == monoharness_gateway::RouteWhy::Unsure)
                     && !wake_targets.is_empty();
+                let shared_burst = has_other_pending
+                    || chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq;
                 if woke {
                     for target in wake_targets {
-                        spawn_director_wake(
+                        state_bg.pending_wakes.enqueue(
                             state_bg.clone(),
                             place_bg.clone(),
                             target,
+                            main_bg.clone(),
                             members_bg.clone(),
-                            "Please respond to the latest message from the person above."
-                                .to_owned(),
-                            monoharness_protocol::Taint::Trusted,
-                            (main_ev_seq > 0).then_some(main_ev_seq),
+                            main_ev_seq,
+                            raw_text_bg.clone(),
+                            shared_burst,
                         );
                     }
                 }
+                // Release pending_routes and wake waiting drains after enqueueing this route.
+                drop(_pending_guard);
                 if level_bg != monoharness_gateway::ChannelLevel::Called
                     && !woke
                     && matches!(

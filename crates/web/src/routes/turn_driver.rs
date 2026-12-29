@@ -1659,12 +1659,33 @@ pub(super) async fn spawn_director_turn(
     state: AppState,
     place: String,
     soul_id: String,
-    mut percept: monoharness_protocol::Percept,
+    percept: monoharness_protocol::Percept,
     allow_silent: bool,
     asked_message_id: Option<u64>,
 ) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
-    let owner = Arc::clone(&state.owner);
     let place_guard = state.turns.place_gate(&soul_id, &place).lock_owned().await;
+    spawn_director_turn_with_guard(
+        state,
+        place,
+        soul_id,
+        percept,
+        allow_silent,
+        asked_message_id,
+        place_guard,
+    )
+    .await
+}
+
+pub(super) async fn spawn_director_turn_with_guard(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    mut percept: monoharness_protocol::Percept,
+    allow_silent: bool,
+    asked_message_id: Option<u64>,
+    place_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
+    let owner = Arc::clone(&state.owner);
     let started_ms = now_ms(&owner);
     let (turn_id, rx) = state.turns.start_turn_with_prompt(
         soul_id.clone(),

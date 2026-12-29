@@ -3332,3 +3332,394 @@ async fn unsure_director_wake_does_not_record_weigh_unavailable() {
     );
     env.rt.shutdown().await;
 }
+
+fn request_prompt_text(req: &ModelRequest) -> String {
+    req.messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .filter_map(|p| match p {
+            monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn wait_for_assistant_count(env: &common::Env, ch_place: &str, expected: usize) -> Vec<Value> {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        let (_, msgs) = send_json(
+            env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        let arr = msgs["messages"].as_array().cloned().unwrap_or_default();
+        let assistants = arr
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .cloned()
+            .collect::<Vec<_>>();
+        if assistants.len() >= expected {
+            return assistants;
+        }
+        last = assistants;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    last
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_wakes_each_chosen_assistant_regardless_of_route_order() {
+    for reverse_order in [false, true] {
+        let prompts: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let prompts_c = Arc::clone(&prompts);
+        let q1_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let q2_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let q1_seen_c = Arc::clone(&q1_seen);
+        let q2_seen_c = Arc::clone(&q2_seen);
+        let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let helper_c = Arc::clone(&helper_holder);
+        let provider = Arc::new(FlexibleProvider::new(move |req| {
+            let text = request_prompt_text(req);
+            if req.purpose == monoharness_core::ModelPurpose::Classify {
+                let new_msg = text
+                    .split("New message from person:")
+                    .last()
+                    .unwrap_or(&text);
+                let helper = helper_c.lock().unwrap().clone();
+                if new_msg.contains("Q1-FOR-HELPER") {
+                    q1_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if !reverse_order {
+                        for _ in 0..40 {
+                            if q2_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                    }
+                    return make_classify_ok(
+                        req,
+                        &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"q1"}}"#),
+                    );
+                }
+                if new_msg.contains("Q2-FOR-MAIN") {
+                    q2_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if reverse_order {
+                        for _ in 0..40 {
+                            if q1_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                    }
+                    return make_classify_ok(
+                        req,
+                        r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"q2"}"#,
+                    );
+                }
+                return make_classify_ok(
+                    req,
+                    r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+                );
+            }
+            let who = if text.contains("Helper") {
+                "helper"
+            } else {
+                "main"
+            };
+            prompts_c.lock().unwrap().push((who.to_owned(), text.clone()));
+            let reply = if text.contains("Q1-FOR-HELPER") && !text.contains("Q2-FOR-MAIN") {
+                "ANSWER-Q1"
+            } else if text.contains("Q2-FOR-MAIN") {
+                "ANSWER-Q2"
+            } else {
+                "ANSWER-OTHER"
+            };
+            make_speak_ok(req, json!({ "text": reply }))
+        }));
+        let dir = common::test_dir("conv-part-a-order-");
+        let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+        std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+        let mut cfg: GatewayConfig = parse_config_str(
+            &cfg_toml,
+            std::path::Path::new("monoharness.toml"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        cfg.data_dir = Some(dir.path().to_path_buf());
+        let env = common::finish_boot(cfg, dir, Some(provider)).await;
+        let (_, s2) = send_json(
+            &env,
+            "POST",
+            "/api/souls",
+            Some(json!({ "display_name": "Helper" })),
+        )
+        .await;
+        let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+        *helper_holder.lock().unwrap() = helper_id.clone();
+        let (_, ch) = send_json(
+            &env,
+            "POST",
+            "/api/channels",
+            Some(json!({
+                "title": "Team",
+                "members": ["soul", helper_id],
+                "main": "soul",
+                "level": "host",
+                "director": "auto"
+            })),
+        )
+        .await;
+        let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+        let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q1-FOR-HELPER" })).await;
+        let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q2-FOR-MAIN" })).await;
+
+        let assistants = wait_for_assistant_count(&env, &ch_place, 2).await;
+        let souls: Vec<&str> = assistants
+            .iter()
+            .filter_map(|m| m["soul_id"].as_str())
+            .collect();
+        assert!(
+            souls.contains(&helper_id.as_str()) && souls.contains(&"soul"),
+            "reverse_order={reverse_order}: both helper and main must answer, got: {assistants:?}"
+        );
+        env.rt.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_coalesces_two_for_a_and_keeps_one_for_b() {
+    let reason_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let reason_c = Arc::clone(&reason_calls);
+    let q3_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let q3_seen_c = Arc::clone(&q3_seen);
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_c = Arc::clone(&helper_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            let new_msg = text
+                .split("New message from person:")
+                .last()
+                .unwrap_or(&text);
+            let helper = helper_c.lock().unwrap().clone();
+            if new_msg.contains("Q1-TANGGAL") || new_msg.contains("Q2-TIKET") {
+                for _ in 0..40 {
+                    if q3_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return make_classify_ok(
+                    req,
+                    &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"info"}}"#),
+                );
+            }
+            if new_msg.contains("Q3-SLIDE") {
+                q3_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return make_classify_ok(
+                    req,
+                    r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"sec"}"#,
+                );
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+            );
+        }
+        let soul = req.conversation_id.clone().unwrap_or_default();
+        reason_c.lock().unwrap().push((soul, text.clone()));
+        let wake_part = text
+            .split("Please respond only to")
+            .last()
+            .and_then(|s| s.split('\n').take(4).collect::<Vec<_>>().join("\n").into())
+            .unwrap_or_else(|| text.clone());
+        let wake_part = wake_part.split("\n[").next().unwrap_or(&wake_part);
+        if wake_part.contains("Q1-TANGGAL") && wake_part.contains("Q2-TIKET") && !wake_part.contains("Q3-SLIDE") {
+            make_speak_ok(req, json!({ "text": "HELPER-Q1-Q2" }))
+        } else if wake_part.contains("Q3-SLIDE") && !wake_part.contains("Q1-TANGGAL") && !wake_part.contains("Q2-TIKET") {
+            make_speak_ok(req, json!({ "text": "MAIN-Q3" }))
+        } else {
+            make_speak_ok(req, json!({ "text": format!("UNEXPECTED:{wake_part}") }))
+        }
+    }));
+    let dir = common::test_dir("conv-part-a-coalesce-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Info Peserta" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q1-TANGGAL" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q2-TIKET" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q3-SLIDE" })).await;
+
+    let assistants = wait_for_assistant_count(&env, &ch_place, 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let final_assistants: Vec<Value> = msgs["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    let helper_replies: Vec<&Value> = final_assistants
+        .iter()
+        .filter(|m| m["soul_id"] == helper_id)
+        .collect();
+    let main_replies: Vec<&Value> = final_assistants
+        .iter()
+        .filter(|m| m["soul_id"] == "soul")
+        .collect();
+    assert_eq!(
+        helper_replies.len(),
+        1,
+        "helper must get exactly one coalesced turn for Q1+Q2, got: {final_assistants:?} (early={assistants:?})"
+    );
+    assert_eq!(
+        main_replies.len(),
+        1,
+        "main must get exactly one turn for Q3, got: {final_assistants:?}"
+    );
+    let helper_text = helper_replies[0]["text"].as_str().unwrap_or("");
+    let main_text = main_replies[0]["text"].as_str().unwrap_or("");
+    assert!(
+        helper_text.contains("HELPER-Q1-Q2"),
+        "helper wake prompt must name both Q1-TANGGAL and Q2-TIKET, got reply={helper_text:?} calls={:?}",
+        reason_calls.lock().unwrap().len()
+    );
+    assert!(
+        main_text.contains("MAIN-Q3"),
+        "main wake prompt must name Q3-SLIDE, got reply={main_text:?}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_ordinary_talk_does_not_swallow_earlier_question() {
+    let talk_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let talk_seen_c = Arc::clone(&talk_seen);
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_c = Arc::clone(&helper_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            let new_msg = text
+                .split("New message from person:")
+                .last()
+                .unwrap_or(&text);
+            let helper = helper_c.lock().unwrap().clone();
+            if new_msg.contains("REAL-QUESTION") {
+                for _ in 0..40 {
+                    if talk_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return make_classify_ok(
+                    req,
+                    &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"q"}}"#),
+                );
+            }
+            if new_msg.contains("JUST-CHATTING") {
+                talk_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return make_classify_ok(
+                    req,
+                    r#"{"to":[],"mode":"parallel","sure":true,"reason":"smalltalk"}"#,
+                );
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+            );
+        }
+        make_speak_ok(req, json!({ "text": "HELPER-ANSWERED-QUESTION" }))
+    }));
+    let dir = common::test_dir("conv-part-a-ordinary-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Info Peserta" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "REAL-QUESTION" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "JUST-CHATTING" })).await;
+
+    let assistants = wait_for_assistant_count(&env, &ch_place, 1).await;
+    assert_eq!(
+        assistants.len(),
+        1,
+        "ordinary talk must not swallow REAL-QUESTION: {assistants:?}"
+    );
+    assert_eq!(assistants[0]["soul_id"], helper_id);
+    assert_eq!(assistants[0]["text"], "HELPER-ANSWERED-QUESTION");
+    env.rt.shutdown().await;
+}

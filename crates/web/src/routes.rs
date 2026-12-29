@@ -48,6 +48,7 @@ mod attachments;
 mod auth;
 mod board;
 mod chat;
+pub(crate) use self::chat::ChannelWakeQueue;
 mod config;
 mod events;
 mod messages;
