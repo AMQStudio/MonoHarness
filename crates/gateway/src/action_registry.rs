@@ -930,6 +930,9 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
         | "plugin.install" | "plugin.publish" | "provider.add" => Ok(Value::Null),
         "plugin.restore" => {
             let id = req_str(input, "plugin_id")?;
+            if !crate::concierge::plugin_write::is_plugin_id(id) {
+                return Err(crate::concierge::plugin_write::INVALID_PLUGIN_ID.to_owned());
+            }
             let version = crate::concierge::plugin_write::current_version(owner, id);
             Ok(json!(version))
         }

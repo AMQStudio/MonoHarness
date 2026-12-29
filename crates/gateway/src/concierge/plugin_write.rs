@@ -14,7 +14,7 @@ const SERVE: &str = "__builtin-script";
 const FILE: &str = "plugin.js";
 /// A plugin file is written by hand, not generated.
 const MOST_CODE: usize = 256 * 1024;
-const INVALID_PLUGIN_ID: &str = "plugin_id: small letters, digits and -, such as my-shop";
+pub(crate) const INVALID_PLUGIN_ID: &str = "plugin_id: small letters, digits and -, such as my-shop";
 
 fn draft_dir(owner: &GatewayOwner, id: &str) -> PathBuf {
     owner.data_dir().join("plugin_drafts").join(id)
@@ -293,7 +293,7 @@ pub(crate) async fn restore(
     Ok((done, undo))
 }
 
-fn is_plugin_id(id: &str) -> bool {
+pub(crate) fn is_plugin_id(id: &str) -> bool {
     id.len() <= 32
         && id.starts_with(|c: char| c.is_ascii_lowercase())
         && (id.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -480,8 +480,24 @@ mod tests {
             owner_actor: ActorId::new("per_owner"),
         });
 
-        for bad in ["../escape", "../../etc", "/abs", "a/b", ""] {
+        for bad in ["../escape", "../../etc", "/abs", "a/b", "", "../x", "/tmp/x"] {
             assert_eq!(current_version(&owner, bad), None, "{bad}");
+            let expected = if bad.is_empty() {
+                "missing required field 'plugin_id'"
+            } else {
+                INVALID_PLUGIN_ID
+            };
+            assert_eq!(
+                crate::action_registry::read_action_value(
+                    &owner,
+                    "plugin.restore",
+                    &json!({ "plugin_id": bad }),
+                )
+                .err()
+                .as_deref(),
+                Some(expected),
+                "read_action_value plugin.restore {bad}"
+            );
             assert_eq!(
                 card_of_draft(&owner, bad).await.err().as_deref(),
                 Some(INVALID_PLUGIN_ID),
@@ -504,5 +520,13 @@ mod tests {
                 "{bad}"
             );
         }
+        assert_eq!(
+            crate::action_registry::read_action_value(
+                &owner,
+                "plugin.restore",
+                &json!({ "plugin_id": "my-shop" }),
+            ),
+            Ok(json!(null))
+        );
     }
 }
