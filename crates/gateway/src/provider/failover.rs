@@ -149,16 +149,18 @@ fn invoke_once_with_preview(
     call_for_worker: &Arc<InFlightCall>,
     stream_draft: bool,
 ) -> Result<ModelCallSuccess, ModelCallFailure> {
-    match preview {
-        Some(hub) => {
+    match (preview, stream_activity) {
+        (None, None) => provider.invoke(req),
+        (preview, stream_activity) => {
             let id = call_for_worker.request_id.as_u64();
-            let draft_place = if preview_place.is_empty() {
-                hub.place()
-            } else {
-                preview_place
-            };
-            let mut extractor =
-                crate::preview::DraftExtractor::new(draft_place, !req.native_tools.is_empty());
+            let mut extractor = preview.map(|hub| {
+                let draft_place = if preview_place.is_empty() {
+                    hub.place()
+                } else {
+                    preview_place
+                };
+                crate::preview::DraftExtractor::new(draft_place, !req.native_tools.is_empty())
+            });
             let call = Arc::clone(call_for_worker);
             let activity_text = stream_activity.cloned();
             let mut sink = |delta: &str| {
@@ -166,13 +168,15 @@ fn invoke_once_with_preview(
                     return;
                 }
                 call.note_token();
-                if !stream_draft {
-                    return;
-                }
                 if let Some(n) = &activity_text {
                     n.notify_one();
                 }
-                if let Some(text) = extractor.push(delta) {
+                if !stream_draft {
+                    return;
+                }
+                if let (Some(hub), Some(ext)) = (preview, extractor.as_mut())
+                    && let Some(text) = ext.push(delta)
+                {
                     hub.publish(&crate::preview::PreviewEvent::Draft {
                         request_id: id,
                         text,
@@ -190,23 +194,25 @@ fn invoke_once_with_preview(
                 if let Some(n) = &activity_reasoning {
                     n.notify_one();
                 }
-                if !emitted_reasoning_phase
-                    && !chunk.is_empty()
-                    && let Some(ph) = phase_hub
-                {
-                    emitted_reasoning_phase = true;
-                    ph.publish(&crate::preview::PreviewEvent::Phase {
+                if let Some(hub) = preview {
+                    if !emitted_reasoning_phase
+                        && !chunk.is_empty()
+                        && let Some(ph) = phase_hub
+                    {
+                        emitted_reasoning_phase = true;
+                        ph.publish(&crate::preview::PreviewEvent::Phase {
+                            request_id: id,
+                            phase: "reasoning".to_owned(),
+                            tool_name: None,
+                            attempt: None,
+                            detail: None,
+                        });
+                    }
+                    hub.publish(&crate::preview::PreviewEvent::Reasoning {
                         request_id: id,
-                        phase: "reasoning".to_owned(),
-                        tool_name: None,
-                        attempt: None,
-                        detail: None,
+                        text: chunk.to_owned(),
                     });
                 }
-                hub.publish(&crate::preview::PreviewEvent::Reasoning {
-                    request_id: id,
-                    text: chunk.to_owned(),
-                });
             };
             let activity_call = Arc::clone(call_for_worker);
             let activity_notify = stream_activity.cloned();
@@ -218,7 +224,9 @@ fn invoke_once_with_preview(
                     n.notify_one();
                 }
                 let known = tool.and_then(|name| req.native_tools.iter().find(|t| t.name == name));
-                if let (Some(tool), Some(hub)) = (known, phase_hub) {
+                if preview.is_some()
+                    && let (Some(tool), Some(hub)) = (known, phase_hub)
+                {
                     hub.publish(&crate::preview::PreviewEvent::Phase {
                         request_id: id,
                         phase: "writing_call".to_owned(),
@@ -235,7 +243,6 @@ fn invoke_once_with_preview(
                 &mut activity_sink,
             )
         }
-        None => provider.invoke(req),
     }
 }
 
@@ -555,11 +562,7 @@ pub(super) fn execute_with_failover(
                 &cand_req,
                 use_preview,
                 phase_hub,
-                if use_preview.is_some() {
-                    stream_activity
-                } else {
-                    None
-                },
+                stream_activity,
                 preview_place,
                 call_for_worker,
                 wall_start,

@@ -2109,6 +2109,113 @@ async fn silent_primary_fails_over_without_retrying_under_default_policy() {
 }
 
 #[tokio::test]
+async fn streaming_backup_keeps_outer_idle_deadline_alive_past_single_limit() {
+    use monoharness_reason::{
+        CallOutcome, ModelCallFailure, ModelCallRecord, ModelRequest, ProviderFailureClass,
+    };
+
+    struct TimeoutPrimary;
+    impl ModelProvider for TimeoutPrimary {
+        fn provider_name(&self) -> &str {
+            "primary-timeout"
+        }
+        fn invoke(&self, req: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            Err(ModelCallFailure {
+                class: ProviderFailureClass::Timeout,
+                record: Box::new(ModelCallRecord {
+                    request_id: req.request_id,
+                    purpose: req.purpose,
+                    provider: "primary-timeout".to_owned(),
+                    model: req.model.clone(),
+                    usage: None,
+                    latency_ms: 40,
+                    outcome: CallOutcome::Failed(ProviderFailureClass::Timeout),
+                    strict_schema: true,
+                }),
+                status_code: None,
+                failed_wake: None,
+                detail: "idle timeout".to_owned(),
+                raw_text: None,
+            })
+        }
+    }
+
+    struct SlowStreamingBackup;
+    impl ModelProvider for SlowStreamingBackup {
+        fn provider_name(&self) -> &str {
+            "backup-streaming"
+        }
+        fn invoke(&self, req: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            // Non-streaming path sleeps past the 200ms idle limit with no activity signal.
+            std::thread::sleep(std::time::Duration::from_millis(480));
+            ok_outcome("backup-streaming", &req.model, 5)
+        }
+        fn invoke_streaming_with_activity(
+            &self,
+            req: &ModelRequest,
+            on_delta: &mut dyn FnMut(&str),
+            _on_reasoning: &mut dyn FnMut(&str),
+            _on_activity: &mut dyn FnMut(Option<&str>),
+        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+            // Streams 8 chunks 60ms apart (480ms total > 2x 200ms idle limit).
+            for i in 0..8 {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                on_delta(&format!("chunk-{i} "));
+            }
+            ok_outcome("backup-streaming", &req.model, 5)
+        }
+    }
+
+    let mut cfg = GatewayConfig::default();
+    cfg.model.model = "m".to_owned();
+    cfg.registry.fallback.backoff_base_ms = 0;
+    let routes = ModelRoutes {
+        main: RouteSpec {
+            fallbacks: vec![RouteSpec {
+                provider: Arc::new(SlowStreamingBackup) as Arc<dyn ModelProvider>,
+                upstream_model: "m-backup".to_owned(),
+                context_window: None,
+                efforts: Vec::new(),
+                model: "m-backup".to_owned(),
+                label: "backup-streaming".to_owned(),
+                fallbacks: Vec::new(),
+            }],
+            ..ModelRoutes::single(Arc::new(TimeoutPrimary) as Arc<dyn ModelProvider>, &cfg).main
+        },
+        fallback_policy: cfg.registry.fallback.clone(),
+        ..ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+    };
+
+    let clock = Arc::new(crate::clock::SystemClock);
+    let budget = DailyBudgetTracker::new(clock.now(), None);
+    let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+    let mut exec = GatewayModelExecutor::with_routes(
+        routes,
+        &cfg,
+        budget,
+        diagnostics,
+        CueRecorder::new(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    // is_live_remote() is false so grace_ms = 0 and outer wait_ms is strictly 200ms.
+    exec.set_silence_timeout_ms(200);
+    let mut req = sample_request(1, "m");
+    req.timeout_ms = effective_model_timeout_ms(0);
+    let _sub = exec.preview().subscribe();
+    exec.preview()
+        .mark_eligible_for(1, req.conversation_id.clone(), "web:soul");
+    let out = exec
+        .execute_prepared_cancellable(req)
+        .await
+        .expect("backup must finish");
+    assert!(
+        matches!(out, Input::ModelResult { .. }),
+        "actively streaming backup must not be cut off by outer idle deadline: {out:?}"
+    );
+}
+
+#[tokio::test]
 async fn quick_server_error_still_retries_primary_before_failing_over() {
     use monoharness_reason::{CallOutcome, ModelCallFailure, ModelCallRecord, ProviderFailureClass};
     let mut cfg = GatewayConfig::default();
