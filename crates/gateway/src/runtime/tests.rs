@@ -835,3 +835,63 @@ fn app_was_away_rejects_partial_multi_bubble_receipt() {
         "uncertain failure without not-sent prefix must stay a plain failure"
     );
 }
+
+#[test]
+fn group_reply_to_defaults_only_when_supported_and_not_already_set() {
+    use crate::waist2::{ReplyToKind, reply_to_kind_of};
+    let desc = |description: &str, parameters: Option<serde_json::Value>| {
+        monoharness_protocol::CapabilityDescriptor {
+            id: monoharness_protocol::CapabilityId::new("chat.speak"),
+            description: description.to_owned(),
+            places: vec![PlaceId::new("custom:group:1")],
+            flags: Default::default(),
+            typical_latency_ms: 50,
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("blake3:t"),
+            sensed_effect: None,
+            parameters,
+        }
+    };
+    assert_eq!(
+        reply_to_kind_of(&desc(
+            "Payload: plain text or JSON {\"text\": string, \"reply_to_message_id\"?: string}",
+            None,
+        )),
+        Some(ReplyToKind::String)
+    );
+    assert_eq!(
+        reply_to_kind_of(&desc(
+            "Payload: plain text or JSON {\"text\": string, \"reply_to_message_id\"?: int}",
+            None,
+        )),
+        Some(ReplyToKind::Integer)
+    );
+    assert_eq!(reply_to_kind_of(&desc("Plain text reply.", None)), None);
+
+    // Plain text wrapped with string quote id.
+    let wrapped = dispatch::apply_default_reply_to("Booked!", serde_json::json!("IN123")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&wrapped).unwrap();
+    assert_eq!(v["text"], "Booked!");
+    assert_eq!(v["reply_to_message_id"], "IN123");
+
+    // JSON object without reply_to gets filled in (integer form too).
+    let filled =
+        dispatch::apply_default_reply_to(r#"{"text":"Noted"}"#, serde_json::json!(42)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&filled).unwrap();
+    assert_eq!(v["reply_to_message_id"], 42);
+
+    // Explicit reply_to chosen by the model stays untouched.
+    assert_eq!(
+        dispatch::apply_default_reply_to(
+            r#"{"text":"Noted","reply_to_message_id":"OTHER"}"#,
+            serde_json::json!("IN123"),
+        ),
+        None
+    );
+    assert_eq!(
+        dispatch::apply_default_reply_to(
+            r#"{"text":"Noted","reply_to_message_id":99}"#,
+            serde_json::json!(42),
+        ),
+        None
+    );
+}

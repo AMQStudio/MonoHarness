@@ -675,14 +675,105 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
     }
 }
 
+/// Quotes the message a group turn answers when somebody else wrote since and the model omitted
+/// `reply_to_message_id`. Leaves explicit model choices, 1:1 chats, and non-quoting apps alone.
+fn maybe_default_group_reply_to(
+    action: &mut monoharness_protocol::Action,
+    soul: &Soul,
+    soul_id: &str,
+    turn_root: monoharness_protocol::EventId,
+    turn_place: &monoharness_protocol::PlaceId,
+    kind: crate::waist2::ReplyToKind,
+) {
+    let Ok(Some(root)) = soul.core.store().get(turn_root) else {
+        return;
+    };
+    let Ok(root_json) = serde_json::from_slice::<serde_json::Value>(root.payload.as_bytes()) else {
+        return;
+    };
+    if !matches!(root_json["chat_kind"].as_str(), Some("group" | "channel")) {
+        return;
+    }
+    let Some(msg_id) = root_json["message_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| root_json["message_id"].as_i64().map(|n| n.to_string()))
+    else {
+        return;
+    };
+    let tail = soul
+        .core
+        .store()
+        .read_place_tail(turn_place, &[EventKind::Percept], None, 64)
+        .unwrap_or_default();
+    let others_wrote_since = tail.iter().any(|ev| {
+        ev.seq > root.seq
+            && ev.actor != root.actor
+            && ev.actor.as_str() != soul_id
+            && serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                .map_or(true, |v| v["from_me"] != true)
+    });
+    if !others_wrote_since {
+        return;
+    }
+    let quote_val = match kind {
+        crate::waist2::ReplyToKind::String => serde_json::Value::String(msg_id),
+        crate::waist2::ReplyToKind::Integer => match msg_id.parse::<i64>() {
+            Ok(n) => serde_json::json!(n),
+            Err(_) => return,
+        },
+    };
+    let raw = String::from_utf8_lossy(action.payload.as_bytes());
+    let updated = apply_default_reply_to(&raw, quote_val);
+    if let Some(bytes) = updated {
+        action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);
+    }
+}
+
+pub(super) fn apply_default_reply_to(raw: &str, quote_val: serde_json::Value) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(mut obj) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && obj.get("text").is_some_and(serde_json::Value::is_string)
+    {
+        let already_set = match obj.get("reply_to_message_id") {
+            Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+            Some(serde_json::Value::Null) | None => false,
+            Some(_) => true,
+        };
+        if already_set {
+            return None;
+        }
+        obj["reply_to_message_id"] = quote_val;
+        return serde_json::to_vec(&obj).ok();
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "text": raw,
+        "reply_to_message_id": quote_val,
+    }))
+    .ok()
+}
+
 /// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
 pub(super) fn send_action(
     soul: &Soul,
     ctx: &mut OwnerTaskContext,
-    action: monoharness_protocol::Action,
+    mut action: monoharness_protocol::Action,
 ) {
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let turn = soul.core.turn_of_action(&action.action_id);
+    if action.capability_id.as_str() == "chat.speak"
+        && let Some(turn) = &turn
+        && action.places.first() == Some(&turn.place)
+        && let Some(kind) = ctx.router.reply_to_kind(Some(&soul_id), &turn.place)
+    {
+        maybe_default_group_reply_to(&mut action, soul, &soul_id, turn.root, &turn.place, kind);
+    }
     if action.capability_id.as_str() == "chat.speak"
         && let (Some(turn), Some(place)) = (&turn, action.places.first())
         && turn.place != *place

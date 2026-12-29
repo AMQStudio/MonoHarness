@@ -327,6 +327,34 @@ impl ActionSettlementTracker {
     }
 }
 
+/// How a connected body's `chat.speak` capability expects `reply_to_message_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyToKind {
+    String,
+    Integer,
+}
+
+pub(crate) fn reply_to_kind_of(desc: &CapabilityDescriptor) -> Option<ReplyToKind> {
+    if let Some(prop) = desc
+        .parameters
+        .as_ref()
+        .and_then(|p| p.pointer("/properties/reply_to_message_id"))
+    {
+        return Some(match prop.get("type").and_then(serde_json::Value::as_str) {
+            Some("integer" | "number") => ReplyToKind::Integer,
+            _ => ReplyToKind::String,
+        });
+    }
+    let d = desc.description.as_str();
+    if d.contains("\"reply_to_message_id\"?: int") || d.contains("\"reply_to_message_id\": int") {
+        Some(ReplyToKind::Integer)
+    } else if d.contains("reply_to_message_id") {
+        Some(ReplyToKind::String)
+    } else {
+        None
+    }
+}
+
 /// Live handle to a connected Waist-2 body over NDJSON transport.
 #[derive(Clone)]
 pub struct BodyConnection {
@@ -2148,6 +2176,18 @@ impl BodyRouter {
     pub fn can_reply_to_place(&self, soul_id: Option<&str>, place: &PlaceId) -> bool {
         self.find_body_for_place(soul_id, place, "chat.speak")
             .is_some()
+    }
+
+    /// Returns how the body serving `chat.speak` at `place` accepts `reply_to_message_id`,
+    /// or `None` when it does not declare quote-reply support.
+    #[must_use]
+    pub fn reply_to_kind(&self, soul_id: Option<&str>, place: &PlaceId) -> Option<ReplyToKind> {
+        let (conn, _) = self.find_body_for_place(soul_id, place, "chat.speak")?;
+        let desc = conn
+            .capabilities()
+            .iter()
+            .find(|c| c.id.as_str() == "chat.speak")?;
+        reply_to_kind_of(desc)
     }
 
     /// Sends a plain-text `chat.speak` message directly to the live connected body that owns
