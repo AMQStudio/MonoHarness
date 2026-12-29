@@ -266,7 +266,14 @@ pub fn run_channel_turns_with_provider(
                 Some(r) => r,
                 None => {
                     director_calls += 1;
-                    let req = build_director_request(model, &members, &history, &last.text, &[]);
+                    let req = build_director_request(
+                        model,
+                        &members,
+                        &history,
+                        &last.text,
+                        &[],
+                        last_asking.as_deref(),
+                    );
                     match provider.invoke(&req) {
                         Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
                         Err(_) => parse_director_output("", &members, &main).0,

@@ -637,6 +637,7 @@ impl GatewayOwner {
         recent_messages: &[(String, String)],
         user_text: &str,
         running_tasks: &[(String, String)],
+        last_asking_soul: Option<&str>,
     ) -> (crate::channel_routing::RouteInfo, Option<String>) {
         let general_director = self.config_snapshot().channels.director;
         let setting = director_setting
@@ -670,6 +671,7 @@ impl GatewayOwner {
             recent_messages,
             user_text,
             running_tasks,
+            last_asking_soul,
         );
         req.reasoning_effort = self.handle.live_model().lowest_side_call_effort_for_soul(
             crate::souls::DEFAULT_SOUL_ID,
@@ -677,7 +679,21 @@ impl GatewayOwner {
         );
         match first_answer(DIRECTOR_PATIENCE, move || provider.invoke(&req)) {
             Ok(success) => {
-                crate::channel_routing::parse_director_output(&success.raw_text, members, main)
+                let (route, task_id) =
+                    crate::channel_routing::parse_director_output(&success.raw_text, members, main);
+                let route = if route.why == crate::channel_routing::RouteWhy::Unsure
+                    && route.note.as_deref() == Some("director output unreadable")
+                {
+                    crate::channel_routing::director_fallback(
+                        main,
+                        members,
+                        last_asking_soul,
+                        "director output unreadable",
+                    )
+                } else {
+                    route
+                };
+                (route, task_id)
             }
             Err(err) => {
                 self.runlog.warn(
@@ -685,13 +701,12 @@ impl GatewayOwner {
                     &format!("channel director failed at {place}: {err}"),
                 );
                 (
-                    crate::channel_routing::RouteInfo {
-                        to: vec![main.to_owned()],
-                        in_turn: false,
-                        sure: false,
-                        why: crate::channel_routing::RouteWhy::Unsure,
-                        note: Some("director unavailable".to_owned()),
-                    },
+                    crate::channel_routing::director_fallback(
+                        main,
+                        members,
+                        last_asking_soul,
+                        "director unavailable",
+                    ),
                     None,
                 )
             }

@@ -1643,15 +1643,51 @@ async fn two_quick_messages_for_nobody_in_particular_get_one_answer() {
 async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = Arc::clone(&step);
+    let helper_slot = Arc::new(std::sync::Mutex::new(String::new()));
+    let helper_slot_c = Arc::clone(&helper_slot);
+    let director_step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let director_step_c = Arc::clone(&director_step);
     let provider = Arc::new(FlexibleProvider::new(move |req| {
         if req.purpose == monoharness_core::ModelPurpose::Classify {
-            return make_classify_ok(
-                req,
-                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
-            );
+            let ds = director_step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let helper = helper_slot_c.lock().unwrap().clone();
+            return match ds {
+                // (1) Follow-up to A's question -> director picks A.
+                0 => make_classify_ok(
+                    req,
+                    &format!(
+                        r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"follow-up to question"}}"#
+                    ),
+                ),
+                // (2) Question in B's field after A asked -> director picks B.
+                1 => make_classify_ok(
+                    req,
+                    r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"in soul field"}"#,
+                ),
+                // (3) Director silent/errors after A asked -> falls back to A (why="asked").
+                _ => Err(monoharness_reason::ModelCallFailure {
+                    class: monoharness_reason::ProviderFailureClass::Timeout,
+                    record: Box::new(ModelCallRecord {
+                        request_id: req.request_id,
+                        purpose: req.purpose,
+                        provider: "flexible".to_owned(),
+                        model: req.model.clone(),
+                        usage: None,
+                        latency_ms: 5,
+                        outcome: CallOutcome::Failed(
+                            monoharness_reason::ProviderFailureClass::Timeout,
+                        ),
+                        strict_schema: false,
+                    }),
+                    status_code: None,
+                    failed_wake: None,
+                    detail: "director silent".to_owned(),
+                    raw_text: None,
+                }),
+            };
         }
         let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if n == 0 {
+        if n == 0 || n == 2 || n == 4 {
             make_speak_ok(
                 req,
                 json!({
@@ -1682,6 +1718,7 @@ async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
     )
     .await;
     let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_slot.lock().unwrap() = helper_id.clone();
     let (_, ch) = send_json(
         &env,
         "POST",
@@ -1722,21 +1759,98 @@ async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
 
     // Wait briefly for queue_channel_peer_forwards to record last_asking_soul.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Singapore please" })).await;
-    let (_, m2) = send_json(
-        &env,
-        "GET",
-        &format!("/api/sessions/{ch_place}/messages"),
-        None,
-    )
-    .await;
-    let asked_user = m2["messages"]
-        .as_array()
-        .unwrap()
+    let before_d1 = provider.captured().len();
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "ya, titipkan" })).await;
+    let mut followup_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "ya, titipkan")
+            && u["route"].is_object()
+        {
+            followup_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let d1_prompt = provider.captured()[before_d1..]
         .iter()
-        .rev()
-        .find(|x| x["role"] == "user" && x["text"] == "Singapore please")
-        .expect("singapore msg");
+        .find(|(purpose, _)| *purpose == monoharness_core::ModelPurpose::Classify)
+        .expect("director must be called when A asked last")
+        .1
+        .clone();
+    assert!(
+        d1_prompt.contains(&format!("Last assistant that ended with a question: {helper_id}")),
+        "{d1_prompt}"
+    );
+    assert_eq!(followup_user["route"]["why"], "director", "got {followup_user}");
+    assert_eq!(followup_user["route"]["to"], json!([helper_id]));
+
+    // (2) A asks again, person asks something in B's ("soul") field -> director routes to B.
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Helper ask again" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "What is in soul field?" })).await;
+    let mut switched_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2b) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2b["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "What is in soul field?")
+            && u["route"].is_object()
+        {
+            switched_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(switched_user["route"]["why"], "director", "got {switched_user}");
+    assert_eq!(switched_user["route"]["to"], json!(["soul"]));
+
+    // (3) A asks again, director is silent/errors -> falls back to A with why="asked".
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Helper ask third" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Singapore please" })).await;
+    let mut asked_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2c) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2c["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "Singapore please")
+            && u["route"].is_object()
+        {
+            asked_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(asked_user["route"]["why"], "asked", "got {asked_user}");
     assert_eq!(asked_user["route"]["to"], json!([helper_id]));
 

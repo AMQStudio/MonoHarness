@@ -1287,7 +1287,10 @@ pub async fn chat_handler(
                 let place_dir = place_bg.clone();
                 let main_dir = main_bg.clone();
                 let rm_dir = rm_bg.clone();
+                let rm_fallback = rm_bg.clone();
                 let raw_text_dir = raw_text_bg.clone();
+                let last_asking_dir = last_asking.clone();
+                let last_asking_fallback = last_asking.clone();
                 let (route, _) = tokio::task::spawn_blocking(move || {
                     owner_dir.run_channel_director(
                         &place_dir,
@@ -1297,18 +1300,18 @@ pub async fn chat_handler(
                         &history,
                         &raw_text_dir,
                         &[],
+                        last_asking_dir.as_deref(),
                     )
                 })
                 .await
                 .unwrap_or_else(|_| {
                     (
-                        monoharness_gateway::RouteInfo {
-                            to: vec![main_bg.clone()],
-                            in_turn: false,
-                            sure: false,
-                            why: monoharness_gateway::RouteWhy::Unsure,
-                            note: Some("director task failed".to_owned()),
-                        },
+                        monoharness_gateway::director_fallback(
+                            &main_bg,
+                            &rm_fallback,
+                            last_asking_fallback.as_deref(),
+                            "director task failed",
+                        ),
                         None,
                     )
                 });
@@ -1329,8 +1332,11 @@ pub async fn chat_handler(
                     }
                     let ex = ch_store.exchange_mut(&place_bg);
                     if let Some(ref prev_ask) = ex.last_asking_soul.clone()
-                        && (route.why == monoharness_gateway::RouteWhy::Asked
-                            || !route.to.iter().any(|t| t == prev_ask))
+                        && (matches!(
+                            route.why,
+                            monoharness_gateway::RouteWhy::Asked
+                                | monoharness_gateway::RouteWhy::Director
+                        ) || !route.to.iter().any(|t| t == prev_ask))
                     {
                         ex.last_asking_soul = None;
                     }
@@ -1674,6 +1680,7 @@ pub async fn chat_handler(
                     let (_, picked_task) = tokio::task::spawn_blocking(move || {
                         owner_dir.run_channel_director(
                             &place_dir, &members, &soul_dir, None, &history, &text_bg, &tasks_dir,
+                            None,
                         )
                     })
                     .await

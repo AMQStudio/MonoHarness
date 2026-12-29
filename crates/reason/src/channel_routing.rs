@@ -294,15 +294,16 @@ pub fn ends_with_question(text: &str) -> bool {
         .ends_with('?')
 }
 
-/// Runs steps 1–5 of channel routing (zero model calls). Returns `None` when the director
-/// must decide.
+/// Runs steps 1–4 of channel routing (zero model calls). Returns `None` when the director
+/// must decide. The last asking assistant is passed to the director instead of bypassing it,
+/// and is used only as a fallback when the director returns no usable answer.
 #[must_use]
 pub fn route_deterministic(
     text: &str,
     members: &[RoutingMember],
     explicit_to: Option<&ExplicitTo>,
     reply_to_soul_id: Option<&str>,
-    last_asking_soul: Option<&str>,
+    _last_asking_soul: Option<&str>,
 ) -> Option<RouteInfo> {
     let valid = |sid: &str| members.iter().any(|m| m.soul_id == sid);
 
@@ -368,17 +369,34 @@ pub fn route_deterministic(
         });
     }
 
-    if let Some(ak) = last_asking_soul.filter(|s| valid(s)) {
-        return Some(RouteInfo {
+    None
+}
+
+/// Fallback route when the director gives no usable answer in time (error, timeout, or
+/// unreadable output). Prefers the assistant that asked last when it is still a member.
+#[must_use]
+pub fn director_fallback(
+    main: &str,
+    members: &[RoutingMember],
+    last_asking_soul: Option<&str>,
+    note: &str,
+) -> RouteInfo {
+    if let Some(ak) = last_asking_soul.filter(|s| members.iter().any(|m| m.soul_id == *s)) {
+        return RouteInfo {
             to: vec![ak.to_owned()],
             in_turn: false,
             sure: true,
             why: RouteWhy::Asked,
             note: None,
-        });
+        };
     }
-
-    None
+    RouteInfo {
+        to: vec![main.to_owned()],
+        in_turn: false,
+        sure: false,
+        why: RouteWhy::Unsure,
+        note: Some(note.to_owned()),
+    }
 }
 
 /// Strict output parsed from the harness director `Classify` call.
@@ -413,6 +431,7 @@ pub fn build_director_request(
     recent_messages: &[(String, String)],
     user_text: &str,
     running_tasks: &[(String, String)],
+    last_asking_soul: Option<&str>,
 ) -> ModelRequest {
     let mut member_lines = String::new();
     for m in members {
@@ -449,6 +468,15 @@ pub fn build_director_request(
         }
         s
     };
+    let asking_block = last_asking_soul
+        .and_then(|sid| members.iter().find(|m| m.soul_id == sid))
+        .map(|m| {
+            format!(
+                "\nLast assistant that ended with a question: {} ({})\n",
+                m.soul_id, m.display_name
+            )
+        })
+        .unwrap_or_default();
     let prompt = format!(
         "You decide which assistants of a group chat answer the new message, as the people in the group would understand it. Return JSON ONLY matching {{\"to\":[\"<soul_id>\"],\"mode\":\"parallel\"|\"sequential\",\"sure\":true|false,\"reason\":\"<short>\",\"task_id\":null|\"<id>\"}}.\n\
          Read the recent messages first: the new message is often an answer to one of them.\n\
@@ -461,7 +489,7 @@ pub fn build_director_request(
          - \"sequential\" when one needs the answer of the one before, else \"parallel\".\n\
          - sure is false when something is asked for, but neither the new message nor the recent ones say what it is about (\"note that down\", \"help me with this\") or which member it is for. Do not guess.\n\
          - For a contact with running tasks, set task_id only when the message clearly belongs to that running task; otherwise null.\n\n\
-         Members:\n{member_lines}{task_block}\nRecent messages:\n{history}\nNew message from person:\n{user_text}"
+         Members:\n{member_lines}{task_block}\nRecent messages:\n{history}{asking_block}\nNew message from person:\n{user_text}"
     );
     let mut req = ModelRequest::text(
         EventId::new(0),
@@ -1140,7 +1168,7 @@ mod tests {
                 GROUP_WEIGH_HEADER_VALUE.to_owned(),
             )]
         );
-        let director = build_director_request("m", &members(), &[], "hi", &[]);
+        let director = build_director_request("m", &members(), &[], "hi", &[], None);
         assert!(director.extra_headers.is_empty());
         let progress = build_exchange_progress_request("m", &[]);
         assert!(progress.extra_headers.is_empty());
@@ -1338,7 +1366,7 @@ mod tests {
         assert!(prompt.contains("\"messages\":["));
         assert!(!prompt.contains("\"message\":<number>|null"));
 
-        let dir = build_director_request("m", &members(), &[], "Semangat terus ya!", &[]);
+        let dir = build_director_request("m", &members(), &[], "Semangat terus ya!", &[], None);
         let dir_prompt = flatten(&dir);
         assert!(dir_prompt.contains("cheers"));
         assert!(dir_prompt.contains("Casual greetings, cheers, or encouragement"));
@@ -1364,7 +1392,7 @@ mod tests {
                 instructions_excerpt: Some("SHOULD-NOT-APPEAR".into()),
             },
         ];
-        let req = build_director_request("m", &ms, &[], "Harga tiket?", &[]);
+        let req = build_director_request("m", &ms, &[], "Harga tiket?", &[], None);
         let prompt = req
             .messages
             .iter()
@@ -1382,5 +1410,55 @@ mod tests {
         // Excerpt must never be serialized if RoutingMember is ever converted to JSON.
         let serialized = serde_json::to_value(&ms[0]).unwrap();
         assert!(serialized.get("instructions_excerpt").is_none());
+    }
+
+    #[test]
+    fn asking_assistant_does_not_bypass_director_when_multiple_members() {
+        let ms = members();
+        assert_eq!(
+            route_deterministic(
+                "Batas slide pembicara kapan?",
+                &ms,
+                None,
+                None,
+                Some("alice")
+            ),
+            None
+        );
+        assert_eq!(
+            route_deterministic("ya, titipkan saja", &ms, None, None, Some("alice")),
+            None
+        );
+        // Single-member channel still routes deterministically.
+        assert_eq!(
+            route_deterministic("halo", &ms[..1], None, None, Some("soul"))
+                .map(|r| (r.to, r.why)),
+            Some((vec!["soul".to_owned()], RouteWhy::OnlyOne))
+        );
+        // Director prompt names who asked last.
+        let req = build_director_request("m", &ms, &[], "ya, titipkan", &[], Some("alice"));
+        let prompt = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            prompt.contains("Last assistant that ended with a question: alice (Alice)"),
+            "{prompt}"
+        );
+        // Fallback picks last_asking_soul when director gives no usable answer.
+        let fb = director_fallback("soul", &ms, Some("alice"), "director unavailable");
+        assert_eq!(fb.to, vec!["alice"]);
+        assert_eq!(fb.why, RouteWhy::Asked);
+        assert!(fb.sure);
+        let fb_none = director_fallback("soul", &ms, Some("unknown"), "director unavailable");
+        assert_eq!(fb_none.to, vec!["soul"]);
+        assert_eq!(fb_none.why, RouteWhy::Unsure);
+        assert!(!fb_none.sure);
     }
 }
