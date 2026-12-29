@@ -11,6 +11,7 @@ pub mod display;
 pub mod facts;
 pub mod ids;
 pub mod message;
+pub mod redact;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod thought;

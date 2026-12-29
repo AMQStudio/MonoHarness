@@ -139,11 +139,11 @@ impl Host {
             .collect()
     }
 
-    /// Takes out values that a service sent back.
+    /// Takes out marked values (and their encoded forms) that a service sent back.
     fn close(&self, text: &str) -> String {
         let marked = self.marked.borrow();
-        let long = marked.iter().filter(|value| value.len() >= 6);
-        long.fold(text.to_owned(), |text, value| text.replace(value, "***"))
+        let refs: Vec<&str> = marked.iter().map(String::as_str).collect();
+        monoharness_workspace::waist2_io::redact::redact_encoded(text, &refs, "***")
     }
 
     fn check(&self, url: &reqwest::Url) -> Result<(), String> {
@@ -163,11 +163,13 @@ impl Host {
 
     fn fetch(&self, url: &str, options: &str) -> Result<String, String> {
         // A key in the name of the host would be a way out, so the host is checked before, too.
-        let parse = |url: &str| reqwest::Url::parse(url).map_err(|e| format!("the address: {e}"));
+        let parse = |url: &str| {
+            reqwest::Url::parse(url).map_err(|e| self.close(&format!("the address: {e}")))
+        };
         self.check(&parse(url)?)?;
         let url = parse(&self.open(url))?;
         self.check(&url)?;
-        let options: Value = serde_json::from_str(options).map_err(|e| e.to_string())?;
+        let options: Value = serde_json::from_str(options).map_err(|e| self.close(&e.to_string()))?;
         let method = options["method"].as_str().unwrap_or("GET");
         if !matches!(method, "GET" | "HEAD") && !self.rights.may_change {
             return Err(format!(
@@ -187,11 +189,16 @@ impl Host {
         let answer = request.send().map_err(|e| self.close(&reason(e)))?;
         let status = answer.status().as_u16();
         let headers: Map<String, Value> = (answer.headers().iter())
-            .filter_map(|(k, v)| Some((k.as_str().to_owned(), json!(self.close(v.to_str().ok()?)))))
+            .filter_map(|(k, v)| {
+                Some((
+                    self.close(k.as_str()),
+                    json!(self.close(v.to_str().ok()?)),
+                ))
+            })
             .collect();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(answer, MOST_BODY), &mut body)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| self.close(&e.to_string()))?;
         let body = self.close(&String::from_utf8_lossy(&body));
         Ok(json!({ "status": status, "headers": headers, "body": body }).to_string())
     }
@@ -205,8 +212,11 @@ impl Host {
     }
 
     fn base64(&self, text: &str) -> String {
-        let coded = base64::engine::general_purpose::STANDARD.encode(self.open(text));
+        let plain = self.open(text);
+        let coded = base64::engine::general_purpose::STANDARD.encode(&plain);
         if text.contains(&self.mark) {
+            // Mark the plain combined string (e.g. `user:key`) as well so it is redacted too.
+            let _ = self.mark(plain);
             self.mark(coded)
         } else {
             coded
@@ -326,6 +336,7 @@ fn run(
             .and_then(|()| ctx.eval::<(), _>(PRELUDE))
             .and_then(|()| ctx.eval_with_options::<(), _>(code, options))
             .and_then(|()| then(&ctx))
+            .map(|out| host.close(&out))
             .catch(&ctx)
             .map_err(|e| host.close(&e.to_string()))
     });
@@ -333,10 +344,10 @@ fn run(
         if Instant::now() > end {
             format!("it took longer than {} seconds", TIME.as_secs())
         } else {
-            e
+            host.close(&e)
         }
     })?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    serde_json::from_str(&text).map_err(|e| host.close(&e.to_string()))
 }
 
 #[cfg(test)]
@@ -487,5 +498,141 @@ mod tests {
         let body = "return mono.fetch('https://127.0.0.1:443@127.0.0.1/').text()";
         let why = tool(body, with_key(false)).expect_err("userinfo fetch");
         assert!(why.contains("userinfo"), "{why}");
+    }
+
+    /// Serves a fixed status, headers, and body once, and returns the URL.
+    fn reply_once(status: u16, headers: Vec<(String, String)>, body: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("an address");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a request");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let reason = if status == 200 { "OK" } else { "Internal Error" };
+            let mut head = format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n",
+                body.len()
+            );
+            for (k, v) in headers {
+                head.push_str(&format!("{k}: {v}\r\n"));
+            }
+            head.push_str("\r\n");
+            stream.write_all(head.as_bytes()).expect("head");
+            stream.write_all(body.as_bytes()).expect("body");
+        });
+        format!("http://{address}")
+    }
+
+    fn pct(raw: &str, all: bool, plus_space: bool, upper: bool) -> String {
+        let mut out = String::new();
+        for &b in raw.as_bytes() {
+            if plus_space && b == b' ' {
+                out.push('+');
+            } else if !all
+                && (b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+            {
+                out.push(b as char);
+            } else if upper {
+                out.push_str(&format!("%{b:02X}"));
+            } else {
+                out.push_str(&format!("%{b:02x}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn redacts_encoded_secrets_in_status_200_and_500_and_keeps_ordinary_words() {
+        let key = "a??b+c/d=e&f g";
+        let basic_plain = format!("user:{key}");
+        let basic_b64 = base64::engine::general_purpose::STANDARD.encode(&basic_plain);
+        let variants = [
+            key.to_owned(),
+            pct(key, false, false, true),
+            pct(key, false, false, false),
+            pct(key, false, true, true),
+            pct(key, false, true, false),
+            pct(key, true, false, true),
+            pct(key, true, false, false),
+            base64::engine::general_purpose::STANDARD.encode(key),
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(key),
+            base64::engine::general_purpose::URL_SAFE.encode(key),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key),
+            // Shifted base64 offsets 1 and 2
+            base64::engine::general_purpose::STANDARD.encode(format!("X{key}")),
+            base64::engine::general_purpose::STANDARD.encode(format!("XX{key}")),
+            // Basic auth plain & base64
+            basic_plain.clone(),
+            basic_b64.clone(),
+            // JSON escaped
+            serde_json::to_string(key).unwrap().trim_matches('"').replace('/', "\\/"),
+        ];
+        for status in [200, 500] {
+            let body = format!(
+                "ok=status word=hello {} ",
+                variants
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("v{i}=[{v}]"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let headers = vec![
+                ("X-Plain".to_owned(), key.to_owned()),
+                ("X-Url".to_owned(), pct(key, false, false, true)),
+                (
+                    "X-B64".to_owned(),
+                    base64::engine::general_purpose::STANDARD.encode(key),
+                ),
+                ("X-Basic".to_owned(), basic_b64.clone()),
+            ];
+            let url = reply_once(status, headers, body);
+            let js = format!(
+                "const b = mono.base64('user:' + mono.secret('KEY')); \
+                 const r = mono.fetch('{url}/x', {{ headers: {{ authorization: 'Basic ' + b, 'x-key': mono.secret('KEY') }} }}); \
+                 return {{ status: r.status, headers: r.headers.get('x-url'), hdr_b64: r.headers.get('x-b64'), hdr_basic: r.headers.get('x-basic'), body: r.text() }};"
+            );
+            let rights = Rights {
+                hosts: vec!["127.0.0.1".to_owned()],
+                may_change: false,
+                secrets: vec![("KEY".to_owned(), key.to_owned())],
+                ..Rights::default()
+            };
+            let seen = tool(&js, rights).expect("answer");
+            let flat = seen.to_string();
+            for (i, v) in variants.iter().enumerate() {
+                if i == 11 || i == 12 {
+                    // For shifted base64 of a longer string, the shared secret bytes must be gone.
+                    assert!(!flat.contains(v), "status {status} leaked v{i} ({v}) in {flat}");
+                } else {
+                    assert!(!flat.contains(v), "status {status} leaked v{i} ({v}) in {flat}");
+                }
+            }
+            assert!(flat.contains("status"), "ordinary word corrupted: {flat}");
+            assert!(flat.contains("hello"), "short word corrupted: {flat}");
+        }
+    }
+
+    #[test]
+    fn redacts_six_char_key_and_error_return_paths() {
+        let key = "s3cr+t";
+        let url_low = pct(key, false, false, false);
+        let b64_np = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key);
+        let url = reply_once(500, vec![], format!("boom {key} {url_low} {b64_np} plainword"));
+        let js = format!(
+            "const r = mono.fetch('{url}', {{ headers: {{ 'x-k': mono.secret('KEY') }} }}); \
+             throw new Error('failed: ' + r.text());"
+        );
+        let rights = Rights {
+            hosts: vec!["127.0.0.1".to_owned()],
+            may_change: false,
+            secrets: vec![("KEY".to_owned(), key.to_owned())],
+            ..Rights::default()
+        };
+        let err = tool(&js, rights).expect_err("should throw");
+        assert!(!err.contains(key), "{err}");
+        assert!(!err.contains(&url_low), "{err}");
+        assert!(!err.contains(&b64_np), "{err}");
+        assert!(err.contains("plainword"), "{err}");
     }
 }

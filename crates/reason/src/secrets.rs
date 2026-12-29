@@ -551,16 +551,22 @@ pub fn validate_no_secrets_in_str(
     Ok(())
 }
 
-/// Scrubs any occurrences of explicit `secrets` and `Bearer` / `sk-` token patterns from `text`.
+/// Scrubs any occurrences of explicit `secrets` (including percent-encoded, base64, and
+/// JSON-escaped forms for values >= 6 bytes) and `Bearer` / `sk-` token patterns from `text`.
 #[must_use]
 pub fn redact_secrets(text: &str, secrets: &[&SecretString]) -> String {
     let mut out = text.to_owned();
-    for secret in secrets {
-        let raw = secret.expose();
-        if !raw.is_empty() {
+    let long: Vec<&str> = secrets
+        .iter()
+        .map(|s| s.expose())
+        .filter(|raw| !raw.is_empty())
+        .collect();
+    for raw in &long {
+        if raw.len() < monoharness_protocol::redact::MIN_REDACTED_SECRET_LEN {
             out = out.replace(raw, "[REDACTED]");
         }
     }
+    out = monoharness_protocol::redact::redact_encoded(&out, &long, "[REDACTED]");
     scrub_bearer_tokens(&out)
 }
 
@@ -786,5 +792,24 @@ mod tests {
             secrets.model_api_key.as_ref().map(SecretString::expose),
             Some("sk-or-canonical")
         );
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_encoded_forms() {
+        use base64::Engine as _;
+        let key = "qa-diag+x/y=z&k w";
+        let sec = SecretString::new(key);
+        let url_enc = "qa-diag%2Bx%2Fy%3Dz%26k%20w";
+        let url_low = "qa-diag%2bx%2fy%3dz%26k+w";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(key);
+        let b64_url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key);
+        let text = format!("plain={key} u={url_enc} l={url_low} b={b64} bu={b64_url} keep=hello");
+        let out = super::redact_secrets(&text, &[&sec]);
+        assert!(!out.contains(key), "{out}");
+        assert!(!out.contains(url_enc), "{out}");
+        assert!(!out.contains(url_low), "{out}");
+        assert!(!out.contains(&b64), "{out}");
+        assert!(!out.contains(&b64_url), "{out}");
+        assert!(out.contains("keep=hello"), "{out}");
     }
 }
