@@ -3908,3 +3908,123 @@ async fn channel_director_receives_instruction_excerpt_when_bio_is_empty() {
     );
     env.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_member_sees_colleague_excerpt_and_assistant_ask_uses_private_pair() {
+    let seen_prompts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_prompts_c = Arc::clone(&seen_prompts);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"test"}"#,
+            );
+        }
+        let text = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        seen_prompts_c.lock().unwrap().push(text);
+        make_speak_ok(req, json!({ "text": "Tenggat slide: 12 Januari 2027." }))
+    }));
+    let dir = common::test_dir("conv-c-handover-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({
+            "display_name": "Info Peserta",
+            "instructions": "Tenggat slide pembicara: 12 Januari 2027. Tiket: Rp50.000.",
+            "peers": true
+        })),
+    )
+    .await;
+    let info_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Panitia", "members": ["soul", info_id], "main": "soul" })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // 1. In a channel turn, "soul" sees Info Peserta's instructions excerpt and silent ask guidance.
+    let _ =
+        post_chat_and_drain(&env, &ch_place, json!({ "text": "@Mono Tenggat slide kapan?" })).await;
+    let _ = wait_for_assistant_count(&env, &ch_place, 1).await;
+    let prompts = seen_prompts.lock().unwrap().clone();
+    let main_prompt = prompts
+        .iter()
+        .find(|p| p.contains("Panitia"))
+        .expect("channel prompt captured");
+    assert!(
+        main_prompt.contains("Tenggat slide pembicara: 12 Januari 2027"),
+        "colleague excerpt missing from channel prompt: {main_prompt}"
+    );
+    assert!(
+        main_prompt.contains("assistant.ask"),
+        "silent hand-over guidance missing from channel prompt: {main_prompt}"
+    );
+
+    // 2. assistant.ask called from a channel runs privately in the pair place, never polluting the channel.
+    let (out, _, detail) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        json!({
+            "from": "soul",
+            "place": ch_place,
+            "to": info_id,
+            "need": "Tenggat slide pembicara kapan?"
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(out, monoharness_protocol::ReceiptOutcome::Done, "{detail}");
+    let pair_place = detail["pair_place"].as_str().unwrap();
+    assert!(
+        pair_place.starts_with("web:pair-"),
+        "expected private pair place, got {pair_place}"
+    );
+    assert_eq!(detail["answer"], "Tenggat slide: 12 Januari 2027.");
+
+    // 3. An assistant answering inside a pair place cannot chain another assistant.ask (no loops).
+    let (out_loop, code_loop, detail_loop) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        json!({
+            "from": info_id,
+            "place": pair_place,
+            "to": "soul",
+            "need": "Loop back?"
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    assert_ne!(
+        out_loop,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail_loop}"
+    );
+    assert_eq!(code_loop.as_deref(), Some("already_handed_over"));
+    env.rt.shutdown().await;
+}

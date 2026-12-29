@@ -1122,7 +1122,16 @@ impl GatewayModelExecutor {
                     .user_memory_root
                     .as_ref()
                     .map(|root| crate::souls::SoulRegistry::load_readonly(root));
-                let describe = |mid: &str| -> String {
+                let other_count = ch
+                    .members
+                    .iter()
+                    .filter(|m| m.as_str() != soul_id)
+                    .count()
+                    .max(1);
+                let per_member_cap = (monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_TOTAL_CHARS
+                    / other_count)
+                    .min(monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_MAX_CHARS);
+                let describe = |mid: &str, include_instructions: bool| -> String {
                     let info = reg.as_ref().and_then(|r| r.soul_record(mid));
                     let name = info
                         .as_ref()
@@ -1138,19 +1147,44 @@ impl GatewayModelExecutor {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned)
+                            .or_else(|| {
+                                include_instructions
+                                    .then(|| r.instructions())
+                                    .flatten()
+                                    .and_then(|inst| {
+                                        let clipped =
+                                            crate::channel_routing::clip_director_instructions(&inst)?;
+                                        let mut chars = clipped.chars();
+                                        let head: String = chars.by_ref().take(per_member_cap).collect();
+                                        if chars.next().is_some() {
+                                            Some(format!("{}…", head.trim_end()))
+                                        } else {
+                                            Some(head)
+                                        }
+                                    })
+                            })
                     });
                     match desc {
                         Some(d) => format!("{mid} (\"{name}\": {d})"),
                         None => format!("{mid} (\"{name}\")"),
                     }
                 };
-                let members_desc: Vec<String> = ch.members.iter().map(|m| describe(m)).collect();
+                let members_desc: Vec<String> = ch
+                    .members
+                    .iter()
+                    .map(|m| describe(m, m != soul_id))
+                    .collect();
                 let kind_label = if ch.pair { "pair" } else { "channel" };
+                let ask_hint = if !ch.pair && ch.members.len() > 1 {
+                    "before saying something is not recorded or that you do not know, check whether another member's description covers it and ask them silently with assistant.ask (to: their soul_id or name, need: the question) so the person gets one complete answer (do not say you do not know first). Write @Name in your reply only when you want them to speak publicly; name them without @ otherwise, and do not repeat what was said"
+                } else {
+                    "write @Name with your question in your reply, only when you need their answer, since it wakes them; name them without @ otherwise, and do not repeat what was said"
+                };
                 extras.channel_context = Some(format!(
-                    "{kind_label}: \"{}\"; members: {}; you_are: {}; to_ask_a_member: write @Name with your question in your reply, only when you need their answer, since it wakes them; name them without @ otherwise, and do not repeat what was said",
+                    "{kind_label}: \"{}\"; members: {}; you_are: {}; to_ask_a_member: {ask_hint}",
                     ch.title,
                     members_desc.join(", "),
-                    describe(soul_id),
+                    describe(soul_id, false),
                 ));
             }
         }

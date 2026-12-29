@@ -70,6 +70,7 @@ impl<'a> Contact<'a> {
         owner: &'a GatewayOwner,
         payload: &Value,
         prov: Option<&ActionProvenance>,
+        use_pair: bool,
     ) -> Result<Self, Outcome> {
         let from = prov.map_or_else(
             || {
@@ -101,7 +102,7 @@ impl<'a> Contact<'a> {
                 }),
             ));
         }
-        let place = if crate::channels::is_group_place(&source) {
+        let place = if !use_pair && crate::channels::is_group_place(&source) {
             source.clone()
         } else {
             let title = format!(
@@ -253,10 +254,36 @@ pub(super) async fn handle_assistant_ask(
     let Some(need) = text(payload, "need") else {
         return invalid_params("assistant.ask requires string field 'need'");
     };
-    let contact = match Contact::open(owner, payload, prov) {
+    let contact = match Contact::open(owner, payload, prov, true) {
         Ok(contact) => contact,
         Err(refusal) => return refusal,
     };
+    if crate::channels::is_pair_place(&contact.source) {
+        return refuse(
+            "already_handed_over",
+            json!({
+                "code": "already_handed_over",
+                "message": "Already answering a question from another assistant; answer from what you know or say you do not know.",
+            }),
+        );
+    }
+    if crate::channels::is_channel_place(&contact.source)
+        && let Some(turn_id) = contact.turn_id.as_deref()
+        && owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_asked_in_turn(&contact.source, turn_id)
+    {
+        return refuse(
+            "already_handed_over",
+            json!({
+                "code": "already_handed_over",
+                "message": "Already asked another member for this question; answer the person now.",
+            }),
+        );
+    }
     // One line, because the first line of a task is what later questions are compared with.
     let need = need.split_whitespace().collect::<Vec<_>>().join(" ");
     let fresh = payload.get("fresh").and_then(Value::as_bool) == Some(true);
@@ -308,7 +335,7 @@ pub(super) async fn handle_assistant_hand_over(
     let Some(task) = text(payload, "task") else {
         return invalid_params("assistant.hand_over requires string field 'task'");
     };
-    let mut contact = match Contact::open(owner, payload, prov) {
+    let mut contact = match Contact::open(owner, payload, prov, false) {
         Ok(contact) => contact,
         Err(refusal) => return refusal,
     };
