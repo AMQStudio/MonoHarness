@@ -1318,9 +1318,21 @@ mod tests {
         assert_eq!(
             verdict.answers,
             vec![
-                GroupAnswer { message: 0, is_for_anyone: false, is_urgent: false },
-                GroupAnswer { message: 1, is_for_anyone: true, is_urgent: false },
-                GroupAnswer { message: 2, is_for_anyone: false, is_urgent: true },
+                GroupAnswer {
+                    message: 0,
+                    is_for_anyone: false,
+                    is_urgent: false
+                },
+                GroupAnswer {
+                    message: 1,
+                    is_for_anyone: true,
+                    is_urgent: false
+                },
+                GroupAnswer {
+                    message: 2,
+                    is_for_anyone: false,
+                    is_urgent: true
+                },
             ]
         );
         assert!(verdict.has_urgent());
@@ -1334,7 +1346,11 @@ mod tests {
             let v = parse_group_output(raw, 4).expect(raw);
             assert_eq!(
                 v.answers,
-                vec![GroupAnswer { message: 4, is_for_anyone: false, is_urgent: false }],
+                vec![GroupAnswer {
+                    message: 4,
+                    is_for_anyone: false,
+                    is_urgent: false
+                }],
                 "{raw}"
             );
         }
@@ -1342,7 +1358,10 @@ mod tests {
             parse_group_output(r#"{"open":false}"#, 4).map(|v| v.answers),
             Some(vec![])
         );
-        assert_eq!(parse_group_output(r#"{"answer":[],"wait":[],"lesson":null}"#, 4), None);
+        assert_eq!(
+            parse_group_output(r#"{"answer":[],"wait":[],"lesson":null}"#, 4),
+            None
+        );
         assert_eq!(parse_group_output("nobody waits", 4), None);
     }
 
@@ -1375,7 +1394,9 @@ mod tests {
                 .join("\n")
         };
         let prompt = flatten(&req);
-        assert!(prompt.contains("You are Sekretaris Panitia, an assistant in the group \"Panitia\"."));
+        assert!(
+            prompt.contains("You are Sekretaris Panitia, an assistant in the group \"Panitia\".")
+        );
         assert!(prompt.contains("\nYour instructions:\n"));
         assert!(prompt.contains("\nConversation so far:\n"));
         assert!(prompt.contains("\nNew messages:\n0. Rani: Book Ruang A\n1. Yoga: Book Ruang A\n"));
@@ -1390,7 +1411,9 @@ mod tests {
 
     #[test]
     fn director_uses_clipped_instructions_without_bio_and_excludes_unknown_owner() {
-        let long = "Handles tickets, registration hours, speaker slide deadlines, and participant FAQ. ".repeat(25);
+        let long =
+            "Handles tickets, registration hours, speaker slide deadlines, and participant FAQ. "
+                .repeat(25);
         let excerpt = clip_director_instructions(&long).expect("excerpt");
         assert!(excerpt.chars().count() <= DIRECTOR_INSTRUCTIONS_MAX_CHARS + 1);
         assert!(excerpt.ends_with('…'));
@@ -1441,8 +1464,7 @@ mod tests {
         );
         // Single-member channel still routes deterministically.
         assert_eq!(
-            route_deterministic("halo", &ms[..1], None, None)
-                .map(|r| (r.to, r.why)),
+            route_deterministic("halo", &ms[..1], None, None).map(|r| (r.to, r.why)),
             Some((vec!["soul".to_owned()], RouteWhy::OnlyOne))
         );
         // Director prompt names who asked last.

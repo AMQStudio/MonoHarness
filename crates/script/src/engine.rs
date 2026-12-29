@@ -169,7 +169,8 @@ impl Host {
         self.check(&parse(url)?)?;
         let url = parse(&self.open(url))?;
         self.check(&url)?;
-        let options: Value = serde_json::from_str(options).map_err(|e| self.close(&e.to_string()))?;
+        let options: Value =
+            serde_json::from_str(options).map_err(|e| self.close(&e.to_string()))?;
         let method = options["method"].as_str().unwrap_or("GET");
         if !matches!(method, "GET" | "HEAD") && !self.rights.may_change {
             return Err(format!(
@@ -190,10 +191,7 @@ impl Host {
         let status = answer.status().as_u16();
         let headers: Map<String, Value> = (answer.headers().iter())
             .filter_map(|(k, v)| {
-                Some((
-                    self.close(k.as_str()),
-                    json!(self.close(v.to_str().ok()?)),
-                ))
+                Some((self.close(k.as_str()), json!(self.close(v.to_str().ok()?))))
             })
             .collect();
         let mut body = Vec::new();
@@ -508,7 +506,11 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("a request");
             let mut buf = [0u8; 4096];
             let _ = stream.read(&mut buf);
-            let reason = if status == 200 { "OK" } else { "Internal Error" };
+            let reason = if status == 200 {
+                "OK"
+            } else {
+                "Internal Error"
+            };
             let mut head = format!(
                 "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n",
                 body.len()
@@ -528,8 +530,7 @@ mod tests {
         for &b in raw.as_bytes() {
             if plus_space && b == b' ' {
                 out.push('+');
-            } else if !all
-                && (b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+            } else if !all && (b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
             {
                 out.push(b as char);
             } else if upper {
@@ -565,7 +566,10 @@ mod tests {
             basic_plain.clone(),
             basic_b64.clone(),
             // JSON escaped
-            serde_json::to_string(key).unwrap().trim_matches('"').replace('/', "\\/"),
+            serde_json::to_string(key)
+                .unwrap()
+                .trim_matches('"')
+                .replace('/', "\\/"),
         ];
         for status in [200, 500] {
             let body = format!(
@@ -603,9 +607,15 @@ mod tests {
             for (i, v) in variants.iter().enumerate() {
                 if i == 11 || i == 12 {
                     // For shifted base64 of a longer string, the shared secret bytes must be gone.
-                    assert!(!flat.contains(v), "status {status} leaked v{i} ({v}) in {flat}");
+                    assert!(
+                        !flat.contains(v),
+                        "status {status} leaked v{i} ({v}) in {flat}"
+                    );
                 } else {
-                    assert!(!flat.contains(v), "status {status} leaked v{i} ({v}) in {flat}");
+                    assert!(
+                        !flat.contains(v),
+                        "status {status} leaked v{i} ({v}) in {flat}"
+                    );
                 }
             }
             assert!(flat.contains("status"), "ordinary word corrupted: {flat}");
@@ -618,7 +628,11 @@ mod tests {
         let key = "s3cr+t";
         let url_low = pct(key, false, false, false);
         let b64_np = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key);
-        let url = reply_once(500, vec![], format!("boom {key} {url_low} {b64_np} plainword"));
+        let url = reply_once(
+            500,
+            vec![],
+            format!("boom {key} {url_low} {b64_np} plainword"),
+        );
         let js = format!(
             "const r = mono.fetch('{url}', {{ headers: {{ 'x-k': mono.secret('KEY') }} }}); \
              throw new Error('failed: ' + r.text());"

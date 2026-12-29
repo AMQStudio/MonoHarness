@@ -26,18 +26,10 @@ pub struct DiagnosticRecord {
     pub message: String,
 }
 
+#[derive(Default)]
 struct DiagnosticSecrets {
     list: Vec<SecretString>,
     redactor: PreparedRedactor,
-}
-
-impl Default for DiagnosticSecrets {
-    fn default() -> Self {
-        Self {
-            list: Vec::new(),
-            redactor: PreparedRedactor::default(),
-        }
-    }
 }
 
 impl DiagnosticSecrets {

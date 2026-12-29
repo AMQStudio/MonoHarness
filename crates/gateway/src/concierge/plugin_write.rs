@@ -14,7 +14,8 @@ const SERVE: &str = "__builtin-script";
 const FILE: &str = "plugin.js";
 /// A plugin file is written by hand, not generated.
 const MOST_CODE: usize = 256 * 1024;
-pub(crate) const INVALID_PLUGIN_ID: &str = "plugin_id: small letters, digits and -, such as my-shop";
+pub(crate) const INVALID_PLUGIN_ID: &str =
+    "plugin_id: small letters, digits and -, such as my-shop";
 
 fn draft_dir(owner: &GatewayOwner, id: &str) -> PathBuf {
     owner.data_dir().join("plugin_drafts").join(id)
@@ -480,7 +481,15 @@ mod tests {
             owner_actor: ActorId::new("per_owner"),
         });
 
-        for bad in ["../escape", "../../etc", "/abs", "a/b", "", "../x", "/tmp/x"] {
+        for bad in [
+            "../escape",
+            "../../etc",
+            "/abs",
+            "a/b",
+            "",
+            "../x",
+            "/tmp/x",
+        ] {
             assert_eq!(current_version(&owner, bad), None, "{bad}");
             let expected = if bad.is_empty() {
                 "missing required field 'plugin_id'"

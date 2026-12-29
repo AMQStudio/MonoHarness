@@ -2679,7 +2679,9 @@ mod tests {
             rendered.transcript[1].content
         );
         assert!(
-            !rendered.transcript[2].content.contains("colleague_replied="),
+            !rendered.transcript[2]
+                .content
+                .contains("colleague_replied="),
             "unanswered message 3 must not be marked: {}",
             rendered.transcript[2].content
         );
@@ -2711,7 +2713,9 @@ mod tests {
         let base_extras = |pairs: &[(u64, &str)]| {
             let mut extras = RenderExtras::default();
             for &(id, txt) in pairs {
-                extras.event_payloads.insert(EventId::new(id), txt.to_owned());
+                extras
+                    .event_payloads
+                    .insert(EventId::new(id), txt.to_owned());
             }
             extras.peer_assistants.insert(ActorId::new("info-peserta"));
             extras.self_mentions = vec![
@@ -2737,7 +2741,10 @@ mod tests {
         let r_a2 = render_context_plan_with(
             &plan_a2,
             &base_extras(&[
-                (1, "@Info Peserta @Sekretaris Panitia cek harga tiket dan pesan Ruang A"),
+                (
+                    1,
+                    "@Info Peserta @Sekretaris Panitia cek harga tiket dan pesan Ruang A",
+                ),
                 (2, "Harga tiket Rp50.000."),
             ]),
         );

@@ -166,7 +166,9 @@ fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
             _ => {
                 let mut vals: Vec<&str> = form
                     .iter()
-                    .filter(|(k, _)| matches!(*k, "client_secret" | "refresh_token" | "device_code"))
+                    .filter(|(k, _)| {
+                        matches!(*k, "client_secret" | "refresh_token" | "device_code")
+                    })
                     .map(|(_, v)| v.as_str())
                     .collect();
                 if let Some(tok) = told["access_token"].as_str() {
@@ -175,8 +177,11 @@ fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
                 if let Some(tok) = told["refresh_token"].as_str() {
                     vals.push(tok);
                 }
-                let cleaned =
-                    monoharness_workspace::waist2_io::redact::redact_encoded(why(&told), &vals, "***");
+                let cleaned = monoharness_workspace::waist2_io::redact::redact_encoded(
+                    why(&told),
+                    &vals,
+                    "***",
+                );
                 return Err(format!("the sign-in ended ({status}): {cleaned}"));
             }
         }

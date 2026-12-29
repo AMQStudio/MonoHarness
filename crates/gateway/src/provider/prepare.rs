@@ -1128,9 +1128,10 @@ impl GatewayModelExecutor {
                     .filter(|m| m.as_str() != soul_id)
                     .count()
                     .max(1);
-                let per_member_cap = (monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_TOTAL_CHARS
-                    / other_count)
-                    .min(monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_MAX_CHARS);
+                let per_member_cap =
+                    (monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_TOTAL_CHARS
+                        / other_count)
+                        .min(monoharness_reason::channel_routing::DIRECTOR_INSTRUCTIONS_MAX_CHARS);
                 let describe = |mid: &str, include_instructions: bool| -> String {
                     let info = reg.as_ref().and_then(|r| r.soul_record(mid));
                     let name = info
@@ -1153,9 +1154,12 @@ impl GatewayModelExecutor {
                                     .flatten()
                                     .and_then(|inst| {
                                         let clipped =
-                                            crate::channel_routing::clip_director_instructions(&inst)?;
+                                            crate::channel_routing::clip_director_instructions(
+                                                &inst,
+                                            )?;
                                         let mut chars = clipped.chars();
-                                        let head: String = chars.by_ref().take(per_member_cap).collect();
+                                        let head: String =
+                                            chars.by_ref().take(per_member_cap).collect();
                                         if chars.next().is_some() {
                                             Some(format!("{}…", head.trim_end()))
                                         } else {

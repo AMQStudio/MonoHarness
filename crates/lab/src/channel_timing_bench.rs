@@ -262,23 +262,23 @@ pub fn run_channel_turns_with_provider(
             (is_member && asks_sender && prev.text.contains('?')).then_some(prev_id)
         });
         let route = match route_deterministic(&last.text, &members, None, None) {
-                Some(r) => r,
-                None => {
-                    director_calls += 1;
-                    let req = build_director_request(
-                        model,
-                        &members,
-                        &history,
-                        &last.text,
-                        &[],
-                        last_asking.as_deref(),
-                    );
-                    match provider.invoke(&req) {
-                        Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
-                        Err(_) => parse_director_output("", &members, &main).0,
-                    }
+            Some(r) => r,
+            None => {
+                director_calls += 1;
+                let req = build_director_request(
+                    model,
+                    &members,
+                    &history,
+                    &last.text,
+                    &[],
+                    last_asking.as_deref(),
+                );
+                match provider.invoke(&req) {
+                    Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
+                    Err(_) => parse_director_output("", &members, &main).0,
                 }
-            };
+            }
+        };
         let mut got = route.to;
         got.sort();
         let mut exp: Vec<String> = match &c.expect.to {

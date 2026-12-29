@@ -473,10 +473,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 .and_then(|m| m.get(&ch.place))
                 .and_then(|x| x.last_message.clone())
             {
-                let ts = lm
-                    .get("timestamp_ms")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let ts = lm.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
                 if last_msg.is_none() || ts > last_ts {
                     last_ts = ts;
                     last_msg = Some(lm);

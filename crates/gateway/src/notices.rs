@@ -402,9 +402,13 @@ mod tests {
         assert!(render_budget_warning("id", 800, 1_000, &local).contains("800/1000"));
         assert!(render_budget_warning("id", 800, 1_000, &local).contains("Batas Token Harian"));
         assert!(!render_budget_warning("id", 800, 1_000, &local).contains("Daily Token Budget"));
-        assert!(render_budget_exhausted_owner("id", 1_000, 1_000, &local).contains("Batas Token Harian"));
         assert!(
-            !render_budget_exhausted_owner("id", 1_000, 1_000, &local).contains("Daily Token Budget")
+            render_budget_exhausted_owner("id", 1_000, 1_000, &local)
+                .contains("Batas Token Harian")
+        );
+        assert!(
+            !render_budget_exhausted_owner("id", 1_000, 1_000, &local)
+                .contains("Daily Token Budget")
         );
         assert!(render_budget_exhausted_owner("en", 1_000, 1_000, &local).contains(&local));
         for text in [

@@ -681,10 +681,7 @@ pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
         return extract_user_attachments_and_clean_text(&said.text, ev.get("attachments"));
     }
     // Never pass a person's own message through `sanitize_assistant_speech`.
-    let raw = ev
-        .get("payload")
-        .map(value_text)
-        .unwrap_or_default();
+    let raw = ev.get("payload").map(value_text).unwrap_or_default();
     extract_user_attachments_and_clean_text(&raw, ev.get("attachments"))
 }
 
@@ -979,14 +976,8 @@ pub(crate) fn place_late_channel_answers(messages: &mut Vec<Value>) {
         } else if let Some(asked) = asked_message_index(messages, &turn_id, Some(asked_id)) {
             let at_ms = messages[idx]["timestamp_ms"].clone();
             let mut candidate = messages[idx].clone();
-            let is_late = quote_when_late_until(
-                messages,
-                asked,
-                &turn_id,
-                &mut candidate,
-                &at_ms,
-                until_ms,
-            );
+            let is_late =
+                quote_when_late_until(messages, asked, &turn_id, &mut candidate, &at_ms, until_ms);
             if is_late {
                 messages[idx] = candidate;
             }
@@ -1127,7 +1118,11 @@ pub(crate) fn show_ended_turn(
     } else {
         let started_ms = view["started_at_ms"].as_u64().unwrap_or(u64::MAX);
         out.iter()
-            .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= started_ms))
+            .rposition(|m| {
+                m["timestamp_ms"]
+                    .as_u64()
+                    .is_some_and(|ts| ts <= started_ms)
+            })
             .map_or(out.len(), |i| i + 1)
     };
     out.insert(at, message);

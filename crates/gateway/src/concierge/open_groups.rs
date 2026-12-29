@@ -74,15 +74,11 @@ struct PendingWeighInner {
 #[derive(Clone, Default)]
 struct PendingWeighLog(Arc<Mutex<PendingWeighInner>>);
 
+type RestoredPending = Vec<(u64, Option<String>, Percept)>;
+type ExpiredPending = Vec<(Option<String>, Percept)>;
+
 impl PendingWeighLog {
-    fn load(
-        data_dir: &std::path::Path,
-        now_ms: u64,
-    ) -> (
-        Self,
-        Vec<(u64, Option<String>, Percept)>,
-        Vec<(Option<String>, Percept)>,
-    ) {
+    fn load(data_dir: &std::path::Path, now_ms: u64) -> (Self, RestoredPending, ExpiredPending) {
         let path = data_dir.join(PENDING_WEIGH_FILE);
         let fresh_ms = u64::try_from(FRESH.as_millis()).unwrap_or(u64::MAX);
         let loaded: BTreeMap<u64, PendingEntry> = std::fs::read(&path)
@@ -1286,13 +1282,24 @@ mod tests {
             ],
             lesson: None,
         };
-        let (to_record, to_hold, to_pass) =
-            partition_verdict(batch, &verdict, "sekretaris", |h| h.need == Some(Need::Never));
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, "sekretaris", |h| {
+            h.need == Some(Need::Never)
+        });
         assert_eq!(to_hold.len(), 0);
-        assert_eq!(to_pass.len(), 1, "only chatter (not wordless) goes to passed");
+        assert_eq!(
+            to_pass.len(),
+            1,
+            "only chatter (not wordless) goes to passed"
+        );
         assert_eq!(to_record.len(), 4);
-        assert_eq!(to_record[0].percept.addressees, vec![ActorId::new("sekretaris")]);
-        assert_eq!(to_record[1].percept.addressees, vec![ActorId::new("sekretaris")]);
+        assert_eq!(
+            to_record[0].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
+        assert_eq!(
+            to_record[1].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
         assert!(to_record[2].percept.addressees.is_empty());
         assert!(to_record[3].percept.addressees.is_empty());
     }
@@ -1300,10 +1307,7 @@ mod tests {
     #[test]
     fn mixed_batch_holds_for_anyone_while_answering_urgent_immediately() {
         use monoharness_reason::channel_routing::GroupAnswer;
-        let batch = vec![
-            held(Need::Soon, 2, false),
-            held(Need::Soon, 1, false),
-        ];
+        let batch = vec![held(Need::Soon, 2, false), held(Need::Soon, 1, false)];
         let verdict = GroupVerdict {
             answers: vec![
                 GroupAnswer {
@@ -1319,13 +1323,17 @@ mod tests {
             ],
             lesson: None,
         };
-        let (to_record, to_hold, to_pass) =
-            partition_verdict(batch, &verdict, "sekretaris", |h| h.need == Some(Need::Never));
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, "sekretaris", |h| {
+            h.need == Some(Need::Never)
+        });
         assert_eq!(to_hold.len(), 1);
         assert!(to_hold[0].has_waited);
         assert_eq!(to_pass.len(), 0);
         assert_eq!(to_record.len(), 1);
-        assert_eq!(to_record[0].percept.addressees, vec![ActorId::new("sekretaris")]);
+        assert_eq!(
+            to_record[0].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
     }
 
     #[test]
@@ -1340,7 +1348,10 @@ mod tests {
         // Retry of the same failed round must not add another quiet record.
         habits.note(false);
         note_weigh_failure(&store, &place, "soul", habits.failed, 2_000);
-        assert_eq!(store.lock().unwrap().quiet_for_place(place.as_str()).len(), 1);
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str()).len(),
+            1
+        );
         assert_eq!(
             store.lock().unwrap().quiet_for_place(place.as_str())[0].reason,
             "weigh_unavailable"
@@ -1349,6 +1360,9 @@ mod tests {
         habits.note(true);
         habits.note(false);
         note_weigh_failure(&store, &place, "soul", habits.failed, 3_000);
-        assert_eq!(store.lock().unwrap().quiet_for_place(place.as_str()).len(), 2);
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str()).len(),
+            2
+        );
     }
 }

@@ -623,10 +623,7 @@ impl ChannelWakeQueue {
     }
 }
 
-fn format_director_wake_instruction(
-    batch: &[(u64, String, bool)],
-    latest_asked: u64,
-) -> String {
+fn format_director_wake_instruction(batch: &[(u64, String, bool)], latest_asked: u64) -> String {
     let max_seq = batch.iter().map(|(seq, _, _)| *seq).max().unwrap_or(0);
     let shared_burst = batch.iter().any(|(_, _, shared)| *shared);
     if batch.len() == 1 && !shared_burst && (max_seq == 0 || latest_asked <= max_seq) {

@@ -129,7 +129,7 @@ fn collect_variants(raw: &str, out: &mut BTreeSet<String>) {
             let mut padded = vec![0u8; off];
             padded.extend_from_slice(bytes);
             let enc = base64_encode(&padded, alphabet, true);
-            let start = (8 * off + 5) / 6;
+            let start = (8 * off).div_ceil(6);
             let end = (8 * (off + bytes.len())) / 6;
             if end > start && end - start >= MIN_REDACTED_SECRET_LEN && end <= enc.len() {
                 out.insert(enc[start..end].to_owned());
@@ -259,10 +259,7 @@ mod tests {
     #[test]
     fn mixed_case_percent_hex_matches_but_letter_case_stays_exact() {
         let secret = "Ab+Cd/Ef=12";
-        assert_eq!(
-            redact_encoded("Ab%2bCd%2FEf%3d12", &[secret], "***"),
-            "***"
-        );
+        assert_eq!(redact_encoded("Ab%2bCd%2FEf%3d12", &[secret], "***"), "***");
         // Different casing of the secret's own letters is not the secret.
         assert_eq!(
             redact_encoded("ab%2Bcd%2Fef%3D12", &[secret], "***"),
@@ -272,6 +269,9 @@ mod tests {
 
     #[test]
     fn short_values_below_minimum_are_left_alone() {
-        assert_eq!(redact_encoded("hello world", &["hello"], "***"), "hello world");
+        assert_eq!(
+            redact_encoded("hello world", &["hello"], "***"),
+            "hello world"
+        );
     }
 }

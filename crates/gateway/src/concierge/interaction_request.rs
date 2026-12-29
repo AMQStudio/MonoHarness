@@ -550,7 +550,13 @@ mod tests {
         assert_eq!(outcome, ReceiptOutcome::Refused, "detail={detail}");
         assert_eq!(code.as_deref(), Some("UNSUPPORTED_SECRET"));
         let msg = detail["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("publish"), "expected guidance to publish plugin: {msg}");
-        assert!(owner.interactions().list().is_empty(), "no card should open");
+        assert!(
+            msg.contains("publish"),
+            "expected guidance to publish plugin: {msg}"
+        );
+        assert!(
+            owner.interactions().list().is_empty(),
+            "no card should open"
+        );
     }
 }

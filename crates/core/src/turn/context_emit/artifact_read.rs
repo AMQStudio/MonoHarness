@@ -418,7 +418,11 @@ mod tests {
             ..Default::default()
         };
         let (out, _) = slice_artifact(&art, &parsed);
-        assert!(out.len() < 1200, "expected short excerpts, got {} bytes", out.len());
+        assert!(
+            out.len() < 1200,
+            "expected short excerpts, got {} bytes",
+            out.len()
+        );
         assert!(out.contains("NEEDLE_ONE"), "{out}");
         assert!(out.contains("needle_two"), "{out}");
         // Offset 1@400 starts 200 bytes before byte 600.
