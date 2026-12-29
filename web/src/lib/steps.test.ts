@@ -78,6 +78,7 @@ describe("the status line", () => {
     expect(line([ev.tool("1", "x", "running", { action: RUN })], { status: "running" }, "id")).toEqual(["work", "Menjalankan npm test"]);
     expect(line([], { status: "running", extra: { preview_text: "Hel" } })).toEqual(["work", "Writing"]);
     expect(line([ev.retry(2)], { status: "running" })).toEqual(["work", "Retrying (#2)…"]);
+    expect(line([ev.retry(1)], { status: "running", extra: { preview_text: "[CHUNK-01]" } }, "id")).toEqual(["work", "Menulis"]);
   });
   it("says which step the model is writing, before its subject is known", () => {
     const activity = { kind: "model" as const, label_key: "activity.writing_call", since_ms: 5, last_event_ms: 5, action: { label: "Search", activity: { en: { running: "Searching for “{subject}”", done: "Searched" } } } };

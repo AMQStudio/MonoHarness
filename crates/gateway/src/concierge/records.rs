@@ -494,6 +494,18 @@ pub(super) async fn handle_records_keep(
     }
 }
 
+const THINGS_NOTE: &str = "'things' lists only names used in existing records so far, not every valid name; other names from your instructions can still be kept with records.keep.";
+
+fn person_read_note(has_cancelled: bool) -> String {
+    if has_cancelled {
+        format!(
+            "'taken' is what others have. Never say who or how many they are. {THINGS_NOTE} Entries in 'cancelled_in_this_chat' were CANCELLED and are NOT valid bookings; if the person asks to book again, call records.keep to create a new record."
+        )
+    } else {
+        format!("'taken' is what others have. Never say who or how many they are. {THINGS_NOTE}")
+    }
+}
+
 pub(super) async fn handle_records_read(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -566,11 +578,7 @@ pub(super) async fn handle_records_read(
                 one
             })
             .collect();
-        let next = if cancelled_yours.is_empty() {
-            "'taken' is what others have. Never say who or how many they are."
-        } else {
-            "'taken' is what others have. Never say who or how many they are. Entries in 'cancelled_in_this_chat' were CANCELLED and are NOT valid bookings; if the person asks to book again, call records.keep to create a new record."
-        };
+        let next = person_read_note(!cancelled_yours.is_empty());
         let mut out = json!({
             "of_this_chat": yours.collect::<Vec<_>>(),
             "taken": taken(others.iter().map(|(_, _, kept)| kept), &local(owner, mine, now_ms)),
@@ -864,5 +872,18 @@ mod tests {
 
         // Excluded when viewing from the asking assistant itself.
         assert!(open_questions_for_owner(&um, dir.path(), "cs").is_empty());
+    }
+
+    #[test]
+    fn person_read_note_clarifies_things_are_only_names_used_so_far() {
+        let plain = person_read_note(false);
+        assert!(plain.contains("names used in existing records so far"), "{plain}");
+        assert!(plain.contains("not every valid name"), "{plain}");
+        let with_cancelled = person_read_note(true);
+        assert!(
+            with_cancelled.contains("names used in existing records so far"),
+            "{with_cancelled}"
+        );
+        assert!(with_cancelled.contains("cancelled_in_this_chat"), "{with_cancelled}");
     }
 }

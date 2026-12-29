@@ -42,6 +42,32 @@
 
 ### Fixes
 
+- After an assistant in a multi-member channel ends with a question, the channel director now still
+  decides who receives the next message (informed of which assistant asked last); the asking
+  assistant is used only as a fallback when the director returns no usable answer in time (AMQ-64).
+- Raised the director's per-member instruction excerpt from 240 to 1,500 characters (sharing a
+  6,000-character total budget across many members) and told the director to prefer a member whose
+  description contains the answer or subject over a general role (AMQ-64).
+- Multi-member channel turns now show each other member's clipped instructions in `channel_context`
+  and instruct assistants to ask the relevant colleague silently with `assistant.ask` (running in
+  the private pair conversation, limited to one hop per question and blocked from looping inside
+  pair conversations) instead of replying that something is not recorded (AMQ-64).
+- Unaddressed group messages are now persisted in `hot.db` (raw payload) and recorded in
+  `pending_weigh.json` before returning `accepted: true`, so `SIGKILL` or a clean stop while the
+  weigher runs never loses a message and restarts weigh and answer it once without blocking
+  `body-telegram` or other chats (AMQ-63).
+- Group default quoting (`reply_to_message_id`) now also triggers when the assistant itself has
+  written after the message or when somebody else (excluding reactions) wrote within the 5 minutes
+  before it; single-person conversations, private chats, and explicit model choices stay unchanged
+  (AMQ-54).
+- The turn status line now switches from "Retrying…" / "Mencoba ulang…" to "Writing" / "Menulis" as
+  soon as streaming preview text arrives on a retry or backup route (AMQ-61).
+- `records.read` now explains in `next` that `things` lists only names used in existing records so
+  far, not every valid name (AMQ-65).
+- `records.keep` is marked `undoable: true` alongside `Write`, so work of the owner may keep a
+  record after reading words from outside without asking first (AMQ-65).
+- Stabilized the `takeover.test.tsx` countdown assertions by pinning the system clock in
+  `beforeEach`.
 - Taking over a connected-app chat from the web (status, start, owner reply, return, session view,
   cancel, fork, approvals, and plugin context) now finds the assistant that holds the app instead
   of falling back to the default assistant, and drops any in-flight reply that raced with takeover
