@@ -370,6 +370,25 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 let sched_cnt = schedules_by_soul
                     .get(sid)
                     .map_or(0, |sc| active_schedule_count_for(sc, place, sid));
+                let mut plugin_for_row: Option<String> = None;
+                if kind == "app" {
+                    let (router, at) = (
+                        s.owner.handle().router(),
+                        monoharness_protocol::PlaceId::new(place),
+                    );
+                    let running = router.body_at(Some(sid), &at);
+                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
+                    let resolved = running.or_else(|| router.plugin_of_app(&at));
+                    // Tool/capability plugins with no messaging (no adapter/channel/pairing)
+                    // must not show up as contact groups in the sidebar.
+                    if let Some(ref pid) = resolved
+                        && !s.owner.is_messaging_plugin(pid)
+                        && st.last_message.is_none()
+                    {
+                        continue;
+                    }
+                    plugin_for_row = resolved;
+                }
                 let mut row = conversation_obj(
                     place,
                     kind,
@@ -387,13 +406,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     None,
                 );
                 if kind == "app" {
-                    let (router, at) = (
-                        s.owner.handle().router(),
-                        monoharness_protocol::PlaceId::new(place),
-                    );
-                    let running = router.body_at(Some(sid), &at);
-                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
-                    row["plugin"] = json!(running.or_else(|| router.plugin_of_app(&at)));
+                    row["plugin"] = json!(plugin_for_row);
                     if let Some(takeover) = takeovers.get(place) {
                         row["takeover"] = takeover.clone();
                     }

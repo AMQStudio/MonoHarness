@@ -734,6 +734,31 @@ impl GatewayOwner {
             .collect()
     }
 
+    /// Returns `true` when `plugin_id` declares messaging support via its manifest (`kind = adapter`
+    /// or `[contributes.channel]`) or requires `pairing`. Never inspects plugin ids.
+    #[must_use]
+    pub fn is_messaging_plugin(&self, plugin_id: &str) -> bool {
+        let by_config = self.effective_plugins().into_iter().any(|p| {
+            p.id == plugin_id
+                && (p.kind == crate::config::PluginKind::Adapter
+                    || crate::supervisor::plugin_contributes_for_config(&p)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| c.channel.is_some()))
+        });
+        if by_config {
+            return true;
+        }
+        let mut all = self.supervisor.list();
+        for soul in self.soul_ids() {
+            if let Some(own) = self.handle.soul_supervisor(&soul) {
+                all.extend(own.list());
+            }
+        }
+        all.into_iter()
+            .any(|info| info.id == plugin_id && info.needs.iter().any(|n| n == "pairing"))
+    }
+
     /// Number of full event-log replays done for `approvals.list` (test hook).
     #[must_use]
     pub fn approvals_full_replays(&self) -> usize {

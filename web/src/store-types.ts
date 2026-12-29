@@ -157,7 +157,7 @@ export interface State {
   selectSession: (place: string, keepPage?: boolean) => Promise<void>;
   /** Puts the page before the oldest message of a chat in front of it; false when there is none. */
   loadOlder: (place: string) => Promise<boolean>;
-  createSoul: (body: SoulBody & { name: string }) => Promise<Soul | null>;
+  createSoul: (body: SoulBody & { name: string }) => Promise<{ soul: Soul | null; error?: string }>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;

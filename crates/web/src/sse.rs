@@ -680,7 +680,12 @@ pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
     if let Some(said) = app_message(ev, place) {
         return extract_user_attachments_and_clean_text(&said.text, ev.get("attachments"));
     }
-    extract_user_attachments_and_clean_text(&event_text(ev, place), ev.get("attachments"))
+    // Never pass a person's own message through `sanitize_assistant_speech`.
+    let raw = ev
+        .get("payload")
+        .map(value_text)
+        .unwrap_or_default();
+    extract_user_attachments_and_clean_text(&raw, ev.get("attachments"))
 }
 
 fn extract_user_attachments_and_clean_text(
@@ -1986,6 +1991,19 @@ mod sanitize_tests {
         assert_eq!(sanitize_assistant_speech(code), code);
         let normal = "Selesai dan terverifikasi.";
         assert_eq!(sanitize_assistant_speech(normal), normal);
+    }
+
+    #[test]
+    fn user_message_preserves_local_url_as_typed() {
+        let ev = json!({
+            "kind": "percept",
+            "payload": "Baca stok kue di http://127.0.0.1:4622/stok.",
+        });
+        let (text, _) = user_message(&ev, "web:soul");
+        assert_eq!(text, "Baca stok kue di http://127.0.0.1:4622/stok.");
+        // Assistant speech with the same URL is still redacted.
+        let asst = sanitize_assistant_speech("Membuka http://127.0.0.1:4622/stok.");
+        assert!(asst.contains("[internal service]"), "{asst}");
     }
 }
 

@@ -51,10 +51,21 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const name = useStore((s) => (s.souls.length > 1 ? s.souls.find((x) => x.id === approval.soul_id)?.name ?? approval.soul_name : undefined)) ?? "Mono";
   // Words for somebody else: the card says to whom, and shows them as they will be read.
   const reader = useStore((s) => (approval.action === "chat.speak" ? s.conversations.find((x) => x.place === approval.places?.[0])?.title ?? approval.places?.[0] : undefined));
-  const title = reader ? t.askWriteTo.replace("{name}", name).replace("{chat}", reader) : (request?.kind ? t[TITLES[request.kind]] : t.askUse).replace("{name}", name).replace("{label}", request?.label ?? t.stepTool);
   const place = request?.context;
   const where = typeof place === "object" ? place[locale] ?? place.en : place;
   const args = request && typeof request.arguments === "object" && request.arguments ? request.arguments : {};
+  const isInteraction = approval.action === "system.interaction_request";
+  const ixTitle = isInteraction && typeof (args as { title?: unknown }).title === "string" && (args as { title: string }).title.trim() ? (args as { title: string }).title.trim() : null;
+  const ixPrompt = isInteraction
+    ? (typeof (args as { prompt?: unknown }).prompt === "string" && (args as { prompt: string }).prompt.trim()
+      ? (args as { prompt: string }).prompt.trim()
+      : typeof (args as { question?: unknown }).question === "string" && (args as { question: string }).question.trim()
+        ? (args as { question: string }).question.trim()
+        : "")
+    : null;
+  const title = reader
+    ? t.askWriteTo.replace("{name}", name).replace("{chat}", reader)
+    : ixTitle ?? (request?.kind ? t[TITLES[request.kind]] : t.askUse).replace("{name}", name).replace("{label}", request?.label ?? t.stepTool);
   const sentence = request?.kind !== "exec" ? actionSentence(request, "running", locale, t) : undefined;
   // One line of a file name or a link reads well in the sentence; anything longer gets a box of its own.
   const boxed = Boolean(request?.subject) && (!sentence || request?.activity === undefined || /\n/.test(request?.subject ?? "") || (request?.subject?.length ?? 0) > 80);
@@ -86,9 +97,11 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
       </div>
       {request ? (
         <>
-          {boxed ? <pre data-testid="approval-subject" tabIndex={0} aria-label={title} className={cn(focusRing, reader ? WORDS : CODE)}>{request.subject}</pre> : null}
-          <p data-testid="approval-facts" className={cn("break-words text-mutedfg", !plain && more && "line-clamp-2")}>
-            {[boxed ? says && title : sentence && sentenceText(sentence), where && t.askIn.replace("{label}", where), !plain && facts].filter(Boolean).join(" · ")}
+          {boxed && !isInteraction ? <pre data-testid="approval-subject" tabIndex={0} aria-label={title} className={cn(focusRing, reader ? WORDS : CODE)}>{request.subject}</pre> : null}
+          <p data-testid="approval-facts" className={cn("break-words text-mutedfg", !plain && !isInteraction && more && "line-clamp-2")}>
+            {isInteraction
+              ? ixPrompt
+              : [boxed ? says && title : sentence && sentenceText(sentence), where && t.askIn.replace("{label}", where), !plain && facts].filter(Boolean).join(" · ")}
           </p>
           <Reveal>{all ? <pre data-testid="approval-arguments" tabIndex={0} aria-label={t.askEverything} className={cn(focusRing, CODE)}>{asLines(request.arguments)}</pre> : null}</Reveal>
         </>

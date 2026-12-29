@@ -510,6 +510,8 @@ export const id: Dictionary = {
   questionSecretEnded: "Kolom ini sudah tidak berlaku, dan kuncinya tidak disimpan. Minta asisten menyiapkan yang baru.",
   questionSecretSaveFailed: "Kunci belum bisa disimpan. Periksa nilainya atau minta asisten menyiapkan kartu yang baru.",
   questionSaveFailed: "Jawaban belum bisa dikirim. Silakan coba lagi.",
+  errMaxSoulsReached: "Jumlah asisten sudah mencapai batas (8). Hapus satu asisten yang tidak dipakai sebelum membuat yang baru.",
+  errSoulCreateRateLimited: "Terlalu banyak asisten dibuat dalam satu jam (maksimal 6). Coba lagi sebentar lagi.",
   everyone: "semua",
   questionAnswered: "Terjawab",
   questionSkipped: "Dilewati",

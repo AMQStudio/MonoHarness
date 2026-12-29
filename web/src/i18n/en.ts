@@ -508,6 +508,8 @@ export const en = {
   questionSecretEnded: "This field is no longer valid, and the key was not saved. Ask the assistant for a new one.",
   questionSecretSaveFailed: "The key could not be saved. Check the value or ask the assistant for a new card.",
   questionSaveFailed: "Your answer could not be sent. Please try again.",
+  errMaxSoulsReached: "You have reached the maximum of 8 assistants. Delete an unused assistant before creating another.",
+  errSoulCreateRateLimited: "Too many assistants were created in the past hour (limit 6). Please try again later.",
   everyone: "all",
   questionAnswered: "Answered",
   questionSkipped: "Skipped",

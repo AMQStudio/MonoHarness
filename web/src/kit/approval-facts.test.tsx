@@ -29,3 +29,36 @@ it("says that installing an app reads and sends nothing yet", () => {
   render(<ApprovalCard approval={install("remove")} waiting={1} />);
   expect(screen.queryByText(/No message is read or sent yet/)).toBeNull();
 });
+
+it("shows plain title and prompt for interaction_request and hides raw schema under Details", () => {
+  useStore.setState({ resolvedLocale: "id", souls: [] });
+  const ix = {
+    ...asks({
+      kind: "secret_input",
+      section: "top",
+      key: "STOK_KEY",
+      title: "Kunci rahasia stok toko",
+      prompt: "Masukkan kunci untuk membaca stok.",
+      fields: [{ key: "k", default_value: "", description: "raw" }],
+    }),
+    action: "system.interaction_request",
+    request: {
+      label: "Interaksi",
+      subject: "raw json subject",
+      arguments: {
+        kind: "secret_input",
+        section: "top",
+        key: "STOK_KEY",
+        title: "Kunci rahasia stok toko",
+        prompt: "Masukkan kunci untuk membaca stok.",
+        fields: [{ key: "k", default_value: "", description: "raw" }],
+      },
+    },
+  } as unknown as Approval;
+  render(<ApprovalCard approval={ix} waiting={1} />);
+  expect(screen.getByRole("heading", { name: "Kunci rahasia stok toko" })).toBeInTheDocument();
+  const facts = screen.getByTestId("approval-facts").textContent ?? "";
+  expect(facts).toBe("Masukkan kunci untuk membaca stok.");
+  expect(facts).not.toMatch(/default_value|secret_input|section|fields/);
+  expect(screen.queryByTestId("approval-subject")).toBeNull();
+});

@@ -1553,10 +1553,18 @@ export const useStore = create<State>((set, get) => ({
       const soul = await api.createSoul(body);
       set((s) => ({ souls: [...s.souls, soul] }));
       await get().loadConversations();
-      return soul;
+      return { soul };
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Create failed");
-      return null;
+      const t = DICTS[get().resolvedLocale];
+      const code = e && typeof e === "object" && "code" in e ? String((e as { code?: unknown }).code ?? "") : "";
+      const raw = e instanceof Error ? e.message : "";
+      const error =
+        code === "MAX_SOULS_REACHED" || raw.includes("MAX_SOULS_REACHED") || raw.toLowerCase().includes("maximum of 8 assistants")
+          ? t.errMaxSoulsReached
+          : code === "SOUL_CREATE_RATE_LIMITED" || raw.includes("SOUL_CREATE_RATE_LIMITED") || raw.toLowerCase().includes("rate limit")
+            ? t.errSoulCreateRateLimited
+            : raw || t.errorGeneric;
+      return { soul: null, error };
     }
   },
 
