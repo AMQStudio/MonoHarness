@@ -74,6 +74,27 @@
   navigation landmarks unique labels, and marked `records.keep`, `owner.tell`, `assistant.ask`,
   `assistant.hand_over`, `harness.change`, `chat.speak`, `chat.send_media`, and workspace/artifact
   mutations as changes in the work summary (AMQ-26).
+- Channel director now wakes every chosen assistant regardless of route completion order, coalesces
+  multiple waiting messages for the same assistant into one turn with explicit target message(s),
+  prevents ordinary talk from swallowing earlier questions, and passes a clipped excerpt of an
+  assistant's instructions to the director when its bio is empty without exposing it elsewhere
+  (AMQ-64).
+- When a person-started turn completes an explicit state-changing action (including `records.keep`)
+  without replying or reacting afterward, the turn gets one existing `turn.check` step before ending
+  quietly (never repeating after a second silence, ignoring reads, undeclared/memory kinds,
+  scheduled turns, tasks, and `[chat.speak, owner.tell]` pairs) (AMQ-65).
+- Live preview streams and eligibility are now isolated per `(soul_id, place)` so concurrent
+  assistants in a channel never show each other's streaming draft text (AMQ-55).
+- `/api/souls` `usage.tokens_today` now reads the same persisted per-assistant budget tracker as
+  `/api/usage` and the limit check (and metered classify calls also record into `soul_health`),
+  usage rows show their localized purpose (`Answers` / `Routing & checks` / `Memory upkeep` and ID
+  equivalents), and Indonesian budget notices match the settings label `"Batas Token Harian"`
+  (AMQ-52).
+- Group replies now default `reply_to_message_id` to the message being answered when others wrote
+  since and the app declares quote support, leaving explicit model choices, 1:1 chats, and
+  non-quoting apps unchanged (AMQ-54).
+- Retries and backup provider routes now continue streaming live preview drafts after failover
+  (AMQ-61).
 
 ### Groups
 
