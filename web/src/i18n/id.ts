@@ -508,6 +508,8 @@ export const id: Dictionary = {
   questionSecretSave: "Simpan",
   questionSecretSaved: "Tersimpan sebagai rahasia",
   questionSecretEnded: "Kolom ini sudah tidak berlaku, dan kuncinya tidak disimpan. Minta asisten menyiapkan yang baru.",
+  questionSecretSaveFailed: "Kunci belum bisa disimpan. Periksa nilainya atau minta asisten menyiapkan kartu yang baru.",
+  questionSaveFailed: "Jawaban belum bisa dikirim. Silakan coba lagi.",
   everyone: "semua",
   questionAnswered: "Terjawab",
   questionSkipped: "Dilewati",

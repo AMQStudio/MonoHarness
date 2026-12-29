@@ -254,6 +254,26 @@ pub(crate) fn person_name_at(
     persons.iter().find(is_theirs)?.name.clone()
 }
 
+/// Shared check for non-provider secret targets accepted by `write_secret` and `interaction_request`.
+pub(crate) fn check_secret_target(section: &str, name: &str) -> Result<(), AdminError> {
+    let name = name.trim();
+    let name_ok = !name.is_empty()
+        && name.len() <= 128
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !name_ok {
+        return Err(AdminError::invalid_params(
+            "secret name must be 1..=128 characters of A-Z, a-z, 0-9 or _",
+        ));
+    }
+    match section {
+        "env" => Ok(()),
+        "top" if matches!(name, "model_api_key" | "model_endpoint" | "embed_api_key") => Ok(()),
+        _ => Err(AdminError::invalid_params(format!(
+            "unsupported secret '{section}.{name}'"
+        ))),
+    }
+}
+
 impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
@@ -1973,23 +1993,7 @@ impl GatewayOwner {
         val: Option<&str>,
     ) -> Result<Value, AdminError> {
         let name = name.trim();
-        let name_ok = !name.is_empty()
-            && name.len() <= 128
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !name_ok {
-            return Err(AdminError::invalid_params(
-                "secret name must be 1..=128 characters of A-Z, a-z, 0-9 or _",
-            ));
-        }
-        match section {
-            "env" => {}
-            "top" if matches!(name, "model_api_key" | "model_endpoint" | "embed_api_key") => {}
-            _ => {
-                return Err(AdminError::invalid_params(format!(
-                    "unsupported secret '{section}.{name}'"
-                )));
-            }
-        }
+        check_secret_target(section, name)?;
         let val = val.map(str::trim);
         if let Some(v) = val
             && (v.is_empty() || v.chars().any(char::is_control))

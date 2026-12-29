@@ -506,6 +506,8 @@ export const en = {
   questionSecretSave: "Save",
   questionSecretSaved: "Saved as a secret",
   questionSecretEnded: "This field is no longer valid, and the key was not saved. Ask the assistant for a new one.",
+  questionSecretSaveFailed: "The key could not be saved. Check the value or ask the assistant for a new card.",
+  questionSaveFailed: "Your answer could not be sent. Please try again.",
   everyone: "all",
   questionAnswered: "Answered",
   questionSkipped: "Skipped",

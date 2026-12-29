@@ -21,10 +21,15 @@ function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQu
   const dismissQuestion = useStore((s) => s.dismissQuestion);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.key, f.default_value ?? ""])));
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const said = (f: TurnQuestionField) => (values[f.key] ?? "").trim();
   const answers = fields.filter(said).map((f) => `${f.label}${/[?:]$/.test(f.label) ? "" : ":"} ${said(f)}`);
   const complete = answers.length > 0;
-  const run = (act: Promise<void>) => { setBusy(true); void act.finally(() => setBusy(false)); };
+  const run = (act: Promise<string | void | null>) => {
+    setBusy(true);
+    setError(null);
+    void act.then((err) => { if (typeof err === "string" && err) setError(err); }).finally(() => setBusy(false));
+  };
   return (
     <form
       aria-label={item.header}
@@ -38,7 +43,7 @@ function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQu
         {item.question && item.question !== item.header ? <p className="leading-relaxed text-mutedfg">{item.question}</p> : null}
       </div>
       {fields.map((f) => {
-        const text = <Textarea className="min-h-10" rows={1} aria-label={f.label} value={values[f.key] ?? ""} disabled={busy} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />;
+        const text = <Textarea className="min-h-10" rows={1} aria-label={f.label} value={values[f.key] ?? ""} disabled={busy} onChange={(e) => { setError(null); setValues({ ...values, [f.key]: e.target.value }); }} />;
         // A label around buttons would press the first of them.
         return f.options?.length ? (
           <div key={f.key} role="group" aria-label={f.label} className="space-y-1.5">
@@ -50,6 +55,7 @@ function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQu
           </div>
         ) : <Field key={f.key} label={f.label} hint={f.description || undefined}>{text}</Field>;
       })}
+      {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={busy || !complete}>{t.questionSubmit}</Button>
         <Button variant="outline" disabled={busy} onClick={() => run(dismissQuestion(messageId, item.id))}>{t.questionSkip}</Button>
@@ -71,6 +77,7 @@ function AnswerCard({
   const [selected, setSelected] = useState<string[]>([]);
   const [customText, setCustomText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   if (item.answered || item.dismissed) {
     return (
@@ -113,8 +120,10 @@ function AnswerCard({
   async function submit() {
     if (finalAnswers.length === 0 || submitting) return;
     setSubmitting(true);
+    setError(null);
     try {
-      await replyQuestion(messageId, item.id, finalAnswers);
+      const err = await replyQuestion(messageId, item.id, finalAnswers);
+      if (err) setError(err);
     } finally {
       setSubmitting(false);
     }
@@ -182,7 +191,7 @@ function AnswerCard({
           autoComplete={item.secret ? "new-password" : "off"}
           value={customText}
           disabled={submitting}
-          onChange={(e) => setCustomText(e.target.value)}
+          onChange={(e) => { setError(null); setCustomText(e.target.value); }}
           placeholder={placeholder}
           aria-label={placeholder}
           className={cn(
@@ -191,6 +200,7 @@ function AnswerCard({
           )}
         />
       ) : null}
+      {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"

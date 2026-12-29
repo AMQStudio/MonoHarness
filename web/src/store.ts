@@ -2083,10 +2083,16 @@ export const useStore = create<State>((set, get) => ({
       const resolution = await api.replyQuestion(questionId, answers);
       const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
       if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
+      return null;
     } catch (e) {
       const t = DICTS[get().resolvedLocale];
-      const message = e instanceof Error ? e.message : t.errorGeneric;
-      get().toast("err", message.includes("secret_request_ended") ? t.questionSecretEnded : message);
+      const message = e instanceof Error ? e.message : "";
+      const isSecret = get().messages.some((m) =>
+        m.id === messageId && m.parts?.some((p) => p.kind === "question" && p.question.id === questionId && p.question.secret),
+      );
+      if (message.includes("secret_request_ended")) return t.questionSecretEnded;
+      if (isSecret || message.toLowerCase().includes("unsupported secret")) return t.questionSecretSaveFailed;
+      return t.questionSaveFailed;
     }
   },
   dismissQuestion: async (messageId, questionId) => {
