@@ -553,7 +553,10 @@ async function consumeChatStream(
       dropJoined();
       render();
       waited ||= view.status === "requires_action";
-      if (waited && view.status !== "requires_action") set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn)));
+      const isChannelTurn = chatAt(get(), place)?.kind === "channel";
+      if ((waited && view.status !== "requires_action") || (isChannelTurn && isTerminalStatus(view.status))) {
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn, isChannelTurn)));
+      }
       set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
         // Parked: the stream stays open; only the composer unlocks. A job in the background is still work.
@@ -625,6 +628,9 @@ async function consumeChatStream(
       turnAssistantCache.delete(turnId);
       if (terminal || cancelledByUser) turnViews.delete(turnId);
     }
+    if (!reconnecting && !parked && placeAssistantCache.get(place)?.id === assistantId) {
+      placeAssistantCache.delete(place);
+    }
     set((s) => {
       const nextProcessing = { ...s.processingPlaces };
       if (!reconnecting && !othersOpen) delete nextProcessing[place];
@@ -687,9 +693,9 @@ async function consumeChatStream(
 }
 
 /** When people wrote something else while its turn waited, an answer is news: it goes last of what was said and quotes the question. */
-export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean): UiMessage[] {
+export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean, includeJoining = false): UiMessage[] {
   const at = messages.findIndex(isAnswer);
-  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && !m.joining)) return messages;
+  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && (includeJoining || !m.joining))) return messages;
   const question = messages.slice(0, at).findLast((m) => m.role === "user");
   const answer = messages[at].reply_to || !question ? messages[at]
     : { ...messages[at], reply_to: { id: question.id, from: "person", text: question.text.slice(0, 200) } };
@@ -827,6 +833,11 @@ async function reattachActiveTurn(
   let assistantId = `turn-${turn.turn_id}`;
   set((s) => {
     if (s.activePlace !== turn.place) {
+      skipped = true;
+      return {};
+    }
+    const cached = placeAssistantCache.get(turn.place);
+    if (cached && cached.pending && !cached.turn_id && (!cached.soul_id || cached.soul_id === turn.soul_id)) {
       skipped = true;
       return {};
     }
@@ -1948,24 +1959,47 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  regenerate: async () => {
+  regenerate: async (targetMessageId) => {
     const place = get().activePlace;
     if (!place || selectIsPlaceStreaming(get(), place)) return;
     const msgs = messagesForPlace(get(), place);
-    const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+    const chat = chatAt(get(), place);
+    const targetIdx = targetMessageId
+      ? msgs.findIndex((m) => m.id === targetMessageId && m.role === "assistant")
+      : -1;
+    const lastAssistantIdx = targetIdx >= 0
+      ? targetIdx
+      : msgs.findLastIndex((m) => m.role === "assistant");
+    const failedMsg = lastAssistantIdx >= 0 ? msgs[lastAssistantIdx] : undefined;
+    const quotedUser = failedMsg?.reply_to
+      ? msgs.find((m) => m.role === "user" && m.id === failedMsg.reply_to?.id)
+      : undefined;
+    const userBefore = lastAssistantIdx >= 0
+      ? msgs.slice(0, lastAssistantIdx).findLast((m) => m.role === "user")
+      : undefined;
+    const lastUser = quotedUser ?? (targetIdx >= 0 ? userBefore : undefined) ?? msgs.findLast((m) => m.role === "user");
     if (!lastUser) return;
-    const replacesTurn = msgs.slice(msgs.indexOf(lastUser)).find((m) => m.turn_id)?.turn_id;
+    const replacesTurn = failedMsg?.turn_id ?? msgs.slice(msgs.indexOf(lastUser)).find((m) => m.turn_id)?.turn_id;
+    const retrySoulId = chat?.kind === "channel" && failedMsg?.soul_id ? failedMsg.soul_id : undefined;
     set((s) =>
       patchPlaceMessagesState(s, place, (placeMsgs) => {
-        const idx = [...placeMsgs].reverse().findIndex((m) => m.role === "assistant");
-        if (idx < 0) return placeMsgs;
-        const pos = placeMsgs.length - 1 - idx;
+        const pos = failedMsg
+          ? placeMsgs.findIndex((m) => m.id === failedMsg.id)
+          : placeMsgs.findLastIndex((m) => m.role === "assistant");
+        if (pos < 0) return placeMsgs;
         return placeMsgs.filter((_, i) => i !== pos);
       }),
     );
     await api.cancelChat(place).catch(() => undefined);
     const assistantId = nextMsgId("assistant");
-    const regenMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
+    const regenMsg: UiMessage = {
+      id: assistantId,
+      role: "assistant",
+      ...(retrySoulId ? { soul_id: retrySoulId } : {}),
+      text: "",
+      pending: true,
+      started_at: new Date().toISOString(),
+    };
     placeAssistantCache.set(place, regenMsg);
     set((s) => ({
       ...patchPlaceMessagesState(s, place, (placeMsgs) => [...placeMsgs, regenMsg]),
@@ -1978,6 +2012,7 @@ export const useStore = create<State>((set, get) => ({
     await streamAssistantTurn(place, assistantId, {
       text: `${lastUser.text}${artifactSuffix}`,
       ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
+      ...(retrySoulId ? { to: [retrySoulId] } : {}),
       ...nextTurnModel(get()),
       ...(replacesTurn ? { replaces_turn: replacesTurn } : {}),
     }, set, get);

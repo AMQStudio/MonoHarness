@@ -881,6 +881,26 @@ pub(crate) fn drop_joined_messages(messages: &mut Vec<Value>, turn_id: &str) {
     messages.retain(|m| m["joined"] != true || m["turn_id"] != turn_id);
 }
 
+/// Index of the person message that `turn_id` answers, matching `turn_id` first and falling back
+/// to `asked_id` for director-woken turns whose visible user message carries no `turn_id`.
+pub(crate) fn asked_message_index(
+    messages: &[Value],
+    turn_id: &str,
+    asked_id: Option<u64>,
+) -> Option<usize> {
+    messages
+        .iter()
+        .rposition(|m| m["role"] == "user" && m["turn_id"] == turn_id)
+        .or_else(|| {
+            let id = asked_id?;
+            let id_str = id.to_string();
+            messages.iter().rposition(|m| {
+                m["role"] == "user"
+                    && (m["id"].as_u64() == Some(id) || m["id"].as_str() == Some(id_str.as_str()))
+            })
+        })
+}
+
 /// When people wrote something else while the turn of the question at `asked` waited, its answer is news:
 /// it goes to the end of the chat, with the question quoted. Returns whether it does.
 pub(crate) fn quote_when_late(
@@ -890,9 +910,24 @@ pub(crate) fn quote_when_late(
     answer: &mut Value,
     at_ms: &Value,
 ) -> bool {
-    let late = messages[asked + 1..]
-        .iter()
-        .any(|m| m["role"] == "user" && m["turn_id"] != turn_id);
+    quote_when_late_until(messages, asked, turn_id, answer, at_ms, None)
+}
+
+/// Same rule as [`quote_when_late`], optionally ignoring user messages sent after `until_ms` so a
+/// message written after an already-finished director-woken turn never marks it late.
+pub(crate) fn quote_when_late_until(
+    messages: &[Value],
+    asked: usize,
+    turn_id: &str,
+    answer: &mut Value,
+    at_ms: &Value,
+    until_ms: Option<u64>,
+) -> bool {
+    let late = messages[asked + 1..].iter().any(|m| {
+        m["role"] == "user"
+            && m["turn_id"] != turn_id
+            && until_ms.is_none_or(|until| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= until))
+    });
     if late {
         let question = &messages[asked];
         let id = question["id"]
@@ -912,6 +947,57 @@ pub(crate) fn quote_when_late(
     late
 }
 
+/// Re-applies [`quote_when_late_until`] after channel messages from multiple member logs are
+/// sorted by `(timestamp_ms, id)`, then strips the internal `asked_id` helper field.
+pub(crate) fn place_late_channel_answers(messages: &mut Vec<Value>) {
+    let mut moved: Vec<Value> = Vec::new();
+    let mut idx = 0;
+    while idx < messages.len() {
+        let Some(asked_id) = messages[idx]["asked_id"].as_u64() else {
+            idx += 1;
+            continue;
+        };
+        let turn_id = messages[idx]["turn_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let has_finished = messages[idx]["meta"]["finished_at"].is_string();
+        let until_ms = has_finished
+            .then(|| messages[idx]["timestamp_ms"].as_u64())
+            .flatten();
+        let already_quoted = !messages[idx]["reply_to"].is_null();
+        let late = if already_quoted {
+            false
+        } else if let Some(asked) = asked_message_index(messages, &turn_id, Some(asked_id)) {
+            let at_ms = messages[idx]["timestamp_ms"].clone();
+            let mut candidate = messages[idx].clone();
+            let is_late = quote_when_late_until(
+                messages,
+                asked,
+                &turn_id,
+                &mut candidate,
+                &at_ms,
+                until_ms,
+            );
+            if is_late {
+                messages[idx] = candidate;
+            }
+            is_late
+        } else {
+            false
+        };
+        if let Some(obj) = messages[idx].as_object_mut() {
+            obj.remove("asked_id");
+        }
+        if late {
+            moved.push(messages.remove(idx));
+        } else {
+            idx += 1;
+        }
+    }
+    messages.extend(moved);
+}
+
 /// Puts the view of an ended turn on that turn's one assistant message, which is created with
 /// `id` after the user's message when the turn ended before it said anything.
 pub(crate) fn show_ended_turn(
@@ -927,7 +1013,8 @@ pub(crate) fn show_ended_turn(
     };
     drop_joined_messages(out, turn_id);
     let of_turn = |m: &Value, role: &str| m["role"] == role && m["turn_id"] == turn_id;
-    let asked = out.iter().rposition(|m| of_turn(m, "user"));
+    let asked_id = view["asked_id"].as_u64();
+    let asked = asked_message_index(out, turn_id, asked_id);
     let answer = out.iter().position(|m| of_turn(m, "assistant"));
     let text = events
         .iter()
@@ -984,9 +1071,25 @@ pub(crate) fn show_ended_turn(
         meta["error"] = error.clone();
     }
     message["meta"] = meta;
+    if let Some(asked_id) = asked_id {
+        message["asked_id"] = json!(asked_id);
+    }
+    let finished_ms = view["finished_at_ms"].as_u64();
     let late = asked.is_some_and(|asked| {
-        view["waited"] == true
-            && quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"])
+        if view["waited"] == true {
+            quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"])
+        } else if asked_id.is_some() {
+            quote_when_late_until(
+                out,
+                asked,
+                turn_id,
+                &mut message,
+                &view["finished_at_ms"],
+                finished_ms,
+            )
+        } else {
+            false
+        }
     });
     out.retain(|m| !of_turn(m, "assistant"));
     let at = if late {

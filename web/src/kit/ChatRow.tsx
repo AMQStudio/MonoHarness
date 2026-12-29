@@ -82,7 +82,7 @@ export const ChatRow = memo(function ChatRow({
   };
   useEffect(() => cancelPress, []);
   const last = chat.last_message;
-  const troubled = chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble);
+  const troubled = Boolean(chat.trouble) || (chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble));
   const speaker = last?.from === "person" ? t.you : chat.kind === "app" ? souls.find((x) => x.id === last?.from)?.name : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
   const coloured = active && chat.kind === "contact";
 

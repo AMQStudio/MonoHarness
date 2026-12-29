@@ -97,6 +97,7 @@ export function normConversation(r: Raw): Conversation {
     ...(r.level ? { level: str(r.level) as Conversation["level"] } : {}),
     ...(r.director ? { director: str(r.director) } : {}),
     ...(r.folder ? { folder: str(r.folder) } : {}),
+    ...(r.trouble ? { trouble: { code: str(rec(r.trouble).code), provider: str(rec(r.trouble).provider) } } : {}),
     ...(r.plugin ? { plugin: str(r.plugin) } : {}),
     ...(r.takeover && typeof r.takeover === "object" ? { takeover: normTakeover(rec(r.takeover), place) } : {}),
   };

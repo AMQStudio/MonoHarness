@@ -745,7 +745,8 @@ impl GatewayModelExecutor {
         call_hub: Option<&crate::preview::PreviewHub>,
         worker_outcome: WorkerOutcome,
     ) -> Input {
-        if let (Some(place), Some(pending)) = (plan_place, worker_outcome.compaction)
+        let plan_place_str = plan_place.as_ref().map(|p| p.as_str().to_owned());
+    if let (Some(place), Some(pending)) = (plan_place, worker_outcome.compaction)
             && !pending.source_event_ids.is_empty()
         {
             let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID).to_owned();
@@ -781,8 +782,13 @@ impl GatewayModelExecutor {
                     Some(price.cost(u.input_tokens, cached, u.output_tokens))
                 });
                 if purpose == ModelPurpose::Reason {
-                    self.soul_health
-                        .record_success(sid, now.as_millis(), tokens, cost_usd);
+                    self.soul_health.record_success_at(
+                        sid,
+                        plan_place_str.as_deref(),
+                        now.as_millis(),
+                        tokens,
+                        cost_usd,
+                    );
                 } else {
                     self.soul_health
                         .record_usage(sid, now.as_millis(), tokens, cost_usd);
@@ -865,8 +871,9 @@ impl GatewayModelExecutor {
                 if purpose == ModelPurpose::Reason
                     || matches!(trouble_code, "key_refused" | "quota_used")
                 {
-                    self.soul_health.record_failure(
+                    self.soul_health.record_failure_at(
                         sid,
+                        plan_place_str.as_deref(),
                         &used.provider,
                         failure.class,
                         &redacted_reason,

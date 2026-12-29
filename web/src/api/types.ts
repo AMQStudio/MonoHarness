@@ -159,6 +159,8 @@ export interface Conversation {
   /** The model that finds out who is meant: "auto", "off" or a model. */
   director?: string;
   folder?: string;
+  /** Why this conversation cannot answer at the moment, when scoped to this chat. */
+  trouble?: { code: string; provider: string } | null;
   /** The plugin whose app it is in. */
   plugin?: string;
   /** Owner takeover state for a connected-app chat, when known. */

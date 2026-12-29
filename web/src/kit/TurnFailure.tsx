@@ -50,7 +50,7 @@ export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiM
     kept ? t.failKept : "",
   ].filter(Boolean).join(" ");
 
-  const again = () => void store().regenerate();
+  const again = () => void store().regenerate(message.id);
   const raiseBudget = async () => {
     if (raising) return;
     setRaising(true);

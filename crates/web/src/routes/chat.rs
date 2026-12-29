@@ -559,6 +559,32 @@ impl Drop for PendingRouteGuard {
     }
 }
 
+fn build_director_percept(
+    owner: &GatewayOwner,
+    place: &str,
+    target_soul: &str,
+    members: &[String],
+    instruction: &str,
+    taint: monoharness_protocol::Taint,
+) -> monoharness_protocol::Percept {
+    let audience = members.iter().map(monoharness_protocol::ActorId::new);
+    let mut percept = monoharness_gateway::director_percept(
+        monoharness_protocol::PlaceId::new(place),
+        audience.chain([owner.owner_actor().clone()]),
+        target_soul,
+        instruction,
+        owner.handle().clock().now(),
+    );
+    if taint == monoharness_protocol::Taint::Trusted {
+        // Passes on what the owner wrote, so the owner may ask for everything this way too.
+        percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
+            owner.owner_actor().clone(),
+        ));
+    }
+    percept.taint = taint;
+    percept
+}
+
 fn spawn_director_wake(
     state: AppState,
     place: String,
@@ -566,27 +592,27 @@ fn spawn_director_wake(
     members: Vec<String>,
     instruction: String,
     taint: monoharness_protocol::Taint,
+    asked_message_id: Option<u64>,
 ) {
     tokio::spawn(async move {
-        let owner = Arc::clone(&state.owner);
-        let audience = members.iter().map(monoharness_protocol::ActorId::new);
-        let mut percept = monoharness_gateway::director_percept(
-            monoharness_protocol::PlaceId::new(&place),
-            audience.chain([owner.owner_actor().clone()]),
+        let percept = build_director_percept(
+            &state.owner,
+            &place,
             &target_soul,
+            &members,
             &instruction,
-            owner.handle().clock().now(),
+            taint,
         );
-        if taint == monoharness_protocol::Taint::Trusted {
-            // Passes on what the owner wrote, so the owner may ask for everything this way too.
-            percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
-                owner.owner_actor().clone(),
-            ));
-        }
-        percept.taint = taint;
         let allow_silent = taint == monoharness_protocol::Taint::Untrusted;
-        super::turn_driver::spawn_director_turn(state, place, target_soul, percept, allow_silent)
-            .await;
+        let _ = super::turn_driver::spawn_director_turn(
+            state,
+            place,
+            target_soul,
+            percept,
+            allow_silent,
+            asked_message_id,
+        )
+        .await;
     });
 }
 
@@ -699,6 +725,11 @@ fn spawn_channel_pause_check(
         let Some(&(last, _, _)) = new.last() else {
             return;
         };
+        let last_msg_id = msgs
+            .iter()
+            .rev()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(|m| m["id"].as_u64());
         let instructions = channel_weigh_instructions(&owner, &main_soul, &routing_members);
         let assistant = owner.soul_display_name(&main_soul);
         let verdict = owner
@@ -731,6 +762,7 @@ fn spawn_channel_pause_check(
                     members,
                     "Nobody called you; this was left open in the channel. Answer briefly in at most two sentences, or stay silent if nothing needs saying.".to_owned(),
                     monoharness_protocol::Taint::Untrusted,
+                    last_msg_id,
                 );
                 return;
             }
@@ -885,6 +917,66 @@ pub async fn chat_handler(
             }
             _ => None,
         };
+        if let Some(replaced) = body.get("replaces_turn").and_then(Value::as_str) {
+            let said = super::messages::channel_messages(&s.owner, ch).await;
+            let user_has_turn = said
+                .iter()
+                .any(|m| m["role"] == "user" && m["turn_id"] == replaced);
+            if !user_has_turn {
+                let failed_msg = said
+                    .iter()
+                    .find(|m| m["role"] == "assistant" && m["turn_id"] == replaced);
+                let target_soul = match explicit_to.as_ref() {
+                    Some(monoharness_gateway::ExplicitTo::Members(ids))
+                        if ch.members.iter().any(|m| m == &ids[0]) =>
+                    {
+                        ids[0].clone()
+                    }
+                    _ => failed_msg
+                        .and_then(|m| m["soul_id"].as_str())
+                        .filter(|sid| ch.members.iter().any(|m| m == sid))
+                        .map_or_else(|| ch.main.clone(), ToOwned::to_owned),
+                };
+                let asked_id = failed_msg
+                    .and_then(|m| m["reply_to"]["id"].as_str())
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .or_else(|| {
+                        let before = failed_msg
+                            .and_then(|fm| said.iter().position(|m| m == fm))
+                            .unwrap_or(said.len());
+                        said[..before]
+                            .iter()
+                            .rev()
+                            .find(|m| m["role"] == "user" && m["text"] == raw_text)
+                            .and_then(|m| m["id"].as_u64())
+                    })
+                    .or_else(|| {
+                        said.iter()
+                            .rev()
+                            .find(|m| m["role"] == "user" && m["text"] == raw_text)
+                            .and_then(|m| m["id"].as_u64())
+                    });
+                let percept = build_director_percept(
+                    &s.owner,
+                    &place,
+                    &target_soul,
+                    &ch.members,
+                    "Please respond to the latest message from the person above.",
+                    monoharness_protocol::Taint::Trusted,
+                );
+                let (_, rx) = super::turn_driver::spawn_director_turn(
+                    s.clone(),
+                    place.clone(),
+                    target_soul.clone(),
+                    percept,
+                    false,
+                    asked_id,
+                )
+                .await;
+                mark_replaced_turn(&s, &target_soul, Some(replaced), true).await;
+                return turn_event_sse_stream(&s, Vec::new(), Some(rx));
+            }
+        }
         let said = if raw_reply_to.is_some() {
             super::messages::channel_messages(&s.owner, ch).await
         } else {
@@ -1088,6 +1180,7 @@ pub async fn chat_handler(
                             "Please respond to the latest message from the person above."
                                 .to_owned(),
                             monoharness_protocol::Taint::Trusted,
+                            (main_ev_seq > 0).then_some(main_ev_seq),
                         );
                     }
                 }
@@ -1543,15 +1636,55 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.mark_read_event(&place, max_eid);
     }
-    let messages = chat_log::messages(&s.owner, &events, "", &place);
-    let last_user = messages
+    let messages = if let Some(ch) = s.owner.channel_by_place(&place) {
+        super::messages::channel_messages(&s.owner, &ch).await
+    } else {
+        chat_log::messages(&s.owner, &events, "", &place)
+    };
+    let last_user_idx = messages
         .iter()
-        .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"));
-    let Some(text) = last_user.and_then(|m| m["text"].as_str()) else {
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let Some(last_user_idx) = last_user_idx else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
-    let replaced = last_user.and_then(|m| m["turn_id"].as_str());
+    let last_user = &messages[last_user_idx];
+    let Some(text) = last_user["text"].as_str() else {
+        return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
+    };
+    if let Some(ch) = s.owner.channel_by_place(&place)
+        && last_user["turn_id"].is_null()
+    {
+        let failed = messages[last_user_idx + 1..]
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant" && m["turn_id"].is_string());
+        let replaced = failed.and_then(|m| m["turn_id"].as_str());
+        let target_soul = failed
+            .and_then(|m| m["soul_id"].as_str())
+            .filter(|sid| ch.members.iter().any(|m| m == sid))
+            .map_or_else(|| ch.main.clone(), ToOwned::to_owned);
+        let asked_id = last_user["id"].as_u64();
+        let percept = build_director_percept(
+            &s.owner,
+            &place,
+            &target_soul,
+            &ch.members,
+            "Please respond to the latest message from the person above.",
+            monoharness_protocol::Taint::Trusted,
+        );
+        let (_, rx) = super::turn_driver::spawn_director_turn(
+            s.clone(),
+            place.clone(),
+            target_soul.clone(),
+            percept,
+            false,
+            asked_id,
+        )
+        .await;
+        mark_replaced_turn(&s, &target_soul, replaced, true).await;
+        return turn_event_sse_stream(&s, Vec::new(), Some(rx));
+    }
+    let replaced = last_user.get("turn_id").and_then(Value::as_str);
     let response =
         chat_sse_response(&s, place, soul.clone(), text.to_owned(), None, Vec::new()).await;
     mark_replaced_turn(&s, &soul, replaced, response.status().is_success()).await;

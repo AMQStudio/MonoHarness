@@ -204,7 +204,7 @@ export interface State {
   /** Sends a direct reply as the owner to a connected-app chat and resets the takeover timer. */
   sendOwnerReply: (text: string, place?: string) => Promise<boolean>;
   cancelStream: () => Promise<void>;
-  regenerate: () => Promise<void>;
+  regenerate: (targetMessageId?: string) => Promise<void>;
   addPendingFiles: (files: File[]) => void;
   retryPending: (id: string) => void;
   removePending: (id: string) => void;

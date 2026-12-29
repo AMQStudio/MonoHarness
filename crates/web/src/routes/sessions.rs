@@ -143,6 +143,7 @@ fn conversation_obj(
     pinned: bool,
     active_schedule_count: usize,
     running: Vec<String>,
+    trouble: Option<monoharness_gateway::SoulTrouble>,
     level: Option<&str>,
     director: Option<&str>,
     folder: Option<&str>,
@@ -159,6 +160,9 @@ fn conversation_obj(
         "active_schedule_count": active_schedule_count,
         "running": running,
     });
+    if let Some(t) = trouble {
+        obj["trouble"] = serde_json::to_value(t).unwrap_or(Value::Null);
+    }
     if let Some(l) = level {
         obj["level"] = json!(l);
     }
@@ -182,6 +186,7 @@ fn channel_to_conversation_obj(
     pinned: bool,
     active_schedule_count: usize,
     running: Vec<String>,
+    trouble: Option<monoharness_gateway::SoulTrouble>,
 ) -> Value {
     let kind = if ch.pair { "pair" } else { "channel" };
     let unread = if ch.pair { 0 } else { unread_count };
@@ -196,6 +201,7 @@ fn channel_to_conversation_obj(
         pinned,
         active_schedule_count,
         running,
+        trouble,
         Some(ch.level.as_str()),
         ch.director.as_deref(),
         ch.folder.as_deref(),
@@ -327,6 +333,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(&contact_place),
             sched_cnt,
             running_souls_at(&s.turns, std::slice::from_ref(sid), &contact_place),
+            s.owner.handle().soul_health().place_trouble(&contact_place),
             None,
             None,
             None,
@@ -374,6 +381,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     meta.is_pinned(place),
                     sched_cnt,
                     running_souls_at(&s.turns, std::slice::from_ref(sid), place),
+                    s.owner.handle().soul_health().place_trouble(place),
                     None,
                     None,
                     None,
@@ -428,6 +436,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(place),
             sched_cnt,
             running_souls_at(&s.turns, &[sid.to_owned()], place),
+            s.owner.handle().soul_health().place_trouble(place),
             None,
             None,
             None,
@@ -463,6 +472,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(&ch.place),
             sched_cnt,
             running_souls_at(&s.turns, &ch.members, &ch.place),
+            s.owner.handle().soul_health().place_trouble(&ch.place),
         );
         if ch.pair {
             pairs.push(obj);
@@ -521,6 +531,7 @@ pub async fn channels_create_handler(
                     false,
                     0,
                     Vec::new(),
+                    None,
                 )),
                 Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
             }
@@ -544,7 +555,13 @@ pub async fn channels_patch_handler(
                     let pinned = session_meta(&s).is_pinned(&rec.place);
                     let running = running_souls_at(&s.turns, &rec.members, &rec.place);
                     ok_json(channel_to_conversation_obj(
-                        &rec, None, 0, pinned, 0, running,
+                        &rec,
+                        None,
+                        0,
+                        pinned,
+                        0,
+                        running,
+                        s.owner.handle().soul_health().place_trouble(&rec.place),
                     ))
                 }
                 Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -706,7 +723,7 @@ pub async fn channels_from_message_handler(
         })
     });
     ok_json(json!({
-        "channel": channel_to_conversation_obj(&ch, last_msg, 0, false, 0, Vec::new()),
+        "channel": channel_to_conversation_obj(&ch, last_msg, 0, false, 0, Vec::new(), None),
         "source_place": source_place,
         "copied_message_id": target_msg_id,
     }))

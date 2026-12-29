@@ -63,12 +63,15 @@ fn overlay_live_turns(
         );
         answer["events"] = json!(events);
         answer["meta"] = meta;
-        let asked = messages
-            .iter()
-            .rposition(|m| m["role"] == "user" && m["turn_id"] == json!(turn_id));
-        // A turn that waits stays where it asked; one that works again comes to the end.
+        let asked_id = turns.asked_id(&turn_id);
+        let asked = crate::sse::asked_message_index(&messages, &turn_id, asked_id);
+        if let Some(asked_id) = asked_id {
+            answer["asked_id"] = json!(asked_id);
+        }
+        // A turn that waits stays where it asked; one that works again or answers a routed message
+        // while a newer message arrived comes to the end and quotes its question.
         let last = json!(messages.last().map(|m| m["timestamp_ms"].clone()));
-        let late = works_again
+        let late = (works_again || asked_id.is_some())
             && asked.is_some_and(|asked| {
                 crate::sse::quote_when_late(&messages, asked, &turn_id, &mut answer, &last)
             });
@@ -336,6 +339,9 @@ pub async fn messages_handler(
         for member in members {
             messages = overlay_live_turns(&s.turns, member, &place, messages);
         }
+    }
+    if channel.is_some() {
+        crate::sse::place_late_channel_answers(&mut messages);
     }
     if channel.is_some() || place == format!("web:{contact}") {
         attach_reactions(&s, &place, channel.is_some(), &mut messages);

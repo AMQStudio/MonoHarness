@@ -65,6 +65,7 @@ struct Inner {
     /// Time zone of the owner; `None` is UTC.
     zone: Option<jiff::tz::TimeZone>,
     trouble: BTreeMap<String, SoulTrouble>,
+    place_trouble: BTreeMap<String, SoulTrouble>,
     usage: BTreeMap<String, SoulUsage>,
     /// Dollars per assistant since the start; only grows, so that a difference is a cost.
     since_start: BTreeMap<String, f64>,
@@ -147,17 +148,30 @@ impl SoulHealthTracker {
     /// Clears any recorded trouble and adds what a call used. `cost_usd` is `None` when the
     /// price of the model is not known.
     pub fn record_success(&self, soul_id: &str, now_ms: u64, tokens: u64, cost_usd: Option<f64>) {
-        self.record_outcome_usage(soul_id, now_ms, tokens, cost_usd, true);
+        self.record_outcome_usage(soul_id, None, now_ms, tokens, cost_usd, true);
+    }
+
+    /// Like [`Self::record_success`], also clearing trouble recorded for `place`.
+    pub fn record_success_at(
+        &self,
+        soul_id: &str,
+        place: Option<&str>,
+        now_ms: u64,
+        tokens: u64,
+        cost_usd: Option<f64>,
+    ) {
+        self.record_outcome_usage(soul_id, place, now_ms, tokens, cost_usd, true);
     }
 
     /// Adds what a non-answering (background) call used without clearing recorded trouble.
     pub fn record_usage(&self, soul_id: &str, now_ms: u64, tokens: u64, cost_usd: Option<f64>) {
-        self.record_outcome_usage(soul_id, now_ms, tokens, cost_usd, false);
+        self.record_outcome_usage(soul_id, None, now_ms, tokens, cost_usd, false);
     }
 
     fn record_outcome_usage(
         &self,
         soul_id: &str,
+        place: Option<&str>,
         now_ms: u64,
         tokens: u64,
         cost_usd: Option<f64>,
@@ -166,6 +180,9 @@ impl SoulHealthTracker {
         let mut inner = self.inner.lock_unpoisoned("soul health lock");
         if clear_trouble {
             inner.trouble.remove(soul_id);
+            if let Some(place) = place {
+                inner.place_trouble.remove(place);
+            }
         }
         if tokens == 0 {
             return;
@@ -188,15 +205,39 @@ impl SoulHealthTracker {
         class: ProviderFailureClass,
         detail: &str,
     ) {
+        self.record_failure_at(soul_id, None, provider, class, detail);
+    }
+
+    /// Records a model failure at `place`. Account-wide errors (`key_refused`, `quota_used`)
+    /// also mark `soul_id`; other errors stay scoped to `place` when known so a failure in a
+    /// channel never turns the assistant's private chat row red.
+    pub fn record_failure_at(
+        &self,
+        soul_id: &str,
+        place: Option<&str>,
+        provider: &str,
+        class: ProviderFailureClass,
+        detail: &str,
+    ) {
         let code = Self::classify_trouble(class, detail).to_owned();
+        let entry = SoulTrouble {
+            code: code.clone(),
+            provider: provider.to_owned(),
+        };
         let mut inner = self.inner.lock_unpoisoned("soul health lock");
-        inner.trouble.insert(
-            soul_id.to_owned(),
-            SoulTrouble {
-                code,
-                provider: provider.to_owned(),
-            },
-        );
+        if let Some(place) = place {
+            inner.place_trouble.insert(place.to_owned(), entry.clone());
+        }
+        if place.is_none() || matches!(code.as_str(), "key_refused" | "quota_used") {
+            inner.trouble.insert(soul_id.to_owned(), entry);
+        }
+    }
+
+    /// The last model trouble recorded for the conversation at `place`.
+    #[must_use]
+    pub fn place_trouble(&self, place: &str) -> Option<SoulTrouble> {
+        let inner = self.inner.lock_unpoisoned("soul health lock");
+        inner.place_trouble.get(place).cloned()
     }
 
     /// What `soul_id` cost since the gateway started, in dollars.

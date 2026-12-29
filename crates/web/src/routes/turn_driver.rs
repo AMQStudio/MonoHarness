@@ -1661,17 +1661,21 @@ pub(super) async fn spawn_director_turn(
     soul_id: String,
     mut percept: monoharness_protocol::Percept,
     allow_silent: bool,
-) {
+    asked_message_id: Option<u64>,
+) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
     let owner = Arc::clone(&state.owner);
     let place_guard = state.turns.place_gate(&soul_id, &place).lock_owned().await;
     let started_ms = now_ms(&owner);
-    let (turn_id, _rx) = state.turns.start_turn_with_prompt(
+    let (turn_id, rx) = state.turns.start_turn_with_prompt(
         soul_id.clone(),
         place.clone(),
         started_ms,
         None,
         String::new(),
     );
+    if let Some(asked_id) = asked_message_id {
+        state.turns.set_asked_id(&turn_id, asked_id);
+    }
     let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
     let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     let preview = owner.handle().preview().subscribe_for_place(&place);
@@ -1685,7 +1689,7 @@ pub(super) async fn spawn_director_turn(
             .await;
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
-    let mut driver = TurnDriver::new(&state, turn_id, soul_id, place, String::new());
+    let mut driver = TurnDriver::new(&state, turn_id.clone(), soul_id, place, String::new());
     driver.preview = Some(preview);
     driver.result_rx = Some(result_rx);
     driver.cursor_seq = start_seq;
@@ -1693,6 +1697,7 @@ pub(super) async fn spawn_director_turn(
     driver.allow_silent = allow_silent;
     driver.place_guard = Some(place_guard);
     tokio::spawn(run_turn_driver(driver));
+    (turn_id, rx)
 }
 
 /// Shows `turn`, which the runtime continued after a restart, like any running turn. Its parts
