@@ -649,8 +649,9 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
-/// Whether `capability_id` is declared as a state-changing action (anything non-communicative
-/// that is neither a read/network lookup nor a core-internal read/task control).
+/// Whether `capability_id` explicitly declares a state-changing kind (`Write` or `Exec`) and
+/// is not communicative, a core-internal read, or a task control call. Capabilities without a
+/// declared `kind` (e.g. internal/legacy helpers) do not trigger the extra silent-end check.
 fn changes_state(state: &crate::state::CoreState, capability_id: &CapabilityId) -> bool {
     if is_core_run_read(capability_id.as_str())
         || super::workers::is_task_capability(capability_id.as_str())
@@ -663,11 +664,11 @@ fn changes_state(state: &crate::state::CoreState, capability_id: &CapabilityId) 
     if desc.flags.communicative {
         return false;
     }
-    !matches!(
+    matches!(
         desc.flags.kind,
         Some(
-            monoharness_protocol::CapabilityKind::Read
-                | monoharness_protocol::CapabilityKind::Network
+            monoharness_protocol::CapabilityKind::Write
+                | monoharness_protocol::CapabilityKind::Exec
         )
     )
 }
@@ -762,7 +763,17 @@ impl TurnProgress {
                     self.speech_actions.insert(action.to_owned());
                 }
                 match data.get("speech_role").and_then(Value::as_str) {
-                    Some("opening") => self.opening = true,
+                    Some("opening") => {
+                        self.opening = true;
+                        if let Some(action) = action {
+                            self.preliminary_speech.insert(action.to_owned());
+                        }
+                    }
+                    Some("progress") => {
+                        if let Some(action) = action {
+                            self.preliminary_speech.insert(action.to_owned());
+                        }
+                    }
                     Some("final") => self.final_action = action.map(ToOwned::to_owned),
                     _ => {}
                 }
@@ -1631,7 +1642,8 @@ pub(super) fn settle<S: Store>(
         fields.push(("polling".into(), b(true)));
     }
     if receipt.outcome == ReceiptOutcome::Done {
-        if replies_to_turn(core, &turn, event, &receipt.capability_id) {
+        let is_preliminary = progress.preliminary_speech.contains(action);
+        if !is_preliminary && replies_to_turn(core, &turn, event, &receipt.capability_id) {
             fields.push(("replies_here".into(), b(true)));
         } else if changes_state(core.state(), &receipt.capability_id) {
             fields.push(("changes_state".into(), b(true)));

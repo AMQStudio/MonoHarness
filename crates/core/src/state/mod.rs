@@ -208,6 +208,9 @@ pub struct TurnProgress {
     /// State-changing capabilities that succeeded since the turn last spoke or reacted here.
     #[serde(default)]
     pub changed_since_reply: Vec<CapabilityId>,
+    /// Speech actions marked as `opening` or `progress` (said before tool results were known).
+    #[serde(default)]
+    pub preliminary_speech: BTreeSet<String>,
     /// Door refusals in this turn as `(capability|rule, explanation)`.
     pub refusals: Vec<(String, String)>,
 }

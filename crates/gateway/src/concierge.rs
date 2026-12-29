@@ -545,10 +545,6 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                     "description": "One to three short sentences in the owner's language, as you would say it to them: what is wanted, where and when, and what you need to know from the owner."
                 } }
             })),
-            flags: CapabilityFlags {
-                kind: Some(CapabilityKind::Write),
-                ..CapabilityFlags::default()
-            },
             ..make_descriptor(
                 CAP_OWNER_TELL,
                 "Pass something on to the owner, who reads it in your own chat with them. Above it stands who wrote and when; do not repeat the name, the number or the time, and name no files.",
