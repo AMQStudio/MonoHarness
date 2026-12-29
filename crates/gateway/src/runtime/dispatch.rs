@@ -196,6 +196,17 @@ pub(super) fn seed_app_budget_threshold_notice(
     post_owner_budget_notice(soul, ctx, owner_actor, text, now);
 }
 
+fn assistant_display_name(ctx: &OwnerTaskContext, soul_id: &str) -> String {
+    if ctx.soul_data_root.as_os_str().is_empty() {
+        return soul_id.to_owned();
+    }
+    crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root)
+        .soul_record(soul_id)
+        .map(|rec| rec.display_name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| soul_id.to_owned())
+}
+
 /// Seeds a once-per-`(utc_day, limit)` notice into `web:{soul_id}` when that assistant's own
 /// `limits.daily_token_budget` crosses 80% or 100%.
 pub(super) fn seed_budget_threshold_notice(
@@ -207,7 +218,8 @@ pub(super) fn seed_budget_threshold_notice(
     let Some(threshold) = soul.budget.take_threshold_notice(now) else {
         return;
     };
-    let assistant = soul.core.state().soul_actor_id.as_str().to_owned();
+    let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+    let assistant = assistant_display_name(ctx, &soul_id);
     let tz = ctx.base_config.soul.timezone.as_str();
     let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
     let text = match threshold {
@@ -255,13 +267,16 @@ fn budget_fallback_text(
                 limit.unwrap_or(used),
                 &reset_local,
             ),
-            BudgetScope::Assistant => crate::notices::render_assistant_budget_exhausted_owner(
-                soul_language,
-                soul_id,
-                used,
-                limit.unwrap_or(used),
-                &reset_local,
-            ),
+            BudgetScope::Assistant => {
+                let assistant = assistant_display_name(ctx, soul_id);
+                crate::notices::render_assistant_budget_exhausted_owner(
+                    soul_language,
+                    &assistant,
+                    used,
+                    limit.unwrap_or(used),
+                    &reset_local,
+                )
+            }
         });
     }
     let reset_ms = crate::notices::next_utc_midnight_ms(now.as_millis());

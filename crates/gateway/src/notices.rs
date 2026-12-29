@@ -132,10 +132,10 @@ pub fn format_budget_reset(now_ms: u64, timezone: &str) -> (String, String) {
 pub fn render_budget_warning(language: &str, used: u64, limit: u64, reset_local: &str) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Pemakaian token harian sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya kapan saja lewat chat atau Pengaturan (`model.daily_token_budget`)."
+            "**Pemakaian token harian sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya kapan saja lewat chat atau di Pengaturan → Lanjutan → Daily Token Budget."
         ),
         _ => format!(
-            "**Daily token usage is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise it anytime in chat or Settings (`model.daily_token_budget`)."
+            "**Daily token usage is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise it anytime in chat or in Settings → Advanced → Daily Token Budget."
         ),
     }
 }
@@ -150,10 +150,10 @@ pub fn render_budget_exhausted_owner(
 ) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Batas token harian sudah tercapai ({used}/{limit}).** Pesan dari orang lain ditahan dulu dan akan dijawab otomatis setelah batas dimulai lagi pukul {reset_local}, atau segera setelah kamu menaikkan `model.daily_token_budget` di Pengaturan."
+            "**Batas token harian sudah tercapai ({used}/{limit}).** Pesan dari orang lain ditahan dulu dan akan dijawab otomatis setelah batas dimulai lagi pukul {reset_local}, atau segera setelah kamu menaikkannya lewat chat atau di Pengaturan → Lanjutan → Daily Token Budget."
         ),
         _ => format!(
-            "**Daily token limit reached ({used}/{limit}).** Guest messages are queued and will be answered automatically when the limit resets at {reset_local}, or as soon as you raise `model.daily_token_budget` in Settings."
+            "**Daily token limit reached ({used}/{limit}).** Guest messages are queued and will be answered automatically when the limit resets at {reset_local}, or as soon as you raise it in chat or in Settings → Advanced → Daily Token Budget."
         ),
     }
 }
@@ -169,10 +169,10 @@ pub fn render_assistant_budget_warning(
 ) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Pemakaian token harian asisten {assistant} sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya di Pengaturan asisten tersebut (`limits.daily_token_budget`)."
+            "**Pemakaian token harian {assistant} sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}."
         ),
         _ => format!(
-            "**Daily token usage for assistant {assistant} is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise that assistant's limit (`limits.daily_token_budget`)."
+            "**Daily token usage for {assistant} is at {used}/{limit} (≥80%).** It resets at {reset_local}."
         ),
     }
 }
@@ -188,10 +188,10 @@ pub fn render_assistant_budget_exhausted_owner(
 ) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Batas token harian asisten {assistant} sudah tercapai ({used}/{limit}).** Pesan untuk asisten ini ditahan dulu sampai pukul {reset_local}, atau segera setelah kamu menaikkan `limits.daily_token_budget` untuk asisten ini."
+            "**Batas token harian {assistant} sudah tercapai ({used}/{limit}).** Pesan untuk asisten ini ditahan dulu sampai pukul {reset_local}, atau segera setelah kamu menaikkannya dengan tombol Naikkan batas di chat ini."
         ),
         _ => format!(
-            "**Daily token limit reached for assistant {assistant} ({used}/{limit}).** Messages for this assistant are queued until {reset_local}, or until you raise its `limits.daily_token_budget`."
+            "**Daily token limit reached for {assistant} ({used}/{limit}).** Messages for this assistant are queued until {reset_local}, or until you raise it with the Raise limit button in this chat."
         ),
     }
 }
@@ -383,6 +383,25 @@ mod tests {
         assert!(local.contains("Asia/Jakarta"), "{local}");
         assert!(render_budget_warning("id", 800, 1_000, &local).contains("800/1000"));
         assert!(render_budget_exhausted_owner("en", 1_000, 1_000, &local).contains(&local));
+        for text in [
+            render_budget_warning("en", 800, 1_000, &local),
+            render_budget_warning("id", 800, 1_000, &local),
+            render_budget_exhausted_owner("en", 1_000, 1_000, &local),
+            render_budget_exhausted_owner("id", 1_000, 1_000, &local),
+            render_assistant_budget_warning("en", "Asisten Klinik", 800, 1_000, &local),
+            render_assistant_budget_warning("id", "Asisten Klinik", 800, 1_000, &local),
+            render_assistant_budget_exhausted_owner("en", "Asisten Klinik", 1_000, 1_000, &local),
+            render_assistant_budget_exhausted_owner("id", "Asisten Klinik", 1_000, 1_000, &local),
+        ] {
+            assert!(
+                !text.contains("daily_token_budget"),
+                "owner notice leaked raw key: {text}"
+            );
+        }
+        assert!(
+            render_assistant_budget_warning("id", "Asisten Klinik", 800, 1_000, &local)
+                .contains("Asisten Klinik")
+        );
         // Guest fallback notice used during budget exhaustion must never leak token/budget/owner.
         for lang in ["en", "id"] {
             let guest = render_notice(lang, GatewayNoticeKind::AnswersLater).to_ascii_lowercase();
