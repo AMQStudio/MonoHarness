@@ -368,16 +368,17 @@ impl GatewayModelExecutor {
         let circuit_breakers = self.circuit_breakers.clone();
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
         // finishes on its own thread, where losing the claim means its result is dropped.
+        let sid_tag = soul_id.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID);
         let preview_place = if purpose == ModelPurpose::Reason {
             self.preview
-                .take_eligible_for(request_id.as_u64(), req.conversation_id.clone())
+                .take_eligible_for_soul(Some(sid_tag), request_id.as_u64(), req.conversation_id.clone())
         } else {
             None
         };
         let preview = preview_place
             .as_deref()
             .filter(|_| self.preview.is_active())
-            .map(|place| self.preview.publisher_for_place(place));
+            .map(|place| self.preview.publisher_for_soul_place(sid_tag, place));
         let phase_hub = wait_place
             .as_ref()
             .filter(|place| {
@@ -386,7 +387,7 @@ impl GatewayModelExecutor {
                     && (place.as_str() == self.preview.place()
                         || place.as_str().starts_with("web:"))
             })
-            .map(|place| self.preview.publisher_for_place(place.as_str()));
+            .map(|place| self.preview.publisher_for_soul_place(sid_tag, place.as_str()));
         // Place-scoped publisher for the per-call usage event (same eligibility as phases).
         let call_hub = phase_hub.clone();
         let effort_enum = req

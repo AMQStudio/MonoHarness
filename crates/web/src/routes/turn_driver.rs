@@ -884,11 +884,16 @@ impl TurnDriver {
             return known.as_ref().is_none_or(|turn| *turn == self.turn_id);
         }
         let Some(event) = self.event(request).await else {
+            // Event not yet visible in the read view: accept this soul-scoped frame for now,
+            // without caching so later frames still verify turn ownership.
             return true;
         };
         let turn = self.turn_of(&event).await;
-        self.turns_by_event.insert(request, turn.clone());
-        turn.is_none_or(|turn| turn == self.turn_id)
+        if let Some(ref resolved) = turn {
+            self.turns_by_event.insert(request, Some(resolved.clone()));
+            return resolved == &self.turn_id;
+        }
+        true
     }
 
     /// Shows a message that joined the running turn (never internal director wake prompts).
@@ -1623,7 +1628,10 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     // per-place gate so no event appended between reading and waiting can be missed.
     let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
     let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
-    let preview = owner.handle().preview().subscribe_for_place(&place);
+    let preview = owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(&soul_id, &place);
     let correlation = turn_id.clone();
     let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
@@ -1699,7 +1707,10 @@ pub(super) async fn spawn_director_turn_with_guard(
     }
     let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
     let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
-    let preview = owner.handle().preview().subscribe_for_place(&place);
+    let preview = owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(&soul_id, &place);
     percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(turn_id.clone()));
     let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
@@ -1743,7 +1754,11 @@ pub(super) async fn show_open_turn(state: &AppState, soul_id: &str, place: &str)
     let Ok(place_guard) = state.turns.place_gate(soul_id, place).try_lock_owned() else {
         return;
     };
-    let preview = state.owner.handle().preview().subscribe_for_place(place);
+    let preview = state
+        .owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(soul_id, place);
     if let Ok(Some(turn)) = state.owner.open_turn_at(soul_id, place).await {
         let (driver, _) = drive_from_log(state, turn, preview, place_guard);
         tokio::spawn(run_turn_driver(driver));
@@ -1844,7 +1859,11 @@ pub(super) async fn join_or_follow_turn(
     TurnError,
 > {
     // Before the message is sent, so that no draft of its answer is missed.
-    let preview = state.owner.handle().preview().subscribe_for_place(place);
+    let preview = state
+        .owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(soul_id, place);
     let sent =
         send_during_turn(state, running, soul_id, place, text, attachment_handle_ids).await?;
     match sent {

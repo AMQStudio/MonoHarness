@@ -1379,7 +1379,8 @@ impl GatewayModelExecutor {
             })
             && let Some(place) = plan.place.as_ref()
         {
-            self.preview.mark_eligible_for(
+            self.preview.mark_eligible_for_soul(
+                Some(soul_id),
                 request_id.as_u64(),
                 req.conversation_id.clone(),
                 place.as_str(),

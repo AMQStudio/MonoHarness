@@ -174,7 +174,7 @@ pub async fn resume_interrupted_turns(state: AppState) {
     let hub = state.owner.handle().preview();
     let _listening = hub.subscribe();
     for turn in state.owner.resume_turns().await {
-        let preview = hub.subscribe_for_place(&turn.place);
+        let preview = hub.subscribe_for_soul_place(&turn.soul_id, &turn.place);
         tokio::spawn(follow_restarted_turn(state.clone(), turn, preview));
     }
 }
