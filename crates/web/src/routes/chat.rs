@@ -1176,7 +1176,6 @@ pub async fn chat_handler(
             &routing_members,
             explicit_to.as_ref(),
             reply_to_soul.as_deref(),
-            last_asking.as_deref(),
         );
         let general_director = s.owner.config_snapshot().channels.director;
         let effective_director = ch

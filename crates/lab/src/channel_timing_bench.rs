@@ -261,8 +261,7 @@ pub fn run_channel_turns_with_provider(
                 .is_some_and(|ts| ts.iter().any(|t| t.eq_ignore_ascii_case(&last.from)));
             (is_member && asks_sender && prev.text.contains('?')).then_some(prev_id)
         });
-        let route =
-            match route_deterministic(&last.text, &members, None, None, last_asking.as_deref()) {
+        let route = match route_deterministic(&last.text, &members, None, None) {
                 Some(r) => r,
                 None => {
                     director_calls += 1;

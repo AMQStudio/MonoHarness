@@ -310,7 +310,6 @@ pub fn route_deterministic(
     members: &[RoutingMember],
     explicit_to: Option<&ExplicitTo>,
     reply_to_soul_id: Option<&str>,
-    _last_asking_soul: Option<&str>,
 ) -> Option<RouteInfo> {
     let valid = |sid: &str| members.iter().any(|m| m.soul_id == sid);
 
@@ -1433,22 +1432,16 @@ mod tests {
     fn asking_assistant_does_not_bypass_director_when_multiple_members() {
         let ms = members();
         assert_eq!(
-            route_deterministic(
-                "Batas slide pembicara kapan?",
-                &ms,
-                None,
-                None,
-                Some("alice")
-            ),
+            route_deterministic("Batas slide pembicara kapan?", &ms, None, None),
             None
         );
         assert_eq!(
-            route_deterministic("ya, titipkan saja", &ms, None, None, Some("alice")),
+            route_deterministic("ya, titipkan saja", &ms, None, None),
             None
         );
         // Single-member channel still routes deterministically.
         assert_eq!(
-            route_deterministic("halo", &ms[..1], None, None, Some("soul"))
+            route_deterministic("halo", &ms[..1], None, None)
                 .map(|r| (r.to, r.why)),
             Some((vec!["soul".to_owned()], RouteWhy::OnlyOne))
         );

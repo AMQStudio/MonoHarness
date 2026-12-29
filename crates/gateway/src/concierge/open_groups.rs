@@ -359,7 +359,7 @@ pub(super) async fn run_open_groups(
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
             heard = heard.recv() => match heard {
                 Some((linked, percept, ack)) => {
-                    let Some(_role) = role_in(&owner, &percept) else {
+                    let Some(role) = role_in(&owner, &percept) else {
                         if is_said_in_a_group(&percept) && percept.addressees.is_empty() {
                             passed.lock_unpoisoned("messages passed over lock").push(Passed {
                                 percept: percept.clone(),
@@ -374,7 +374,7 @@ pub(super) async fn run_open_groups(
                     // Persist with `uncalled_member` in both `pending_weigh.json` and `hot.db` before
                     // acking, so `recorded_unaddressed` reuses the single log event when weighing
                     // later addresses it, and replays match `is_in_the_log` ignoring `uncalled_member`.
-                    let mut raw = uncalled(percept, _role);
+                    let mut raw = uncalled(percept, role);
                     raw.addressees.clear();
                     if pending.contains_same(&linked, &raw) {
                         submit_with_ack(&owner, linked, raw, ack);

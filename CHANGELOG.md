@@ -42,6 +42,31 @@
 
 ### Fixes
 
+- Plugin script secret redaction (`Host::close`, `Host::base64`, `engine::run`, OAuth `login.rs`) and
+  diagnostics (`redact_secrets`) now share one helper (`monoharness_protocol::redact::redact_encoded`)
+  that scrubs plain values plus percent-encoded (upper/lower/mixed hex, RFC 3986 unreserved,
+  path-safe, `encodeURIComponent`, all bytes, space as `%20`/`+`), base64 (standard/URL-safe,
+  padded/unpadded, shifted alignments 1 and 2, percent-encoded base64), and JSON-escaped forms
+  longest-first; combined strings passed to `mono.base64` (such as Basic auth `user:key`) are
+  redacted in both plain and encoded forms (AMQ-66).
+- `read_action_value` for `plugin.restore` now validates `plugin_id` with `is_plugin_id` before
+  reading versions, so invalid or traversal ids are refused instead of opening a card (AMQ-67).
+- `interaction_request` for `secret_input` now shares `check_secret_target` with `write_secret`
+  (and validates `provider` against the registry) to refuse unsupported targets before a card
+  opens, instructing the assistant to publish a plugin so its own card asks for the key. Failed
+  saves now show a plain localized error inline inside the card (English and Indonesian) while
+  keeping what the person typed, instead of a transient raw English toast (AMQ-68).
+- Waiting group messages that expire past the 10-minute freshness window while Mono is offline or
+  running now record a localized quiet reason (`expired_while_offline` / `expired_waiting`) on
+  `/quiet`, emit a warning log line, and notify the owner once per group for offline misses
+  instead of disappearing silently (AMQ-63).
+- In multi-member channel transcripts, questions followed immediately by a colleague's reply are
+  marked `already_answered_by=<id> (<name>)` and the colleague's reply is marked
+  `role=colleague_answer`, with a single `channel_context` rule telling assistants not to re-answer
+  closed questions unless the person asks about them (AMQ-64).
+- Removed the unused `_last_asking_soul` parameter from `route_deterministic` and renamed `_role`
+  to `role` in `open_groups`.
+
 - After an assistant in a multi-member channel ends with a question, the channel director now still
   decides who receives the next message (informed of which assistant asked last); the asking
   assistant is used only as a fallback when the director returns no usable answer in time (AMQ-64).
