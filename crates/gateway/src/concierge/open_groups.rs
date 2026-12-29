@@ -227,13 +227,11 @@ type Told = Arc<AtomicBool>;
 fn to_weigh_again(
     passed: &PassedOver,
     rules_now: impl Fn(Option<&str>, &Percept) -> Option<(Option<String>, String)>,
-) -> (Vec<(Option<String>, Held)>, Vec<(Option<String>, Percept)>) {
+) -> Vec<(Option<String>, Held)> {
     let mut passed = passed.lock_unpoisoned("messages passed over lock");
     let mut again = Vec::new();
-    let mut expired = Vec::new();
     for mut item in std::mem::take(&mut *passed) {
         if item.since.elapsed() >= FRESH {
-            expired.push((item.linked, item.percept));
             continue;
         }
         match rules_now(item.linked.as_deref(), &item.percept) {
@@ -256,7 +254,7 @@ fn to_weigh_again(
             _ => passed.push(item),
         }
     }
-    (again, expired)
+    again
 }
 
 /// Who answers in a group now, and by which rules, for what the app of `linked` heard there. `None`
@@ -392,25 +390,7 @@ pub(super) async fn run_open_groups(
                 }
                 None => break,
             },
-            _ = look_back.tick() => {
-                let (again, expired) =
-                    to_weigh_again(&passed, |linked, percept| rules_now(&owner, linked, percept));
-                let now_ms = owner.handle().clock().now().as_millis();
-                for (linked, percept) in expired {
-                    let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
-                    let lang = owner.config_snapshot().soul.language.clone();
-                    record_expired(
-                        owner.handle().channels(),
-                        owner.runlog(),
-                        &percept.place,
-                        &soul,
-                        "expired_waiting",
-                        &lang,
-                        now_ms,
-                    );
-                }
-                again
-            },
+            _ = look_back.tick() => to_weigh_again(&passed, |linked, percept| rules_now(&owner, linked, percept)),
         };
         for (linked, held) in arrived {
             let group = (linked, held.percept.place.clone());
@@ -546,8 +526,8 @@ fn record_expired(
 ) {
     let is_id = crate::notices::normalize_soul_language(language) == Some("id");
     let detail = match (reason, is_id) {
-        ("expired_while_offline", true) => "Mono sedang mati saat pesan ini datang",
-        ("expired_while_offline", false) => "Mono was off when this message arrived",
+        ("expired_while_offline", true) => "Mono berhenti sebelum sempat membaca pesan ini",
+        ("expired_while_offline", false) => "Mono stopped before it could read this message",
         (_, true) => "Pesan sudah lebih dari 10 menit sebelum sempat ditimbang",
         (_, false) => "Message became older than 10 minutes before it could be weighed",
     };
@@ -1105,7 +1085,7 @@ mod tests {
             quiet[0]
                 .kind
                 .as_deref()
-                .is_some_and(|k| k.contains("Mono sedang mati")),
+                .is_some_and(|k| k.contains("Mono berhenti sebelum sempat membaca")),
             "quiet={quiet:?}"
         );
         assert!(
@@ -1114,8 +1094,14 @@ mod tests {
                 .iter()
                 .any(|e| e.message.contains("expired_while_offline"))
         );
-        assert!(render_offline_missed_groups("id", "Panitia").contains("Mono sedang mati"));
-        assert!(render_offline_missed_groups("en", "Panitia").contains("Mono was off"));
+        assert!(
+            render_offline_missed_groups("id", "Panitia")
+                .contains("Mono berhenti sebelum sempat membaca")
+        );
+        assert!(
+            render_offline_missed_groups("en", "Panitia")
+                .contains("Mono stopped before it could read")
+        );
     }
 
     fn weighed(times: usize) -> Habits {
@@ -1143,16 +1129,36 @@ mod tests {
             said(50, Some("mono: nothing")),
             said(50, Some("info: meetings")),
         ];
-        let (again0, expired0) = to_weigh_again(&passed, |_, _| None);
-        assert!(again0.is_empty(), "still closed");
-        assert_eq!(expired0.len(), 1);
-        let (again, expired) = to_weigh_again(&passed, now);
-        assert!(expired.is_empty());
+        assert!(
+            to_weigh_again(&passed, |_, _| None).is_empty(),
+            "still closed"
+        );
+        let again = to_weigh_again(&passed, now);
         assert_eq!(again.len(), 2);
         assert!((again.iter()).all(|(to, held)| to.as_deref() == Some("info") && held.has_waited));
-        let (again2, expired2) = to_weigh_again(&passed, now);
-        assert!(again2.is_empty(), "only once");
-        assert!(expired2.is_empty());
+        assert!(to_weigh_again(&passed, now).is_empty(), "only once");
+    }
+
+    #[test]
+    fn passed_over_messages_older_than_fresh_expire_quietly_without_quiet_entry_or_warning() {
+        let passed = PassedOver::default();
+        let make = |rules: Option<&str>| Passed {
+            percept: held(Need::Soon, 0, false).percept,
+            since: held(Need::Soon, FRESH.as_secs() + 10, false).since,
+            linked: None,
+            rules: rules.map(ToOwned::to_owned),
+        };
+        let mut items = Vec::new();
+        for _ in 0..10 {
+            items.push(make(Some("soul host\n")));
+        }
+        for _ in 0..10 {
+            items.push(make(None));
+        }
+        *passed.lock().expect("lock") = items;
+        let again = to_weigh_again(&passed, |_, _| Some((None, "soul host\n".to_owned())));
+        assert!(again.is_empty());
+        assert!(passed.lock().expect("lock").is_empty());
     }
 
     #[test]
