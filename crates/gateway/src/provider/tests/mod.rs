@@ -1997,3 +1997,216 @@ async fn only_reason_calls_set_or_clear_trouble_except_key_and_quota_failures() 
         Some("other".to_owned())
     );
 }
+
+#[tokio::test]
+async fn silent_primary_fails_over_without_retrying_under_default_policy() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    for with_preview in [false, true] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let silent_url = format!("http://{addr}/v1");
+        let stop_srv = Arc::clone(&stop);
+        let hits_srv = Arc::clone(&hits);
+        let srv = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while !stop_srv.load(Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    held.push(stream);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            drop(held);
+        });
+
+        let mut cfg = GatewayConfig::default();
+        cfg.model.model = "m".to_owned();
+        // Default retry/threshold policy (max_retries = 2, failure_threshold = 3).
+        cfg.registry.fallback.backoff_base_ms = 0;
+        let mut silent_cfg = monoharness_reason::GenAiModelConfig::new(
+            monoharness_reason::GenAiDialect::OpenAiChat,
+            silent_url,
+            None,
+        );
+        silent_cfg.default_timeout_ms = effective_model_timeout_ms(0);
+        silent_cfg.silent_stream_ms = 200;
+        silent_cfg.max_retries = 0;
+        let primary = Arc::new(
+            monoharness_reason::GenAiModelProvider::new(silent_cfg).expect("silent provider"),
+        );
+        let fallback = Arc::new(CountingTestProvider::new(
+            "backup-provider",
+            [ok_outcome("backup-provider", "m-backup", 5)],
+        ));
+        let routes = ModelRoutes {
+            main: RouteSpec {
+                fallbacks: vec![RouteSpec {
+                    provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                    upstream_model: "m-backup".to_owned(),
+                    context_window: None,
+                    efforts: Vec::new(),
+                    model: "m-backup".to_owned(),
+                    label: "backup-provider".to_owned(),
+                    fallbacks: Vec::new(),
+                }],
+                ..ModelRoutes::single(primary as Arc<dyn ModelProvider>, &cfg).main
+            },
+            fallback_policy: cfg.registry.fallback.clone(),
+            ..ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+        };
+
+        let clock = Arc::new(crate::clock::SystemClock);
+        let budget = DailyBudgetTracker::new(clock.now(), None);
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let mut exec = GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            budget,
+            diagnostics,
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        exec.set_silence_timeout_ms(200);
+        let mut req = sample_request(1, "m");
+        req.timeout_ms = effective_model_timeout_ms(0);
+        let _sub = with_preview.then(|| {
+            let sub = exec.preview().subscribe();
+            exec.preview()
+                .mark_eligible_for(1, req.conversation_id.clone(), "web:soul");
+            sub
+        });
+        let out = exec
+            .execute_prepared_cancellable(req)
+            .await
+            .expect("backup must answer");
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
+
+        assert!(
+            matches!(out, Input::ModelResult { .. }),
+            "with_preview={with_preview}: expected backup answer, got {out:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "with_preview={with_preview}: silent primary must not be retried when backup exists"
+        );
+        assert_eq!(
+            fallback.call_models().len(),
+            1,
+            "with_preview={with_preview}: backup must be called once"
+        );
+    }
+}
+
+#[tokio::test]
+async fn quick_server_error_still_retries_primary_before_failing_over() {
+    use monoharness_reason::{CallOutcome, ModelCallFailure, ModelCallRecord, ProviderFailureClass};
+    let mut cfg = GatewayConfig::default();
+    cfg.model.model = "m".to_owned();
+    cfg.registry.fallback.backoff_base_ms = 0;
+    let primary = Arc::new(CountingTestProvider::new(
+        "primary-500",
+        [
+            Err(ModelCallFailure {
+                class: ProviderFailureClass::Server,
+                record: Box::new(ModelCallRecord {
+                    request_id: EventId::new(1),
+                    purpose: ModelPurpose::Reason,
+                    provider: "primary-500".to_owned(),
+                    model: "m".to_owned(),
+                    usage: None,
+                    latency_ms: 1,
+                    outcome: CallOutcome::Failed(ProviderFailureClass::Server),
+                    strict_schema: true,
+                }),
+                status_code: Some(500),
+                failed_wake: None,
+                detail: "HTTP 500".to_owned(),
+                raw_text: None,
+            }),
+            Err(ModelCallFailure {
+                class: ProviderFailureClass::Server,
+                record: Box::new(ModelCallRecord {
+                    request_id: EventId::new(1),
+                    purpose: ModelPurpose::Reason,
+                    provider: "primary-500".to_owned(),
+                    model: "m".to_owned(),
+                    usage: None,
+                    latency_ms: 1,
+                    outcome: CallOutcome::Failed(ProviderFailureClass::Server),
+                    strict_schema: true,
+                }),
+                status_code: Some(500),
+                failed_wake: None,
+                detail: "HTTP 500".to_owned(),
+                raw_text: None,
+            }),
+            Err(ModelCallFailure {
+                class: ProviderFailureClass::Server,
+                record: Box::new(ModelCallRecord {
+                    request_id: EventId::new(1),
+                    purpose: ModelPurpose::Reason,
+                    provider: "primary-500".to_owned(),
+                    model: "m".to_owned(),
+                    usage: None,
+                    latency_ms: 1,
+                    outcome: CallOutcome::Failed(ProviderFailureClass::Server),
+                    strict_schema: true,
+                }),
+                status_code: Some(500),
+                failed_wake: None,
+                detail: "HTTP 500".to_owned(),
+                raw_text: None,
+            }),
+        ],
+    ));
+    let fallback = Arc::new(CountingTestProvider::new(
+        "backup-ok",
+        [ok_outcome("backup-ok", "m-backup", 5)],
+    ));
+    let routes = ModelRoutes {
+        main: RouteSpec {
+            fallbacks: vec![RouteSpec {
+                provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                upstream_model: "m-backup".to_owned(),
+                context_window: None,
+                efforts: Vec::new(),
+                model: "m-backup".to_owned(),
+                label: "backup-ok".to_owned(),
+                fallbacks: Vec::new(),
+            }],
+            ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg).main
+        },
+        fallback_policy: cfg.registry.fallback.clone(),
+        ..ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+    };
+
+    let clock = Arc::new(crate::clock::SystemClock);
+    let budget = DailyBudgetTracker::new(clock.now(), None);
+    let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+    let exec = GatewayModelExecutor::with_routes(
+        routes,
+        &cfg,
+        budget,
+        diagnostics,
+        CueRecorder::new(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let out = exec
+        .execute_prepared_cancellable(sample_request(1, "m"))
+        .await
+        .expect("backup must answer");
+    assert!(matches!(out, Input::ModelResult { .. }), "{out:?}");
+    assert_eq!(primary.call_models().len(), 3, "500 errors keep retries");
+    assert_eq!(fallback.call_models().len(), 1);
+}

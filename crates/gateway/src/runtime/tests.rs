@@ -463,7 +463,7 @@ fn dropped_chat_speak_receipt_triggers_catchup_and_done_receipt_does_not() {
             pending_peer_forwards: Vec::new(),
             soul_health: crate::provider::SoulHealthTracker::default(),
             pending_progress_checks: Vec::new(),
-            silent_notified_places: Default::default(),
+            silent_notified_souls: Default::default(),
             pending_owner_notices: Vec::new(),
         }
     };
@@ -557,5 +557,194 @@ fn dropped_chat_speak_receipt_triggers_catchup_and_done_receipt_does_not() {
     assert!(
         !maybe_trigger_takeover_catchup(&mut soul_done, &ctx2, &place, &ended, Time::from_millis(20_000)),
         "delivered chat.speak must suppress catch-up"
+    );
+}
+
+#[test]
+fn silence_notice_fires_once_per_disruption_with_plain_name_and_resets_on_any_answer() {
+    use monoharness_core::EventDetail;
+    use monoharness_protocol::{OpaquePayload, Taint};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = GatewayConfig::default();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    cfg.model.model = "m".to_owned();
+    let ingress = IngressQueue::new();
+    let (_c_tx, control_rx) = mpsc::channel(8);
+    let (_u_tx, usage_rx) = mpsc::channel(8);
+    let diag = DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default());
+    let cues = CueRecorder::new();
+    let clock: Arc<dyn Clock> = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(1_000)));
+    let router = BodyRouter::new(
+        ingress.clone(),
+        GatewaySeams::default(),
+        diag.clone(),
+        cues.clone(),
+        Arc::clone(&clock),
+        500,
+        500,
+        500,
+        500,
+    );
+    router.note_external_app_for_test("custom-body", "customchat");
+    let mut ctx = OwnerTaskContext {
+        ingress,
+        control_rx,
+        usage_rx,
+        router,
+        model_exec: GatewayModelExecutor::with_routes(
+            crate::provider::ModelRoutes::single(
+                Arc::new(monoharness_reason::ScriptedModelProvider::new()),
+                &cfg,
+            ),
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), None),
+            diag.clone(),
+            cues,
+            Arc::clone(&clock),
+        ),
+        budget: DailyBudgetTracker::new(clock.now(), None),
+        diagnostics: diag,
+        clock: Arc::clone(&clock),
+        stats: OwnershipStats::default(),
+        pre_queue_service: None,
+        guest_notice_cooldown: Default::default(),
+        owed: owed::Owed::default(),
+        burst_debounce_ms: 0,
+        burst_max_wait_ms: 0,
+        soul_data_root: std::path::PathBuf::new(),
+        soul_budgets: Default::default(),
+        base_config: cfg,
+        provider_secrets: Arc::new(std::sync::RwLock::new(Default::default())),
+        main_provider_override: None,
+        promises_snapshot: Arc::new(Mutex::new(Vec::new())),
+        action_owners: Default::default(),
+        written_elsewhere: Default::default(),
+        user_memory: None,
+        plugin_configs: Vec::new(),
+        plugin_secrets_path: None,
+        plugin_config_dir: None,
+        plugin_rbac_enabled: false,
+        soul_supervisors: Default::default(),
+        event_seqs: Arc::new(Mutex::new(Default::default())),
+        souls_changed: tokio::sync::watch::channel(0).0,
+        channels: Arc::new(Mutex::new(crate::channels::ChannelStore::default())),
+        pending_peer_forwards: Vec::new(),
+        soul_health: crate::provider::SoulHealthTracker::default(),
+        pending_progress_checks: Vec::new(),
+        silent_notified_souls: Default::default(),
+        pending_owner_notices: Vec::new(),
+    };
+
+    let mut core: SoulCore = Core::open(
+        Box::new(monoharness_core::MemStore::new()) as Box<dyn Store + Send>,
+        CoreConfig::default(),
+    )
+    .unwrap();
+
+    let p1 = PlaceId::new("customchat:dm:6285100000001@example.net");
+    let p2 = PlaceId::new("customchat:dm:6285100000002@example.net");
+    let p3 = PlaceId::new("customchat:dm:6285100000003@example.net");
+
+    // Seed sender_name only on p1; p2 and p3 have no name.
+    let mut msg1 = EventRecord::new_root(
+        EventKind::Percept,
+        Time::from_millis(1_000),
+        ActorId::new("customchat:user:1"),
+        p1.clone(),
+        Audience::new([ActorId::new("customchat:user:1"), ActorId::new("soul")]),
+        monoharness_protocol::OriginActor::new(ActorId::new("customchat:user:1")),
+        Taint::Untrusted,
+        Default::default(),
+        OpaquePayload::from_bytes(
+            br#"{"type":"text","chat_kind":"dm","sender_name":"Budi","text":"Halo"}"#.to_vec(),
+        ),
+        vec![],
+        None,
+    );
+    msg1.detail = None;
+    core.store_mut().append(msg1).unwrap();
+
+    let make_timeout = |place: &PlaceId| {
+        let mut ev = EventRecord::new_root(
+            EventKind::Failure,
+            clock.now(),
+            ActorId::new("soul"),
+            place.clone(),
+            Audience::new([ActorId::new("soul")]),
+            monoharness_protocol::OriginActor::new(ActorId::new("customchat:user:1")),
+            Taint::Untrusted,
+            Default::default(),
+            OpaquePayload::from_bytes(b"idle timeout".to_vec()),
+            vec![],
+            None,
+        );
+        ev.detail = Some(EventDetail::Failure {
+            target_event_id: None,
+            component: "model".to_owned(),
+            detail: "idle timeout after 180s".to_owned(),
+        });
+        ev
+    };
+
+    // Three sequential customers fail during one disruption -> exactly ONE notice, named "Budi", no raw address.
+    queue_owner_silence_notices(
+        &core,
+        &mut ctx,
+        ("soul", "id"),
+        Some(ActorId::new("per_owner")),
+        false,
+        &[make_timeout(&p1)],
+        &[],
+    );
+    queue_owner_silence_notices(
+        &core,
+        &mut ctx,
+        ("soul", "id"),
+        Some(ActorId::new("per_owner")),
+        false,
+        &[make_timeout(&p2)],
+        &[],
+    );
+    queue_owner_silence_notices(
+        &core,
+        &mut ctx,
+        ("soul", "id"),
+        Some(ActorId::new("per_owner")),
+        false,
+        &[make_timeout(&p3)],
+        &[],
+    );
+    assert_eq!(
+        ctx.pending_owner_notices.len(),
+        1,
+        "three sequential failures in one disruption must emit one notice"
+    );
+    let notice1 = &ctx.pending_owner_notices[0].2;
+    assert!(notice1.contains("Budi"), "expected chat name in: {notice1}");
+    assert!(
+        !notice1.contains("6285100000001") && !notice1.contains('@') && !notice1.contains("customchat:"),
+        "must not leak raw address: {notice1}"
+    );
+
+    // An answer in ANY chat ends the disruption.
+    ctx.silent_notified_souls.remove("soul");
+
+    // Next failure on unnamed p2 emits a new notice with no chat name and no raw address.
+    queue_owner_silence_notices(
+        &core,
+        &mut ctx,
+        ("soul", "en"),
+        Some(ActorId::new("per_owner")),
+        false,
+        &[make_timeout(&p2)],
+        &[],
+    );
+    assert_eq!(ctx.pending_owner_notices.len(), 2);
+    let notice2 = &ctx.pending_owner_notices[1].2;
+    assert!(notice2.contains("stayed silent"), "expected EN text: {notice2}");
+    assert!(
+        !notice2.contains("6285100000002") && !notice2.contains('@') && !notice2.contains('“'),
+        "unnamed chat must be omitted: {notice2}"
     );
 }

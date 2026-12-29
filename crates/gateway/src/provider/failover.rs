@@ -618,13 +618,14 @@ pub(super) fn execute_with_failover(
                             ),
                         );
                     }
+                    let is_timeout = failure.class == ProviderFailureClass::Timeout;
                     last_failure = Some(WorkerOutcome {
                         used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Err(failure),
                         compaction: None,
                     });
-                    if opened {
+                    if opened || is_timeout {
                         break;
                     }
                     if attempt < policy.max_retries && !call_for_worker.is_claimed() {

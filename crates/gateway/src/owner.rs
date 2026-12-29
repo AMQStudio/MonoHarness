@@ -237,6 +237,23 @@ pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
+pub(crate) fn person_name_at(
+    persons: &[crate::config::PersonMappingConfig],
+    place: &str,
+) -> Option<String> {
+    if crate::channels::is_group_place(place) {
+        return None;
+    }
+    let is_theirs = |person: &&crate::config::PersonMappingConfig| {
+        person.accounts.iter().any(|account| {
+            account.body_id.as_str() == crate::config::ANY_APP
+                && monoharness_valve::phone::is_number_of(&account.account_id, place)
+        })
+    };
+    persons.iter().find(is_theirs)?.name.clone()
+}
+
 impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
@@ -821,18 +838,7 @@ impl GatewayOwner {
     /// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
     #[must_use]
     pub fn name_of_person_at(&self, place: &str) -> Option<String> {
-        if crate::channels::is_group_place(place) {
-            return None;
-        }
-        self.with_config(|cfg| {
-            let is_theirs = |person: &&crate::config::PersonMappingConfig| {
-                person.accounts.iter().any(|account| {
-                    account.body_id.as_str() == crate::config::ANY_APP
-                        && monoharness_valve::phone::is_number_of(&account.account_id, place)
-                })
-            };
-            cfg.persons.iter().find(is_theirs)?.name.clone()
-        })
+        self.with_config(|cfg| person_name_at(&cfg.persons, place))
     }
 
     /// Runs `f` against the running gateway's live identity resolver when it is wired, and

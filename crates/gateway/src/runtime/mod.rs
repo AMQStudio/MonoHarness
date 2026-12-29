@@ -172,8 +172,8 @@ struct OwnerTaskContext {
     pending_progress_checks: Vec<PendingProgressCheck>,
     /// Owner notices queued inside `process_one`, written once the mutable soul borrow ends.
     pending_owner_notices: Vec<(String, ActorId, String)>,
-    /// External `(soul_id, place)` pairs already notified about a silent/timed-out provider.
-    silent_notified_places: std::collections::BTreeSet<(String, monoharness_protocol::PlaceId)>,
+    /// Souls already notified about the current silent/timed-out provider disruption.
+    silent_notified_souls: std::collections::BTreeSet<String>,
 }
 
 fn publish_soul_seq(
@@ -909,8 +909,39 @@ fn is_silence_timeout_detail(detail: &str) -> bool {
         || lower.contains("no part of the answer")
 }
 
-/// Queues one owner notice when a provider stays silent/times out on someone else's external chat.
+/// Whether `name` looks like a raw transport place or JID rather than a human display name.
+fn is_raw_chat_address(name: &str, place: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed == place
+        || trimmed.contains('@')
+        || place
+            .split_once(':')
+            .is_some_and(|(app, _)| trimmed.starts_with(&format!("{app}:")))
+}
+
+/// Human name shown in the chat list for `place`, or `None` when none is known.
+fn chat_display_name(core: &SoulCore, ctx: &OwnerTaskContext, place: &PlaceId) -> Option<String> {
+    if let Some(name) = crate::owner::person_name_at(&ctx.base_config.persons, place.as_str())
+        .filter(|name| !is_raw_chat_address(name, place.as_str()))
+    {
+        return Some(name);
+    }
+    let recent = core
+        .store()
+        .read_place_tail(place, &[EventKind::Percept], None, 20)
+        .ok()?;
+    recent.iter().rev().find_map(|ev| {
+        let name = crate::concierge::chats::AppMessage::read(place.as_str(), ev.payload.as_bytes())
+            .and_then(|msg| msg.chat)?;
+        let trimmed = name.trim();
+        (!is_raw_chat_address(trimmed, place.as_str())).then(|| trimmed.to_owned())
+    })
+}
+
+/// Queues one owner notice per provider silence disruption on someone else's external chat.
 fn queue_owner_silence_notices(
+    core: &SoulCore,
     ctx: &mut OwnerTaskContext,
     (soul_id, soul_language): (&str, &str),
     owner_actor: Option<ActorId>,
@@ -938,9 +969,9 @@ fn queue_owner_silence_notices(
         {
             continue;
         }
-        let key = (soul_id.to_owned(), ev.place.clone());
-        if ctx.silent_notified_places.insert(key) {
-            let text = crate::notices::render_provider_silent(soul_language, ev.place.as_str());
+        if ctx.silent_notified_souls.insert(soul_id.to_owned()) {
+            let chat_name = chat_display_name(core, ctx, &ev.place);
+            let text = crate::notices::render_provider_silent(soul_language, chat_name.as_deref());
             ctx.pending_owner_notices
                 .push((soul_id.to_owned(), owner.clone(), text));
         }
@@ -1061,6 +1092,7 @@ fn process_one(
         }
         _ => None,
     };
+    let model_answered = matches!(env.input, Input::ModelResult { .. });
     let answered_place = match &env.input {
         Input::ModelResult { request_id, .. } => core
             .turn_cause_and_place_for_request(*request_id)
@@ -1287,16 +1319,16 @@ fn process_one(
                 Effect::Dispatch(action) => action.capability_id.as_str() != "chat.speak",
                 _ => false,
             });
+            if model_answered {
+                ctx.silent_notified_souls
+                    .remove(core.state().soul_actor_id.as_str());
+            }
             for effect in &effects {
                 if let Effect::Dispatch(action) = effect
                     && matches!(action.capability_id.as_str(), "chat.speak" | "chat.react")
                 {
                     for place in &action.places {
                         (ctx.owed).settled(core.state().soul_actor_id.as_str(), place);
-                        ctx.silent_notified_places.remove(&(
-                            core.state().soul_actor_id.as_str().to_owned(),
-                            place.clone(),
-                        ));
                     }
                 }
             }
@@ -1331,6 +1363,7 @@ fn process_one(
                 now,
             );
             queue_owner_silence_notices(
+                core,
                 ctx,
                 (core.state().soul_actor_id.as_str(), &soul.language),
                 doors.owner(),

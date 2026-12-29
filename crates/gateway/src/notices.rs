@@ -75,15 +75,19 @@ pub fn render_lost_app(language: &str, app: &str, must_be_set_up: bool) -> Strin
 }
 
 /// What the owner reads when the model stayed silent while answering someone else's chat.
+/// `chat_name` is the human name from the chat list, or `None` to leave the chat out.
 #[must_use]
-pub fn render_provider_silent(language: &str, place: &str) -> String {
-    match normalize_soul_language(language) {
-        Some("id") => format!(
-            "**Penyedia AI tidak menjawab** saat memproses obrolan di “{place}”, jadi permintaan itu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu."
+pub fn render_provider_silent(language: &str, chat_name: Option<&str>) -> String {
+    let chat_name = chat_name.map(str::trim).filter(|name| !name.is_empty());
+    match (normalize_soul_language(language), chat_name) {
+        (Some("id"), Some(name)) => format!(
+            "**Penyedia AI tidak menjawab** saat memproses obrolan dengan “{name}”, jadi permintaan itu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu."
         ),
-        _ => format!(
-            "**The AI provider stayed silent** while answering “{place}”, so that wait was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically."
+        (Some("id"), None) => "**Penyedia AI tidak menjawab**, jadi permintaan yang menunggu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu.".to_owned(),
+        (_, Some(name)) => format!(
+            "**The AI provider stayed silent** while answering “{name}”, so that wait was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically."
         ),
+        (_, None) => "**The AI provider stayed silent**, so a waiting request was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically.".to_owned(),
     }
 }
 
@@ -412,7 +416,13 @@ mod tests {
                 );
             }
         }
-        assert!(render_provider_silent("en", "telegram:123").contains("stayed silent"));
-        assert!(render_provider_silent("id", "telegram:123").contains("tidak menjawab"));
+        let en_named = render_provider_silent("en", Some("Budi"));
+        assert!(en_named.contains("stayed silent") && en_named.contains("Budi"));
+        let id_named = render_provider_silent("id", Some("Budi"));
+        assert!(id_named.contains("tidak menjawab") && id_named.contains("Budi"));
+        let en_plain = render_provider_silent("en", None);
+        assert!(en_plain.contains("stayed silent") && !en_plain.contains('“'));
+        let id_plain = render_provider_silent("id", None);
+        assert!(id_plain.contains("tidak menjawab") && !id_plain.contains('“'));
     }
 }

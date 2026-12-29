@@ -987,6 +987,19 @@ impl BodyRouter {
         state.looks.remember(plugin_id, look);
     }
 
+    #[cfg(test)]
+    pub(crate) fn note_external_app_for_test(&self, plugin_id: &str, app: &str) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember(
+            plugin_id,
+            crate::plugin_looks::PluginLook {
+                app: Some(app.to_owned()),
+                ..Default::default()
+            },
+        );
+        state.switched_on.insert((plugin_id.to_owned(), None));
+    }
+
     /// Keeps the settings that plugin `plugin_id` has, so that they have names before it first runs.
     pub(crate) fn remember_plugin_settings(&self, plugin_id: &str, schema: &serde_json::Value) {
         let mut state = self.inner.lock_unpoisoned("router lock");
