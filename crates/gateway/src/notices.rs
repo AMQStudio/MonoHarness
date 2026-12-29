@@ -105,6 +105,20 @@ pub fn render_unread_groups(language: &str, group: &str) -> String {
     }
 }
 
+/// What the owner reads when waiting group messages became older than the freshness window
+/// while Mono was turned off.
+#[must_use]
+pub fn render_offline_missed_groups(language: &str, group: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Mono sedang mati saat pesan ini datang** di “{group}”. Karena sudah lebih dari 10 menit, pesan itu tidak dibalas lagi."
+        ),
+        _ => format!(
+            "**Mono was off when this message arrived** in “{group}”. Because it is now over 10 minutes old, it was not answered."
+        ),
+    }
+}
+
 /// Next UTC midnight strictly after `now_ms`, in epoch milliseconds.
 #[must_use]
 pub const fn next_utc_midnight_ms(now_ms: u64) -> u64 {

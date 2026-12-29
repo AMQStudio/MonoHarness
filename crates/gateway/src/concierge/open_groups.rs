@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use super::chats::{Heard, both_sides};
 use crate::GatewayOwner;
-use crate::notices::render_unread_groups;
+use crate::notices::{render_offline_missed_groups, render_unread_groups};
 use crate::sync_util::UnpoisonedMutexExt as _;
 use monoharness_reason::channel_routing::{GroupQuestion, GroupRole, GroupVerdict};
 
@@ -75,7 +75,14 @@ struct PendingWeighInner {
 struct PendingWeighLog(Arc<Mutex<PendingWeighInner>>);
 
 impl PendingWeighLog {
-    fn load(data_dir: &std::path::Path, now_ms: u64) -> (Self, Vec<(u64, Option<String>, Percept)>) {
+    fn load(
+        data_dir: &std::path::Path,
+        now_ms: u64,
+    ) -> (
+        Self,
+        Vec<(u64, Option<String>, Percept)>,
+        Vec<(Option<String>, Percept)>,
+    ) {
         let path = data_dir.join(PENDING_WEIGH_FILE);
         let fresh_ms = u64::try_from(FRESH.as_millis()).unwrap_or(u64::MAX);
         let loaded: BTreeMap<u64, PendingEntry> = std::fs::read(&path)
@@ -86,11 +93,14 @@ impl PendingWeighLog {
         let mut entries = BTreeMap::new();
         let mut next_id = 1_u64;
         let mut restored = Vec::new();
+        let mut expired = Vec::new();
         for (id, entry) in loaded {
             next_id = next_id.max(id.saturating_add(1));
             if now_ms.saturating_sub(entry.saved_ms) < fresh_ms {
                 restored.push((id, entry.linked.clone(), entry.percept.clone()));
                 entries.insert(id, entry);
+            } else {
+                expired.push((entry.linked, entry.percept));
             }
         }
         let log = Self(Arc::new(Mutex::new(PendingWeighInner {
@@ -101,7 +111,7 @@ impl PendingWeighLog {
         if log.0.lock_unpoisoned("pending weigh lock").entries.len() != before {
             log.persist();
         }
-        (log, restored)
+        (log, restored, expired)
     }
 
     fn contains_same(&self, linked: &Option<String>, percept: &Percept) -> bool {
@@ -217,11 +227,13 @@ type Told = Arc<AtomicBool>;
 fn to_weigh_again(
     passed: &PassedOver,
     rules_now: impl Fn(Option<&str>, &Percept) -> Option<(Option<String>, String)>,
-) -> Vec<(Option<String>, Held)> {
+) -> (Vec<(Option<String>, Held)>, Vec<(Option<String>, Percept)>) {
     let mut passed = passed.lock_unpoisoned("messages passed over lock");
     let mut again = Vec::new();
+    let mut expired = Vec::new();
     for mut item in std::mem::take(&mut *passed) {
         if item.since.elapsed() >= FRESH {
+            expired.push((item.linked, item.percept));
             continue;
         }
         match rules_now(item.linked.as_deref(), &item.percept) {
@@ -244,7 +256,7 @@ fn to_weigh_again(
             _ => passed.push(item),
         }
     }
-    again
+    (again, expired)
 }
 
 /// Who answers in a group now, and by which rules, for what the app of `linked` heard there. `None`
@@ -288,8 +300,30 @@ pub(super) async fn run_open_groups(
     let mut groups: BTreeMap<Group, mpsc::Sender<Held>> = BTreeMap::new();
     let passed = PassedOver::default();
     let told = Told::default();
-    let (pending, restored) =
-        PendingWeighLog::load(owner.data_dir(), owner.handle().clock().now().as_millis());
+    let now_ms = owner.handle().clock().now().as_millis();
+    let (pending, restored, expired_offline) = PendingWeighLog::load(owner.data_dir(), now_ms);
+    let mut told_offline = std::collections::BTreeSet::new();
+    for (linked, percept) in expired_offline {
+        let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
+        let lang = owner.config_snapshot().soul.language.clone();
+        record_expired(
+            owner.handle().channels(),
+            owner.runlog(),
+            &percept.place,
+            &soul,
+            "expired_while_offline",
+            &lang,
+            now_ms,
+        );
+        if told_offline.insert((soul.clone(), percept.place.clone())) {
+            let title = words(&percept).and_then(|(_, _, t)| t);
+            let group = title.as_deref().unwrap_or(percept.place.as_str());
+            (owner.tell_owner(&soul, |language| {
+                render_offline_missed_groups(language, group)
+            }))
+            .await;
+        }
+    }
     let mut look_back = tokio::time::interval(LOOK_BACK);
     for (pid, linked, percept) in restored {
         if role_in(&owner, &percept).is_none() {
@@ -358,7 +392,25 @@ pub(super) async fn run_open_groups(
                 }
                 None => break,
             },
-            _ = look_back.tick() => to_weigh_again(&passed, |linked, percept| rules_now(&owner, linked, percept)),
+            _ = look_back.tick() => {
+                let (again, expired) =
+                    to_weigh_again(&passed, |linked, percept| rules_now(&owner, linked, percept));
+                let now_ms = owner.handle().clock().now().as_millis();
+                for (linked, percept) in expired {
+                    let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
+                    let lang = owner.config_snapshot().soul.language.clone();
+                    record_expired(
+                        owner.handle().channels(),
+                        owner.runlog(),
+                        &percept.place,
+                        &soul,
+                        "expired_waiting",
+                        &lang,
+                        now_ms,
+                    );
+                }
+                again
+            },
         };
         for (linked, held) in arrived {
             let group = (linked, held.percept.place.clone());
@@ -480,6 +532,43 @@ impl Habits {
         ready().any(|h| h.need == Some(Need::Soon) && rested || h.since.elapsed() >= LATER)
             || ready().next().is_some() && ready().all(|h| h.need == Some(Need::Never))
     }
+}
+
+/// Records a quiet reason on `place` and emits a log line when waiting group messages expire.
+fn record_expired(
+    channels: &std::sync::Arc<std::sync::Mutex<crate::channels::ChannelStore>>,
+    runlog: &crate::runlog::RunLog,
+    place: &PlaceId,
+    soul_id: &str,
+    reason: &str,
+    language: &str,
+    timestamp_ms: u64,
+) {
+    let is_id = crate::notices::normalize_soul_language(language) == Some("id");
+    let detail = match (reason, is_id) {
+        ("expired_while_offline", true) => "Mono sedang mati saat pesan ini datang",
+        ("expired_while_offline", false) => "Mono was off when this message arrived",
+        (_, true) => "Pesan sudah lebih dari 10 menit sebelum sempat ditimbang",
+        (_, false) => "Message became older than 10 minutes before it could be weighed",
+    };
+    let mut ch_store = channels.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ch_store.push_quiet(
+        place.as_str(),
+        crate::channels::QuietRecord {
+            soul_id: soul_id.to_owned(),
+            reason: reason.to_owned(),
+            kind: Some(detail.to_owned()),
+            timestamp_ms,
+        },
+    );
+    drop(ch_store);
+    runlog.warn(
+        "groups",
+        &format!(
+            "{place}: waiting message dropped ({reason}, older than {}m), not answered",
+            FRESH.as_secs() / 60
+        ),
+    );
 }
 
 /// Records `weigh_unavailable` on the group's quiet log once per failed round (not per retry).
@@ -609,6 +698,18 @@ async fn listen(
                         .into_iter()
                         .filter(|id| !still_pending.contains(id)),
                 );
+                if had_old {
+                    let lang = owner.config_snapshot().soul.language.clone();
+                    record_expired(
+                        owner.handle().channels(),
+                        owner.runlog(),
+                        place,
+                        &soul,
+                        "expired_waiting",
+                        &lang,
+                        owner.handle().clock().now().as_millis(),
+                    );
+                }
                 if had_old && !told.swap(true, Ordering::Relaxed) {
                     let group = title.as_deref().unwrap_or(place.as_str());
                     (owner.tell_owner(&soul, |language| render_unread_groups(language, group)))
@@ -951,28 +1052,70 @@ mod tests {
     fn pending_weigh_log_persists_dedups_expires_and_removes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let p = held(Need::Soon, 0, false).percept;
-        let (log, restored) = PendingWeighLog::load(dir.path(), 1_000_000);
+        let (log, restored, expired) = PendingWeighLog::load(dir.path(), 1_000_000);
         assert!(restored.is_empty());
+        assert!(expired.is_empty());
 
         let id1 = log.add(None, p.clone(), 1_000_000);
         assert!(log.contains_same(&None, &p));
 
         // Reload simulates restart after SIGKILL or clean stop while weighing.
-        let (log2, restored2) = PendingWeighLog::load(dir.path(), 1_005_000);
+        let (log2, restored2, expired2) = PendingWeighLog::load(dir.path(), 1_005_000);
         assert_eq!(restored2.len(), 1);
+        assert!(expired2.is_empty());
         assert_eq!(restored2[0].0, id1);
         assert!(log2.contains_same(&None, &p));
 
         // Remove clears disk state so message is never re-weighed twice.
         log2.remove_many([id1]);
-        let (_, restored3) = PendingWeighLog::load(dir.path(), 1_006_000);
+        let (_, restored3, expired3) = PendingWeighLog::load(dir.path(), 1_006_000);
         assert!(restored3.is_empty());
+        assert!(expired3.is_empty());
 
-        // Entries older than FRESH are discarded on reload.
+        // Entries older than FRESH are returned as expired on reload (nothing restored).
         let fresh_ms = u64::try_from(FRESH.as_millis()).unwrap();
         let _ = log2.add(None, p, 1_000_000);
-        let (_, restored4) = PendingWeighLog::load(dir.path(), 1_000_000 + fresh_ms + 1);
+        let eleven_min = fresh_ms + 60_000;
+        let (_, restored4, expired4) = PendingWeighLog::load(dir.path(), 1_000_000 + eleven_min);
         assert!(restored4.is_empty());
+        assert_eq!(expired4.len(), 1);
+
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::channels::ChannelStore::default(),
+        ));
+        let runlog = crate::runlog::RunLog::new(
+            std::sync::Arc::new(crate::clock::SystemClock::new()),
+            crate::DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default()),
+            None,
+        );
+        let place = &expired4[0].1.place;
+        record_expired(
+            &store,
+            &runlog,
+            place,
+            "soul",
+            "expired_while_offline",
+            "id",
+            1_000_000 + eleven_min,
+        );
+        let quiet = store.lock().unwrap().quiet_for_place(place.as_str());
+        assert_eq!(quiet.len(), 1);
+        assert_eq!(quiet[0].reason, "expired_while_offline");
+        assert!(
+            quiet[0]
+                .kind
+                .as_deref()
+                .is_some_and(|k| k.contains("Mono sedang mati")),
+            "quiet={quiet:?}"
+        );
+        assert!(
+            runlog
+                .snapshot()
+                .iter()
+                .any(|e| e.message.contains("expired_while_offline"))
+        );
+        assert!(render_offline_missed_groups("id", "Panitia").contains("Mono sedang mati"));
+        assert!(render_offline_missed_groups("en", "Panitia").contains("Mono was off"));
     }
 
     fn weighed(times: usize) -> Habits {
@@ -1000,14 +1143,16 @@ mod tests {
             said(50, Some("mono: nothing")),
             said(50, Some("info: meetings")),
         ];
-        assert!(
-            to_weigh_again(&passed, |_, _| None).is_empty(),
-            "still closed"
-        );
-        let again = to_weigh_again(&passed, now);
+        let (again0, expired0) = to_weigh_again(&passed, |_, _| None);
+        assert!(again0.is_empty(), "still closed");
+        assert_eq!(expired0.len(), 1);
+        let (again, expired) = to_weigh_again(&passed, now);
+        assert!(expired.is_empty());
         assert_eq!(again.len(), 2);
         assert!((again.iter()).all(|(to, held)| to.as_deref() == Some("info") && held.has_waited));
-        assert!(to_weigh_again(&passed, now).is_empty(), "only once");
+        let (again2, expired2) = to_weigh_again(&passed, now);
+        assert!(again2.is_empty(), "only once");
+        assert!(expired2.is_empty());
     }
 
     #[test]
