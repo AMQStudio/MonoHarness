@@ -64,11 +64,14 @@ export const SECTION_KEYWORD_PAIRS: Record<SettingsSection, readonly (readonly [
   ],
 };
 
-const SECTION_KEYWORDS: Record<SettingsSection, readonly string[]> = Object.fromEntries(
-  (Object.entries(SECTION_KEYWORD_PAIRS) as [SettingsSection, readonly (readonly [string, string])[]][]).map(
-    ([section, pairs]) => [section, [...new Set(pairs.flat())]],
-  ),
-) as Record<SettingsSection, readonly string[]>;
+const SECTION_KEYWORDS: Record<SettingsSection, readonly string[]> = {
+  general: [...new Set(SECTION_KEYWORD_PAIRS.general.flat())],
+  models: [...new Set(SECTION_KEYWORD_PAIRS.models.flat())],
+  assistants: [...new Set(SECTION_KEYWORD_PAIRS.assistants.flat())],
+  permissions: [...new Set(SECTION_KEYWORD_PAIRS.permissions.flat())],
+  plugins: [...new Set(SECTION_KEYWORD_PAIRS.plugins.flat())],
+  advanced: [...new Set(SECTION_KEYWORD_PAIRS.advanced.flat())],
+};
 
 function matchesTokens(tokens: readonly string[], haystack: string): boolean {
   if (tokens.length === 0) return true;
