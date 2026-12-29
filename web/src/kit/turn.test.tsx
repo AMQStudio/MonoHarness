@@ -349,6 +349,26 @@ describe("channel waiting state and headers", () => {
     expect(allMsgs.at(-1)).toHaveTextContent("Finding out whom you mean");
   });
 
+  it("hides the choosing line once an assistant starts answering, while keeping it during an earlier late reply", () => {
+    const first = showChannel([
+      { id: "u1", role: "user", text: "Fail then retry", route: null },
+      asstMsg("a1", [], { status: "running", extra: { soul_id: "soul", pending: true } }),
+    ]);
+    expect(screen.queryByTestId("route-finding")).toBeNull();
+    first.unmount();
+
+    const second = showChannel([
+      { id: "u1", role: "user", text: "Old question", route: { to: ["bot-2"], in_turn: false, sure: true, why: "director" } },
+      { id: "u2", role: "user", text: "New question", route: null },
+      asstMsg("a-late", [], {
+        status: "running",
+        extra: { soul_id: "bot-2", pending: true, reply_to: { id: "u1", from: "person", text: "Old question" } },
+      }),
+    ]);
+    expect(screen.getAllByTestId("route-finding")).toHaveLength(1);
+    second.unmount();
+  });
+
   it("shows two assistants answering at once, each with its own visible content below its name", () => {
     const { container } = showChannel([
       { id: "u1", role: "user", text: "Everyone answer", route: { to: ["soul", "bot-2"], in_turn: false, sure: true, why: "director" } },

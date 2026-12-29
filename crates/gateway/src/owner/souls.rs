@@ -699,6 +699,14 @@ impl GatewayOwner {
     }
 
     pub fn notify_message_changed(&self, place: &str, message_id: &str) {
+        self.emit_message_changed(place, message_id, None);
+    }
+
+    pub fn notify_message_route(&self, place: &str, message_id: &str, route: &Value) {
+        self.emit_message_changed(place, message_id, Some(route));
+    }
+
+    fn emit_message_changed(&self, place: &str, message_id: &str, route: Option<&Value>) {
         if let Some(hook) = self
             .channels_changed_hook
             .lock_unpoisoned("channels changed hook lock")
@@ -707,11 +715,15 @@ impl GatewayOwner {
             let msg_val = message_id
                 .parse::<u64>()
                 .map_or_else(|_| json!(message_id), |n| json!(n));
-            hook(json!({
+            let mut ev = json!({
                 "type": "message_changed",
                 "place": place,
                 "message_id": msg_val,
-            }));
+            });
+            if let Some(route) = route {
+                ev["route"] = route.clone();
+            }
+            hook(ev);
         }
     }
 

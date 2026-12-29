@@ -403,14 +403,23 @@ describe("single open stream per turn (HITL does not close the stream)", () => {
 });
 
 describe("a channel message whose addressee is still being found out", () => {
-  it("keeps the message under the server's id, shows no answer yet and no error", async () => {
+  it("keeps the message under the server's id, shows its preview in the list, no answer yet and no error", async () => {
     streamImpl = () => eventsOf([{ v: 2, turn_id: "", seq: 0, ts: 1, ev: { type: "route_pending", place: "web:test-place", message_id: "41" } } as unknown as StreamEvent]);
     installFakeClient();
-    await useStore.getState().sendMessage("Who can check the price?");
-    const state = useStore.getState();
-    expect(state.messages).toMatchObject([{ id: "41", role: "user", text: "Who can check the price?", route: null }]);
-    expect(state.isStreaming).toBe(false);
-    expect(state.toasts).toEqual([]);
+    const prevConversations = useStore.getState().conversations;
+    useStore.setState({
+      conversations: [{ place: "web:test-place", kind: "channel", title: "Panitia", members: ["soul", "bot-2"], main: "soul", last_message: null, unread_count: 0, active_schedule_count: 0, running: [] }],
+    });
+    try {
+      await useStore.getState().sendMessage("Who can check the price?");
+      const state = useStore.getState();
+      expect(state.messages).toMatchObject([{ id: "41", role: "user", text: "Who can check the price?", route: null }]);
+      expect(state.conversations[0]?.last_message).toMatchObject({ from: "person", text: "Who can check the price?" });
+      expect(state.isStreaming).toBe(false);
+      expect(state.toasts).toEqual([]);
+    } finally {
+      useStore.setState({ conversations: prevConversations });
+    }
   });
 });
 
@@ -435,6 +444,39 @@ describe("a message that changes while an answer is written", () => {
     finish();
     await sent;
     await vi.waitFor(() => expect(useStore.getState().messages.map((m) => m.text)).toEqual(["with the card"]));
+  });
+
+  it("applies a resolved channel route immediately even while an answer is streaming", async () => {
+    let tell: (ev: Record<string, unknown>) => void = () => undefined;
+    let finish: () => void = () => undefined;
+    const gate = new Promise<void>((done) => { finish = done; });
+    const [running, said, done] = completedTurn("t-route", [ev.speech("s", "On it.")]);
+    streamImpl = async function* () { yield running; yield said; await gate; yield done; };
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const listMessages = vi.fn(async () => ({ messages: useStore.getState().messages }));
+    Object.assign(getMonoApiClient(), { listMessages, getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
+    await useStore.getState().init().catch(() => undefined);
+    useStore.setState({
+      activePlace: "web:test-place",
+      messages: [{ id: "41", role: "user", text: "Fail main", route: null }],
+    });
+    const sent = useStore.getState().sendMessage("Follow up");
+    try {
+      await vi.waitFor(() => expect(useStore.getState().isStreaming).toBe(true));
+      tell({
+        type: "message_changed",
+        place: "web:test-place",
+        message_id: 41,
+        route: { to: ["soul"], in_turn: false, sure: true, why: "director" },
+      });
+      expect(useStore.getState().messages.find((m) => m.id === "41")?.route).toEqual({
+        to: ["soul"], in_turn: false, sure: true, why: "director",
+      });
+    } finally {
+      finish();
+      await sent;
+    }
   });
 });
 

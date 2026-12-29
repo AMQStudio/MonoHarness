@@ -83,7 +83,10 @@ export function RouteNote({ message }: { message: UiMessage }) {
     if (route !== null) return false;
     const at = s.messages.findIndex((m) => m.id === message.id);
     if (at < 0) return true;
-    return !s.messages.slice(at + 1).some((m) => m.role === "user" && m.route === null);
+    return !s.messages.slice(at + 1).some((m) =>
+      (m.role === "user" && m.route === null) ||
+      (m.role === "assistant" && m.status !== "queued" && (!m.reply_to || m.reply_to.id === message.id)),
+    );
   });
   if (route === undefined || !chat || chat.kind !== "channel") return null;
   if (route === null) return isLatestFinding ? <p className={cn(NOTE, "mono-late")} data-testid="route-finding">{t.routeFinding}</p> : null;

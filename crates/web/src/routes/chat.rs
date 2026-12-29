@@ -1165,7 +1165,8 @@ pub async fn chat_handler(
                     wake_targets = ex.round.start(&route, &main_bg, asked_by);
                 }
                 drop(_pending_guard);
-                owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
+                let route_json = serde_json::to_value(&route).unwrap_or(Value::Null);
+                owner_bg.notify_message_route(&place_bg, &main_ev_seq.to_string(), &route_json);
                 // The person wrote on. Whoever answers the newer message reads this one too.
                 if chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq {
                     return;

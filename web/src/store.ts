@@ -58,9 +58,13 @@ function patchChat(s: State, place: string, patch: Partial<Conversation>): Pick<
   return { conversations: s.conversations.map((c) => (c.place === place ? { ...c, ...patch } : c)) };
 }
 
+function plainPreview(text: string): string {
+  return text.replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
 /** The last thing said, as the list shows it. */
 function lineOf(messages: readonly UiMessage[]): string {
-  return (messages.findLast((m) => m.role === "assistant" && m.text)?.text ?? "").replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return plainPreview(messages.findLast((m) => m.role === "assistant" && m.text)?.text ?? "");
 }
 
 const channelId = (place: string) => place.replace(/^web:ch-/, "");
@@ -507,10 +511,17 @@ async function consumeChatStream(
         const { message_id } = env.ev;
         routing = true;
         // The answer comes as a turn of its own; the place that was kept for it goes.
-        set((s) => patchPlaceMessagesState(s, place, (msgs) => {
+        set((s) => {
+          const msgs = messagesForPlace(s, place);
           const asked = userId ? msgs.findIndex((m) => m.id === userId) : msgs.findLastIndex((m) => m.role === "user");
-          return msgs.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]));
-        }));
+          const askedMsg = asked >= 0 ? msgs[asked] : undefined;
+          const preview = askedMsg ? plainPreview(askedMsg.text) : "";
+          return {
+            ...patchPlaceMessagesState(s, place, (cur) =>
+              cur.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]))),
+            ...(preview ? patchChat(s, place, { last_message: { text: preview, from: "person", timestamp_ms: askedMsg?.sent_at ?? Date.now() } }) : {}),
+          };
+        });
         placeAssistantCache.delete(place);
         break;
       }
@@ -641,7 +652,7 @@ async function consumeChatStream(
         streamingByPlace: nextStreaming,
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
-        ...(lastText ? patchChat(s, place, { last_message: { text: lastText, from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }) : {}),
+        ...(!routing && lastText ? patchChat(s, place, { last_message: { text: lastText, from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }) : {}),
         ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parked
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
@@ -742,7 +753,11 @@ async function sendToOpenTurn(
       if (next.value.ev.type === "route_pending") {
         // In a channel, it is first decided whom the message is for; the answers come by themselves.
         const { message_id } = next.value.ev;
-        set((s) => patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))));
+        const preview = plainPreview(text);
+        set((s) => ({
+          ...patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))),
+          ...(preview ? patchChat(s, place, { last_message: { text: preview, from: "person", timestamp_ms: Date.now() } }) : {}),
+        }));
         return;
       }
       waited.push(next.value);
@@ -1221,7 +1236,13 @@ export const useStore = create<State>((set, get) => ({
       if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
       if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
       if (evType === "message_changed") {
-        rereadMessages(String(ev.place), set, get);
+        const changedPlace = String(ev.place);
+        if (ev.route && ev.message_id !== undefined) {
+          const msgId = String(ev.message_id);
+          set((s) => patchPlaceMessagesState(s, changedPlace, (msgs) =>
+            msgs.map((m) => (m.id === msgId ? { ...m, route: ev.route as UiMessage["route"] } : m))));
+        }
+        rereadMessages(changedPlace, set, get);
         if (get().activePlace !== ev.place) void get().loadConversations();
       }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {

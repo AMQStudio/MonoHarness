@@ -949,8 +949,11 @@ pub(crate) fn quote_when_late_until(
 
 /// Re-applies [`quote_when_late_until`] after channel messages from multiple member logs are
 /// sorted by `(timestamp_ms, id)`, then strips the internal `asked_id` helper field.
+/// Finished late answers stay at their own finish time (after what was said before they
+/// finished, before what was written after); only unfinished late answers move to the end.
 pub(crate) fn place_late_channel_answers(messages: &mut Vec<Value>) {
-    let mut moved: Vec<Value> = Vec::new();
+    let mut unfinished_late: Vec<Value> = Vec::new();
+    let mut finished_late: Vec<Value> = Vec::new();
     let mut idx = 0;
     while idx < messages.len() {
         let Some(asked_id) = messages[idx]["asked_id"].as_u64() else {
@@ -989,13 +992,25 @@ pub(crate) fn place_late_channel_answers(messages: &mut Vec<Value>) {
         if let Some(obj) = messages[idx].as_object_mut() {
             obj.remove("asked_id");
         }
-        if late {
-            moved.push(messages.remove(idx));
+        if late && !has_finished {
+            unfinished_late.push(messages.remove(idx));
+        } else if late && has_finished {
+            finished_late.push(messages.remove(idx));
         } else {
             idx += 1;
         }
     }
-    messages.extend(moved);
+    for msg in finished_late {
+        let at_ms = msg["timestamp_ms"].as_u64();
+        let insert_at = at_ms.map_or(messages.len(), |ts| {
+            messages
+                .iter()
+                .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|mts| mts <= ts))
+                .map_or(0, |i| i + 1)
+        });
+        messages.insert(insert_at, msg);
+    }
+    messages.extend(unfinished_late);
 }
 
 /// Puts the view of an ended turn on that turn's one assistant message, which is created with
@@ -1093,7 +1108,13 @@ pub(crate) fn show_ended_turn(
     });
     out.retain(|m| !of_turn(m, "assistant"));
     let at = if late {
-        out.len()
+        match finished_ms {
+            Some(ms) => out
+                .iter()
+                .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= ms))
+                .map_or(out.len(), |i| i + 1),
+            None => out.len(),
+        }
     } else if let Some(at) = answer {
         at.min(out.len())
     } else if let Some(asked) = asked {
@@ -1965,5 +1986,80 @@ mod sanitize_tests {
         assert_eq!(sanitize_assistant_speech(code), code);
         let normal = "Selesai dan terverifikasi.";
         assert_eq!(sanitize_assistant_speech(normal), normal);
+    }
+}
+
+#[cfg(test)]
+mod late_channel_answer_tests {
+    use super::*;
+
+    #[test]
+    fn finished_late_channel_answers_stay_at_finish_time_before_newer_questions() {
+        let mut messages = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000 }),
+            json!({ "id": 2, "role": "assistant", "soul_id": "soul", "text": "Quick answer", "timestamp_ms": 1_200, "turn_id": "t-quick", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:01.200Z" } }),
+            json!({ "id": 3, "role": "user", "text": "New question 1", "timestamp_ms": 2_000 }),
+            json!({ "id": 4, "role": "assistant", "soul_id": "bot-2", "text": "Still running", "timestamp_ms": 2_200, "turn_id": "t-run", "asked_id": 1, "meta": {} }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "soul", "text": "Slow answer 1", "timestamp_ms": 2_500, "turn_id": "t-slow1", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.500Z" } }),
+            json!({ "id": 6, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer 2", "timestamp_ms": 2_800, "turn_id": "t-slow2", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.800Z" } }),
+            json!({ "id": 7, "role": "user", "text": "New question 2", "timestamp_ms": 3_000 }),
+            json!({ "id": 8, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500, "turn_id": "t-new2", "asked_id": 7, "meta": { "finished_at": "1970-01-01T00:00:03.500Z" } }),
+        ];
+        place_late_channel_answers(&mut messages);
+        let ids: Vec<u64> = messages.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3, 5, 6, 7, 8, 4],
+            "finished late answers stay at finish time; only unfinished stays at end: {messages:?}"
+        );
+        assert_eq!(messages[3]["reply_to"]["id"], "1");
+        assert_eq!(messages[4]["reply_to"]["id"], "1");
+        assert_eq!(messages[7]["reply_to"]["id"], "1");
+        assert!(messages[1]["reply_to"].is_null());
+        assert!(messages.iter().all(|m| m["asked_id"].is_null()));
+    }
+
+    #[test]
+    fn show_ended_turn_places_finished_late_answer_at_finish_time_not_end() {
+        let mut out = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000, "turn_id": "t-old" }),
+            json!({ "id": 2, "role": "user", "text": "New question 1", "timestamp_ms": 2_000, "turn_id": "t-new1" }),
+            json!({ "id": 3, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer", "timestamp_ms": 2_400, "turn_id": "t-old" }),
+            json!({ "id": 4, "role": "user", "text": "New question 2", "timestamp_ms": 3_000, "turn_id": "t-new2" }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500, "turn_id": "t-new2" }),
+        ];
+        let view = json!({
+            "status": "completed",
+            "started_at_ms": 1_100,
+            "finished_at_ms": 2_500,
+            "waited": true,
+            "events": [
+                { "ev": { "type": "part.upsert", "part": { "id": "speech:1", "kind": "speech", "text": "Slow answer" } } }
+            ]
+        });
+        show_ended_turn(&mut out, "t-old", &view, &json!(6), "web:ch-1", "bot-2");
+        let ids: Vec<u64> = out.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3, 4, 5],
+            "finished late answer must sit between New question 1 and New question 2: {out:?}"
+        );
+        assert_eq!(out[2]["reply_to"]["id"], "1");
+        assert_eq!(out[2]["timestamp_ms"], 2_500);
+    }
+
+    #[test]
+    fn finished_late_answer_repositioned_if_out_of_order_in_input() {
+        let mut messages = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000 }),
+            json!({ "id": 2, "role": "user", "text": "New question 1", "timestamp_ms": 2_000 }),
+            json!({ "id": 3, "role": "user", "text": "New question 2", "timestamp_ms": 3_000 }),
+            json!({ "id": 4, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500 }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer", "timestamp_ms": 2_500, "turn_id": "t-slow", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.500Z" } }),
+        ];
+        place_late_channel_answers(&mut messages);
+        let ids: Vec<u64> = messages.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, vec![1, 2, 5, 3, 4], "{messages:?}");
+        assert_eq!(messages[2]["reply_to"]["id"], "1");
     }
 }
