@@ -44,6 +44,25 @@ pub const GROUP_WEIGH_HEADER: &str = "x-mono-purpose";
 /// Value of [`GROUP_WEIGH_HEADER`] for the current group-weighing JSON format.
 pub const GROUP_WEIGH_HEADER_VALUE: &str = "group-weigh;v=2";
 
+/// Fixed character cap for an assistant's instruction excerpt passed to the director when no bio is set.
+pub const DIRECTOR_INSTRUCTIONS_MAX_CHARS: usize = 240;
+
+/// Collapses whitespace and clips instructions to [`DIRECTOR_INSTRUCTIONS_MAX_CHARS`].
+#[must_use]
+pub fn clip_director_instructions(instructions: &str) -> Option<String> {
+    let flat = instructions.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(DIRECTOR_INSTRUCTIONS_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{}…", head.trim_end()))
+    } else {
+        Some(head)
+    }
+}
+
 /// One channel member described for matching and the director prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingMember {
@@ -51,6 +70,9 @@ pub struct RoutingMember {
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bio: Option<String>,
+    /// Short excerpt of the assistant's instructions, used only inside the director request when `bio` is empty.
+    #[serde(default, skip_serializing)]
+    pub instructions_excerpt: Option<String>,
 }
 
 /// Optional explicit recipient passed by the client on send.
@@ -394,9 +416,20 @@ pub fn build_director_request(
 ) -> ModelRequest {
     let mut member_lines = String::new();
     for m in members {
-        match m.bio.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(bio) => {
-                member_lines.push_str(&format!("- {}: {} — {}\n", m.soul_id, m.display_name, bio))
+        let desc = m
+            .bio
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                m.instructions_excerpt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        match desc {
+            Some(text) => {
+                member_lines.push_str(&format!("- {}: {} — {}\n", m.soul_id, m.display_name, text))
             }
             None => member_lines.push_str(&format!("- {}: {}\n", m.soul_id, m.display_name)),
         }
@@ -422,7 +455,7 @@ pub fn build_director_request(
          - \"to\" is one, several or all members, or empty when nobody of them should answer.\n\
          - Empty: casual remarks, jokes, cheers, encouragement, thanks, closing acknowledgments (saying you will check back later), small talk, people talking to each other, or telling each other what an assistant said or did. Anything that asks no question and makes no request expecting an assistant reply gets empty \"to\" with \"sure\": true. A name alone does not make a message a request.\n\
          - All: only when a question, a call for help, or a concrete request is directed at all assistants together (whatever words it uses, such as \"you all\" or \"kalian\"). Casual greetings, cheers, or encouragement to teammates are NOT for all — they get empty \"to\".\n\
-         - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it, else the member whose field it is.\n\
+         - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it (except an assistant that answered it does not know), else the member whose field it is.\n\
          - A message that corrects who is meant (\"not A, B\") is for B. A message that stops or changes work is for the one who does it.\n\
          - When the message asks one member to ask or tell another, only the one that acts.\n\
          - \"sequential\" when one needs the answer of the one before, else \"parallel\".\n\
@@ -984,16 +1017,19 @@ mod tests {
                 soul_id: "soul".into(),
                 display_name: "Mono".into(),
                 bio: Some("Generalist".into()),
+                instructions_excerpt: None,
             },
             RoutingMember {
                 soul_id: "alice".into(),
                 display_name: "Alice".into(),
                 bio: Some("Research".into()),
+                instructions_excerpt: None,
             },
             RoutingMember {
                 soul_id: "alice2".into(),
                 display_name: "Alice Smith".into(),
                 bio: Some("Design".into()),
+                instructions_excerpt: None,
             },
         ]
     }
@@ -1306,5 +1342,45 @@ mod tests {
         let dir_prompt = flatten(&dir);
         assert!(dir_prompt.contains("cheers"));
         assert!(dir_prompt.contains("Casual greetings, cheers, or encouragement"));
+    }
+
+    #[test]
+    fn director_uses_clipped_instructions_without_bio_and_excludes_unknown_owner() {
+        let long = "Handles tickets, registration hours, speaker slide deadlines, and participant FAQ. ".repeat(10);
+        let excerpt = clip_director_instructions(&long).expect("excerpt");
+        assert!(excerpt.chars().count() <= DIRECTOR_INSTRUCTIONS_MAX_CHARS + 1);
+        assert!(excerpt.ends_with('…'));
+        let ms = vec![
+            RoutingMember {
+                soul_id: "info".into(),
+                display_name: "Info Peserta".into(),
+                bio: None,
+                instructions_excerpt: Some(excerpt.clone()),
+            },
+            RoutingMember {
+                soul_id: "sec".into(),
+                display_name: "Sekretaris".into(),
+                bio: Some("Books rooms".into()),
+                instructions_excerpt: Some("SHOULD-NOT-APPEAR".into()),
+            },
+        ];
+        let req = build_director_request("m", &ms, &[], "Harga tiket?", &[]);
+        let prompt = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(prompt.contains(&excerpt), "{prompt}");
+        assert!(prompt.contains("Books rooms"), "{prompt}");
+        assert!(!prompt.contains("SHOULD-NOT-APPEAR"), "{prompt}");
+        assert!(prompt.contains("except an assistant that answered it does not know"));
+        // Excerpt must never be serialized if RoutingMember is ever converted to JSON.
+        let serialized = serde_json::to_value(&ms[0]).unwrap();
+        assert!(serialized.get("instructions_excerpt").is_none());
     }
 }

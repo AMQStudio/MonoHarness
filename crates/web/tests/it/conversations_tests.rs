@@ -3723,3 +3723,74 @@ async fn channel_director_ordinary_talk_does_not_swallow_earlier_question() {
     assert_eq!(assistants[0]["text"], "HELPER-ANSWERED-QUESTION");
     env.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_receives_instruction_excerpt_when_bio_is_empty() {
+    let seen_director_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = Arc::clone(&seen_director_prompts);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            seen_c.lock().unwrap().push(text);
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"ok"}"#,
+            );
+        }
+        make_speak_ok(req, json!({ "text": "ok" }))
+    }));
+    let dir = common::test_dir("conv-part-c-excerpt-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({
+            "display_name": "Info Peserta",
+            "instructions": "Answers questions about ticket price, registration hours, and venue floor for Seminar Kampus."
+        })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Harga tiket berapa?" })).await;
+    let _ = wait_for_assistant_count(&env, &ch_place, 1).await;
+    let prompts = seen_director_prompts.lock().unwrap().clone();
+    assert!(!prompts.is_empty(), "director must have been called");
+    assert!(
+        prompts[0].contains("Answers questions about ticket price, registration hours"),
+        "director prompt must carry clipped instruction excerpt when bio is empty: {}",
+        prompts[0]
+    );
+    // /api/souls must never gain an instructions_excerpt field.
+    let (_, souls) = send_json(&env, "GET", "/api/souls", None).await;
+    assert!(
+        !souls.to_string().contains("instructions_excerpt"),
+        "excerpt must stay inside director request only: {souls}"
+    );
+    env.rt.shutdown().await;
+}

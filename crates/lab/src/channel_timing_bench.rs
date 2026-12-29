@@ -221,6 +221,7 @@ fn to_routing_members(members: &[DatasetMember]) -> (Vec<RoutingMember>, String)
             soul_id: member_soul_id(&m.name),
             display_name: m.name.clone(),
             bio: (!m.about.trim().is_empty()).then(|| m.about.clone()),
+            instructions_excerpt: None,
         })
         .collect();
     let main = members

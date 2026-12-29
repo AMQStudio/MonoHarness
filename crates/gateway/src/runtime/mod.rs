@@ -2536,6 +2536,7 @@ fn queue_channel_peer_forwards(
                 soul_id: id.clone(),
                 display_name: registry.name_of(id),
                 bio: None,
+                instructions_excerpt: None,
             })
             .collect();
         let mut called =

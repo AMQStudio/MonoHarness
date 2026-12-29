@@ -504,10 +504,16 @@ fn build_routing_members(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
+            let instructions_excerpt = if bio.is_none() {
+                monoharness_gateway::clip_director_instructions(&owner.soul_instructions(mid))
+            } else {
+                None
+            };
             monoharness_gateway::RoutingMember {
                 soul_id: mid.clone(),
                 display_name,
                 bio,
+                instructions_excerpt,
             }
         })
         .collect()
