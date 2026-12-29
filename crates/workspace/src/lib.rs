@@ -100,7 +100,8 @@ use crate::waist2_io::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ApprovalResolveParams, ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult,
     BodyHandler, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, MetaValue, PerceptEmitParams, PerceptEmitResult, PlaceId, ReceiptOutcome,
+    CapabilityId, CapabilityKind, MetaValue, PerceptEmitParams, PerceptEmitResult, PlaceId,
+    ReceiptOutcome,
     TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
     make_refused_receipt, make_terminal_receipt, sort_capabilities,
 };
@@ -1130,6 +1131,20 @@ impl WorkspaceBody {
                 |(id, desc, input_schema, mut flags, latency_ms, long_running)| {
                     flags.on_demand = !EVERYDAY_TOOLS.contains(&id);
                     flags.undoable = UNDOABLE_TOOLS.contains(&id);
+                    flags.kind.get_or_insert(match id {
+                        "artifact.list"
+                        | "artifact.get"
+                        | "artifact.preview_info"
+                        | "workspace.read"
+                        | "workspace.grep"
+                        | "workspace.glob"
+                        | "workspace.folders"
+                        | "workspace.list_dir"
+                        | "workspace.read_binary"
+                        | "workspace.env_info"
+                        | "workspace.bg_status" => CapabilityKind::Read,
+                        _ => CapabilityKind::Write,
+                    });
                     let schema = json!({
                         "capability": id,
                         "input": &input_schema,

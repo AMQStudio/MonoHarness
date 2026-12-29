@@ -114,7 +114,7 @@ export function BottomNav() {
       />
       <div
         role="navigation"
-        aria-label={t.settings}
+        aria-label={t.appNav}
         data-testid="bottom-nav"
         className={cn(
           "@container mono-glass grid auto-cols-fr grid-flow-col items-center gap-0.5 rounded-full p-1",

@@ -80,7 +80,7 @@ export function Sidebar({
           data-leaving={phone ? undefined : stay.leaving}
           data-still={stay.still}
           data-testid="sidebar"
-          aria-label={t.chatList}
+          aria-label={t.sidebarNav}
           className="mono-pane mono-phone-list relative flex h-full w-[var(--left-w,312px)] shrink-0 flex-col bg-sidebar px-2 pt-3 pb-0 text-fg max-md:fixed max-md:inset-0 max-md:z-10 max-md:w-full max-md:pt-[calc(12px+env(safe-area-inset-top,0px))] max-md:pr-[calc(8px+env(safe-area-inset-right,0px))] max-md:pl-[calc(8px+env(safe-area-inset-left,0px))] md:absolute md:inset-y-2.5 md:left-0 md:z-20 md:h-auto md:pt-1"
         >
           <div className="flex min-h-11 items-center gap-1.5 pr-1 pb-2.5 pl-2">

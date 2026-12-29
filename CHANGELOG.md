@@ -70,6 +70,10 @@
 - Tightened the channel director prompt so casual remarks, jokes, cheers, encouragement, thanks, and
   closing acknowledgments return empty `to` instead of being routed to all assistants; renamed the
   `called` UI label to "When asked" / "Kalau ditanya" and updated both level hints (AMQ-7).
+- Fixed SidePanel tab clipping at 1280x900, raised chat row timestamp/preview contrast and gave
+  navigation landmarks unique labels, and marked `records.keep`, `owner.tell`, `assistant.ask`,
+  `assistant.hand_over`, `harness.change`, `chat.speak`, `chat.send_media`, and workspace/artifact
+  mutations as changes in the work summary (AMQ-26).
 
 ### Groups
 

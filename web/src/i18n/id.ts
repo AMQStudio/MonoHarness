@@ -222,6 +222,8 @@ export const id: Dictionary = {
   search: "Cari obrolan…",
   searchShort: "Cari",
   settings: "Pengaturan",
+  appNav: "Navigasi utama",
+  sidebarNav: "Panel sisi",
   waitingForYou: "Menunggu kamu",
   chatWorking: "Sedang bekerja",
   chatList: "Obrolan",

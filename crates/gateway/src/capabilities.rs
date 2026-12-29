@@ -67,11 +67,27 @@ impl CapabilityText {
                 | "tool.describe"
                 | "task.start"
                 | "task.report"
+                | "system.config_inspect"
+                | "system.status_diagnose"
+                | "system.subscription_info"
+                | "harness.state"
+        );
+        let writes = matches!(
+            id,
+            "harness.change"
+                | "records.keep"
+                | "owner.tell"
+                | "assistant.ask"
+                | "assistant.hand_over"
+                | "board.manage"
+                | "chat.speak"
+                | "chat.send_media"
         );
         Self {
             context_default,
-            // Its card is the consent, so only the words call it a change.
-            kind: if id == "harness.change" {
+            // Display/work-summary kind: every tool that stores, changes, or sends something
+            // counts as a change even when approval gating keeps its own descriptor flags.
+            kind: if writes {
                 Some(CapabilityKind::Write)
             } else {
                 kind.or(reads.then_some(CapabilityKind::Read))
@@ -763,5 +779,44 @@ mod tests {
                 .kind,
             Some(CapabilityKind::Write)
         );
+    }
+
+    #[test]
+    fn every_mutating_or_sending_capability_counts_as_write_in_work_summary() {
+        let kind_of = |id: &str| {
+            CapabilityText::new(
+                id,
+                Some(CapabilityKind::Read),
+                None,
+                PluginCapabilityMeta::default(),
+                BTreeMap::new(),
+            )
+            .kind
+        };
+        for id in [
+            "records.keep",
+            "owner.tell",
+            "assistant.ask",
+            "assistant.hand_over",
+            "harness.change",
+            "board.manage",
+            "chat.speak",
+            "chat.send_media",
+        ] {
+            assert_eq!(kind_of(id), Some(CapabilityKind::Write), "{id}");
+        }
+        for id in [
+            "records.read",
+            "chats.read",
+            "memory.search",
+            "skill.read",
+            "receipt.read",
+            "system.config_inspect",
+            "system.status_diagnose",
+            "system.subscription_info",
+            "harness.state",
+        ] {
+            assert_eq!(kind_of(id), Some(CapabilityKind::Read), "{id}");
+        }
     }
 }

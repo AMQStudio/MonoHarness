@@ -220,6 +220,8 @@ export const en = {
   search: "Search chats…",
   searchShort: "Search",
   settings: "Settings",
+  appNav: "Main navigation",
+  sidebarNav: "Sidebar",
   waitingForYou: "Waiting for you",
   chatWorking: "Working",
   chatList: "Chats",

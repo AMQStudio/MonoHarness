@@ -131,10 +131,10 @@ export const ChatRow = memo(function ChatRow({
             <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{name}</span>
             {pinned ? <Pin className="size-3 shrink-0 rotate-45" role="img" aria-label={t.pinnedSection} /> : null}
             {chat.active_schedule_count > 0 ? <CalendarClock className="size-3.5 shrink-0" role="img" aria-label={t.scheduled} /> : null}
-            {last ? <time className={cn("shrink-0 text-xs", coloured ? "text-white/85" : "text-mutedfg")}>{shortWhen(last.timestamp_ms, locale)}</time> : null}
+            {last ? <time className={cn("shrink-0 text-xs", coloured ? "text-white/95" : "text-mutedfg")}>{shortWhen(last.timestamp_ms, locale)}</time> : null}
           </span>
           <span className="flex min-h-5 items-center gap-2">
-            <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/85" : waiting || takenOver ? "font-medium text-warn" : "text-mutedfg")}>
+            <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/95" : waiting || takenOver ? "font-medium text-warn" : "text-mutedfg")}>
               {waiting ? <span data-testid="chat-state-waiting">{t.waitingForYou}</span>
                 : working ? <span data-testid="chat-state-working">{t.chatWorking}…</span>
                 : takenOver ? <span data-testid="chat-state-takeover" className="inline-flex items-center gap-1.5"><span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />{t.takeoverYouAnswering}</span>
