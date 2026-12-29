@@ -881,7 +881,11 @@ fn persist_background_origins(st: &RouterState) {
 }
 
 /// A message that names nobody, with the assistant that its app is linked to; `None` is the main one.
-pub(crate) type Unaddressed = (Option<String>, monoharness_protocol::Percept);
+pub(crate) type Unaddressed = (
+    Option<String>,
+    monoharness_protocol::Percept,
+    Option<tokio::sync::oneshot::Sender<Result<crate::TurnOutcome, crate::GatewayError>>>,
+);
 
 /// Receipts settled for a crashed/disconnected body with their origin souls.
 type CrashedSettlements = Vec<(Receipt, Option<String>)>;

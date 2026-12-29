@@ -433,8 +433,12 @@ impl BodyRouter {
                 .lock_unpoisoned("router lock")
                 .unaddressed
                 .clone();
-            if weigh.is_some_and(|weigh| weigh.send((holder.clone(), percept.clone())).is_ok()) {
-                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            if let Some(weigh) = weigh {
+                let (ack, heard) = tokio::sync::oneshot::channel();
+                let ack_opt = rpc_id.is_some().then_some(ack);
+                if weigh.send((holder.clone(), percept.clone(), ack_opt)).is_ok() {
+                    return reply_when_heard(rpc_id, heard, outbound_tx);
+                }
             }
         }
 
@@ -448,27 +452,7 @@ impl BodyRouter {
             );
         }
 
-        rpc_id.as_ref()?;
-        // An app forgets a message once it is accepted, so it must be in the log by then. It hands
-        // the message over again at back-pressure, so a message that is refused for good gets
-        // another answer. The app is listened to meanwhile.
-        let outbound = outbound_tx.clone();
-        tokio::spawn(async move {
-            let reply = match heard.await {
-                Ok(Ok(_)) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
-                Ok(Err(err @ GatewayError::Store(_))) => {
-                    serialize_err_response(rpc_id, RPC_BACKPRESSURE, &err.to_string())
-                }
-                Ok(Err(err)) => {
-                    serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string())
-                }
-                Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
-            };
-            if let Some(line) = reply {
-                let _ = outbound.send(line).await;
-            }
-        });
-        None
+        reply_when_heard(rpc_id, heard, outbound_tx)
     }
 
     async fn handle_action_receipt(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {
@@ -727,6 +711,32 @@ impl BodyRouter {
             Err(werr) => serde_json::to_string(&Waist2Response::<Value>::err(rpc_id, werr)).ok(),
         }
     }
+}
+
+/// An app forgets a message once it is accepted, so it must be in the log by then. It hands
+/// the message over again at back-pressure, so a message that is refused for good gets
+/// another answer. The app is listened to meanwhile.
+fn reply_when_heard(
+    rpc_id: Option<RpcId>,
+    heard: tokio::sync::oneshot::Receiver<Result<crate::TurnOutcome, GatewayError>>,
+    outbound_tx: &mpsc::Sender<String>,
+) -> Option<String> {
+    rpc_id.as_ref()?;
+    let outbound = outbound_tx.clone();
+    tokio::spawn(async move {
+        let reply = match heard.await {
+            Ok(Ok(_)) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+            Ok(Err(err @ GatewayError::Store(_))) => {
+                serialize_err_response(rpc_id, RPC_BACKPRESSURE, &err.to_string())
+            }
+            Ok(Err(err)) => serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string()),
+            Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
+        };
+        if let Some(line) = reply {
+            let _ = outbound.send(line).await;
+        }
+    });
+    None
 }
 
 fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
