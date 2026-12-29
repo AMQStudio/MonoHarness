@@ -70,6 +70,24 @@
   assistants not to repeat a colleague's answer unless asked or also addressed (AMQ-64).
 - Removed the unused `_last_asking_soul` parameter from `route_deterministic` and renamed `_role`
   to `role` in `open_groups`.
+- `scripts/install.ps1` now assigns `Invoke-RestMethod` output before unrolling through the pipeline
+  so Windows PowerShell 5.1 properly discovers pre-releases instead of falling back to a source
+  build; added `MONO_NO_PATH_UPDATE=1` opt-out and offline fixture tests in
+  `scripts/install-fixtures.ps1` (AMQ-69).
+- Settings search keywords in `Settings.tsx` are now stored as `(id, en)` pairs so no keyword can
+  exist in only one language, adding `token`, `cadangan`/`backup`, and `batas`/`limit` to Advanced
+  and verifying exact cross-language parity across every pair (AMQ-70).
+- Fixed five layperson UX issues: user messages keep local URLs as typed without `[internal service]`
+  redaction (assistants and hosted tool logs remain redacted); non-messaging tool plugins without
+  adapter/channel/pairing metadata no longer appear as empty sidebar contact groups;
+  `system.interaction_request` permission cards display the plain title and prompt with raw schema
+  hidden under Details; `MAX_SOULS_REACHED` and `SOUL_CREATE_RATE_LIMITED` display localized errors
+  inline in the assistant form while keeping typed fields; and publishing an already-installed
+  plugin titles the card "Update an app" / "Perbarui aplikasi" (AMQ-71).
+- `artifact_read` grep mode now emits merged byte-offset excerpts (~200 bytes on each side on char
+  boundaries) around every match on lines longer than 400 bytes, preserving exact original byte
+  offsets even when lowercasing changes UTF-8 byte length (such as Turkish `İ` and German `ß`)
+  (AMQ-72).
 
 - After an assistant in a multi-member channel ends with a question, the channel director now still
   decides who receives the next message (informed of which assistant asked last); the asking
