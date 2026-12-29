@@ -3814,10 +3814,19 @@ async fn a_quote_of_the_assistant_is_weighed_with_what_it_quotes() {
         crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
     }
     let mut events = Vec::new();
+    let mut weighed = None;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         events = handle.read_events().await.expect("log");
-        if heard_at(&events, open).len() + heard_at(&events, closed).len() == 3 {
+        weighed = h
+            .captured
+            .lock()
+            .expect("captured")
+            .iter()
+            .map(flatten_prompt)
+            .find(|prompt| prompt.contains("You speak only when somebody is left waiting"));
+        if heard_at(&events, open).len() + heard_at(&events, closed).len() == 3 && weighed.is_some()
+        {
             break;
         }
     }
@@ -3825,10 +3834,7 @@ async fn a_quote_of_the_assistant_is_weighed_with_what_it_quotes() {
     called.sort_unstable();
     assert_eq!(called, [false, true], "an answer to its question is for it");
     assert_eq!(heard_at(&events, closed), [true]);
-    let captured = h.captured.lock().expect("captured");
-    let weighed = (captured.iter().map(flatten_prompt))
-        .find(|prompt| prompt.contains("You speak only when somebody is left waiting"))
-        .expect("weighed");
+    let weighed = weighed.expect("weighed");
     assert!(
         weighed.contains(r#"0. Joko: [replying to you: "Kumpul jam 6."] haha"#),
         "{weighed}"

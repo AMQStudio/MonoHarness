@@ -878,8 +878,25 @@ fn is_in_the_log<S: Store>(core: &Core<S>, message: &monoharness_protocol::Perce
         None,
         HANDED_OVER_AGAIN,
     );
-    (there.unwrap_or_default().iter())
-        .any(|event| event.actor == message.actor && event.payload == message.payload)
+    (there.unwrap_or_default().iter()).any(|event| {
+        event.actor == message.actor
+            && (event.payload == message.payload
+                || same_without_uncalled_mark(event.payload.as_bytes(), &said))
+    })
+}
+
+fn same_without_uncalled_mark(stored: &[u8], incoming: &serde_json::Value) -> bool {
+    let Ok(mut stored_json) = serde_json::from_slice::<serde_json::Value>(stored) else {
+        return false;
+    };
+    if let Some(obj) = stored_json.as_object_mut() {
+        obj.remove(monoharness_protocol::UNCALLED_MEMBER);
+    }
+    let mut incoming_clean = incoming.clone();
+    if let Some(obj) = incoming_clean.as_object_mut() {
+        obj.remove(monoharness_protocol::UNCALLED_MEMBER);
+    }
+    stored_json == incoming_clean
 }
 
 fn process_envelope(

@@ -337,10 +337,10 @@ pub(super) async fn run_open_groups(
                         submit_with_ack(&owner, linked, percept, ack);
                         continue;
                     };
-                    // Persist the raw payload (without `uncalled_member`) in both `pending_weigh.json`
-                    // and `hot.db` before acking, so replays match `is_in_the_log` byte-for-byte and
-                    // crashes/stops never drop a message waiting on the weigher.
-                    let mut raw = percept;
+                    // Persist with `uncalled_member` in both `pending_weigh.json` and `hot.db` before
+                    // acking, so `recorded_unaddressed` reuses the single log event when weighing
+                    // later addresses it, and replays match `is_in_the_log` ignoring `uncalled_member`.
+                    let mut raw = uncalled(percept, _role);
                     raw.addressees.clear();
                     if pending.contains_same(&linked, &raw) {
                         submit_with_ack(&owner, linked, raw, ack);
@@ -652,9 +652,6 @@ async fn listen(
         let mut done_ids = Vec::new();
         for mut item in to_record {
             let pid = item.pending_id.take();
-            if !item.percept.addressees.is_empty() {
-                item.percept = uncalled(item.percept, role);
-            }
             record(&owner, linked.clone(), item).await;
             if let Some(id) = pid {
                 done_ids.push(id);
