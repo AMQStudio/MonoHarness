@@ -45,22 +45,29 @@ pub const GROUP_WEIGH_HEADER: &str = "x-mono-purpose";
 pub const GROUP_WEIGH_HEADER_VALUE: &str = "group-weigh;v=2";
 
 /// Fixed character cap for an assistant's instruction excerpt passed to the director when no bio is set.
-pub const DIRECTOR_INSTRUCTIONS_MAX_CHARS: usize = 240;
+pub const DIRECTOR_INSTRUCTIONS_MAX_CHARS: usize = 1_500;
+/// Shared character budget across all member instruction excerpts in a single director prompt.
+pub const DIRECTOR_INSTRUCTIONS_TOTAL_CHARS: usize = 6_000;
 
-/// Collapses whitespace and clips instructions to [`DIRECTOR_INSTRUCTIONS_MAX_CHARS`].
-#[must_use]
-pub fn clip_director_instructions(instructions: &str) -> Option<String> {
-    let flat = instructions.split_whitespace().collect::<Vec<_>>().join(" ");
+/// Collapses whitespace and clips `text` to `max_chars` characters (appending `…` when truncated).
+fn clip_to_chars(text: &str, max_chars: usize) -> Option<String> {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
         return None;
     }
     let mut chars = flat.chars();
-    let head: String = chars.by_ref().take(DIRECTOR_INSTRUCTIONS_MAX_CHARS).collect();
+    let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         Some(format!("{}…", head.trim_end()))
     } else {
         Some(head)
     }
+}
+
+/// Collapses whitespace and clips instructions to [`DIRECTOR_INSTRUCTIONS_MAX_CHARS`].
+#[must_use]
+pub fn clip_director_instructions(instructions: &str) -> Option<String> {
+    clip_to_chars(instructions, DIRECTOR_INSTRUCTIONS_MAX_CHARS)
 }
 
 /// One channel member described for matching and the director prompt.
@@ -433,19 +440,29 @@ pub fn build_director_request(
     running_tasks: &[(String, String)],
     last_asking_soul: Option<&str>,
 ) -> ModelRequest {
-    let mut member_lines = String::new();
-    for m in members {
-        let desc = m
-            .bio
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                m.instructions_excerpt
+    let excerpt_count = members
+        .iter()
+        .filter(|m| {
+            m.bio.as_deref().map(str::trim).is_none_or(str::is_empty)
+                && m.instructions_excerpt
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
+                    .is_some_and(|s| !s.is_empty())
+        })
+        .count();
+    let per_member_cap = if excerpt_count == 0 {
+        DIRECTOR_INSTRUCTIONS_MAX_CHARS
+    } else {
+        (DIRECTOR_INSTRUCTIONS_TOTAL_CHARS / excerpt_count).min(DIRECTOR_INSTRUCTIONS_MAX_CHARS)
+    };
+    let mut member_lines = String::new();
+    for m in members {
+        let bio = m.bio.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let excerpt = m
+            .instructions_excerpt
+            .as_deref()
+            .and_then(|s| clip_to_chars(s, per_member_cap));
+        let desc = bio.map(ToOwned::to_owned).or(excerpt);
         match desc {
             Some(text) => {
                 member_lines.push_str(&format!("- {}: {} — {}\n", m.soul_id, m.display_name, text))
@@ -483,7 +500,7 @@ pub fn build_director_request(
          - \"to\" is one, several or all members, or empty when nobody of them should answer.\n\
          - Empty: casual remarks, jokes, cheers, encouragement, thanks, closing acknowledgments (saying you will check back later), small talk, people talking to each other, or telling each other what an assistant said or did. Anything that asks no question and makes no request expecting an assistant reply gets empty \"to\" with \"sure\": true. A name alone does not make a message a request.\n\
          - All: only when a question, a call for help, or a concrete request is directed at all assistants together (whatever words it uses, such as \"you all\" or \"kalian\"). Casual greetings, cheers, or encouragement to teammates are NOT for all — they get empty \"to\".\n\
-         - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it (except an assistant that answered it does not know), else the member whose field it is.\n\
+         - Otherwise the members that are named or meant. Without a name: whoever asked or spoke last on the subject when the message goes on with it (except an assistant that answered it does not know), else the member whose field it is. A member whose description contains the answer or the subject comes before one whose general role might fit.\n\
          - A message that corrects who is meant (\"not A, B\") is for B. A message that stops or changes work is for the one who does it.\n\
          - When the message asks one member to ask or tell another, only the one that acts.\n\
          - \"sequential\" when one needs the answer of the one before, else \"parallel\".\n\
@@ -1374,7 +1391,7 @@ mod tests {
 
     #[test]
     fn director_uses_clipped_instructions_without_bio_and_excludes_unknown_owner() {
-        let long = "Handles tickets, registration hours, speaker slide deadlines, and participant FAQ. ".repeat(10);
+        let long = "Handles tickets, registration hours, speaker slide deadlines, and participant FAQ. ".repeat(25);
         let excerpt = clip_director_instructions(&long).expect("excerpt");
         assert!(excerpt.chars().count() <= DIRECTOR_INSTRUCTIONS_MAX_CHARS + 1);
         assert!(excerpt.ends_with('…'));
@@ -1460,5 +1477,56 @@ mod tests {
         assert_eq!(fb_none.to, vec!["soul"]);
         assert_eq!(fb_none.why, RouteWhy::Unsure);
         assert!(!fb_none.sure);
+    }
+
+    #[test]
+    fn director_excerpt_keeps_1500_chars_shares_6000_across_many_and_prefers_subject_match() {
+        let info_inst = format!(
+            "{} Tenggat slide pembicara: 12 Januari 2027.",
+            "Fakta peserta dan aturan seminar. ".repeat(15)
+        );
+        assert!(info_inst.chars().count() > 400 && info_inst.chars().count() < 1_500);
+        let excerpt = clip_director_instructions(&info_inst).expect("excerpt");
+        assert!(
+            excerpt.contains("Tenggat slide pembicara: 12 Januari 2027"),
+            "excerpt truncated too early: {excerpt}"
+        );
+        let big = "a".repeat(1_800);
+        let many: Vec<RoutingMember> = (0..6)
+            .map(|i| RoutingMember {
+                soul_id: format!("m{i}"),
+                display_name: format!("Member {i}"),
+                bio: None,
+                instructions_excerpt: clip_director_instructions(&big),
+            })
+            .collect();
+        let req = build_director_request("m", &many, &[], "Tenggat slide?", &[], None);
+        let prompt = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::model::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            prompt.contains("contains the answer or the subject comes before"),
+            "{prompt}"
+        );
+        let members_block = prompt
+            .split("Members:\n")
+            .nth(1)
+            .and_then(|s| s.split("\n\nRecent messages:").next())
+            .unwrap();
+        let member_chars: usize = members_block
+            .lines()
+            .filter_map(|line| line.split_once(" — ").map(|(_, desc)| desc.chars().count()))
+            .sum();
+        assert!(
+            member_chars <= 6_000 + many.len(),
+            "member excerpts totaled {member_chars} chars"
+        );
     }
 }
