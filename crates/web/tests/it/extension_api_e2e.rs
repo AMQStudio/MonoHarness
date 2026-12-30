@@ -253,7 +253,37 @@ sandbox = false
         assert!(body.contains("invalid_blob_handle"), "handle={bad}: {body}");
     }
 
-    // --- Contract 4: session.deleted -> event/notify ---
+    // --- Contract 4a: session.deleted without delete_files emits delete_files: false ---
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            "/api/sessions/web%3Asoul%3Akeep-art",
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ev_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut got_keep_event = false;
+    while std::time::Instant::now() < ev_deadline {
+        if let Ok(text) = std::fs::read_to_string(&event_log)
+            && let Some(line) = text.lines().next()
+        {
+            let first: Value = serde_json::from_str(line).expect("json");
+            assert_eq!(first["event"], "session.deleted");
+            assert_eq!(first["payload"]["place"], "web:soul:keep-art");
+            assert_eq!(first["payload"]["delete_files"], false);
+            got_keep_event = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert!(got_keep_event, "expected event/notify for session.deleted (keep)");
+
+    // --- Contract 4b: session.deleted?delete_files=true -> event/notify ---
     let (status, _, body) = call(
         &env.app,
         json_req(
@@ -270,18 +300,18 @@ sandbox = false
     let mut got_event = false;
     while std::time::Instant::now() < ev_deadline {
         if let Ok(text) = std::fs::read_to_string(&event_log)
-            && !text.trim().is_empty()
+            && let Some(line) = text.lines().nth(1)
         {
-            let first: Value = serde_json::from_str(text.lines().next().unwrap()).expect("json");
-            assert_eq!(first["event"], "session.deleted");
-            assert_eq!(first["payload"]["place"], "web:soul:77b3ea04");
-            assert_eq!(first["payload"]["delete_files"], true);
+            let second: Value = serde_json::from_str(line).expect("json");
+            assert_eq!(second["event"], "session.deleted");
+            assert_eq!(second["payload"]["place"], "web:soul:77b3ea04");
+            assert_eq!(second["payload"]["delete_files"], true);
             got_event = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
-    assert!(got_event, "expected event/notify for session.deleted");
+    assert!(got_event, "expected event/notify for session.deleted (delete)");
 
     // --- Contract 5: PartBody::PluginPart wire shape ---
     let part = PartBody::PluginPart {

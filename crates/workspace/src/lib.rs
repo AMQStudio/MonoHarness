@@ -455,6 +455,18 @@ impl WorkspaceBody {
                 "session.deleted requires non-empty 'place' or 'session_place'".to_owned()
             })?;
 
+        // Keep artifacts unless the caller explicitly requested file deletion (`delete_files: true`).
+        if payload.get("delete_files").and_then(Value::as_bool) != Some(true) {
+            return Ok(json!({
+                "ok": true,
+                "event": event,
+                "place": place,
+                "deleted": 0,
+                "deleted_ids": [],
+                "kept": true,
+            }));
+        }
+
         let soul_id_filter = payload
             .get("soul_id")
             .or_else(|| payload.get("actor_id"))
