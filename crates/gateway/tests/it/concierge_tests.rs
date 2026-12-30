@@ -3628,15 +3628,21 @@ async fn records_read_reports_cancelled_entries_of_this_chat_only() {
     // Owner cancels both bookings.
     for id in [id_a, id_b] {
         let cancel = json!({ "id": id, "cancel": true });
+        let prompt = format!("cancel booking {id}");
         let (oc, _, cres) = h
-            .run_turn_of(OWNER_CHAT, "records.keep", &cancel, "cancel")
+            .run_turn_of(OWNER_CHAT, "records.keep", &cancel, &prompt)
             .await;
         assert_eq!(oc, ReceiptOutcome::Done, "{cres}");
     }
 
     // Reading from BUDI's chat shows BUDI's cancelled booking, NEVER SARI's.
     let (or, _, read_a) = h
-        .run_turn_of(BUDI, "records.read", &json!({}), &from_app("Budi", "check"))
+        .run_turn_of(
+            BUDI,
+            "records.read",
+            &json!({}),
+            &from_app("Budi", "show-budi-bookings"),
+        )
         .await;
     assert_eq!(or, ReceiptOutcome::Done, "{read_a}");
     assert_eq!(read_a["of_this_chat"], json!([]));
