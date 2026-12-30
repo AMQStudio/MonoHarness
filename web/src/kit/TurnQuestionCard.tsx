@@ -35,21 +35,21 @@ function FormCard({ messageId, item, fields }: { messageId: string; item: TurnQu
       aria-label={item.header}
       data-testid="turn-question-card"
       data-question-id={item.id}
-      className="mt-2.5 space-y-4 rounded-xl border border-border bg-surface2/60 p-4 text-sm text-fg"
+      className="mt-2.5 min-w-0 space-y-4 rounded-xl border border-border bg-surface2/60 p-4 text-sm text-fg"
       onSubmit={(e) => { e.preventDefault(); if (complete && !busy) run(replyQuestion(messageId, item.id, answers)); }}
     >
-      <div className="space-y-1">
-        <h3 className="font-semibold">{item.header}</h3>
-        {item.question && item.question !== item.header ? <p className="leading-relaxed text-mutedfg">{item.question}</p> : null}
+      <div className="min-w-0 space-y-1">
+        <h3 className="font-semibold wrap-anywhere">{item.header}</h3>
+        {item.question && item.question !== item.header ? <p className="leading-relaxed wrap-anywhere text-mutedfg">{item.question}</p> : null}
       </div>
       {fields.map((f) => {
         const text = <Textarea className="min-h-10" rows={1} aria-label={f.label} value={values[f.key] ?? ""} disabled={busy} onChange={(e) => { setError(null); setValues({ ...values, [f.key]: e.target.value }); }} />;
         // A label around buttons would press the first of them.
         return f.options?.length ? (
-          <div key={f.key} role="group" aria-label={f.label} className="space-y-1.5">
-            <p className="font-medium">{f.label}</p>
+          <div key={f.key} role="group" aria-label={f.label} className="min-w-0 space-y-1.5">
+            <p className="font-medium wrap-anywhere">{f.label}</p>
             <div className="flex flex-wrap gap-1.5">{f.options.map((o) => (
-              <Button key={o} size="sm" variant={said(f) === o ? "default" : "outline"} aria-pressed={said(f) === o} disabled={busy} onClick={() => setValues({ ...values, [f.key]: said(f) === o ? "" : o })}>{o}</Button>
+              <Button key={o} size="sm" variant={said(f) === o ? "default" : "outline"} aria-pressed={said(f) === o} disabled={busy} className="!h-auto max-w-full py-1.5 text-left !whitespace-normal wrap-anywhere" onClick={() => setValues({ ...values, [f.key]: said(f) === o ? "" : o })}>{o}</Button>
             ))}</div>
             {text}
           </div>
@@ -84,19 +84,19 @@ function AnswerCard({
       <div
         data-testid="turn-question-card"
         data-question-id={item.id}
-        className="mt-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs text-fg2"
+        className="mt-2 min-w-0 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs text-fg2"
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-medium text-fg">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="max-w-full rounded-md border border-border bg-surface px-2 py-0.5 font-medium wrap-anywhere text-fg">
             {item.header}
           </span>
-          <span className="text-mutedfg">
+          <span className="min-w-0 wrap-anywhere text-mutedfg">
             {item.answered
               ? item.secret ? t.questionSecretSaved : item.fields?.length ? t.questionAnswered : `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
               : t.questionSkipped}
           </span>
         </div>
-        {item.answered && item.fields?.length ? <ul className="mt-1.5 space-y-1">{(item.answers ?? []).map((a) => <li key={a} className="break-words text-fg">{a}</li>)}</ul> : null}
+        {item.answered && item.fields?.length ? <ul className="mt-1.5 space-y-1">{(item.answers ?? []).map((a) => <li key={a} className="wrap-anywhere text-fg">{a}</li>)}</ul> : null}
       </div>
     );
   }
@@ -145,15 +145,15 @@ function AnswerCard({
       aria-label={item.header}
       data-testid="turn-question-card"
       data-question-id={item.id}
-      className="mt-2.5 space-y-2.5 rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg"
+      className="mt-2.5 min-w-0 space-y-2.5 rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-fg">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <span className="max-w-full rounded-md border border-border bg-surface px-2 py-0.5 text-xs font-semibold wrap-anywhere text-fg">
           {item.header}
         </span>
         <span className="text-xs font-medium text-mutedfg">{t.phaseWaitingQuestion}</span>
       </div>
-      <p className="text-sm leading-relaxed text-fg">{item.question}</p>
+      <p className="text-sm leading-relaxed wrap-anywhere text-fg">{item.question}</p>
       {item.options.length > 0 ? (
         <div className="space-y-1.5">
           {item.options.map((opt) => {
@@ -167,16 +167,16 @@ function AnswerCard({
                 onClick={() => toggleOption(opt.label)}
                 className={cn(
                   focusRing,
-                  "flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  "flex w-full min-w-0 items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
                   isSelected
                     ? "border-accent bg-surface font-medium text-fg"
                     : "border-border bg-surface/60 text-fg2 hover:bg-hover",
                 )}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block text-xs font-medium text-fg">{opt.label}</span>
+                  <span className="block text-xs font-medium wrap-anywhere text-fg">{opt.label}</span>
                   {opt.description ? (
-                    <span className="block text-2xs leading-snug text-mutedfg">{opt.description}</span>
+                    <span className="block text-2xs leading-snug wrap-anywhere text-mutedfg">{opt.description}</span>
                   ) : null}
                 </span>
                 {isSelected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}

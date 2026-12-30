@@ -89,7 +89,7 @@ export function AssistantMediaList({
               {downloadHref && <a href={downloadHref} download={label} className="inline-flex min-h-6 items-center gap-1 text-xs text-fg2 hover:text-fg">
                 <Download className="size-3" aria-hidden="true" />{t.download}
               </a>}
-              {item.caption && <p className="text-xs text-mutedfg">{item.caption}</p>}
+              {item.caption && <p className="text-xs wrap-anywhere text-mutedfg">{item.caption}</p>}
             </div>
           );
         }
@@ -101,7 +101,7 @@ export function AssistantMediaList({
           /\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(lowerLabel);
         if (isAudio && src) {
           return (
-            <div key={key} data-testid="media-audio-card" className="max-w-md space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
+            <div key={key} data-testid="media-audio-card" className="max-w-full sm:max-w-md space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-fg">
                   <Music className="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
@@ -115,7 +115,7 @@ export function AssistantMediaList({
                 ) : null}
               </div>
               <audio controls preload="metadata" src={src} className="w-full" />
-              {item.caption ? <p className="text-xs text-mutedfg">{item.caption}</p> : null}
+              {item.caption ? <p className="text-xs wrap-anywhere text-mutedfg">{item.caption}</p> : null}
             </div>
           );
         }
@@ -126,7 +126,7 @@ export function AssistantMediaList({
           /\.(mp4|webm|mov|m4v)$/i.test(lowerLabel);
         if (isVideo && src) {
           return (
-            <div key={key} data-testid="media-video-card" className="max-w-lg space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
+            <div key={key} data-testid="media-video-card" className="max-w-full sm:max-w-lg space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
               <video controls preload="metadata" src={src} className="max-h-80 w-full rounded-lg bg-black" />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="truncate font-medium text-fg">{item.caption || label}</span>
@@ -152,7 +152,7 @@ export function AssistantMediaList({
           Boolean(src);
         if (isImage && src) {
           return (
-            <div key={key} data-testid="media-image-card" className="inline-block max-w-sm space-y-1.5">
+            <div key={key} data-testid="media-image-card" className="inline-block max-w-full sm:max-w-sm space-y-1.5">
               <button
                 type="button"
                 onClick={() => setLightboxItem({ src, label })}
@@ -181,7 +181,7 @@ export function AssistantMediaList({
           : undefined;
 
         return (
-          <div key={key} className="overflow-hidden rounded-xl border border-border">
+          <div key={key} className="max-w-full overflow-hidden rounded-xl border border-border">
           {mermaid && item.content && <div className="px-3"><InlineDiagram kind="mermaid" code={item.content} compactHeader /></div>}
           {isHtml && (item.content
             ? <SandboxedHtmlPreview autoResize fitContent title={label} code={item.content} />

@@ -22,10 +22,10 @@ export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectE
 /** Label, control, and one line below it: the error when there is one, else the hint. */
 export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: ReactNode; children: ReactNode }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="block text-sm font-medium text-fg">{label}</span>
+    <label className="block min-w-0 space-y-1.5">
+      <span className="block text-sm font-medium wrap-anywhere text-fg">{label}</span>
       {children}
-      {error ? <span role="alert" className="block text-xs text-err">{error}</span> : hint ? <span className="block text-xs text-mutedfg">{hint}</span> : null}
+      {error ? <span role="alert" className="block text-xs wrap-anywhere text-err">{error}</span> : hint ? <span className="block text-xs wrap-anywhere text-mutedfg">{hint}</span> : null}
     </label>
   );
 }

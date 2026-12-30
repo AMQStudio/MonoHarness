@@ -195,7 +195,7 @@
 }
 
 /* Markdown prose (no typography plugin; brand-matched, readable column) */
-.md { @apply text-[15px] leading-[25px] break-words; }
+.md { @apply text-[15px] leading-[25px] wrap-anywhere; }
 .md p { @apply my-3 first:mt-0 last:mb-0; }
 .md ul { @apply my-3 list-disc pl-6 space-y-1; }
 .md ol { @apply my-3 list-decimal pl-6 space-y-1; }
@@ -204,7 +204,7 @@
 .md h3 { @apply text-base font-semibold mt-4 mb-1.5; }
 .md a { @apply underline underline-offset-2 decoration-borderstrong; }
 .md blockquote { @apply border-l-2 border-borderstrong pl-4 my-3 text-fg2 italic; }
-.md table { @apply my-3 w-full border-collapse text-sm; }
+.md table { @apply my-3 w-full border-collapse text-sm; overflow-wrap: normal; }
 .md th, .md td { @apply border border-border px-2.5 py-1.5 text-left; }
 .md th { @apply bg-surface2 font-medium; }
 .md code { @apply font-mono text-[0.87em] bg-surface2 rounded-[4px] px-[5px] py-px; }

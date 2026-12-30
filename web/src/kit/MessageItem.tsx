@@ -62,7 +62,7 @@ function getText(message: { content: readonly { type: string }[] }): string {
 function Notes({ message }: { message: UiMessage }) {
   if (!message.asked && !message.proposal && !message.kept) return null;
   return (
-    <div className="grid gap-1 pt-1.5 pl-1">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 pt-1.5 pl-1">
       {message.asked?.map((a) => <AskedNote key={`${a.pair_place} ${a.message_ids[0]}`} asked={a} />)}
       {message.proposal ? <ProposalCard messageId={message.id} proposal={message.proposal} /> : null}
       <KeptNote message={message} />
@@ -94,7 +94,7 @@ function AskedIn({ place }: { place: string }) {
 function Spoken({ id, by, children }: { id: string; by?: string; children: ReactNode }) {
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const soul = useStore((s) => s.souls.find((x) => x.id === (by ?? chat?.main)));
-  if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative">{children}</div></div>;
+  if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative min-w-0">{children}</div></div>;
   return (
     <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none flex w-full items-start gap-2.5 px-4 py-1.5" style={tint(soul)}>
       <BotAvatar soul={soul} size={30} />
@@ -155,15 +155,15 @@ const OneMessage: FC = memo(function OneMessage() {
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
-        <div className={cn("relative max-w-[85%] sm:max-w-[76%]", editing && "w-full")}>
+        <div className={cn("relative min-w-0 max-w-[85%] sm:max-w-[76%]", editing && "w-full")}>
           {atts.length > 0 ? (
-            <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
+            <div className="mb-1.5 flex max-w-full flex-wrap justify-end gap-1.5" data-testid="user-attachments">
               {atts.map((a) => (
                 <UserAttachmentView key={a.handle} att={a} />
               ))}
             </div>
           ) : null}
-          {rawUser?.reply_to ? <div className="flex justify-end"><QuoteLine quoted={rawUser.reply_to} /></div> : null}
+          {rawUser?.reply_to ? <div className="flex min-w-0 max-w-full justify-end"><QuoteLine quoted={rawUser.reply_to} /></div> : null}
           {editing ? (
             <UserEditBox
               initial={markers.text}
@@ -171,7 +171,7 @@ const OneMessage: FC = memo(function OneMessage() {
               onSend={(next) => { setEditing(false); actions.onEditSend(next, atts); }}
             />
           ) : markers.text.trim() || atts.length === 0 ? (
-            <div className="mono-who ms-auto w-fit rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
+            <div className="mono-who ms-auto w-fit max-w-full rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
@@ -191,11 +191,11 @@ const OneMessage: FC = memo(function OneMessage() {
           )}
           {rawUser && (rawUser.route !== undefined || rawUser.about) ? <div className="flex justify-end pt-1"><RouteNote message={rawUser} /><AboutNote message={rawUser} /></div> : null}
           {artifactIds.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+            <div className="mt-1.5 flex max-w-full flex-wrap justify-end gap-1.5">
               {artifactIds.map((id) => (
-                <span key={id} className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
-                  <FolderOpen className="size-3" aria-hidden="true" />
-                  {id}
+                <span key={id} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
+                  <FolderOpen className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{id}</span>
                 </span>
               ))}
             </div>
