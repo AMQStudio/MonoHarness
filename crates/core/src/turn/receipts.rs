@@ -997,3 +997,33 @@ const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
 fn is_gateway_state_capability(capability_id: &str) -> bool {
     GATEWAY_STATE_CAPABILITIES.contains(&capability_id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_receipt_detail_checks_running_job_linearly() {
+        let body = "Laporan penjualan kue nastar selesai, status pembayaran lunas. ".repeat(20_000);
+        let detail = format!(r#"{{"status":200,"len":{},"body":"{body}"}}"#, body.len());
+        let t0 = std::time::Instant::now();
+        assert!(!is_running_job_receipt(Some(&detail)));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(5),
+            "is_running_job_receipt on {} bytes took {:?}",
+            detail.len(),
+            t0.elapsed()
+        );
+
+        let u_body = "\\\\u0041".repeat(200_000);
+        let u_detail = format!(r#"{{"status":200,"len":1200000,"body":"{u_body}"}}"#);
+        let t1 = std::time::Instant::now();
+        assert!(!is_running_job_receipt(Some(&u_detail)));
+        assert!(
+            t1.elapsed() < std::time::Duration::from_secs(5),
+            "is_running_job_receipt on u0041 ({} bytes) took {:?}",
+            u_detail.len(),
+            t1.elapsed()
+        );
+    }
+}
