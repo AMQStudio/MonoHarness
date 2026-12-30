@@ -1801,6 +1801,9 @@ pub async fn apply_action(
             })
         }
         "people.link" | "people.unlink" => {
+            if let Some(reason) = crate::concierge::reject_owner_harness_link(owner, id, input) {
+                return Err(reason);
+            }
             let mut m = input.as_object().cloned().unwrap_or_default();
             if id == "people.unlink" {
                 m.insert("action".to_owned(), json!("link_unlink"));
@@ -1948,6 +1951,9 @@ async fn restore_person(owner: &GatewayOwner, input: &Value) -> Result<(), Strin
 pub(crate) async fn cannot_apply(owner: &GatewayOwner, id: &str, input: &Value) -> Option<String> {
     match id {
         "people.allow" => with_person_allowed(owner, input).await.err(),
+        "people.link" | "people.unlink" => {
+            crate::concierge::reject_owner_harness_link(owner, id, input)
+        }
         _ => None,
     }
 }

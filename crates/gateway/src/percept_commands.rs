@@ -157,16 +157,17 @@ fn link_text(ctx: &CommandContext, actor: &ActorId) -> String {
     let is_id = lang.trim().to_ascii_lowercase().starts_with("id");
     if ctx.is_registered(actor) {
         if is_id {
-            "Akun ini sudah terdaftar. Untuk mengubah atau melepasnya, beri tahu Mono di aplikasi."
+            "Akun ini sudah terdaftar. Kalau kamu pemilik Mono ini, buka aplikasinya dan bilang ke Mono untuk mengubah atau melepasnya."
                 .to_owned()
         } else {
-            "This account is already registered. To change or unlink it, tell Mono in the app."
+            "This account is already registered. If you are the owner of this Mono, open the app and tell Mono to change or unlink it."
                 .to_owned()
         }
     } else if is_id {
-        "Untuk menautkan akun ini sebagai milikmu, buka aplikasi Mono dan beri tahu Mono bahwa akun ini milikmu.".to_owned()
+        "Kalau kamu pemilik Mono ini, buka aplikasinya dan bilang ke Mono bahwa akun ini milikmu."
+            .to_owned()
     } else {
-        "To link this account as yours, open the Mono app and tell Mono that this account is yours."
+        "If you are the owner of this Mono, open the app and tell Mono that this account is yours."
             .to_owned()
     }
 }
@@ -399,12 +400,20 @@ mod tests {
                 if lang == "id" {
                     assert!(text.contains("Mono"), "id text must mention Mono: {text}");
                     assert!(
-                        text.contains("aplikasi"),
-                        "id text must mention aplikasi: {text}"
+                        text.contains("aplikasinya"),
+                        "id text must mention aplikasinya: {text}"
+                    );
+                    assert!(
+                        text.contains("Kalau kamu pemilik Mono ini"),
+                        "id text must address potential customers: {text}"
                     );
                 } else {
                     assert!(text.contains("Mono"), "en text must mention Mono: {text}");
                     assert!(text.contains("app"), "en text must mention app: {text}");
+                    assert!(
+                        text.contains("If you are the owner of this Mono"),
+                        "en text must address potential customers: {text}"
+                    );
                 }
             }
             ctx.registered.insert(ActorId::new("per_helper"));

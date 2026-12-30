@@ -691,85 +691,85 @@ async fn owner_link_refuses_wrong_app_bare_account_group_and_second_owner() {
         .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
         .await;
 
-    // Wrong app name is refused with possible apps listed.
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "link wrong app",
-            json!({
-                "action": "add_account",
-                "actor_id": "owner",
-                "body_id": "nosuchapp",
-                "account_id": "6280000000002",
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("UNKNOWN_APP"));
+    // Wrong app name is refused BEFORE card with possible apps listed.
+    let err = assert_refused_before_card(
+        &env,
+        "link wrong app",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "body_id": "nosuchapp",
+            "account_id": "6280000000002",
+        }),
+    )
+    .await;
+    assert!(err.contains("body-whatsapp"), "expected apps list: {err}");
+
+    // Bare phone with explicit body_id (no matching guest) is refused BEFORE card.
+    let err = assert_refused_before_card(
+        &env,
+        "link bare number on whatsapp",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "body_id": "body-whatsapp",
+            "account_id": "6280000000077",
+        }),
+    )
+    .await;
+    assert!(err.contains("body-whatsapp"), "expected app hint: {err}");
+
+    // Group chat is refused BEFORE card.
+    let err = assert_refused_before_card(
+        &env,
+        "link group chat",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:group:123456@g.us",
+        }),
+    )
+    .await;
+    assert!(err.contains("group"), "expected group refusal: {err}");
+
+    // Second owner by mistake (both via upsert_person and add_account with owner: true) is refused BEFORE card.
+    let err = assert_refused_before_card(
+        &env,
+        "second owner upsert",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "upsert_person",
+            "actor_id": "per_other",
+            "owner": true,
+        }),
+    )
+    .await;
     assert!(
-        detail["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("body-whatsapp")
+        err.contains("second owner"),
+        "expected single-owner refusal: {err}"
     );
 
-    // Bare phone with explicit body_id (no matching guest) is refused instead of silently accepted.
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "link bare number on whatsapp",
-            json!({
-                "action": "add_account",
-                "actor_id": "owner",
-                "body_id": "body-whatsapp",
-                "account_id": "6280000000077",
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("INVALID_ACCOUNT"));
+    let err = assert_refused_before_card(
+        &env,
+        "second owner add_account",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "per_other",
+            "owner": true,
+            "phone": "+6280000000003",
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("second owner"),
+        "expected single-owner refusal: {err}"
+    );
 
-    // Group chat is refused.
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "link group chat",
-            json!({
-                "action": "add_account",
-                "actor_id": "owner",
-                "chat": "wa:group:123456@g.us",
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("GROUP_CHAT_REFUSED"));
-
-    // Second owner by mistake (both via upsert_person and add_account with owner: true) is refused.
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "second owner upsert",
-            json!({
-                "action": "upsert_person",
-                "actor_id": "per_other",
-                "owner": true,
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("SINGLE_OWNER_INVARIANT"));
-
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "second owner add_account",
-            json!({
-                "action": "add_account",
-                "actor_id": "per_other",
-                "owner": true,
-                "phone": "+6280000000003",
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("SINGLE_OWNER_INVARIANT"));
-
-    // Group chat event disguised as a non-group place id is also refused.
+    // Group chat event disguised as a non-group place id is also refused BEFORE card.
     env.emit_from_app(
         &mut wa_w,
         &mut wa_r,
@@ -781,18 +781,21 @@ async fn owner_link_refuses_wrong_app_bare_account_group_and_second_owner() {
         "hi group",
     )
     .await;
-    let (outcome, detail) = env
-        .submit_owner_turn_and_approve(
-            "link disguised group",
-            json!({
-                "action": "add_account",
-                "actor_id": "owner",
-                "chat": "wa:room:999",
-            }),
-        )
-        .await;
-    assert_eq!(outcome, ReceiptOutcome::Refused, "detail: {detail}");
-    assert_eq!(detail["code"], json!("GROUP_CHAT_REFUSED"));
+    let err = assert_refused_before_card(
+        &env,
+        "link disguised group",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:room:999",
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("group"),
+        "expected disguised group refusal: {err}"
+    );
 
     // Phone number linking works without body_id and matches right away on main & second apps.
     let (outcome, detail) = env
@@ -969,5 +972,997 @@ async fn owner_link_works_for_second_assistant_app_and_rejects_guest_callers() {
     );
 
     tg2_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// Helper: submit an owner turn that invokes `cap` with `args` and assert it is refused BEFORE
+/// any approval card is created.
+async fn assert_refused_before_card(env: &Env, marker: &str, cap: &str, args: Value) -> String {
+    crate::settled_events(env.owner.handle()).await;
+    env.clock.advance_by(3_700_000);
+    let before = env
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    env.provider
+        .arm(marker, cap, CONCIERGE_PLACE_ID, &[OWNER_ID], &args);
+    let mut p = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        env.clock.now(),
+        OpaquePayload::from_bytes(marker.as_bytes()),
+    );
+    p.taint = Taint::Trusted;
+    p.addressees = vec![ActorId::new("soul")];
+    env.owner
+        .handle()
+        .try_submit(Input::Percept(Box::new(p)))
+        .expect("submit owner turn");
+
+    let events = wait_receipts(&env.owner, before + 1).await;
+    let pending = env.owner.approvals_pending().await.expect("pending list");
+    assert!(
+        pending.is_empty(),
+        "expected NO approval card for '{marker}', but found pending: {pending:?}"
+    );
+    let last = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Receipt)
+        .expect("refusal receipt");
+    let Some(EventDetail::Receipt { outcome, .. }) = &last.detail else {
+        panic!("expected receipt");
+    };
+    assert_eq!(
+        *outcome,
+        ReceiptOutcome::Refused,
+        "expected Refused before card for '{marker}', got {outcome:?}: {}",
+        String::from_utf8_lossy(last.payload.as_bytes())
+    );
+    String::from_utf8_lossy(last.payload.as_bytes()).into_owned()
+}
+
+/// Helper: submit an owner turn, wait for the pending approval card WITHOUT resolving it yet.
+async fn submit_until_card(
+    env: &Env,
+    marker: &str,
+    args: Value,
+) -> (usize, monoharness_gateway::governance::PendingApprovalEntry) {
+    crate::settled_events(env.owner.handle()).await;
+    env.clock.advance_by(3_700_000);
+    let before = env
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    env.provider.arm(
+        marker,
+        CAP_PEOPLE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &args,
+    );
+    let mut p = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        env.clock.now(),
+        OpaquePayload::from_bytes(marker.as_bytes()),
+    );
+    p.taint = Taint::Trusted;
+    p.addressees = vec![ActorId::new("soul")];
+    env.owner
+        .handle()
+        .try_submit(Input::Percept(Box::new(p)))
+        .expect("submit owner turn");
+    let _ = wait_receipts(&env.owner, before + 1).await;
+    let pending = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let list = env.owner.approvals_pending().await.expect("pending list");
+            if let Some(last) = list.last() {
+                return last.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("expected pending card");
+    (before, pending)
+}
+
+async fn resolve_card(
+    env: &Env,
+    before_receipts: usize,
+    pending: &monoharness_gateway::governance::PendingApprovalEntry,
+) -> (ReceiptOutcome, Value) {
+    let resolved_at = env.clock.advance_by(1_000);
+    let action_id = ActionId::new(&pending.action_id);
+    let h_act = HAct::new(&pending.h_act);
+    let sig = sign_approval_resolution(
+        &env.mac_key,
+        &action_id,
+        &h_act,
+        pending.state_epoch,
+        true,
+        resolved_at,
+    );
+    let res = env
+        .owner
+        .approvals_resolve(ApprovalResolveParams {
+            headers: Waist2Headers::new(format!("resolve-{}", pending.action_id)),
+            action_id,
+            h_act,
+            state_epoch: pending.state_epoch,
+            approved: true,
+            resolver: ActorId::new(OWNER_ID),
+            resolved_at_ms: resolved_at,
+            out_of_band_channel: true,
+            reason: None,
+            signature: Some(sig),
+        })
+        .await
+        .expect("approvals_resolve");
+    assert_eq!(res["applied"], true, "approval resolution failed: {res}");
+
+    let events = wait_receipts(&env.owner, before_receipts + 2).await;
+    let done = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Receipt)
+        .expect("final receipt");
+    let Some(EventDetail::Receipt {
+        outcome,
+        reason_code,
+        ..
+    }) = &done.detail
+    else {
+        panic!("expected receipt detail");
+    };
+    let raw_payload = String::from_utf8_lossy(done.payload.as_bytes());
+    let trimmed = raw_payload.trim();
+    let payload_val: Value = serde_json::from_str(trimmed)
+        .ok()
+        .or_else(|| {
+            trimmed
+                .split_once(": ")
+                .and_then(|(_, rest)| serde_json::from_str(rest.trim()).ok())
+        })
+        .unwrap_or(Value::Null);
+    let mut parsed_detail = payload_val
+        .get("detail")
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or(payload_val);
+    if let Some(code) = reason_code.as_deref()
+        && parsed_detail.get("code").is_none()
+        && let Some(obj) = parsed_detail.as_object_mut()
+    {
+        obj.insert("code".to_owned(), json!(code));
+    }
+    (*outcome, parsed_detail)
+}
+
+/// AMQ-81 (10b #1): `chat` = stranger B and `phone` = owner A must be refused BEFORE any card
+/// appears, and invalid calls (unknown app, group, bare account, unseen local 0-number) must also
+/// be refused BEFORE any card appears.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn conflicting_and_invalid_calls_are_refused_before_card() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+
+    env.emit_from_app(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        "wa:user:6280000000099@s.whatsapp.net",
+        "wa:dm:6280000000099@s.whatsapp.net",
+        "dm",
+        "stranger-b-1",
+        "hi from stranger B",
+    )
+    .await;
+
+    // Conflicting chat (B) vs phone (A) -> refused before any card!
+    let _ = assert_refused_before_card(
+        &env,
+        "conflict chat B phone A",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:dm:6280000000099@s.whatsapp.net",
+            "phone": "+6280000000001",
+        }),
+    )
+    .await;
+    assert!(
+        env.identity
+            .resolve_registered(
+                &BodyId::new("body-whatsapp"),
+                "wa:user:6280000000099@s.whatsapp.net"
+            )
+            .is_none(),
+        "stranger B must never be linked"
+    );
+
+    // Conflicting chat vs account_id -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "conflict chat vs account_id",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:dm:6280000000099@s.whatsapp.net",
+            "account_id": "wa:user:6280000000001@s.whatsapp.net",
+        }),
+    )
+    .await;
+
+    // Unknown app -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "unknown app before card",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "body_id": "nosuchapp",
+            "account_id": "6280000000001",
+        }),
+    )
+    .await;
+
+    // Group chat -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "group chat before card",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:group:123456@g.us",
+        }),
+    )
+    .await;
+
+    // Bare number on explicit app -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "bare number before card",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "body_id": "body-whatsapp",
+            "account_id": "6280000000077",
+        }),
+    )
+    .await;
+
+    // Unseen local 0-number -> refused before card asking for country code.
+    let local_err = assert_refused_before_card(
+        &env,
+        "unseen local 0 number",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "phone": "0812-3000-7777",
+        }),
+    )
+    .await;
+    assert!(
+        local_err.to_ascii_lowercase().contains("country code") || local_err.contains('+'),
+        "must ask for country code: {local_err}"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (10b #1, #3, #5): Card text matches exact linked account for chat, seen local phone,
+/// unseen international `+` phone, and explicit account; `+` number does not match foreign number
+/// with the same ending; unseen phone answer does not say "guest".
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn card_matches_linked_account_and_plus_phone_rejects_foreign_ending() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+    let (mut tg_w, tg_r) = env
+        .connect_app(None, "body-telegram", "telegram", "Telegram", "tg:system")
+        .await;
+
+    // Seen WhatsApp contact.
+    env.emit_from_app(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        "wa:user:6280000000011@s.whatsapp.net",
+        "wa:dm:6280000000011@s.whatsapp.net",
+        "dm",
+        "seen-local-1",
+        "hi seen local",
+    )
+    .await;
+
+    // 1. Seen local 0-number resolves to exact WhatsApp account BEFORE card, and card shows exact account + app.
+    let (before, card) = submit_until_card(
+        &env,
+        "link seen local phone",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "phone": "0800-0000-0011",
+        }),
+    )
+    .await;
+    let card_payload: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
+    assert_eq!(card_payload["body_id"], json!("body-whatsapp"));
+    assert_eq!(
+        card_payload["account_id"],
+        json!("wa:user:6280000000011@s.whatsapp.net")
+    );
+    let (subject, activity) =
+        people_approval_text(&env.owner, &card_payload).expect("bilingual card");
+    let en = activity["en"].running.replace("{subject}", &subject);
+    let id = activity["id"].running.replace("{subject}", &subject);
+    assert_eq!(
+        en,
+        "Count +6280000000011 (WhatsApp) as you, the owner. Whoever holds it can do everything."
+    );
+    assert_eq!(
+        id,
+        "Anggap +6280000000011 (WhatsApp) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["body_id"], json!("body-whatsapp"));
+    assert_eq!(
+        detail["result"]["account_id"],
+        json!("wa:user:6280000000011@s.whatsapp.net")
+    );
+
+    // 2. Unseen international `+` phone: card says all apps, answer says owner as soon as it writes
+    //    (never "guest"), and foreign number with same ending stays guest!
+    let (before, card) = submit_until_card(
+        &env,
+        "link unseen international phone",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "phone": "+65 8123 4567",
+        }),
+    )
+    .await;
+    let card_payload: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
+    assert_eq!(card_payload["body_id"], json!("*"));
+    assert_eq!(card_payload["account_id"], json!("+6581234567"));
+    let (subject, activity) =
+        people_approval_text(&env.owner, &card_payload).expect("unseen phone card");
+    let en = activity["en"].running.replace("{subject}", &subject);
+    let id = activity["id"].running.replace("{subject}", &subject);
+    assert_eq!(
+        en,
+        "Count +6581234567 (all apps) as you, the owner. Whoever holds it can do everything."
+    );
+    assert_eq!(
+        id,
+        "Anggap +6581234567 (semua aplikasi) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["counts_as"], json!("owner"));
+    assert!(
+        !detail.to_string().to_ascii_lowercase().contains("guest"),
+        "answer for unseen linked phone must not say guest: {detail}"
+    );
+    // Exact international number counts as owner:
+    assert_eq!(
+        env.identity.resolve_registered(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6581234567@s.whatsapp.net"
+        ),
+        Some(ActorId::new(OWNER_ID))
+    );
+    // Foreign numbers ending in the same digits MUST stay guest!
+    for foreign in [
+        "wa:user:16581234567@s.whatsapp.net",
+        "wa:user:446581234567@s.whatsapp.net",
+    ] {
+        assert_eq!(
+            env.identity
+                .resolve_registered(&BodyId::new("body-whatsapp"), foreign),
+            None,
+            "foreign number '{foreign}' must NOT match '+6581234567'"
+        );
+    }
+
+    // 3. Explicit account on Telegram: card names exact Telegram account & app, links exact account.
+    let (before, card) = submit_until_card(
+        &env,
+        "link explicit telegram account",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "body_id": "body-telegram",
+            "account_id": "tg:user:555022",
+        }),
+    )
+    .await;
+    let card_payload: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
+    let (subject, activity) =
+        people_approval_text(&env.owner, &card_payload).expect("explicit tg card");
+    assert_eq!(
+        activity["en"].running.replace("{subject}", &subject),
+        "Count tg:user:555022 (Telegram) as you, the owner. Whoever holds it can do everything."
+    );
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["body_id"], json!("body-telegram"));
+    assert_eq!(detail["result"]["account_id"], json!("tg:user:555022"));
+
+    wa_w.shutdown().await.ok();
+    tg_w.shutdown().await.ok();
+    let _ = tg_r;
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (10b #1): If apps or chats change between the card appearing and the owner pressing
+/// Allow, either the exact bound (app, account) is carried out or it is refused with nothing linked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn app_change_between_card_and_press_keeps_bound_or_refuses() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+    let (mut tg_w, mut tg_r) = env
+        .connect_app(None, "body-telegram", "telegram", "Telegram", "tg:system")
+        .await;
+
+    env.emit_from_app(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        "wa:user:6280000000031@s.whatsapp.net",
+        "wa:dm:6280000000031@s.whatsapp.net",
+        "dm",
+        "bound-wa-1",
+        "hi wa",
+    )
+    .await;
+    env.emit_from_app(
+        &mut tg_w,
+        &mut tg_r,
+        2,
+        "tg:user:555031",
+        "tg:dm:555031",
+        "dm",
+        "bound-tg-1",
+        "hi tg",
+    )
+    .await;
+
+    // A) Another WhatsApp instance connects between card and press -> still links the exact bound body-whatsapp!
+    let (before, card) = submit_until_card(
+        &env,
+        "link bound wa while second wa connects",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:dm:6280000000031@s.whatsapp.net",
+        }),
+    )
+    .await;
+    let (mut wa2_w, _wa2_r) = env
+        .connect_app(
+            Some("whatsapp@bot2"),
+            "whatsapp",
+            "whatsapp",
+            "WhatsApp",
+            "wa:system",
+        )
+        .await;
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["body_id"], json!("body-whatsapp"));
+    assert_eq!(
+        detail["result"]["account_id"],
+        json!("wa:user:6280000000031@s.whatsapp.net")
+    );
+    wa2_w.shutdown().await.ok();
+
+    // B) Telegram disconnects between card and press -> MUST refuse and link nothing!
+    let (before, card) = submit_until_card(
+        &env,
+        "link tg then disconnect tg before press",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "tg:dm:555031",
+        }),
+    )
+    .await;
+    drop(tg_w);
+    drop(tg_r);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while env
+            .owner
+            .handle()
+            .router()
+            .connected_bodies()
+            .contains(&BodyId::new("body-telegram"))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("body-telegram disconnected");
+
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(
+        outcome,
+        ReceiptOutcome::Refused,
+        "pressing Allow after bound app disconnected must refuse, got {detail}"
+    );
+    assert!(
+        env.identity
+            .resolve_registered(&BodyId::new("body-telegram"), "tg:user:555031")
+            .is_none(),
+        "nothing may be linked when bound app is gone"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (10b #1): Restart between the card appearing and the owner pressing Allow carries out
+/// the exact bound (app, account).
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn restart_between_card_and_press_links_exact_bound_account() {
+    let dir = tempfile::Builder::new()
+        .prefix("owner-link-restart-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    let id_log = dir.path().join("identity_events.jsonl");
+
+    let base_cfg = crate::fixtures::mock_config("mock-model");
+    write_default_config(&config_path, &base_cfg).expect("default config");
+    let mut raw = std::fs::read_to_string(&config_path).unwrap();
+    raw.push_str("\n[[person]]\nactor_id = \"per_owner\"\nname = \"Owner\"\nowner = true\n");
+    std::fs::write(&config_path, raw).unwrap();
+
+    let mac_key = default_test_approval_mac_key();
+    let boot = |t_ms: u64| {
+        let dir_path = dir.path().to_path_buf();
+        let store_dir = dir.path().join("store");
+        let cfg_p = config_path.clone();
+        let sec_p = secrets_path.clone();
+        let id_p = id_log.clone();
+        async move {
+            let raw_cfg = std::fs::read_to_string(&cfg_p).unwrap();
+            let mut cfg = parse_config_str(&raw_cfg, &cfg_p, &sec_p).expect("parse cfg");
+            cfg.data_dir = Some(dir_path.clone());
+            let clock = Arc::new(VirtualClock::new(Time::from_millis(t_ms)));
+            let owner_actor = ActorId::new(OWNER_ID);
+            let valve_cfg = build_valve_config(cfg.policy_sections());
+            let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, clock.now());
+            snap.known_actors.insert(ActorId::new("soul"));
+            let mut valve =
+                tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
+                    .expect("valve");
+            valve.set_approval_attestation_key(mac_key);
+
+            let identity = Arc::new(
+                IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(id_p))
+                    .expect("identity"),
+            );
+            let seams = GatewaySeams {
+                identity: Some(Arc::clone(&identity)),
+                ..GatewaySeams::default()
+            };
+            let provider = Arc::new(OneShotProvider::new());
+            let secrets = ProviderSecrets::default();
+            let rt = GatewayRuntime::start(
+                cfg.clone(),
+                &secrets,
+                move || {
+                    monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(
+                        store_dir.clone(),
+                    ))
+                    .map_err(|e| monoharness_core::StoreError::Backend(e.to_string()))
+                },
+                monoharness_core::CoreConfig::default(),
+                ValveDoorController::new(valve),
+                GatewayOptions {
+                    seams,
+                    ..runtime_options(&secrets, clock.clone(), Some(provider.clone()))
+                },
+            )
+            .await
+            .expect("start sqlite runtime");
+            let handle = rt.handle();
+            let runlog = RunLog::new(
+                Arc::clone(handle.clock()),
+                handle.diagnostics().clone(),
+                None,
+            );
+            let supervisor = PluginSupervisor::new(
+                handle.clone(),
+                PluginEnvContext {
+                    config_dir: Some(dir_path.clone()),
+                    data_dir: Some(dir_path.clone()),
+                    rbac_enabled: false,
+                    plugin_env: BTreeMap::new(),
+                },
+                Arc::clone(handle.clock()),
+                runlog.clone(),
+                RestartPolicy::default(),
+                Vec::new(),
+            );
+            let owner = Arc::new(GatewayOwner::new(OwnerParams {
+                handle,
+                supervisor,
+                runlog,
+                mode: OwnerMode::Serve,
+                config: cfg,
+                config_path: cfg_p,
+                secrets_path: sec_p,
+                data_dir: dir_path,
+                owner_actor,
+            }));
+            owner.wait_concierge_ready().await;
+            (rt, owner, provider, identity, clock)
+        }
+    };
+
+    // Session 1: guest writes, owner requests link -> card held, then shutdown BEFORE pressing Allow.
+    let (rt1, owner1, provider1, _id1, clock1) = boot(30_000_000).await;
+    let connect_wa = |owner: Arc<GatewayOwner>| async move {
+        let (gw_s, b_s) = tokio::io::duplex(64 * 1024);
+        let (gw_r, gw_w) = tokio::io::split(gw_s);
+        let (b_r, mut b_w) = tokio::io::split(b_s);
+        let mut br = BufReader::new(b_r);
+        let router = owner.handle().router().clone();
+        let ct = tokio::spawn(async move {
+            router
+                .connect_ndjson_stream_for_soul(gw_r, gw_w, None, None, Some("whatsapp"))
+                .await
+        });
+        let mut line = String::new();
+        br.read_line(&mut line).await.unwrap();
+        let req: Value = serde_json::from_str(line.trim()).unwrap();
+        let resp = json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "protocol_version": { "major": 1, "minor": 0 },
+                "body_id": "body-whatsapp",
+                "places": ["wa:system"],
+                "capabilities": [{
+                    "id": "chat.speak",
+                    "description": "send",
+                    "places": ["wa:system"],
+                    "flags": { "communicative": true, "identity_changing": false, "irreversible": false, "kind": "write" },
+                    "typical_latency_ms": 100,
+                    "capability_schema_hash": "0000000000000000"
+                }],
+                "_meta": { "display_name": "WhatsApp" }
+            }
+        });
+        b_w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        b_w.flush().await.unwrap();
+        ct.await.unwrap().expect("wa connected");
+        (b_w, br)
+    };
+    let (mut wa_w1, mut wa_r1) = connect_wa(Arc::clone(&owner1)).await;
+
+    // Emit guest message.
+    let payload =
+        json!({"type":"text","chat_kind":"dm","message_id":"rst-1","text":"hi"}).to_string();
+    let mut gp = Percept::minimal(
+        ActorId::new("wa:user:6280000000044@s.whatsapp.net"),
+        PlaceId::new("wa:dm:6280000000044@s.whatsapp.net"),
+        Audience::new([
+            ActorId::new("wa:user:6280000000044@s.whatsapp.net"),
+            ActorId::new("soul"),
+        ]),
+        clock1.now(),
+        OpaquePayload::from_bytes(payload.as_bytes()),
+    );
+    gp.addressees = vec![ActorId::new("soul")];
+    let req = Waist2Request::new(
+        Some(RpcId::Int(1)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("idem-rst-1"), gp),
+    );
+    wa_w1
+        .write_all(format!("{}\n", serde_json::to_string(&req).unwrap()).as_bytes())
+        .await
+        .unwrap();
+    wa_w1.flush().await.unwrap();
+    let mut ack = String::new();
+    wa_r1.read_line(&mut ack).await.unwrap();
+
+    // Ask to link -> card appears.
+    crate::settled_events(owner1.handle()).await;
+    provider1.arm(
+        "link across restart",
+        CAP_PEOPLE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:dm:6280000000044@s.whatsapp.net",
+        }),
+    );
+    let mut op = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        clock1.now(),
+        OpaquePayload::from_bytes(b"link across restart"),
+    );
+    op.taint = Taint::Trusted;
+    op.addressees = vec![ActorId::new("soul")];
+    owner1
+        .handle()
+        .try_submit(Input::Percept(Box::new(op)))
+        .unwrap();
+    let pending1 = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let list = owner1.approvals_pending().await.unwrap();
+            if let Some(last) = list.last() {
+                return last.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("pending card before restart");
+    let card1_val: Value = serde_json::from_str(&pending1.canonical_payload_utf8).unwrap();
+    assert_eq!(card1_val["body_id"], json!("body-whatsapp"));
+    assert_eq!(
+        card1_val["account_id"],
+        json!("wa:user:6280000000044@s.whatsapp.net")
+    );
+    wa_w1.shutdown().await.ok();
+    rt1.shutdown().await;
+
+    // Session 2: restart on the SAME hot.db, reconnect WhatsApp, approve the replayed card!
+    let (rt2, owner2, _provider2, id2, clock2) = boot(30_005_000).await;
+    let (mut wa_w2, _wa_r2) = connect_wa(Arc::clone(&owner2)).await;
+    let pending2 = owner2
+        .approvals_pending()
+        .await
+        .expect("pending after restart");
+    let card2 = pending2
+        .iter()
+        .find(|p| p.action_id == pending1.action_id)
+        .expect("pending approval card must survive restart");
+    let before2 = owner2
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+
+    let resolved_at = clock2.advance_by(1_000);
+    let action_id = ActionId::new(&card2.action_id);
+    let h_act = HAct::new(&card2.h_act);
+    let sig = sign_approval_resolution(
+        &mac_key,
+        &action_id,
+        &h_act,
+        card2.state_epoch,
+        true,
+        resolved_at,
+    );
+    let res = owner2
+        .approvals_resolve(ApprovalResolveParams {
+            headers: Waist2Headers::new("resolve-after-restart"),
+            action_id,
+            h_act,
+            state_epoch: card2.state_epoch,
+            approved: true,
+            resolver: ActorId::new(OWNER_ID),
+            resolved_at_ms: resolved_at,
+            out_of_band_channel: true,
+            reason: None,
+            signature: Some(sig),
+        })
+        .await
+        .expect("resolve after restart");
+    assert_eq!(res["applied"], true, "res: {res}");
+    let _ = wait_receipts(&owner2, before2 + 1).await;
+
+    assert_eq!(
+        id2.resolve_registered(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6280000000044@s.whatsapp.net"
+        ),
+        Some(ActorId::new(OWNER_ID)),
+        "exact bound account must be linked after restart + approval"
+    );
+    wa_w2.shutdown().await.ok();
+    rt2.shutdown().await;
+}
+
+/// AMQ-81 (10b #2): Other paths to owner rights (`upsert_person` with accounts on owner,
+/// `link_initiate`/`link_verify` involving owner, `system.config_set` writing `person.*`,
+/// `harness.change` `people.link` / `config.person.*`) must be refused with a hint, while CLI/web
+/// governance links still work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn other_owner_escalation_paths_are_refused_while_cli_links_work() {
+    let env = Env::new(true).await;
+    let (mut wa_w, _wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+
+    // 1. upsert_person with accounts on owner -> refused before card, hint names add_account.
+    let err = assert_refused_before_card(
+        &env,
+        "upsert owner accounts",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "upsert_person",
+            "actor_id": OWNER_ID,
+            "accounts": [{ "body_id": "body-whatsapp", "account_id": "wa:user:6280000000051@s.whatsapp.net" }],
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("add_account"),
+        "expected add_account hint: {err}"
+    );
+
+    // 2. link_initiate where primary is owner (via owner's existing account) -> refused before card.
+    let _ = env
+        .submit_owner_turn_and_approve(
+            "seed owner primary account",
+            json!({
+                "action": "add_account",
+                "actor_id": "owner",
+                "body_id": "body-whatsapp",
+                "account_id": "wa:user:6280000000050@s.whatsapp.net",
+            }),
+        )
+        .await;
+    let err = assert_refused_before_card(
+        &env,
+        "link_initiate involving owner",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "link_initiate",
+            "primary_body": "body-whatsapp",
+            "primary_account": "wa:user:6280000000050@s.whatsapp.net",
+            "secondary_body": "body-whatsapp",
+            "secondary_account": "wa:user:6280000000052@s.whatsapp.net",
+            "emit_nonces": true,
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("add_account"),
+        "expected add_account hint: {err}"
+    );
+
+    // 3. CLI / governance link_initiate still works for owner, and system.people_manage link_verify
+    //    refuses to complete an owner challenge!
+    let cli_now = env.clock.now();
+    let cli_ch = env
+        .identity
+        .initiate_bilateral_challenge(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6280000000050@s.whatsapp.net",
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6280000000053@s.whatsapp.net",
+            cli_now,
+        )
+        .expect("CLI bilateral initiate must keep working");
+    let err = assert_refused_before_card(
+        &env,
+        "link_verify involving owner",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "link_verify",
+            "challenge": cli_ch.challenge_id,
+            "nonce1": cli_ch.nonce_1,
+            "nonce2": cli_ch.nonce_2,
+            "owner_confirmed": true,
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("add_account"),
+        "expected add_account hint: {err}"
+    );
+    // CLI verify itself still works within the challenge TTL:
+    let linked_actor = env
+        .identity
+        .verify_bilateral_challenge(
+            &cli_ch.challenge_id,
+            &cli_ch.nonce_1,
+            &cli_ch.nonce_2,
+            true,
+            monoharness_protocol::Time(cli_now.0 + 1_000),
+        )
+        .expect("CLI bilateral verify must keep working");
+    assert_eq!(linked_actor.as_str(), OWNER_ID);
+
+    // 4. system.config_set writing person.* -> refused before card.
+    let err = assert_refused_before_card(
+        &env,
+        "config_set person.accounts",
+        monoharness_gateway::CAP_CONFIG_SET,
+        json!({
+            "person.accounts": ["wa:user:6280000000054@s.whatsapp.net"],
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("people_manage"),
+        "expected people_manage hint: {err}"
+    );
+
+    // 5. harness.change people.link targeting owner -> refused without proposal card.
+    let err = assert_refused_before_card(
+        &env,
+        "harness.change people.link owner",
+        monoharness_gateway::CAP_HARNESS_CHANGE,
+        json!({
+            "changes": [{
+                "id": "people.link",
+                "input": {
+                    "action": "add_account",
+                    "actor_id": "owner",
+                    "phone": "+6280000000055",
+                }
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("people_manage") || err.contains("add_account"),
+        "expected people_manage hint: {err}"
+    );
+
+    // 6. harness.change config.person.owner -> refused.
+    let err = assert_refused_before_card(
+        &env,
+        "harness.change config.person.owner",
+        monoharness_gateway::CAP_HARNESS_CHANGE,
+        json!({
+            "changes": [{
+                "id": "config.person.owner",
+                "input": { "value": true }
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("people_manage"),
+        "expected people_manage hint: {err}"
+    );
+
+    wa_w.shutdown().await.ok();
     env.rt.shutdown().await;
 }

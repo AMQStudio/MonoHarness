@@ -63,12 +63,23 @@ fn wanted_settings(
     Ok(flattened)
 }
 
-/// Why this call cannot work, known before the owner is asked: a setting that does not exist.
+fn is_person_config_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    lower == "person" || lower.starts_with("person.")
+}
+
+/// Why this call cannot work, known before the owner is asked: a setting that does not exist,
+/// or a `person` key that must go through `system.people_manage`.
 pub(crate) fn unknown_setting(action: &monoharness_protocol::Action) -> Option<String> {
     if action.capability_id.as_str() != CAP_CONFIG_SET {
         return None;
     }
     let wanted = wanted_settings(action.payload.as_bytes()).ok()?;
+    if let Some(key) = wanted.keys().find(|k| is_person_config_key(k)) {
+        return Some(format!(
+            "cannot edit '{key}' via system.config_set; use system.people_manage instead"
+        ));
+    }
     let unknown = (wanted.keys())
         .find(|key| find_setting(key).is_none() && !is_secret_key_for_concierge(key))?;
     Some(format!("unknown configuration key '{unknown}'"))
@@ -105,6 +116,18 @@ pub(super) async fn handle_config_set(
     for (key, val) in &flattened {
         if is_secret_key_for_concierge(key) {
             return secret_write_refusal(key);
+        }
+        if is_person_config_key(key) {
+            return refuse(
+                "PERSON_CONFIG_FORBIDDEN",
+                json!({
+                    "code": "PERSON_CONFIG_FORBIDDEN",
+                    "key": key,
+                    "message": format!(
+                        "cannot edit '{key}' via system.config_set; use system.people_manage instead"
+                    ),
+                }),
+            );
         }
 
         let Some(desc) = find_setting(key) else {
@@ -177,6 +200,11 @@ pub(super) async fn handle_config_set(
 
 /// Why the setting `key` cannot have `value`; `None` when it can, or is not set in this way.
 pub(super) fn not_valid(key: &str, value: &Value) -> Option<String> {
+    if is_person_config_key(key) {
+        return Some(format!(
+            "cannot edit '{key}' via config; use system.people_manage instead"
+        ));
+    }
     let setting = find_setting(key).filter(|s| !matches!(s.kind, SettingKind::Secret { .. }))?;
     let fault = validate_setting_value(&setting, key, value).err()?;
     Some(

@@ -292,6 +292,8 @@ struct IdentityInner {
     owner_accounts: BTreeSet<(BodyId, String)>,
     /// Explicitly configured owner `ActorId`s.
     owner_actors: BTreeSet<ActorId>,
+    /// Static `[[person]]` configuration snapshot.
+    persons: Vec<PersonMappingConfig>,
     /// People who may only do what the owner says.
     limited: BTreeSet<ActorId>,
     /// People the owner allows nothing any more.
@@ -311,6 +313,7 @@ struct IdentityInner {
 
 impl IdentityInner {
     fn put_persons(&mut self, persons: &[PersonMappingConfig]) {
+        self.persons = persons.to_vec();
         self.config_map.clear();
         self.owner_accounts.clear();
         self.owner_actors.clear();
@@ -376,6 +379,7 @@ impl IdentityResolver {
             config_map: BTreeMap::new(),
             owner_accounts: BTreeSet::new(),
             owner_actors: BTreeSet::new(),
+            persons: Vec::new(),
             limited: BTreeSet::new(),
             shut_out: BTreeSet::new(),
             active_links: BTreeMap::new(),
@@ -757,6 +761,31 @@ impl IdentityResolver {
             );
         }
         guest_actor
+    }
+
+    /// Returns a snapshot of configured `[[person]]` entries.
+    #[must_use]
+    pub fn persons_snapshot(&self) -> Vec<PersonMappingConfig> {
+        self.inner.read_unpoisoned("identity lock").persons.clone()
+    }
+
+    /// Returns `true` when `(body_id, account_id)` has an active non-revoked runtime link.
+    #[must_use]
+    pub fn has_active_link(&self, body_id: &BodyId, account_id: &str) -> bool {
+        self.inner
+            .read_unpoisoned("identity lock")
+            .active_links
+            .contains_key(&(body_id.clone(), account_id.to_owned()))
+    }
+
+    /// Returns `true` when challenge `challenge_id` involves any owner actor on either side.
+    #[must_use]
+    pub fn challenge_involves_owner(&self, challenge_id: &str) -> bool {
+        let st = self.inner.read_unpoisoned("identity lock");
+        st.challenges.get(challenge_id).is_some_and(|ch| {
+            st.owner_actors.contains(&ch.primary_actor)
+                || st.owner_actors.contains(&ch.secondary_actor)
+        })
     }
 
     /// Returns a snapshot of recorded `(body_id, raw_account_id)` guest aliases.

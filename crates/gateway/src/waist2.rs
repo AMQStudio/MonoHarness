@@ -619,6 +619,10 @@ struct RouterState {
     /// Optional persistence path so background completion correlation survives a
     /// gateway/server restart while the plugin job is still running.
     background_origins_path: Option<std::path::PathBuf>,
+    /// Group or channel places seen from connected apps (including non-standard place ids).
+    group_places: BTreeSet<String>,
+    /// Private-chat `(body_id, raw_account_id)` senders seen per place.
+    place_senders: BTreeMap<String, Vec<(BodyId, String)>>,
     /// The plugin each body belongs to.
     body_plugins: BTreeMap<BodyId, String>,
     /// What each body calls its actions' place when no context is set, by language.
@@ -1496,6 +1500,38 @@ impl BodyRouter {
             }
         }
         matched.cloned()
+    }
+
+    /// Records a place as a multi-person group or channel chat.
+    pub(crate) fn note_group_place(&self, place: &str) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .group_places
+            .insert(place.to_owned());
+    }
+
+    /// Snapshot of known group/channel places seen on connected apps.
+    #[must_use]
+    pub(crate) fn group_places_snapshot(&self) -> BTreeSet<String> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .group_places
+            .clone()
+    }
+
+    /// Snapshot of private-chat `(body_id, raw_account_id)` senders seen per place.
+    #[must_use]
+    pub(crate) fn place_senders_snapshot(&self) -> BTreeMap<String, Vec<(BodyId, String)>> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .place_senders
+            .clone()
+    }
+
+    /// Returns the wired identity resolver seam, if any.
+    #[must_use]
+    pub(crate) fn identity_seam(&self) -> Option<Arc<crate::identity::IdentityResolver>> {
+        self.seams.identity.clone()
     }
 
     /// Returns metadata for all currently connected bodies, sorted by body id.

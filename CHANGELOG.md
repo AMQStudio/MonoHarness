@@ -59,15 +59,20 @@
 - Inbound Waist-2 requests from an app now wait in bounded FIFO order until the app finishes
   `body/discover` registration (body id, assistant binding, places, and commands), while JSON-RPC
   responses pass through immediately; failed or overflowing early requests are rejected with
-  back-pressure so the app re-delivers them. Inbound handlers require a non-optional `BodyId`,
-  preventing raw sender addresses, misrouted second-assistant messages, and duplicate events on
-  restart (AMQ-80).
-- `system.people_manage` (`add_account` / `remove_account`) now accepts `actor_id: "owner"` plus
-  either a chat id from `chats.read` (`chat`) or a phone number (`phone`), resolving the app and
-  account automatically, validating explicit `(body_id, account_id)` pairs instead of silently
-  accepting wrong values, refusing group chats and non-owner/other-assistant callers, reading back
-  who the account counts as after the live reload, and rendering bilingual (`en`/`id`) owner
-  permission cards that state full owner rights. Its description is shortened to one sentence, and
+  back-pressure so the app re-delivers them, and an EOF or read error during registration drops
+  pending RPCs at once and cleans up any late registration so reconnects succeed. Inbound handlers
+  require a non-optional `BodyId`, preventing raw sender addresses, misrouted second-assistant
+  messages, and duplicate events on restart (AMQ-80).
+- `system.people_manage` (`add_account` / `remove_account`) now resolves and binds the exact
+  `(app, account)` through a single resolver before the permission card appears, refuses
+  conflicting (`chat`, `phone`, `account_id`, `body_id`) or invalid calls before any card is shown,
+  executes that exact bound account after Allow (even across restarts, or refuses without linking
+  if it can no longer match), preserves leading `+` / `00` on unseen international phones while
+  requiring a country code for unseen local numbers, restricts model owner-account linking to
+  `add_account` / `remove_account` (refusing owner escalation via `upsert_person`, `link_initiate`,
+  `link_verify`, `system.config_set` `person.*`, and `harness.change`), reads back the resolved
+  status without calling unseen numbers "guest", and renders bilingual (`en`/`id`) owner permission
+  cards showing the bound account and app. Its description is shortened to one sentence, and
   `/link` now gives plain bilingual instructions to tell Mono in the app without naming removed
   pages or commands (AMQ-81).
 - Caller identity, conversation place, and role across concierge and workspace capabilities now come

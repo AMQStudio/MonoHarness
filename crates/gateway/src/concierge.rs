@@ -43,6 +43,9 @@ mod harness_change;
 mod interaction_request;
 pub(crate) mod open_groups;
 mod people_manage;
+pub(crate) use people_manage::{
+    PeopleResolveEnv, prepare_people_manage_action, reject_owner_harness_link,
+};
 pub use people_manage::{people_approval_text, persons_patch_json};
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;

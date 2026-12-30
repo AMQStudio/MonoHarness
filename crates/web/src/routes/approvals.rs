@@ -104,6 +104,12 @@ pub(super) fn approval_request(
     } else {
         (subject, text.activity)
     };
+    let mut arguments = arguments;
+    if capability_id == "system.people_manage"
+        && let Some(fields) = arguments.as_object_mut()
+    {
+        fields.remove("app_label");
+    }
     let context = chosen.map(ContextText::Chosen).or_else(|| {
         (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))
     });

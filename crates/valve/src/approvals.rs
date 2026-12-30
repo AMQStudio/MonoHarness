@@ -615,6 +615,20 @@ fn format_rbac_approval_summary(payload: &[u8]) -> String {
     }
 }
 
+fn display_account_for_summary(body_id: &str, account_id: &str) -> String {
+    if body_id == "*" {
+        return account_id.to_owned();
+    }
+    if let Some((before_at, _)) = account_id.split_once('@') {
+        let user = before_at.rsplit(':').next().unwrap_or(before_at);
+        let digits = user.trim_start_matches('+');
+        if digits.len() >= 7 && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("+{digits}");
+        }
+    }
+    account_id.to_owned()
+}
+
 fn format_people_approval_summary(payload: &[u8]) -> String {
     let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(payload)
     else {
@@ -634,44 +648,44 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     let targets_owner = actor.eq_ignore_ascii_case("owner")
         || actor == "per_owner"
         || obj.get("owner").and_then(serde_json::Value::as_bool) == Some(true);
-    let target = ["phone", "chat", "account_id"].iter().find_map(|k| {
-        obj.get(*k)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    });
-    let app = obj
+    let body_id = obj
         .get("body_id")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if targets_owner && let Some(target) = target {
-        let where_text = match app {
-            Some("*") | None => String::new(),
-            Some(app) => format!(" ({app})"),
+    let account_id = obj
+        .get("account_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let app_label = obj
+        .get("app_label")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Canonical pre-resolved owner account link / unlink: read ONLY `(body_id, account_id, app_label)`
+    // so the summary can never diverge from the bound action.
+    if targets_owner && let (Some(bid), Some(acct)) = (body_id, account_id) {
+        let display = display_account_for_summary(bid, acct);
+        let app = if bid == "*" {
+            "all apps"
+        } else {
+            app_label.unwrap_or(bid)
         };
         if action == "add_account" {
             return sanitize_approval_summary(&format!(
-                "Make {target}{where_text} count as the owner — whoever has it can do everything"
+                "Count {display} ({app}) as you, the owner. Whoever holds it can do everything."
             ));
         }
         if action == "remove_account" {
             return sanitize_approval_summary(&format!(
-                "Unlink {target}{where_text} from the owner account"
+                "Unlink {display} ({app}) from your owner account."
             ));
         }
     }
     let mut parts = Vec::new();
-    for field in [
-        "action",
-        "op",
-        "actor_id",
-        "name",
-        "chat",
-        "phone",
-        "body_id",
-        "account_id",
-    ] {
+    for field in ["action", "op", "actor_id", "name", "body_id", "account_id"] {
         if let Some(serde_json::Value::String(v)) = obj.get(field) {
             let trimmed = v.trim();
             if !trimmed.is_empty() {

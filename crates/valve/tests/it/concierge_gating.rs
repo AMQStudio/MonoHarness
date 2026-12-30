@@ -792,19 +792,31 @@ fn manage_capabilities_allow_owner_list_keep_mutations_held_and_refuse_guests() 
 
     let owner_link_summary = requires_mandatory_owner_approval(
         "system.people_manage",
-        br#"{"action":"add_account","actor_id":"owner","phone":"+6280000000001","body_id":"body-whatsapp"}"#,
+        br#"{"action":"add_account","actor_id":"per_owner","owner":true,"body_id":"body-whatsapp","account_id":"wa:user:6280000000001@s.whatsapp.net","app_label":"WhatsApp"}"#,
     )
     .expect("owner add_account requires approval");
-    assert!(owner_link_summary.contains("+6280000000001"));
-    assert!(owner_link_summary.contains("body-whatsapp"));
-    assert!(owner_link_summary.contains("owner"));
-    assert!(owner_link_summary.contains("everything"));
+    assert_eq!(
+        owner_link_summary,
+        "Count +6280000000001 (WhatsApp) as you, the owner. Whoever holds it can do everything."
+    );
+
+    let owner_all_apps_summary = requires_mandatory_owner_approval(
+        "system.people_manage",
+        br#"{"action":"add_account","actor_id":"per_owner","owner":true,"body_id":"*","account_id":"+6280000000005","app_label":"all apps"}"#,
+    )
+    .expect("owner all-apps add_account requires approval");
+    assert_eq!(
+        owner_all_apps_summary,
+        "Count +6280000000005 (all apps) as you, the owner. Whoever holds it can do everything."
+    );
 
     let owner_unlink_summary = requires_mandatory_owner_approval(
         "system.people_manage",
-        br#"{"action":"remove_account","actor_id":"owner","chat":"tg:dm:555001"}"#,
+        br#"{"action":"remove_account","actor_id":"per_owner","owner":true,"body_id":"body-telegram","account_id":"tg:user:555001","app_label":"Telegram"}"#,
     )
     .expect("owner remove_account requires approval");
-    assert!(owner_unlink_summary.contains("tg:dm:555001"));
-    assert!(owner_unlink_summary.to_ascii_lowercase().contains("unlink"));
+    assert_eq!(
+        owner_unlink_summary,
+        "Unlink tg:user:555001 (Telegram) from your owner account."
+    );
 }

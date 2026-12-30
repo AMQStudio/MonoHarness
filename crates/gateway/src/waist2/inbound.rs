@@ -338,6 +338,22 @@ impl BodyRouter {
         // An unregistered account that claims a reserved id (owner, person, `soul`, `core`) is
         // pseudonymized like any other guest, so a body can never speak as the owner or the core.
         let raw_actor = percept.actor.clone();
+        let group_msg = is_group_message(&percept);
+        if crate::concierge::chats::is_connected_app(percept.place.as_str()) {
+            let mut st = self.inner.lock_unpoisoned("router lock");
+            if group_msg {
+                st.group_places.insert(percept.place.as_str().to_owned());
+            } else {
+                let entry = st
+                    .place_senders
+                    .entry(percept.place.as_str().to_owned())
+                    .or_default();
+                let pair = (body_id.clone(), raw_actor.as_str().to_owned());
+                if !entry.contains(&pair) {
+                    entry.push(pair);
+                }
+            }
+        }
         let claims_reserved_actor = self
             .command_ctx
             .read_unpoisoned("command ctx lock")
@@ -785,7 +801,7 @@ fn reply_when_heard(
 
 fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
     serde_json::from_slice::<Value>(percept.payload.as_bytes())
-        .is_ok_and(|message| message["chat_kind"].as_str() == Some("group"))
+        .is_ok_and(|message| matches!(message["chat_kind"].as_str(), Some("group" | "channel")))
 }
 
 #[cfg(test)]
