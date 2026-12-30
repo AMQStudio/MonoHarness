@@ -132,6 +132,7 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
     matches!(
         capability_id,
         CAP_HARNESS_CHANGE
+            | CAP_HARNESS_STATE
             | CAP_ASSISTANT_ASK
             | CAP_ASSISTANT_HAND_OVER
             | CAP_MEMORY_SEARCH
@@ -142,6 +143,17 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_SOUL_MANAGE
             | CAP_PLUGIN_WRITE
             | CAP_BOARD_MANAGE
+            | CAP_SKILL_READ
+            | CAP_CONFIG_INSPECT
+            | CAP_STATUS_DIAGNOSE
+            | CAP_CONFIG_SET
+            | CAP_PLUGIN_MANAGE
+            | CAP_PLUGIN_CONFIG
+            | CAP_INTERACTION_REQUEST
+            | CAP_RBAC_MANAGE
+            | CAP_PEOPLE_MANAGE
+            | CAP_SCHEDULE_MANAGE
+            | CAP_SUBSCRIPTION_INFO
     )
 }
 
@@ -465,7 +477,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ),
         ),
         with_arguments(
-            json!({ "slug": "string", "soul_id?": "string" }),
+            json!({ "slug": "string" }),
             &[],
             make_descriptor(
                 CAP_SKILL_READ,
@@ -830,16 +842,30 @@ async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
         .handle()
         .router()
         .take_action_provenance(&call.action_id);
-    let (outcome, reason_code, detail) = crate::changes::done_by(
-        prov.as_ref().map(|p| p.soul_id.as_str()),
-        execute_concierge_action_with_provenance(
-            owner,
-            call.capability_id.as_str(),
-            call.payload.as_bytes(),
-            prov.as_ref(),
-        ),
-    )
-    .await;
+    let (outcome, reason_code, detail) =
+        if needs_provenance(call.capability_id.as_str()) && prov.is_none() {
+            refuse(
+                "FORBIDDEN",
+                json!({
+                    "code": "FORBIDDEN",
+                    "message": format!(
+                        "{} requires verified caller provenance",
+                        call.capability_id.as_str()
+                    ),
+                }),
+            )
+        } else {
+            crate::changes::done_by(
+                prov.as_ref().map(|p| p.soul_id.as_str()),
+                execute_concierge_action_with_provenance(
+                    owner,
+                    call.capability_id.as_str(),
+                    call.payload.as_bytes(),
+                    prov.as_ref(),
+                ),
+            )
+            .await
+        };
     let receipt = Receipt {
         action_id: call.action_id,
         capability_id: call.capability_id,
@@ -907,7 +933,7 @@ async fn execute_concierge_action_with_provenance(
             handle_schedule_manage(owner, payload, taint).await
         }
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
-        CAP_SKILL_READ => handle_skill_read(owner, payload).await,
+        CAP_SKILL_READ => handle_skill_read(owner, payload, prov).await,
         CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER => {
             let payload: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
             if capability_id == CAP_ASSISTANT_ASK {

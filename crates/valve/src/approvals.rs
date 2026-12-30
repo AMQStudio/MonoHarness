@@ -342,6 +342,7 @@ pub const CONCIERGE_READONLY_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
     "system.subscription_info",
+    "harness.state",
 ];
 
 /// Returns `true` when `capability_id` is one of the built-in read-only Gateway config

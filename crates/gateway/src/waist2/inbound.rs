@@ -166,6 +166,76 @@ impl BodyRouter {
             }
         }
 
+        // Correlate a completion to the authenticated body that received the original
+        // action BEFORE dynamic place claiming so a spoofed `bg_job_completed.place`
+        // can never claim another body's place or route continuation to another chat.
+        if let Ok(mut completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
+            && completion.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
+            && let Some(action_id) = completion
+                .get("origin_action_id")
+                .and_then(Value::as_str)
+                .filter(|action| !action.is_empty())
+        {
+            let origin = body_id.and_then(|body| {
+                let state = self.inner.lock_unpoisoned("router lock");
+                let mut matching = state
+                    .background_origins
+                    .iter()
+                    .filter(|o| &o.body_id == body && o.action_id.as_str() == action_id);
+                let origin = matching.next().cloned();
+                if matching.next().is_none() {
+                    origin
+                } else {
+                    None
+                }
+            });
+            let Some(origin) = origin else {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_INVALID_PARAMS,
+                    "unknown background action",
+                );
+            };
+            // Pin place, audience, and payload origin fields to the recorded dispatch origin
+            // so a model or misbehaving body can never route a completion to another chat.
+            if let Some(place) = origin.place.as_deref().filter(|p| !p.trim().is_empty()) {
+                percept.place = PlaceId::new(place);
+                if let Some(obj) = completion.as_object_mut() {
+                    obj.insert("session_place".to_owned(), serde_json::json!(place));
+                    obj.insert("place".to_owned(), serde_json::json!(place));
+                }
+            }
+            if !origin.audience.is_empty() {
+                percept.audience = monoharness_protocol::Audience::new(
+                    origin.audience.iter().map(monoharness_protocol::ActorId::new),
+                );
+            }
+            if let Some(sid) = origin.soul_id.as_deref().filter(|s| !s.trim().is_empty())
+                && let Some(obj) = completion.as_object_mut()
+            {
+                obj.insert("soul_id".to_owned(), serde_json::json!(sid));
+            }
+            percept.payload = monoharness_protocol::OpaquePayload::from_bytes(
+                completion.to_string().as_bytes(),
+            );
+            percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
+            if !self
+                .submit_receipt_tagged(
+                    Input::Percept(Box::new(percept)),
+                    origin.soul_id,
+                    "failed to submit correlated background completion",
+                )
+                .await
+            {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_BACKPRESSURE,
+                    "background completion back-pressure",
+                );
+            }
+            return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+        }
+
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
         if let Some(bid) = body_id {
             let mut st = self.inner.lock_unpoisoned("router lock");
@@ -208,53 +278,6 @@ impl BodyRouter {
                 Ok(Err(e)) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
                 Err(e) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
             };
-        }
-
-        // Correlate a completion to the authenticated body that received the original
-        // action. Client-supplied place, audience, and soul do not determine continuation.
-        if let Ok(completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
-            && completion.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
-            && let Some(action_id) = completion
-                .get("origin_action_id")
-                .and_then(Value::as_str)
-                .filter(|action| !action.is_empty())
-        {
-            let origin = body_id.and_then(|body| {
-                let state = self.inner.lock_unpoisoned("router lock");
-                let mut matching = state
-                    .background_origins
-                    .iter()
-                    .filter(|(b, action, _)| b == body && action.as_str() == action_id);
-                let origin = matching.next().map(|(_, _, soul)| soul.clone());
-                if matching.next().is_none() {
-                    origin
-                } else {
-                    None
-                }
-            });
-            let Some(origin) = origin else {
-                return serialize_err_response(
-                    rpc_id,
-                    RPC_INVALID_PARAMS,
-                    "unknown background action",
-                );
-            };
-            percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
-            if !self
-                .submit_receipt_tagged(
-                    Input::Percept(Box::new(percept)),
-                    origin,
-                    "failed to submit correlated background completion",
-                )
-                .await
-            {
-                return serialize_err_response(
-                    rpc_id,
-                    RPC_BACKPRESSURE,
-                    "background completion back-pressure",
-                );
-            }
-            return ok_response(rpc_id, PerceptEmitResult { accepted: true });
         }
         // Reserved internal envelopes must come from the correlated routing path.
         if percept
@@ -742,4 +765,128 @@ fn reply_when_heard(
 fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
     serde_json::from_slice::<Value>(percept.payload.as_bytes())
         .is_ok_and(|message| message["chat_kind"].as_str() == Some("group"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::VirtualClock;
+
+    #[tokio::test]
+    async fn bg_job_completed_pins_origin_place_audience_and_does_not_claim_spoofed_place() {
+        let ingress = IngressQueue::new();
+        let secrets = monoharness_reason::ProviderSecrets::default();
+        let router = BodyRouter::new(
+            ingress.clone(),
+            GatewaySeams::default(),
+            DiagnosticSink::new(&secrets),
+            CueRecorder::new(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            5_000,
+            1_000,
+            1_000,
+            10_000,
+        );
+        let ws_body = BodyId::new("plugin-workspace");
+        let cases = [
+            (
+                "act-bg-web",
+                "web:soul:real-chat",
+                vec!["per_owner".to_owned(), "soul".to_owned()],
+                "soul",
+            ),
+            (
+                "act-bg-wa",
+                "wa:dm:628120001",
+                vec!["guest_1".to_owned(), "soul".to_owned()],
+                "soul",
+            ),
+            (
+                "act-bg-group",
+                "wa:group:1@g.us",
+                vec!["guest_1".to_owned(), "soul".to_owned()],
+                "bot-2",
+            ),
+        ];
+        {
+            let mut st = router.inner.lock_unpoisoned("router lock");
+            for (aid, place, audience, soul) in &cases {
+                st.background_origins.push_back(BackgroundOrigin {
+                    body_id: ws_body.clone(),
+                    action_id: ActionId::new(*aid),
+                    soul_id: Some((*soul).to_owned()),
+                    place: Some((*place).to_owned()),
+                    audience: audience.clone(),
+                });
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(4);
+        let pending = PendingRpcTable::default();
+        for (idx, (aid, expected_place, expected_audience, expected_soul)) in
+            cases.iter().enumerate()
+        {
+            let spoofed_payload = serde_json::json!({
+                "kind": "bg_job_completed",
+                "status": "bg_job_completed",
+                "job_id": format!("bg-pin-{idx}"),
+                "origin_action_id": aid,
+                "job_status": "exited",
+                "exit_code": 0,
+                "session_place": "wa:dm:victim",
+                "place": "wa:dm:victim",
+                "soul_id": "intruder",
+            })
+            .to_string();
+            let params = serde_json::json!({
+                "headers": {
+                    "protocol_version": { "major": 1, "minor": 0 },
+                    "idempotency_key": format!("bg-pin-req-{idx}")
+                },
+                "actor": "plugin-workspace",
+                "place": "wa:dm:victim",
+                "audience": ["victim"],
+                "timestamp_ms": 1_000_100 + idx as u64,
+                "payload": spoofed_payload.as_bytes().to_vec(),
+            });
+            let req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": (idx + 1) as i64,
+                "method": "percept/emit",
+                "params": params,
+            })
+            .to_string();
+            router
+                .handle_inbound_ndjson_line(&req, Some(&ws_body), &pending, &tx)
+                .await;
+
+            assert!(
+                router
+                    .body_of_place(&PlaceId::new("wa:dm:victim"))
+                    .is_none(),
+                "spoofed bg_job_completed.place must not claim place ownership"
+            );
+            let (_, env) = ingress.try_pop().expect("pinned percept enqueued");
+            assert_eq!(env.soul_id.as_deref(), Some(*expected_soul));
+            let Input::Percept(percept) = env.input else {
+                panic!("expected Input::Percept");
+            };
+            assert_eq!(
+                percept.channel.as_ref().map(|c| c.as_str()),
+                Some("core:background")
+            );
+            assert_eq!(percept.place.as_str(), *expected_place);
+            let mut members: Vec<&str> = percept.audience.members.iter().map(|a| a.as_str()).collect();
+            members.sort_unstable();
+            let mut expected_sorted: Vec<&str> =
+                expected_audience.iter().map(String::as_str).collect();
+            expected_sorted.sort_unstable();
+            assert_eq!(members, expected_sorted);
+            let pval: Value =
+                serde_json::from_slice(percept.payload.as_bytes()).expect("payload json");
+            assert_eq!(pval["session_place"], *expected_place);
+            assert_eq!(pval["place"], *expected_place);
+            assert_eq!(pval["soul_id"], *expected_soul);
+        }
+    }
 }

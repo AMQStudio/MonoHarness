@@ -29,6 +29,20 @@
   The web API adds `/api/sessions/{place}/takeover`, `/return`, and `/owner-reply`, projects
   `takeover` on connected-app conversations, emits SSE `takeover.changed` events, and sends a
   catch-up turn when takeover ends with unanswered messages.
+- `skill.read` no longer accepts or honors a `soul_id` argument; callers always read their own
+  assistant's skills alongside global and enabled plugin skills (AMQ-78).
+- Direct Waist-2 calls to `builtin-concierge` without verified dispatch provenance are refused with
+  `FORBIDDEN` (AMQ-78).
+- `monoharness_workspace::effective_quota_bytes` now takes `&Waist2Headers` instead of
+  `&serde_json::Value` and reads only `_meta.role`, never model payload fields. Because the
+  Gateway does not currently set `_meta.role`, `role_quotas` has no effect when RBAC is enabled
+  and `default_quota_bytes` applies (AMQ-78).
+- `artifact.write` no longer exposes `soul_id`, `place`, or `session_place` in its schema and
+  ignores them in model payloads (origin metadata comes only from `_meta` headers);
+  `artifact.list` keeps its filter fields (AMQ-78).
+- `background_origins.json` stores structured `BackgroundOrigin` objects (`body_id`, `action_id`,
+  `soul_id`, `place`, `audience`). The previous 3-tuple array format is no longer read; an
+  unreadable or old file starts with an empty list (AMQ-78).
 
 ### Privacy
 
@@ -42,6 +56,19 @@
 
 ### Fixes
 
+- Caller identity, conversation place, and role across concierge and workspace capabilities now come
+  strictly from harness-verified provenance and Waist-2 header metadata rather than model-supplied
+  arguments (AMQ-78): `skill.read` ignores `soul_id` and returns the identical `SKILL_NOT_FOUND`
+  refusal for another assistant's private skill as for a missing/disabled skill (failing closed
+  without provenance); all 23 built-in concierge capabilities now require and record dispatch
+  provenance in `needs_provenance` (including `system.schedule_manage`, so untrusted turns preserve
+  `from_others = true` and `unnamed_elsewhere` checks); `harness.state` is now owner-only by default
+  in `CONCIERGE_READONLY_CAPABILITIES`; `plugin-workspace` derives background-run origin,
+  `artifact.write` origin metadata, and RBAC disk quota role (`_meta.role`, currently unset by the
+  Gateway so `default_quota_bytes` applies) strictly from `_meta` headers; `session.deleted` now
+  deletes a chat's artifacts only when `delete_files: true` (keeping them when `false` or omitted);
+  and the Gateway pins `bg_job_completed` percept `place`, `audience`, and payload origin fields to
+  the recorded dispatch origin.
 - Plugin skill discovery (`plugin_skill_candidate_dirs`) now checks only directories belonging to
   each plugin (`<data_dir>/plugins/<id>/skills`, installed plugin directories, Cargo dev
   `<repo>/target/[<triple>/](debug|release)/body-<id>` -> `<repo>/skills`, `<prefix>/bin/body-<id>`

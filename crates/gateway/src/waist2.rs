@@ -580,6 +580,20 @@ pub(crate) struct ActionProvenance {
     pub is_handed_for_owner: bool,
 }
 
+/// Kernel-verified origin of a dispatched action, used to route and bound
+/// `bg_job_completed` percepts regardless of client/model-supplied fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct BackgroundOrigin {
+    body_id: BodyId,
+    action_id: ActionId,
+    #[serde(default)]
+    soul_id: Option<String>,
+    #[serde(default)]
+    place: Option<String>,
+    #[serde(default)]
+    audience: Vec<String>,
+}
+
 #[derive(Default)]
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
@@ -601,7 +615,7 @@ struct RouterState {
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
-    background_origins: VecDeque<(BodyId, ActionId, Option<String>)>,
+    background_origins: VecDeque<BackgroundOrigin>,
     /// Optional persistence path so background completion correlation survives a
     /// gateway/server restart while the plugin job is still running.
     background_origins_path: Option<std::path::PathBuf>,
@@ -857,18 +871,7 @@ fn persist_background_origins(st: &RouterState) {
     let Some(path) = &st.background_origins_path else {
         return;
     };
-    let entries: Vec<(String, String, Option<String>)> = st
-        .background_origins
-        .iter()
-        .map(|(body, action, soul)| {
-            (
-                body.as_str().to_owned(),
-                action.as_str().to_owned(),
-                soul.clone(),
-            )
-        })
-        .collect();
-    let Ok(json) = serde_json::to_string(&entries) else {
+    let Ok(json) = serde_json::to_string(&st.background_origins) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -955,10 +958,9 @@ impl BodyRouter {
     pub fn set_background_origins_path(&self, path: std::path::PathBuf) {
         let mut st = self.inner.lock_unpoisoned("router lock");
         if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(entries) = serde_json::from_str::<Vec<(String, String, Option<String>)>>(&raw)
+            && let Ok(loaded) = serde_json::from_str::<Vec<BackgroundOrigin>>(&raw)
         {
-            for (body, action, soul) in entries {
-                let origin = (BodyId::new(body), ActionId::new(action), soul);
+            for origin in loaded {
                 if !st.background_origins.contains(&origin) {
                     st.background_origins.push_back(origin);
                 }
@@ -1718,6 +1720,19 @@ impl BodyRouter {
         turn_id: Option<String>,
         on_behalf: Option<OnBehalf>,
     ) {
+        self.spawn_dispatch_action_in_place(action, soul_id, turn_id, None, on_behalf);
+    }
+
+    /// Like [`Self::spawn_dispatch_action`], also carrying the verified conversation `place`
+    /// so bodies and background completions never trust model-supplied origin fields.
+    pub fn spawn_dispatch_action_in_place(
+        &self,
+        action: Action,
+        soul_id: Option<String>,
+        turn_id: Option<String>,
+        origin_place: Option<String>,
+        on_behalf: Option<OnBehalf>,
+    ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
@@ -1725,7 +1740,14 @@ impl BodyRouter {
         let ticket = self.enter(&action, holder.or(soul_id.as_deref()));
         tokio::spawn(async move {
             router
-                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, on_behalf, ticket)
+                .dispatch_in_turn(
+                    action,
+                    soul_id.as_deref(),
+                    turn_id,
+                    origin_place,
+                    on_behalf,
+                    ticket,
+                )
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1745,8 +1767,8 @@ impl BodyRouter {
                     st.background_origins
                         .iter()
                         .rev()
-                        .find(|(_, id, _)| id == &action_id)
-                        .map(|(body_id, _, _)| body_id)
+                        .find(|o| o.action_id == action_id)
+                        .map(|o| &o.body_id)
                 })
                 .and_then(|body_id| st.bodies.get(body_id))
                 .cloned()
@@ -2339,7 +2361,7 @@ impl BodyRouter {
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let ticket = self.enter(&action, soul_id);
-        self.dispatch_in_turn(action, soul_id, None, None, ticket)
+        self.dispatch_in_turn(action, soul_id, None, None, None, ticket)
             .await;
     }
 
@@ -2348,6 +2370,7 @@ impl BodyRouter {
         mut action: Action,
         soul_id: Option<&str>,
         turn_id: Option<String>,
+        origin_place: Option<String>,
         on_behalf: Option<OnBehalf>,
         mut ticket: turnstile::Ticket,
     ) {
@@ -2573,16 +2596,26 @@ impl BodyRouter {
         };
 
         let body_id = conn.body_id().clone();
+        let origin_place_clean = origin_place
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
         {
-            // Record the authenticated body + originating soul for every dispatched
-            // action so background completions correlate for web and non-web turns
-            // alike (client-supplied place/audience never decide continuation).
+            // Record the authenticated body, soul, conversation place, and audience
+            // for every dispatched action so background completions correlate and stay
+            // confined to the originating conversation (never client/model-supplied).
             let mut state = self.inner.lock_unpoisoned("router lock");
-            let origin = (
-                body_id.clone(),
-                action.action_id.clone(),
-                soul_id.map(str::to_owned),
-            );
+            let origin = BackgroundOrigin {
+                body_id: body_id.clone(),
+                action_id: action.action_id.clone(),
+                soul_id: soul_id.map(str::to_owned),
+                place: origin_place_clean.clone(),
+                audience: action
+                    .audience
+                    .members
+                    .iter()
+                    .map(|a| a.as_str().to_owned())
+                    .collect(),
+            };
             if !state.background_origins.contains(&origin) {
                 state.background_origins.push_back(origin);
                 if state.background_origins.len() > 1024 {
@@ -2617,6 +2650,18 @@ impl BodyRouter {
         if let Some(turn_id) = turn_id {
             let turn_id = monoharness_protocol::MetaValue::String(turn_id);
             headers.meta.insert("task_id".to_owned(), turn_id);
+        }
+        if let Some(sid) = soul_id.filter(|s| !s.trim().is_empty()) {
+            headers.meta.insert(
+                "soul_id".to_owned(),
+                monoharness_protocol::MetaValue::String(sid.to_owned()),
+            );
+        }
+        if let Some(place) = origin_place_clean {
+            headers.meta.insert(
+                "conversation_place".to_owned(),
+                monoharness_protocol::MetaValue::String(place),
+            );
         }
         if let Some(on) = on_behalf {
             let person = monoharness_protocol::MetaValue::String(on.person.as_str().to_owned());

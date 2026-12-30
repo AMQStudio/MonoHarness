@@ -9,7 +9,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::waist2_io::{Audience, MetaValue, Waist2Headers};
-use serde_json::Value;
 
 use crate::config::WorkspaceConfig;
 
@@ -112,23 +111,28 @@ pub fn sanitize_actor_key(raw: &str) -> String {
     }
 }
 
-/// Computes the effective disk quota in bytes for an actor/payload.
+/// Computes the effective disk quota in bytes from `_meta.role` header metadata when present.
 ///
-/// When `rbac_enabled` is true and the payload carries `_role` or `role`, uses the
-/// matching entry in `config.role_quotas`. `"owner"` / `"admin"` receive a generous quota
-/// (falling back to `"admin"` or `10_737_418_240` bytes if not explicitly overridden).
+/// The Gateway does not currently send `_meta.role`, so when `rbac_enabled` is true this falls
+/// back to `config.default_quota_bytes` (`role_quotas` has no effect yet). Model-supplied
+/// `role` / `_role` payload fields are never trusted.
 #[must_use]
-pub fn effective_quota_bytes(config: &WorkspaceConfig, payload: &Value, rbac_enabled: bool) -> u64 {
+pub fn effective_quota_bytes(
+    config: &WorkspaceConfig,
+    headers: &Waist2Headers,
+    rbac_enabled: bool,
+) -> u64 {
     if !rbac_enabled {
         return config.default_quota_bytes;
     }
 
-    let role = payload
-        .get("_role")
-        .or_else(|| payload.get("role"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let role = match headers.meta.get("role") {
+        Some(MetaValue::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        _ => None,
+    };
 
     let Some(role_name) = role else {
         return config.default_quota_bytes;

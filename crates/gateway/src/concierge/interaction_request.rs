@@ -4,7 +4,20 @@ use super::*;
 pub(super) async fn handle_skill_read(
     owner: &GatewayOwner,
     payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
 ) -> (ReceiptOutcome, Option<String>, Value) {
+    let Some(caller_soul_id) = prov
+        .map(|p| p.soul_id.trim())
+        .filter(|s| !s.is_empty())
+    else {
+        return refuse(
+            "FORBIDDEN",
+            json!({
+                "code": "FORBIDDEN",
+                "message": "skill.read requires verified caller provenance",
+            }),
+        );
+    };
     let args = match parse_optional_json_object(payload) {
         Ok(m) => m,
         Err(msg) => return invalid_params(&msg),
@@ -21,8 +34,8 @@ pub(super) async fn handle_skill_read(
             json!({ "code": "INVALID_PARAMS", "message": "missing string param 'slug'" }),
         );
     };
-    let soul_id = args.get("soul_id").and_then(Value::as_str);
-    match owner.skills_read(slug, soul_id).await {
+    // Caller identity comes strictly from verified provenance; ignore any `soul_id` argument.
+    match owner.skills_read(slug, Some(caller_soul_id)).await {
         Ok(skill) => done(json!({
             "ok": true,
             "skill": skill,

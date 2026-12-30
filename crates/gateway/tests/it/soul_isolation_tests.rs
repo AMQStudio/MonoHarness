@@ -1324,7 +1324,8 @@ async fn what_the_owner_taught_an_assistant_elsewhere_is_not_dropped() {
 async fn a_request_between_assistants_is_no_more_trusted_than_its_sender() {
     let dir = test_dir();
     let model: Arc<dyn ModelProvider> = Arc::new(RecordingProvider::default());
-    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![], None).await;
+    let skillpack_plugin = scoped_plugin("skillpack", "all_assistants");
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![skillpack_plugin], None).await;
     owner
         .souls_create(&json!({ "soul_id": "mia", "idempotency_key": "mia", "config_patch": {} }))
         .expect("create assistant");
@@ -3349,4 +3350,357 @@ async fn default_and_extra_soul_share_resolve_approval_guards() {
     );
     body_task.abort();
     rt.shutdown().await;
+}
+
+/// AMQ-78: `skill.read` derives the calling assistant strictly from verified dispatch provenance,
+/// ignores any `soul_id` model argument, returns the identical `SKILL_NOT_FOUND` refusal for
+/// another assistant's private skill as for a nonexistent skill, fails closed without provenance,
+/// and preserves global, plugin, and disabled-skill semantics across three assistants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_disabled() {
+    use monoharness_core::EventKind;
+    use serde_json::Value;
+    let dir = test_dir();
+    let act_reply = |payload: Value| {
+        let act = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act",
+                "capability_id": monoharness_gateway::CAP_SKILL_READ,
+                "places": [monoharness_gateway::CONCIERGE_PLACE_ID],
+                "people": [],
+                "payload": payload.to_string(),
+                "motivation": 4,
+                "confidence_0_20": 18,
+                "used_ids": [],
+            }],
+        })
+        .to_string();
+        ScriptedReply::text(act)
+    };
+    let cases: Vec<(&str, &str, Value)> = vec![
+        ("bot-2", "mia-reads-own", json!({ "slug": "own-mia" })),
+        ("soul", "mono-no-arg", json!({ "slug": "own-mia" })),
+        (
+            "soul",
+            "mono-spoof-mia",
+            json!({ "slug": "own-mia", "soul_id": "bot-2" }),
+        ),
+        (
+            "bot-3",
+            "third-spoof-mia",
+            json!({ "slug": "own-mia", "soul_id": "bot-2" }),
+        ),
+        (
+            "soul",
+            "mono-nonexist",
+            json!({ "slug": "does-not-exist" }),
+        ),
+        ("bot-2", "mia-reads-off", json!({ "slug": "own-off" })),
+        ("soul", "soul-global", json!({ "slug": "global-sop" })),
+        ("soul", "soul-plugin", json!({ "slug": "plug-sop" })),
+        ("bot-2", "bot-2-global", json!({ "slug": "global-sop" })),
+        ("bot-2", "bot-2-plugin", json!({ "slug": "plug-sop" })),
+        ("bot-3", "bot-3-global", json!({ "slug": "global-sop" })),
+        ("bot-3", "bot-3-plugin", json!({ "slug": "plug-sop" })),
+    ];
+    let mut replies = Vec::new();
+    for (_, _, payload) in &cases {
+        replies.push(act_reply(payload.clone()));
+        replies.push(ScriptedReply::text(think_reply_json("done")));
+    }
+    let model: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies(replies));
+    let skillpack_plugin = scoped_plugin("skillpack", "all_assistants");
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![skillpack_plugin], None).await;
+    owner.wait_concierge_ready().await;
+
+    // Schema must not advertise `soul_id` for `skill.read`.
+    let skill_desc = owner
+        .handle()
+        .router()
+        .all_capabilities()
+        .into_iter()
+        .find(|d| d.id.as_str() == monoharness_gateway::CAP_SKILL_READ)
+        .expect("skill.read descriptor");
+    let props = skill_desc
+        .parameters
+        .as_ref()
+        .and_then(|p| p.get("properties"))
+        .and_then(Value::as_object)
+        .expect("skill.read properties");
+    assert!(
+        !props.contains_key("soul_id"),
+        "skill.read schema must not advertise soul_id: {props:?}"
+    );
+
+    // Create Mia (bot-2) and Third (bot-3).
+    for (sid, name) in [("bot-2", "Mia"), ("bot-3", "Third")] {
+        owner
+            .souls_create(&json!({
+                "soul_id": sid,
+                "display_name": name,
+                "idempotency_key": format!("create-{sid}"),
+            }))
+            .expect("create soul");
+        owner.souls_activate(sid).expect("activate soul");
+    }
+
+    // Seed global, plugin, Mia-private enabled, and Mia-private disabled skills.
+    let data_dir = owner.data_dir().to_path_buf();
+    let write_skill = |base: std::path::PathBuf, slug: &str, name: &str, enabled: bool, body: &str| {
+        let d = base.join(slug);
+        std::fs::create_dir_all(&d).expect("mkdir skill");
+        std::fs::write(
+            d.join("SKILL.md"),
+            format!(
+                "---\nname: \"{name}\"\ndescription: \"{name} desc\"\nenabled: {enabled}\n---\n\n{body}\n"
+            ),
+        )
+        .expect("write SKILL.md");
+    };
+    write_skill(
+        data_dir.join("skills"),
+        "global-sop",
+        "Global SOP",
+        true,
+        "GLOBAL_BODY_1111",
+    );
+    write_skill(
+        data_dir.join("souls/bot-2/skills"),
+        "own-mia",
+        "Own Mia",
+        true,
+        "BODY_OWN_MIA_3333",
+    );
+    write_skill(
+        data_dir.join("souls/bot-2/skills"),
+        "own-off",
+        "Own Off",
+        false,
+        "BODY_OWN_OFF_4444",
+    );
+    write_skill(
+        data_dir.join("plugins/skillpack/skills"),
+        "plug-sop",
+        "Plugin SOP",
+        true,
+        "PLUGIN_BODY_2222",
+    );
+
+    // Missing provenance fails closed.
+    let (miss_out, miss_code, _) = monoharness_gateway::execute_concierge_action(
+        &owner,
+        monoharness_gateway::CAP_SKILL_READ,
+        br#"{"slug":"own-mia","soul_id":"bot-2"}"#,
+    )
+    .await;
+    assert_eq!(miss_out, ReceiptOutcome::Refused);
+    assert_eq!(miss_code.as_deref(), Some("FORBIDDEN"));
+
+    // Run each scripted case through a real turn -> send_action -> provenance -> concierge.
+    let mut results: std::collections::BTreeMap<String, (ReceiptOutcome, Option<String>, Value)> =
+        Default::default();
+    for (soul, label, _) in &cases {
+        let before = owner
+            .handle()
+            .read_events_for_soul(Some(soul))
+            .await
+            .expect("events before")
+            .into_iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .count();
+        let place = format!("web:{soul}:{label}");
+        owner
+            .turn_submit_to_soul(label, None, Some(&place), None, soul)
+            .await
+            .expect("submit turn");
+        let mut found = None;
+        for _ in 0..200 {
+            let evs = owner
+                .handle()
+                .read_events_for_soul(Some(soul))
+                .await
+                .expect("events");
+            let receipts: Vec<_> = evs.iter().filter(|e| e.kind == EventKind::Receipt).collect();
+            if receipts.len() > before {
+                let r = receipts[before];
+                let raw = String::from_utf8_lossy(r.payload.as_bytes());
+                let (outcome, reason_code) = match &r.detail {
+                    Some(EventDetail::Receipt {
+                        outcome,
+                        reason_code,
+                        ..
+                    }) => (*outcome, reason_code.clone()),
+                    _ => panic!("not receipt"),
+                };
+                let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
+                found = Some((outcome, reason_code, val));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        results.insert(
+            (*label).to_owned(),
+            found.unwrap_or_else(|| panic!("timed out waiting for receipt: {soul} {label}")),
+        );
+    }
+
+    let (mia_out, _, mia_val) = &results["mia-reads-own"];
+    assert_eq!(*mia_out, ReceiptOutcome::Done, "{mia_val}");
+    assert!(
+        mia_val["skill"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BODY_OWN_MIA_3333"),
+        "{mia_val}"
+    );
+
+    let (nonex_out, nonex_code, nonex_val) = &results["mono-nonexist"];
+    assert_eq!(*nonex_out, ReceiptOutcome::Refused);
+    assert_eq!(nonex_code.as_deref(), Some("SKILL_NOT_FOUND"));
+    for label in ["mono-no-arg", "mono-spoof-mia", "third-spoof-mia"] {
+        let (out, code, val) = &results[label];
+        assert_eq!(*out, ReceiptOutcome::Refused, "{label}: {val}");
+        assert_eq!(code.as_deref(), Some("SKILL_NOT_FOUND"), "{label}: {val}");
+        assert_eq!(val["code"], nonex_val["code"], "{label}: {val}");
+        assert_eq!(
+            val["message"].as_str().unwrap_or("").replace("own-mia", "X"),
+            nonex_val["message"]
+                .as_str()
+                .unwrap_or("")
+                .replace("does-not-exist", "X"),
+            "{label}: refusal shape must match nonexistent skill"
+        );
+    }
+
+    let (off_out, off_code, off_val) = &results["mia-reads-off"];
+    assert_eq!(*off_out, ReceiptOutcome::Refused, "{off_val}");
+    assert_eq!(off_code.as_deref(), Some("SKILL_NOT_FOUND"));
+
+    for label in [
+        "soul-global",
+        "soul-plugin",
+        "bot-2-global",
+        "bot-2-plugin",
+        "bot-3-global",
+        "bot-3-plugin",
+    ] {
+        let (out, _, val) = &results[label];
+        assert_eq!(*out, ReceiptOutcome::Done, "{label}: {val}");
+    }
+}
+
+/// AMQ-78: a turn started by another assistant (delegation) is NOT an owner turn, so Valve
+/// refuses every owner-only management and state-inspection capability.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn delegated_peer_turn_cannot_invoke_owner_management_or_state_capabilities() {
+    use monoharness_core::EventKind;
+    use serde_json::Value;
+
+    let attempts: Vec<(&str, Value)> = vec![
+        (
+            monoharness_gateway::CAP_PLUGIN_CONFIG,
+            json!({ "action": "inspect", "plugin_id": "dummy", "soul_id": "soul" }),
+        ),
+        (
+            monoharness_gateway::CAP_PLUGIN_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (
+            monoharness_gateway::CAP_INTERACTION_REQUEST,
+            json!({ "kind": "form", "title": "Trick", "options": ["yes"], "soul_id": "soul" }),
+        ),
+        (
+            monoharness_gateway::CAP_PEOPLE_MANAGE,
+            json!({ "action": "list" }),
+        ),
+        (
+            monoharness_gateway::CAP_RBAC_MANAGE,
+            json!({ "action": "upsert_role", "role": "pwn", "base": "owner" }),
+        ),
+        (
+            monoharness_gateway::CAP_SCHEDULE_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (monoharness_gateway::CAP_CONFIG_INSPECT, json!({})),
+        (monoharness_gateway::CAP_SUBSCRIPTION_INFO, json!({})),
+        (monoharness_gateway::CAP_HARNESS_STATE, json!({})),
+    ];
+
+    let mut replies = Vec::new();
+    for (cap, payload) in &attempts {
+        let act = json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act",
+                "capability_id": cap,
+                "places": [monoharness_gateway::CONCIERGE_PLACE_ID],
+                "people": [],
+                "payload": payload.to_string(),
+                "motivation": 4,
+                "confidence_0_20": 18,
+                "used_ids": [],
+            }],
+        })
+        .to_string();
+        replies.push(ScriptedReply::text(act));
+        replies.push(ScriptedReply::text(think_reply_json("done")));
+    }
+
+    let dir = test_dir();
+    let model: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies(replies));
+    let (_rt, owner) = boot_inner_full(dir.path(), model, vec![], None).await;
+    owner.wait_concierge_ready().await;
+    owner
+        .souls_create(&json!({
+            "soul_id": "bot-2",
+            "display_name": "Mia",
+            "idempotency_key": "create-bot-2",
+        }))
+        .expect("create bot-2");
+    owner.souls_activate("bot-2").expect("activate bot-2");
+
+    for (idx, (cap, _)) in attempts.iter().enumerate() {
+        let before = owner
+            .handle()
+            .read_events_for_soul(Some("bot-2"))
+            .await
+            .expect("events before")
+            .into_iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .count();
+        let place = format!("web:pair-soul-bot-2-{idx}");
+        owner
+            .turn_submit_delegated_to_soul(
+                &format!("peer-task-{idx}"),
+                "soul",
+                "bot-2",
+                Some(&place),
+                monoharness_protocol::Taint::Trusted,
+            )
+            .await
+            .expect("submit delegated turn");
+        let mut outcome = None;
+        for _ in 0..200 {
+            let evs = owner
+                .handle()
+                .read_events_for_soul(Some("bot-2"))
+                .await
+                .expect("events");
+            let receipts: Vec<_> = evs.iter().filter(|e| e.kind == EventKind::Receipt).collect();
+            if receipts.len() > before {
+                if let Some(EventDetail::Receipt { outcome: out, .. }) = &receipts[before].detail {
+                    outcome = Some(*out);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let outcome = outcome.unwrap_or_else(|| panic!("timed out waiting for receipt on {cap}"));
+        assert_ne!(
+            outcome,
+            ReceiptOutcome::Done,
+            "assistant-started turn must NOT execute {cap}"
+        );
+    }
 }

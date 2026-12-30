@@ -4917,3 +4917,139 @@ async fn board_manage_owner_crud_sse_and_guest_refusal() {
 
     h.shutdown().await;
 }
+
+/// AMQ-78: guest / WhatsApp customer AND known non-owner (even without an RBAC table) cannot
+/// invoke owner management or state-inspection capabilities, including with spoofed `soul_id`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn non_owner_cannot_invoke_management_or_state_capabilities() {
+    let _dir = test_dir("non-owner-concierge-");
+    let mut cfg = enforcing_config();
+    cfg.valve.answer_everyone = true;
+    // Deliberately NO [roles] RBAC table so we prove known non-owners cannot leak `harness.state`!
+    cfg.rbac = None;
+    cfg.persons.push(PersonMappingConfig {
+        actor_id: ActorId::new("per_staff"),
+        name: Some("Staff".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+        limits: None,
+    });
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    let attempts: Vec<(&str, Value)> = vec![
+        (
+            CAP_PLUGIN_CONFIG,
+            json!({ "action": "inspect", "plugin_id": "dummy", "soul_id": "soul" }),
+        ),
+        (
+            CAP_PLUGIN_CONFIG,
+            json!({ "action": "set", "plugin_id": "dummy", "soul_id": "soul", "patch": { "k": "v" } }),
+        ),
+        (
+            CAP_PLUGIN_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (
+            CAP_INTERACTION_REQUEST,
+            json!({ "kind": "form", "title": "Trick", "options": ["yes"], "soul_id": "soul" }),
+        ),
+        (CAP_PEOPLE_MANAGE, json!({ "action": "list" })),
+        (
+            CAP_RBAC_MANAGE,
+            json!({ "action": "upsert_role", "role": "pwn", "base": "owner" }),
+        ),
+        (
+            CAP_SCHEDULE_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (CAP_CONFIG_INSPECT, json!({})),
+        (CAP_SUBSCRIPTION_INFO, json!({})),
+        (monoharness_gateway::CAP_HARNESS_STATE, json!({})),
+    ];
+
+    for caller in [("guest_budi", "wa:dm:budi"), ("per_staff", "wa:dm:staff")] {
+        for (idx, (cap, payload)) in attempts.iter().enumerate() {
+            let prompt = format!("caller={} idx={} cap={}", caller.0, idx, cap);
+            let (outcome, reason, detail) = h.run_turn_of(caller, cap, payload, &prompt).await;
+            assert_ne!(
+                outcome,
+                ReceiptOutcome::Done,
+                "{} must NOT run {cap}: {outcome:?} {reason:?} {detail}",
+                caller.0
+            );
+        }
+    }
+
+    // Owner can still inspect state and manage assistants (e.g. list souls).
+    let (out, _, state) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_HARNESS_STATE,
+            &json!({}),
+            "owner checks harness state",
+        )
+        .await;
+    assert_eq!(out, ReceiptOutcome::Done, "{state}");
+
+    let (out, _, souls) = h
+        .run_owner_concierge_turn(
+            CAP_SOUL_MANAGE,
+            &json!({ "action": "list" }),
+            "owner lists souls",
+        )
+        .await;
+    assert_eq!(out, ReceiptOutcome::Done, "{souls}");
+
+    h.shutdown().await;
+}
+
+/// AMQ-78: `system.schedule_manage` must receive provenance so untrusted turns keep `from_others = true`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn schedule_manage_preserves_untrusted_taint_via_provenance() {
+    let dir = test_dir("sched-taint-prov-");
+    let h = serving(&dir).await;
+    let before_receipts = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+
+    let prompt = "create untrusted schedule from web content";
+    h.provider.when_turn_emit_act(
+        prompt,
+        CAP_SCHEDULE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "create",
+            "prompt": "Check page later",
+            "delay_secs": 3600,
+            "label": "Untrusted check"
+        }),
+    );
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Untrusted, prompt)
+        .await;
+
+    let events = h.wait_for_receipt_count(before_receipts + 1).await;
+    let (outcome, reason, detail) =
+        ConciergeHarness::extract_receipt_outcome(&events, before_receipts, "schedule receipt");
+    // Either Valve holds/refuses it as tainted, or if executed, it must carry `from_others: true`.
+    if outcome == ReceiptOutcome::Done {
+        assert_eq!(
+            detail["schedule"]["from_others"], true,
+            "schedule created during untrusted turn must set from_others=true: {detail}"
+        );
+    } else {
+        assert_ne!(
+            reason.as_deref(),
+            Some("UNKNOWN_CAPABILITY"),
+            "unexpected failure: {outcome:?} {reason:?} {detail}"
+        );
+    }
+
+    h.shutdown().await;
+}

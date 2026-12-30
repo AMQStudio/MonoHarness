@@ -873,8 +873,14 @@ pub(super) fn send_action(
             holder: None,
         })
     });
-    ctx.router
-        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), on_behalf);
+    let origin_place = turn.as_ref().map(|t| t.place.as_str().to_owned());
+    ctx.router.spawn_dispatch_action_in_place(
+        action,
+        Some(soul_id),
+        turn.map(|t| t.id),
+        origin_place,
+        on_behalf,
+    );
 }
 
 pub(super) fn dispatch_step_effects(
