@@ -420,7 +420,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_PEOPLE_MANAGE,
-                "Owner already exists. Use when the owner says a number or account is their own (add_account with chat or phone).",
+                "Use when the owner says a number or account is their own (add_account with chat/phone; exists).",
                 true,
                 150,
             ),

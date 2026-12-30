@@ -477,8 +477,8 @@ fn people_manage_descriptor_is_short_and_states_when_to_use() {
         .find(|c| c.id.as_str() == CAP_PEOPLE_MANAGE)
         .expect("system.people_manage descriptor");
     assert!(
-        desc.description.len() < 120,
-        "description should stay short, got {} bytes: {}",
+        desc.description.len() <= 100 && !desc.description.contains(". "),
+        "description must fit in a single short_description line (<=100 chars, no '. '), got {} chars: {}",
         desc.description.len(),
         desc.description
     );
