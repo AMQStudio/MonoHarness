@@ -42,6 +42,19 @@
 
 ### Fixes
 
+- `mini_json::JsonParser::parse_string` now copies plain UTF-8 runs in bulk instead of re-validating
+  the entire remaining input on every byte (AMQ-74). Previously a ~1.2 MB service response —
+  including ordinary Indonesian text, minified JSON, or repeated `\u0041` escapes — froze the core
+  owner thread for ~97–150+ seconds and blocked `/api/status` and other assistants.
+- Plugin `mono.fetch` now escapes secret placeholders according to where they are placed: JSON
+  string contents for `json:` (and object `body:`), and percent-encoding for `form:` and `query:`,
+  so secrets containing `"`, `\`, `/`, `+`, `=`, or non-ASCII characters arrive intact at the
+  service while headers and raw string `body:` values remain verbatim.
+- The composer notification confirmation ("Notifikasi di perangkat ini sudah aktif.") now
+  auto-dismisses after 6 seconds or when the owner sends a message, whichever comes first, with
+  timer cleanup; denied and unsupported notices stay until closed manually or a message is sent.
+- Indonesian Skills tab copy replaces the remaining `"Skill Baru"`, `"Edit Skill"`, and
+  `"Nama skill"` labels with `"Keahlian baru"`, `"Ubah keahlian"`, and `"Nama keahlian"`.
 - Secret redaction (`monoharness_protocol::redact`) now uses a tolerant JSON-escape matcher
   (instead of fixed single/double-escaped variants) whenever the text contains a backslash,
   matching plain, base64, and percent-encoded secret forms across any number of backslashes
