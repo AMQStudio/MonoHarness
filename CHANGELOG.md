@@ -44,13 +44,20 @@
 
 - Secret redaction (`monoharness_protocol::redact`) now uses a tolerant JSON-escape matcher
   (instead of fixed single/double-escaped variants) whenever the text contains a backslash,
-  matching plain, base64, and percent-encoded secret forms across any number of backslashes,
-  `\uXXXX` hex digits in any case, surrogate pairs for non-BMP characters, short escapes
-  (`\n`/`\t`/`\r`/`\b`/`\f`), and backslash-escaped non-alphanumeric characters (such as `\/`,
-  `\"`, `\\`) while keeping ordinary words, wrong keys, wrong letter casing, and keys below
-  `MIN_REDACTED_SECRET_LEN` intact (AMQ-66). Also derives `proposal.title` directly from
+  matching plain, base64, and percent-encoded secret forms across any number of backslashes
+  in linear time, `\uXXXX` hex digits in any case, surrogate pairs for non-BMP characters, short
+  escapes (`\n`/`\t`/`\r`/`\b`/`\f`), and backslash-escaped non-alphanumeric characters (such as
+  `\/`, `\"`, `\\`) while keeping ordinary words, wrong keys, wrong letter casing, and keys
+  below `MIN_REDACTED_SECRET_LEN` intact (AMQ-66). Also derives `proposal.title` directly from
   `rows` so updating an existing app reports `"Update an app"` consistently in `proposal.title`
   and `rows[0].name` (AMQ-71).
+- Lay-test polish: the composer notification offer uses plain device wording, waits for the
+  browser permission answer before marking itself offered, and displays the shared status text
+  (`granted`, `denied`, `unsupported`) reused by Settings > General; collapsible turn step lines
+  expand to at least a 44 px touch target on `pointer-coarse` screens without covering the bubble
+  above; `system.schedule_manage` explains that schedules without a connected chat appear only in
+  the owner conversation; and Indonesian Apps page copy replaces `"Anda"`/`"agen"` with
+  `"kamu"`/`"asisten"` and renames the `"Skill"` tab to `"Keahlian"`.
 - Plugin script secret redaction (`Host::close`, `Host::base64`, `engine::run`, OAuth `login.rs`) and
   diagnostics (`redact_secrets` / `DiagnosticSink` using `PreparedRedactor`) now share one helper
   (`monoharness_protocol::redact`) that scrubs plain values plus percent-encoded (upper/lower/mixed

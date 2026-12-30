@@ -10,7 +10,7 @@
       },
       "summary": {
         "en": "Talk with your agent in Telegram private chats and groups.",
-        "id": "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
+        "id": "Ngobrol dengan asisten kamu di chat pribadi dan grup Telegram."
       },
       "kind": "adapter"
     },
@@ -23,7 +23,7 @@
       },
       "summary": {
         "en": "Talk with your agent from WhatsApp on the phone you already carry. It answers people and groups for you, or only reads, so that nothing is ever sent from your number.",
-        "id": "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa. Bisa membalas orang dan grup untuk Anda, atau hanya membaca, jadi tidak ada yang terkirim dari nomor Anda."
+        "id": "Ngobrol dengan asisten kamu dari WhatsApp di ponsel yang sudah kamu bawa. Bisa membalas orang dan grup untuk kamu, atau hanya membaca, jadi tidak ada yang terkirim dari nomor kamu."
       },
       "kind": "adapter"
     },
@@ -36,7 +36,7 @@
       },
       "summary": {
         "en": "Let your agent look things up on the web and read the pages it finds. No key needed.",
-        "id": "Agen Anda bisa mencari di web dan membaca halaman yang ditemukan. Tanpa kunci."
+        "id": "Asisten kamu bisa mencari di web dan membaca halaman yang ditemukan. Tanpa kunci."
       },
       "kind": "capability"
     }

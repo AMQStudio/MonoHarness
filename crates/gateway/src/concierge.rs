@@ -449,7 +449,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_SCHEDULE_MANAGE,
-                "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt).",
+                "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt). A schedule without a connected chat appears only in this conversation with the owner, so never offer to remind other people who are not connected; offer a text to pass on instead.",
                 true,
                 150,
             ),

@@ -20,7 +20,7 @@ import { UserAttachmentView, UserText } from "./UserMessageParts";
 import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
-const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
+const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden pointer-coarse:min-h-11 pointer-coarse:py-3 pointer-coarse:-my-3";
 /** What an assistant says. */
 export const BUBBLE = "w-fit max-w-full rounded-2xl rounded-bl-[7px] bg-surface2 px-4 py-2.5";
 const CARD = "overflow-hidden rounded-lg border border-border";
@@ -250,10 +250,10 @@ export function Turn({ message, contentLength, isInlineHtmlActive, parts: partsO
     return null;
   }
   return (
-    <div className="min-w-0 space-y-2 text-base text-fg" data-testid="turn">
+    <div className="min-w-0 space-y-2 text-base text-fg pointer-coarse:isolate" data-testid="turn">
       {blocks.map((block) => block.type === "steps"
         ? <StepGroup key={block.key} steps={block.steps} />
-        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
+        : <div key={block.part.id} {...partAttrs(block.part)} className={cn("pointer-coarse:relative pointer-coarse:z-1", block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
       {showTail && message.pending && message.preview_text ? (
         <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}

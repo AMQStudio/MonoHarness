@@ -339,3 +339,64 @@ it("a message sent into a turn keeps its files and whom it is for", async () => 
   await waitFor(() => expect(sent[1]).toMatchObject({ attachments: ["att:1"], to: ["sushi"] }));
   expect(useStore.getState().aim).toBeNull();
 });
+
+describe("notification offer", () => {
+  const origNotification = Object.getOwnPropertyDescriptor(window, "Notification");
+
+  function setNotification(permission: NotificationPermission, requestPermission?: () => Promise<NotificationPermission>) {
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      writable: true,
+      value: { permission, ...(requestPermission ? { requestPermission } : {}) },
+    });
+  }
+
+  afterEach(() => {
+    if (origNotification) Object.defineProperty(window, "Notification", origNotification);
+    else delete (window as { Notification?: unknown }).Notification;
+  });
+
+  it("waits for permission answer, shows shared status text for granted/denied/unsupported, and marks offered only after an answer", async () => {
+    useStore.setState({ schedules: [{ schedule_id: "s1", place: PLACE, name: "Reminder", prompt: "Ping", enabled: true, next_run_ms: 1 }] as never });
+
+    // Granted path
+    let resolvePerm!: (p: NotificationPermission) => void;
+    setNotification("default", () => new Promise<NotificationPermission>((r) => { resolvePerm = r; }));
+    const first = renderWithStore(<Chat />);
+    const offer = screen.getByTestId("notify-offer");
+    expect(offer).toHaveTextContent("Should this device tell you when a reminder arrives?");
+    expect(offer.textContent?.toLowerCase()).not.toContain("browser");
+    fireEvent.click(within(offer).getByRole("button", { name: "Notify me" }));
+    expect(localStorage.getItem("mono_notifications_offered")).toBeNull();
+    await act(async () => { resolvePerm("granted"); });
+    expect(await screen.findByTestId("notify-offer-result")).toHaveTextContent("Notifications are turned on for this device.");
+    expect(localStorage.getItem("mono_notifications_offered")).toBe("1");
+    first.unmount();
+
+    // Denied path
+    localStorage.clear();
+    setNotification("default", async () => "denied");
+    const second = renderWithStore(<Chat />);
+    fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+    expect(await screen.findByTestId("notify-offer-result")).toHaveTextContent("This browser blocks notifications from this page. Allow them in the browser's site settings, then check again.");
+    expect(localStorage.getItem("mono_notifications_offered")).toBe("1");
+    second.unmount();
+
+    // Dismissed without an answer ("default"): must NOT mark as offered.
+    localStorage.clear();
+    setNotification("default", async () => "default");
+    const third = renderWithStore(<Chat />);
+    fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+    await waitFor(() => expect(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" })).not.toBeDisabled());
+    expect(localStorage.getItem("mono_notifications_offered")).toBeNull();
+    third.unmount();
+
+    // Unsupported path (API missing when accepting)
+    localStorage.clear();
+    setNotification("default", undefined);
+    renderWithStore(<Chat />);
+    fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+    expect(await screen.findByTestId("notify-offer-result")).toHaveTextContent("This browser cannot show notifications.");
+    expect(localStorage.getItem("mono_notifications_offered")).toBe("1");
+  });
+});

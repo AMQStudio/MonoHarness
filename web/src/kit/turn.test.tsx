@@ -40,7 +40,11 @@ describe("a turn", () => {
       .toEqual([["speech:1", "done"], ["tool:2", "completed"], ["artifact:art", "done"], ["speech:3", "done"]]);
     const steps = screen.getByTestId("turn-steps");
     expect(steps).not.toHaveAttribute("open");
-    expect(steps.querySelector("summary")).toHaveTextContent("Ran npm test · didn’t work");
+    const summary = steps.querySelector("summary")!;
+    expect(summary).toHaveTextContent("Ran npm test · didn’t work");
+    expect(summary.className).toContain("pointer-coarse:min-h-11");
+    expect(summary.className).toContain("pointer-coarse:py-3");
+    expect(summary.className).toContain("pointer-coarse:-my-3");
     // The raw output is one click away and says how the command ended.
     expect(within(steps).getByRole("group", { name: "Result, stopped with code 1" })).toHaveTextContent("2 failed");
   });

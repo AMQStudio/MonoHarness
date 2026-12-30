@@ -24,6 +24,7 @@ import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
 import { QuotedWords } from "./MessageNotes";
 import { Reveal } from "./ui/stay";
+import { browserNotificationPermission, notificationStatusText, type NotifyStatus } from "../lib/notifications";
 import { useT } from "./useT";
 import { Button, IconButton } from "./ui/button";
 import { Popover } from "./ui/popover";
@@ -344,23 +345,49 @@ function Contexts() {
 
 const OFFERED_KEY = "mono_notifications_offered";
 
-/** Offers browser notifications once, when work first goes on in the background or something is scheduled. */
+/** Offers notifications on this device once, when work first goes on in the background or something is scheduled. */
 function NotifyOffer() {
   const t = useT();
   const background = useStore((s) => inBackground(s.messages));
   const scheduled = useStore((s) => s.schedules.length > 0);
   const [offered, setOffered] = useState(() => localStorage.getItem(OFFERED_KEY) !== null);
-  const offer = (background || scheduled) && !offered && typeof Notification !== "undefined" && Notification.permission === "default";
-  const answer = (accepted: boolean) => {
-    localStorage.setItem(OFFERED_KEY, "1");
-    setOffered(true);
-    if (accepted) void Notification.requestPermission();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<NotifyStatus | null>(null);
+  const offer = (background || scheduled) && !offered && browserNotificationPermission() === "default";
+  const answer = async (accepted: boolean) => {
+    if (!accepted) {
+      localStorage.setItem(OFFERED_KEY, "1");
+      setOffered(true);
+      return;
+    }
+    if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") {
+      localStorage.setItem(OFFERED_KEY, "1");
+      setOffered(true);
+      setResult("unsupported");
+      return;
+    }
+    setBusy(true);
+    try {
+      const reply = await Notification.requestPermission();
+      if (reply === "granted" || reply === "denied") {
+        localStorage.setItem(OFFERED_KEY, "1");
+        setOffered(true);
+        setResult(reply);
+      }
+    } catch {
+      // Leave un-offered when the permission request failed without an answer.
+    } finally {
+      setBusy(false);
+    }
   };
-  return <Reveal>{offer ? (
+  const outcome = result ? notificationStatusText(result, t) : undefined;
+  return <Reveal>{outcome ? (
+    <div role="status" data-testid="notify-offer-result" className="px-3.5 py-2 text-sm text-fg2">{outcome}</div>
+  ) : offer ? (
     <div role="group" aria-label={t.notifyOffer} data-testid="notify-offer" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 py-2 text-sm text-fg2">
       <span className="min-w-0 flex-1 basis-60">{background ? t.notifyOffer : t.notifyOfferScheduled}</span>
-      <Button size="sm" variant="ghost" onClick={() => answer(false)}>{t.notifyDecline}</Button>
-      <Button size="sm" variant="outline" onClick={() => answer(true)}>{t.notifyAccept}</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void answer(false)}>{t.notifyDecline}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void answer(true)}>{t.notifyAccept}</Button>
     </div>
   ) : null}</Reveal>;
 }
