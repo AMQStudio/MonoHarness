@@ -42,6 +42,30 @@
 
 ### Fixes
 
+- Plugin skill discovery (`plugin_skill_candidate_dirs`) now checks only directories belonging to
+  each plugin (`<data_dir>/plugins/<id>/skills`, installed plugin directories, Cargo dev
+  `<repo>/target/[<triple>/](debug|release)/body-<id>` -> `<repo>/skills`, `<prefix>/bin/body-<id>`
+  -> `<prefix>/share/monoharness/plugins/<id>/skills`, and standalone plugin folders outside
+  `data_dir`) instead of blindly walking 4 command ancestors or inspecting the current working
+  directory (AMQ-75). Previously a catalog plugin command at `<data_dir>/plugins/<id>/body-<id>`
+  walked up to `<data_dir>/skills` and exposed the owner's own skills under that plugin, keeping
+  disabled global skills active through the plugin copy and risking per-assistant skill leaks;
+  `resolve_skill_for_read` now also shares `active_skills_for_soul` so per-soul disabled overrides
+  block `skill.read` consistently with `[SKILLS]`.
+- Chat bubbles and cards (own messages, joined messages, WhatsApp/Telegram `AppMessage`, reply
+  quotes, attachments, assistant replies, proposal/approval cards, and question cards) now cap
+  their width to their container and use `overflow-wrap: anywhere` so unbroken 200-character links,
+  words, and minified JSON wrap cleanly on 390 px and 320 px phone screens while wide Markdown code
+  blocks and tables still scroll inside themselves and ordinary messages keep their shape (AMQ-76).
+- On touch (`pointer: coarse`) screens, collapsible turn step summaries (`LINE`) now sit above the
+  adjacent bubble's empty outer padding (`pointer-coarse:relative pointer-coarse:z-1`) instead of
+  the bubble covering the lowest 4–5 px of the 44 px tap target, while leaving message toolbar
+  buttons above and the bubble's own words, links, and buttons clickable (AMQ-73).
+- Desktop chat layout no longer overflows `<main>` horizontally by 140 px (from the full-width
+  composer `.mono-pane-center` wrapper being translated `+156 px` when the sidebar is open) and
+  clips `<main>`, `.mono-chat-stage`, and `.mono-shell` with `overflow-clip` instead of
+  `overflow-hidden` so `scrollIntoView`, clicking an opening permission card button, Tab, or
+  find-in-page can never shift the chat sideways underneath the sidebar (AMQ-77).
 - `mini_json::JsonParser::parse_string` now copies plain UTF-8 runs in bulk instead of re-validating
   the entire remaining input on every byte (AMQ-74). Previously a ~1.2 MB service response —
   including ordinary Indonesian text, minified JSON, or repeated `\u0041` escapes — froze the core
