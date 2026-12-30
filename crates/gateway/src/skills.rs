@@ -448,49 +448,155 @@ pub fn set_plugin_skill_enabled(
         .map_err(|e| AdminError::server(format!("failed to persist skills state: {e}")))
 }
 
+fn is_valid_plugin_id(plugin_id: &str) -> bool {
+    !plugin_id.is_empty()
+        && plugin_id != "."
+        && plugin_id != ".."
+        && plugin_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn normalize_path_for_prefix(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    // Canonicalize the deepest existing ancestor so symlinks (e.g. /var -> /private/var)
+    // compare consistently with `data_dir`, then replay the remaining lexical components.
+    let mut existing = abs.as_path();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut base = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+
+    let mut out = PathBuf::new();
+    for comp in base.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn overlaps_or_encloses_data_dir(candidate_root: &Path, norm_data_dir: Option<&Path>) -> bool {
+    let Some(data) = norm_data_dir else {
+        return false;
+    };
+    let root = normalize_path_for_prefix(candidate_root);
+    // Reject anything at or above `data_dir`, and anything inside `data_dir`
+    // (the plugin's own `<data_dir>/plugins/<id>/skills` is already added explicitly).
+    data.starts_with(&root) || root.starts_with(data)
+}
+
+fn is_shared_dir_name(dir: &Path) -> bool {
+    matches!(
+        dir.file_name().and_then(|n| n.to_str()),
+        Some("bin" | "sbin" | "plugins" | "souls" | "target" | "debug" | "release")
+    )
+}
+
+fn cargo_repo_root_for_binary(cmd_dir: &Path) -> Option<&Path> {
+    let profile = cmd_dir.file_name()?.to_str()?;
+    if !matches!(profile, "debug" | "release") {
+        return None;
+    }
+    let parent = cmd_dir.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("target") {
+        return parent.parent().filter(|p| !p.as_os_str().is_empty());
+    }
+    let target_dir = parent.parent()?;
+    if target_dir.file_name().and_then(|n| n.to_str()) == Some("target") {
+        return target_dir.parent().filter(|p| !p.as_os_str().is_empty());
+    }
+    None
+}
+
+fn push_unique_dir(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dirs.contains(&dir) {
+        dirs.push(dir);
+    }
+}
+
 fn plugin_skill_candidate_dirs(
     data_dir: &Path,
     plugin_id: &str,
     command: Option<&str>,
 ) -> Vec<PathBuf> {
+    if !is_valid_plugin_id(plugin_id) {
+        return Vec::new();
+    }
     let mut dirs = Vec::new();
+    let has_data_dir = !data_dir.as_os_str().is_empty();
+    let norm_data_dir = has_data_dir.then(|| normalize_path_for_prefix(data_dir));
+
     // 1. Live plugin state dir (`<data_dir>/plugins/<id>/skills`, written on boot by standalone plugins).
-    dirs.push(data_dir.join("plugins").join(plugin_id).join("skills"));
-    // 2. Where the plugin is installed.
+    if has_data_dir {
+        push_unique_dir(
+            &mut dirs,
+            data_dir.join("plugins").join(plugin_id).join("skills"),
+        );
+    }
+    // 2. Where the plugin is installed (`<install_root>/<id>/skills` and `<data_dir>/plugins/<id>/skills`).
     for base in default_plugin_candidate_dirs(data_dir, plugin_id) {
-        let skills = base.join("skills");
-        if !dirs.contains(&skills) {
-            dirs.push(skills);
-        }
+        push_unique_dir(&mut dirs, base.join("skills"));
     }
-    // 3. Configured command ancestors (e.g. `<repo>/target/debug/body-workspace` -> `<repo>/skills`).
-    if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) {
-        let cmd_path = Path::new(cmd);
-        for ancestor in cmd_path.ancestors().skip(1).take(4) {
-            dirs.push(ancestor.join("skills"));
-            dirs.push(
-                ancestor
-                    .join("share")
-                    .join("monoharness")
-                    .join("plugins")
-                    .join(plugin_id)
-                    .join("skills"),
-            );
-        }
-    }
-    // 4. Current working directory / executable sibling repo fallback (useful in dev/tests).
-    if let Ok(cwd) = std::env::current_dir() {
-        let mono_prefixed = if plugin_id.starts_with("mono-") {
-            plugin_id.to_owned()
-        } else {
-            format!("mono-{plugin_id}")
-        };
-        for base in [
-            cwd.clone(),
-            cwd.parent().map_or_else(|| cwd.clone(), Path::to_path_buf),
-        ] {
-            dirs.push(base.join(&mono_prefixed).join("skills"));
-            dirs.push(base.join(plugin_id).join("skills"));
+    // 3. Explicit plugin-owned layouts derived from `command` (never walking into or above `data_dir`).
+    if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(cmd_dir) = Path::new(cmd)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+    {
+        if let Some(repo_root) = cargo_repo_root_for_binary(cmd_dir) {
+            // Development build: `<repo>/target/[<triple>/](debug|release)/body-<id>` -> `<repo>/skills`.
+            if !overlaps_or_encloses_data_dir(repo_root, norm_data_dir.as_deref()) {
+                push_unique_dir(&mut dirs, repo_root.join("skills"));
+            }
+        } else if cmd_dir.file_name().and_then(|n| n.to_str()) == Some("bin") {
+            // System prefix install: `<prefix>/bin/body-<id>` -> `<prefix>/share/monoharness/plugins/<id>/skills`.
+            if let Some(prefix) = cmd_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let norm_prefix = normalize_path_for_prefix(prefix);
+                let inside_data = norm_data_dir
+                    .as_deref()
+                    .is_some_and(|d| norm_prefix.starts_with(d));
+                if !inside_data {
+                    push_unique_dir(
+                        &mut dirs,
+                        prefix
+                            .join("share")
+                            .join("monoharness")
+                            .join("plugins")
+                            .join(plugin_id)
+                            .join("skills"),
+                    );
+                }
+            }
+        } else if !is_shared_dir_name(cmd_dir)
+            && !overlaps_or_encloses_data_dir(cmd_dir, norm_data_dir.as_deref())
+        {
+            // Standalone plugin folder outside `data_dir`: `<plugin_dir>/body-<id>` -> `<plugin_dir>/skills`.
+            push_unique_dir(&mut dirs, cmd_dir.join("skills"));
         }
     }
     dirs
@@ -887,23 +993,18 @@ pub fn resolve_skill_for_read(
         .filter(|s| !s.is_empty())
         .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
 
-    // 1. Custom skills (check soul scope before global so soul overrides win).
-    let custom = list_custom_skills(data_dir, Some(sid));
-    if let Some(entry) = custom
+    // 1 & 2. Active custom (soul-scoped -> global) and plugin-bundled skills.
+    // Sharing `active_skills_for_soul` guarantees `skill.read` and `[SKILLS]` never disagree
+    // (for example, a soul-scoped disabled override also blocks reading the global/plugin copy).
+    let active = active_skills_for_soul(data_dir, plugins, sid);
+    let matches = |s: &SkillEntry| s.slug == normalized || s.name.eq_ignore_ascii_case(trimmed);
+    if let Some(entry) = active
         .iter()
-        .rev()
-        .find(|s| s.enabled && (s.slug == normalized || s.name.eq_ignore_ascii_case(trimmed)))
+        .find(|s| s.source == "custom" && s.scope != "global" && matches(s))
+        .or_else(|| active.iter().find(|s| s.source == "custom" && matches(s)))
+        .or_else(|| active.iter().find(|s| matches(s)))
     {
         return Ok(entry.clone());
-    }
-
-    // 2. Plugin-bundled skills.
-    let plugin_skills = list_plugin_skills(data_dir, plugins);
-    if let Some(entry) = plugin_skills
-        .into_iter()
-        .find(|s| s.enabled && (s.slug == normalized || s.name.eq_ignore_ascii_case(trimmed)))
-    {
-        return Ok(entry);
     }
 
     // 3. Learned `SkillBook` entries.
@@ -1121,5 +1222,312 @@ mod tests {
         assert_eq!(scope(Some("soul:budi"), Some("mia")), "soul:budi");
         assert_eq!(scope(Some("global"), Some("mia")), "global");
         assert_eq!(scope(None, Some("mia")), "soul:mia");
+    }
+
+    fn test_plugin(id: &str, command: &str) -> PluginConfig {
+        PluginConfig {
+            id: id.to_owned(),
+            display_name: Some(id.to_owned()),
+            enabled: true,
+            kind: crate::config::PluginKind::Capability,
+            transport: BodyTransportConfig::Stdio {
+                command: command.to_owned(),
+                args: Vec::new(),
+            },
+            dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
+            builtin: false,
+        }
+    }
+
+    fn write_skill(dir: &Path, slug: &str, name: &str, enabled: bool, body: &str) {
+        let skill_dir = dir.join(slug);
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            format!(
+                "---\nname: \"{name}\"\ndescription: \"{name} desc\"\nenabled: {enabled}\n---\n\n{body}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn plugin_skills_never_read_owner_plugins_root_or_other_soul_skills() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        // Owner global skills (one ON, one OFF).
+        write_skill(
+            &data_dir.join("skills"),
+            "owner-on",
+            "Owner On",
+            true,
+            "owner on body",
+        );
+        write_skill(
+            &data_dir.join("skills"),
+            "owner-off",
+            "Owner Off",
+            false,
+            "owner off body",
+        );
+        // Even if skills_state.json had an enabled override for the owner's disabled slug under
+        // telegram, it must never resurrect the owner's disabled skill because telegram cannot
+        // discover `<data>/skills` in the first place.
+        set_plugin_skill_enabled(&data_dir, Some("telegram"), "owner-off", true).unwrap();
+        // Folder directly under `<data>/plugins/skills` (not owned by any plugin).
+        write_skill(
+            &data_dir.join("plugins/skills"),
+            "shared-plugins-dir",
+            "Shared Plugins Dir",
+            true,
+            "not a plugin skill",
+        );
+        // One assistant's private skill.
+        write_skill(
+            &data_dir.join("souls/mia/skills"),
+            "mia-secret",
+            "Mia Secret",
+            true,
+            "mia only",
+        );
+        // Legitimate plugin skill inside `<data>/plugins/telegram/skills`.
+        write_skill(
+            &data_dir.join("plugins/telegram/skills"),
+            "tg-real",
+            "TG Real",
+            true,
+            "real telegram skill",
+        );
+        // Parent of data_dir skill (ancestor 4).
+        write_skill(
+            &root.path().join("skills"),
+            "above-data",
+            "Above Data",
+            true,
+            "above",
+        );
+        // Plugin binary inside a soul folder and catalog binary inside `<data>/plugins/telegram/`.
+        let soul_cmd = data_dir.join("souls/mia/bin/body-helper");
+        fs::create_dir_all(soul_cmd.parent().unwrap()).unwrap();
+        let tg_cmd = data_dir.join("plugins/telegram/body-telegram");
+        fs::create_dir_all(tg_cmd.parent().unwrap()).unwrap();
+        // Bare binary name on PATH must not resolve relative `./skills`.
+        let plugins = vec![
+            test_plugin("telegram", &tg_cmd.to_string_lossy()),
+            test_plugin("helper", &soul_cmd.to_string_lossy()),
+            test_plugin("bare", "body-bare"),
+        ];
+
+        let tg_dirs =
+            plugin_skill_candidate_dirs(&data_dir, "telegram", Some(&tg_cmd.to_string_lossy()));
+        assert!(!tg_dirs.contains(&data_dir.join("skills")));
+        assert!(!tg_dirs.contains(&data_dir.join("plugins/skills")));
+        assert!(!tg_dirs.contains(&root.path().join("skills")));
+        if let Ok(cwd) = std::env::current_dir() {
+            assert!(!tg_dirs.contains(&cwd.join("telegram/skills")));
+            assert!(!tg_dirs.contains(&cwd.join("mono-telegram/skills")));
+            if let Some(parent) = cwd.parent() {
+                assert!(!tg_dirs.contains(&parent.join("telegram/skills")));
+                assert!(!tg_dirs.contains(&parent.join("mono-telegram/skills")));
+            }
+        }
+
+        let plugin_skills = list_plugin_skills(&data_dir, &plugins);
+        let slugs: Vec<(&str, &str)> = plugin_skills
+            .iter()
+            .map(|s| (s.plugin_id.as_deref().unwrap_or(""), s.slug.as_str()))
+            .collect();
+        assert_eq!(
+            slugs,
+            vec![("telegram", "tg-real")],
+            "list_plugin_skills must only return plugin-owned skills, got: {slugs:?}"
+        );
+
+        let budi_active: Vec<String> = active_skills_for_soul(&data_dir, &plugins, "budi")
+            .into_iter()
+            .map(|s| s.slug)
+            .collect();
+        assert!(budi_active.contains(&"owner-on".to_owned()));
+        assert!(budi_active.contains(&"tg-real".to_owned()));
+        assert!(
+            !budi_active.contains(&"owner-off".to_owned()),
+            "disabled global custom skill leaked as active: {budi_active:?}"
+        );
+        assert!(
+            !budi_active.contains(&"mia-secret".to_owned()),
+            "mia private skill leaked to budi: {budi_active:?}"
+        );
+        assert!(
+            resolve_skill_for_read(&data_dir, &plugins, &[], "owner-off", Some("budi")).is_err(),
+            "disabled global custom skill must not be readable"
+        );
+        assert!(
+            resolve_skill_for_read(&data_dir, &plugins, &[], "mia-secret", Some("budi")).is_err(),
+            "mia private skill must not be readable by budi"
+        );
+    }
+
+    #[test]
+    fn customized_plugin_skill_falls_back_when_global_copy_is_off_and_soul_disable_blocks_read() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(
+            &dir.path().join("plugins/office/skills"),
+            "docx",
+            "Word Documents",
+            true,
+            "plugin original body",
+        );
+        // Customize makes a global copy with the same slug; while ON it overrides the plugin original.
+        write_skill(
+            &dir.path().join("skills"),
+            "docx",
+            "Word Documents",
+            true,
+            "custom active body",
+        );
+        let plugins = vec![test_plugin("office", "body-office")];
+
+        let active_on = active_skills_for_soul(dir.path(), &plugins, "soul");
+        let docx_on = active_on
+            .iter()
+            .find(|s| s.slug == "docx")
+            .expect("docx active");
+        assert_eq!(docx_on.source, "custom");
+        let read_on = resolve_skill_for_read(dir.path(), &plugins, &[], "docx", Some("soul"))
+            .expect("read custom docx");
+        assert_eq!(read_on.source, "custom");
+        assert!(read_on.content.contains("custom active body"));
+
+        // Switching the custom global copy OFF leaves the plugin's own toggle ON, so the
+        // plugin's original becomes active again (matching Settings copy: "makes a copy of your own").
+        write_skill(
+            &dir.path().join("skills"),
+            "docx",
+            "Word Documents",
+            false,
+            "custom disabled body",
+        );
+        let active_off = active_skills_for_soul(dir.path(), &plugins, "soul");
+        let docx_off = active_off
+            .iter()
+            .find(|s| s.slug == "docx")
+            .expect("plugin original active");
+        assert_eq!(docx_off.source, "plugin");
+        let read_off = resolve_skill_for_read(dir.path(), &plugins, &[], "docx", Some("soul"))
+            .expect("read plugin original");
+        assert_eq!(read_off.source, "plugin");
+
+        // A per-soul disabled override explicitly disables the skill for that soul in both index and read.
+        write_skill(
+            &dir.path().join("souls/mia/skills"),
+            "docx",
+            "Word Documents",
+            false,
+            "disabled for mia",
+        );
+        assert!(
+            active_skills_for_soul(dir.path(), &plugins, "mia")
+                .iter()
+                .all(|s| s.slug != "docx"),
+            "per-soul disabled override must remove plugin skill for mia"
+        );
+        assert!(
+            resolve_skill_for_read(dir.path(), &plugins, &[], "docx", Some("mia")).is_err(),
+            "per-soul disabled override must block skill.read for mia"
+        );
+    }
+
+    #[test]
+    fn dev_target_and_prefix_plugin_layouts_still_discover_skills() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        // Dev repo: `<repo>/target/debug/body-devplug` -> `<repo>/skills`
+        let dev_repo = root.path().join("mono-devplug");
+        write_skill(
+            &dev_repo.join("skills"),
+            "dev-sop",
+            "Dev SOP",
+            true,
+            "dev body",
+        );
+        let dev_cmd = dev_repo.join("target/debug/body-devplug");
+        fs::create_dir_all(dev_cmd.parent().unwrap()).unwrap();
+
+        // Cross-target dev repo: `<repo>/target/x86_64-unknown-linux-gnu/release/body-xplug` -> `<repo>/skills`
+        let cross_repo = root.path().join("mono-xplug");
+        write_skill(
+            &cross_repo.join("skills"),
+            "cross-sop",
+            "Cross SOP",
+            true,
+            "cross body",
+        );
+        let cross_cmd = cross_repo.join("target/x86_64-unknown-linux-gnu/release/body-xplug");
+        fs::create_dir_all(cross_cmd.parent().unwrap()).unwrap();
+
+        // System prefix: `<prefix>/bin/body-sysplug` -> `<prefix>/share/monoharness/plugins/sysplug/skills`
+        let prefix = root.path().join("usr-local");
+        write_skill(
+            &prefix.join("share/monoharness/plugins/sysplug/skills"),
+            "sys-sop",
+            "Sys SOP",
+            true,
+            "sys body",
+        );
+        // Unrelated `<prefix>/skills` must NOT be picked up for `<prefix>/bin/body-sysplug`.
+        write_skill(
+            &prefix.join("skills"),
+            "prefix-unrelated",
+            "Unrelated",
+            true,
+            "nope",
+        );
+        let sys_cmd = prefix.join("bin/body-sysplug");
+        fs::create_dir_all(sys_cmd.parent().unwrap()).unwrap();
+
+        // Custom standalone dir: `<custom>/body-solo` -> `<custom>/skills`
+        let solo_dir = root.path().join("solo-plugin");
+        write_skill(
+            &solo_dir.join("skills"),
+            "solo-sop",
+            "Solo SOP",
+            true,
+            "solo body",
+        );
+        let solo_cmd = solo_dir.join("body-solo");
+
+        // Owner skill inside data_dir (must never leak into any plugin above).
+        write_skill(
+            &data_dir.join("skills"),
+            "owner-only",
+            "Owner Only",
+            true,
+            "owner",
+        );
+
+        let plugins = vec![
+            test_plugin("devplug", &dev_cmd.to_string_lossy()),
+            test_plugin("xplug", &cross_cmd.to_string_lossy()),
+            test_plugin("sysplug", &sys_cmd.to_string_lossy()),
+            test_plugin("solo", &solo_cmd.to_string_lossy()),
+        ];
+
+        let found_pairs: Vec<(String, String)> = list_plugin_skills(&data_dir, &plugins)
+            .into_iter()
+            .map(|s| (s.plugin_id.unwrap_or_default(), s.slug))
+            .collect();
+        assert_eq!(
+            found_pairs,
+            vec![
+                ("devplug".to_owned(), "dev-sop".to_owned()),
+                ("solo".to_owned(), "solo-sop".to_owned()),
+                ("sysplug".to_owned(), "sys-sop".to_owned()),
+                ("xplug".to_owned(), "cross-sop".to_owned()),
+            ]
+        );
     }
 }
