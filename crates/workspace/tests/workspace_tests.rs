@@ -10,22 +10,29 @@ use monoharness_workspace::config::{EnvironmentMode, WorkspaceConfig};
 use monoharness_workspace::waist2_io::PersistentBodyRuntime;
 use monoharness_workspace::waist2_io::{
     ActionCancelParams, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
-    BlobGetParams, BodyDiscoverParams, BodyHandler, CapabilityId, OpaquePayload, PlaceId,
-    ReceiptOutcome, Waist2ErrorCode, Waist2Headers,
+    BlobGetParams, BodyDiscoverParams, BodyHandler, CapabilityId, MetaValue, OpaquePayload,
+    PlaceId, ReceiptOutcome, Waist2ErrorCode, Waist2Headers,
 };
 use monoharness_workspace::{DEFAULT_PLACE_ID, WorkspaceBody};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn exec_cap(
+fn exec_cap_with_meta(
     body: &mut WorkspaceBody,
     action_id: &str,
     cap: &str,
     actor: &str,
+    meta: &[(&str, &str)],
     payload: Value,
 ) -> ActionExecuteResult {
+    let mut headers = Waist2Headers::new(format!("idem-{action_id}"));
+    for (k, v) in meta {
+        headers
+            .meta
+            .insert((*k).to_owned(), MetaValue::String((*v).to_owned()));
+    }
     body.execute(ActionExecuteParams {
-        headers: Waist2Headers::new(format!("idem-{action_id}")),
+        headers,
         action_id: ActionId::new(action_id),
         capability_id: CapabilityId::new(cap),
         places: vec![PlaceId::new(DEFAULT_PLACE_ID)],
@@ -35,6 +42,16 @@ fn exec_cap(
         h_act: None,
     })
     .expect("execute should not fail with RPC error")
+}
+
+fn exec_cap(
+    body: &mut WorkspaceBody,
+    action_id: &str,
+    cap: &str,
+    actor: &str,
+    payload: Value,
+) -> ActionExecuteResult {
+    exec_cap_with_meta(body, action_id, cap, actor, &[], payload)
 }
 
 fn parse_detail(res: &ActionExecuteResult) -> Value {
@@ -523,12 +540,13 @@ fn rbac_role_quotas_and_max_file_bytes_enforced() {
         .with_rbac_enabled(true);
 
     // Guest has quota 0 -> blocked
-    let guest_w = exec_cap(
+    let guest_w = exec_cap_with_meta(
         &mut body,
         "q1",
         "workspace.write",
         "guest_user",
-        json!({ "_role": "guest", "path": "a.txt", "text": "hello" }),
+        &[("role", "guest")],
+        json!({ "path": "a.txt", "text": "hello" }),
     );
     assert_eq!(
         guest_w.receipt.as_ref().unwrap().outcome,
@@ -540,12 +558,13 @@ fn rbac_role_quotas_and_max_file_bytes_enforced() {
     );
 
     // Member succeeds within 100-byte quota and <= 50-byte max_file_bytes
-    let mem_w1 = exec_cap(
+    let mem_w1 = exec_cap_with_meta(
         &mut body,
         "q2",
         "workspace.write",
         "member_user",
-        json!({ "_role": "member", "path": "a.txt", "text": "1234567890" }),
+        &[("role", "member")],
+        json!({ "path": "a.txt", "text": "1234567890" }),
     );
     assert_eq!(
         mem_w1.receipt.as_ref().unwrap().outcome,
@@ -554,12 +573,13 @@ fn rbac_role_quotas_and_max_file_bytes_enforced() {
 
     // Exceeding max_file_bytes refused
     let too_big = "x".repeat(51);
-    let mem_big = exec_cap(
+    let mem_big = exec_cap_with_meta(
         &mut body,
         "q3",
         "workspace.write",
         "member_user",
-        json!({ "_role": "member", "path": "big.txt", "text": too_big }),
+        &[("role", "member")],
+        json!({ "path": "big.txt", "text": too_big }),
     );
     assert_eq!(
         mem_big.receipt.as_ref().unwrap().outcome,
@@ -572,24 +592,26 @@ fn rbac_role_quotas_and_max_file_bytes_enforced() {
 
     // Exceeding cumulative quota refused (10 + 50 + 50 = 110 > 100)
     let chunk = "a".repeat(50);
-    let mem_w2 = exec_cap(
+    let mem_w2 = exec_cap_with_meta(
         &mut body,
         "q4",
         "workspace.write",
         "member_user",
-        json!({ "_role": "member", "path": "b.txt", "text": chunk }),
+        &[("role", "member")],
+        json!({ "path": "b.txt", "text": chunk }),
     );
     assert_eq!(
         mem_w2.receipt.as_ref().unwrap().outcome,
         ReceiptOutcome::Done
     );
 
-    let mem_w3 = exec_cap(
+    let mem_w3 = exec_cap_with_meta(
         &mut body,
         "q5",
         "workspace.write",
         "member_user",
-        json!({ "_role": "member", "path": "c.txt", "text": chunk }),
+        &[("role", "member")],
+        json!({ "path": "c.txt", "text": chunk }),
     );
     assert_eq!(
         mem_w3.receipt.as_ref().unwrap().outcome,
@@ -745,18 +767,20 @@ fn artifact_write_get_list_and_version_roundtrip() {
     assert_eq!(parse_detail(&empty_list)["count"], json!(0));
 
     // Create artifact without id -> auto-generates art_<hex>
-    let created = exec_cap(
+    let created = exec_cap_with_meta(
         &mut body,
         "art-w1",
         "artifact.write",
         "alice",
+        &[
+            ("soul_id", "soul_main"),
+            ("conversation_place", "web:chat:1"),
+        ],
         json!({
             "title": "Design Spec",
             "kind": "markdown",
             "content": "# V1",
-            "mime_type": "text/markdown",
-            "soul_id": "soul_main",
-            "session_place": "web:chat:1"
+            "mime_type": "text/markdown"
         }),
     );
     assert_eq!(
@@ -811,18 +835,20 @@ fn artifact_write_get_list_and_version_roundtrip() {
 
     // Create explicit-id artifact and revise it via artifact.write -> appends v2
     body.set_now_ms(1_700_000_000_300);
-    let named_v1 = exec_cap(
+    let named_v1 = exec_cap_with_meta(
         &mut body,
         "art-named-1",
         "artifact.write",
         "alice",
+        &[
+            ("soul_id", "soul_other"),
+            ("conversation_place", "web:chat:2"),
+        ],
         json!({
             "id": "demo-page.v1",
             "title": "Demo Page",
             "type": "html",
-            "content": "<h1>1</h1>",
-            "soul_id": "soul_other",
-            "place": "web:chat:2"
+            "content": "<h1>1</h1>"
         }),
     );
     assert_eq!(
@@ -1158,12 +1184,13 @@ fn artifact_enforces_workspace_disk_quota_and_max_file_bytes() {
     body.set_now_ms(1_700_000_001_000);
 
     // Guest with 0 quota is refused
-    let guest_w = exec_cap(
+    let guest_w = exec_cap_with_meta(
         &mut body,
         "art-q-guest",
         "artifact.write",
         "guest_user",
-        json!({ "_role": "guest", "title": "Nope", "content": "hi" }),
+        &[("role", "guest")],
+        json!({ "title": "Nope", "content": "hi" }),
     );
     assert_eq!(
         guest_w.receipt.as_ref().unwrap().outcome,
@@ -1175,24 +1202,26 @@ fn artifact_enforces_workspace_disk_quota_and_max_file_bytes() {
     );
 
     // Member writes a small workspace file (250 bytes) + small artifact (~320 bytes) -> within 700
-    let ws_file = exec_cap(
+    let ws_file = exec_cap_with_meta(
         &mut body,
         "art-q-ws",
         "workspace.write",
         "member_user",
-        json!({ "_role": "member", "path": "notes.txt", "text": "x".repeat(250) }),
+        &[("role", "member")],
+        json!({ "path": "notes.txt", "text": "x".repeat(250) }),
     );
     assert_eq!(
         ws_file.receipt.as_ref().unwrap().outcome,
         ReceiptOutcome::Done
     );
 
-    let art_ok = exec_cap(
+    let art_ok = exec_cap_with_meta(
         &mut body,
         "art-q-1",
         "artifact.write",
         "member_user",
-        json!({ "_role": "member", "id": "bounded", "title": "Ok", "content": "v1" }),
+        &[("role", "member")],
+        json!({ "id": "bounded", "title": "Ok", "content": "v1" }),
     );
     assert_eq!(
         art_ok.receipt.as_ref().unwrap().outcome,
@@ -1200,12 +1229,13 @@ fn artifact_enforces_workspace_disk_quota_and_max_file_bytes() {
     );
 
     // Appending a large version pushes total workspace usage past 700 -> refused, original intact
-    let art_over_quota = exec_cap(
+    let art_over_quota = exec_cap_with_meta(
         &mut body,
         "art-q-2",
         "artifact.version",
         "member_user",
-        json!({ "_role": "member", "id": "bounded", "content": "z".repeat(400) }),
+        &[("role", "member")],
+        json!({ "id": "bounded", "content": "z".repeat(400) }),
     );
     assert_eq!(
         art_over_quota.receipt.as_ref().unwrap().outcome,
@@ -1234,12 +1264,13 @@ fn artifact_enforces_workspace_disk_quota_and_max_file_bytes() {
     assert_eq!(still_json["content"], "v1");
 
     // Exceeding max_file_bytes on artifact.write is refused with ERR_FILE_TOO_LARGE
-    let too_large = exec_cap(
+    let too_large = exec_cap_with_meta(
         &mut body,
         "art-q-big",
         "artifact.write",
         "member_user",
-        json!({ "_role": "member", "title": "Huge", "content": "b".repeat(2_500) }),
+        &[("role", "member")],
+        json!({ "title": "Huge", "content": "b".repeat(2_500) }),
     );
     assert_eq!(
         too_large.receipt.as_ref().unwrap().outcome,
