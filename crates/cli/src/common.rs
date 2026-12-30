@@ -16,7 +16,7 @@ use monoharness_valve::Valve;
 use serde::Serialize;
 
 pub(crate) use monoharness_gateway::governance::{
-    build_valve_config, build_valve_snapshot, owner_actor_from_cfg,
+    build_valve_config, build_valve_snapshot, owner_actor_from_cfg, resolve_boot_owner_actor,
 };
 
 pub(crate) fn load_paths(
@@ -203,10 +203,15 @@ where
     D: DoorController + 'static,
     F: FnOnce(ValveDoorController) -> D,
 {
-    let owner_actor = owner_actor_from_cfg(Some(loaded.config.policy_sections()));
-    let valve_cfg = build_valve_config(loaded.config.policy_sections());
+    let mut cfg = loaded.config.clone();
+    let store_dir = params
+        .data_dir
+        .unwrap_or_else(|| loaded.paths.data_dir.clone());
+    cfg.data_dir = Some(store_dir.clone());
+    let owner_actor = resolve_boot_owner_actor(&mut cfg, &store_dir);
+    let valve_cfg = build_valve_config(cfg.policy_sections());
     let snapshot = build_valve_snapshot(
-        loaded.config.policy_sections(),
+        cfg.policy_sections(),
         &owner_actor,
         SystemClock::new().now(),
     );
@@ -224,11 +229,6 @@ where
     valve.set_approval_attestation_key(mac_key);
     let door_controller = wrap_doors(ValveDoorController::new(valve));
 
-    let mut cfg = loaded.config.clone();
-    let store_dir = params
-        .data_dir
-        .unwrap_or_else(|| loaded.paths.data_dir.clone());
-    cfg.data_dir = Some(store_dir.clone());
     let embed_sidecar = if params.provider_override.is_none() {
         maybe_start_embed_sidecar(&mut cfg, params.json_mode, err)?
     } else {

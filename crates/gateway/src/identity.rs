@@ -778,6 +778,15 @@ impl IdentityResolver {
             .contains_key(&(body_id.clone(), account_id.to_owned()))
     }
 
+    /// Returns `true` when challenge `challenge_id` exists in memory.
+    #[must_use]
+    pub fn has_challenge(&self, challenge_id: &str) -> bool {
+        self.inner
+            .read_unpoisoned("identity lock")
+            .challenges
+            .contains_key(challenge_id)
+    }
+
     /// Returns `true` when challenge `challenge_id` involves any owner actor on either side.
     #[must_use]
     pub fn challenge_involves_owner(&self, challenge_id: &str) -> bool {

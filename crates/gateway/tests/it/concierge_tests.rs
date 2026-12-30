@@ -3106,12 +3106,22 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
     assert_eq!(whoever(doni), None);
 
     // Somebody who was there before keeps their accounts and roles, also when it is undone.
-    let sari = json!({ "person": [{
-        "actor_id": "per_sari", "name": "Sari", "roles": ["staff"],
-        "accounts": [{ "body_id": "telegram", "account_id": "tg:user:77" }],
-    }] });
+    let sari = json!({ "person": [
+        {
+            "actor_id": "per_sari", "name": "Sari", "roles": ["staff"],
+            "accounts": [{ "body_id": "telegram", "account_id": "tg:user:77" }],
+        },
+        { "actor_id": OWNER_ID, "owner": true },
+    ] });
     h.owner.config_apply(&sari).await.expect("known");
-    let person = || h.owner.config_snapshot().persons[0].clone();
+    let person = || {
+        h.owner
+            .config_snapshot()
+            .persons
+            .into_iter()
+            .find(|p| p.actor_id.as_str() == "per_sari")
+            .expect("sari")
+    };
     let before = person();
     let ask = json!({ "name": "Sari", "number": "0812-7777-0009", "may": "lihat stok" });
     let applied = apply_action(&h.owner, "people.allow", &ask, None).await;

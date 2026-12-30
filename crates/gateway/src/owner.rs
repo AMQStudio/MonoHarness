@@ -2622,6 +2622,17 @@ impl GatewayOwner {
         .map_err(|e| AdminError::server(e.to_string()))?;
         let new_cfg = load_config_file(&self.config_path, &self.secrets_path)
             .map_err(|e| AdminError::server(e.to_string()))?;
+        if obj.contains_key("person") {
+            let old = self.config_snapshot();
+            if let Err(err) =
+                enforce_owner_identity_invariant(&self.owner_actor, &old.persons, &new_cfg.persons)
+            {
+                tokio::fs::write(&self.config_path, before)
+                    .await
+                    .map_err(|e| AdminError::server(e.to_string()))?;
+                return Err(err);
+            }
+        }
         let applied = self
             .reload_from_parsed(new_cfg, None, false, "applied")
             .await;
@@ -2671,6 +2682,16 @@ impl GatewayOwner {
         secrets_changed: bool,
         verb: &str,
     ) -> Result<ReloadReport, AdminError> {
+        if let Some(renamed_from) = normalize_owner_row_to_runtime(&self.owner_actor, &mut new_cfg)
+        {
+            self.runlog.warn(
+                "settings",
+                &format!(
+                    "owner actor_id '{renamed_from}' in config mapped to running owner '{}' to keep rights, chats, and memory",
+                    self.owner_actor.as_str()
+                ),
+            );
+        }
         let old = self.config_snapshot();
         // Preserve CLI/boot-supplied `data_dir` when `monoharness.toml` omits it so
         // live config reloads neither warn `restart required for: data_dir` nor
@@ -2789,6 +2810,56 @@ impl GatewayOwner {
         );
         Ok(report)
     }
+}
+
+/// Ensures tools (`config_apply`) can never remove `owner = true`, create a second owner, or
+/// change the owner's `actor_id` away from the running app's `owner_actor`.
+fn enforce_owner_identity_invariant(
+    owner_actor: &ActorId,
+    old: &[crate::config::PersonMappingConfig],
+    next: &[crate::config::PersonMappingConfig],
+) -> Result<(), AdminError> {
+    let owners: Vec<_> = next.iter().filter(|p| p.is_owner).collect();
+    if owners.len() > 1 {
+        return Err(AdminError::invalid_params(
+            "cannot create a second owner; exactly one owner is permitted",
+        ));
+    }
+    if old.iter().any(|p| p.is_owner) && owners.is_empty() {
+        return Err(AdminError::invalid_params(
+            "cannot remove owner status from the sole owner",
+        ));
+    }
+    if let Some(owner_row) = owners.first()
+        && owner_row.actor_id != *owner_actor
+    {
+        return Err(AdminError::invalid_params(format!(
+            "cannot change owner actor_id from '{}' to '{}'; use actor_id='owner' with add_account to link accounts",
+            owner_actor.as_str(),
+            owner_row.actor_id.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Remaps a manually edited owner row whose `actor_id` differs from the running app's
+/// `owner_actor` back onto `owner_actor` so live reload preserves rights, chats, and memory.
+pub(crate) fn normalize_owner_row_to_runtime(
+    owner_actor: &ActorId,
+    cfg: &mut GatewayConfig,
+) -> Option<String> {
+    let owner_idx = cfg.persons.iter().position(|p| p.is_owner)?;
+    if cfg.persons[owner_idx].actor_id == *owner_actor {
+        return None;
+    }
+    let old_id = cfg.persons[owner_idx].actor_id.clone();
+    cfg.persons[owner_idx].actor_id = owner_actor.clone();
+    if let Some(rbac) = &mut cfg.rbac
+        && let Some(roles) = rbac.actor_roles.remove(&old_id)
+    {
+        rbac.actor_roles.insert(owner_actor.clone(), roles);
+    }
+    Some(old_id.as_str().to_owned())
 }
 
 /// Adds an alias for `model_id` to `doc` with what the provider's listing says about it, and

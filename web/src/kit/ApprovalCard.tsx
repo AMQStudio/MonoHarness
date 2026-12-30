@@ -81,8 +81,9 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const names = Object.fromEntries((plugin?.config_schema ?? []).map((f) => [f.key, fieldText(f.label, locale)]));
   const about = { ...(scheduled ? { label: schedule?.label || schedule?.prompt } : {}), ...args, ...(EXACT.has(approval.action ?? "") ? { action: null, op: null } : {}) };
   const facts = factsOf(Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined && value !== request?.subject)), locale, t, names);
-  // The app's own sentence about a plugin says everything; the ids behind it are under "Everything".
-  const plain = approval.action === "system.plugin_manage" && Boolean(request?.subject);
+  // The app's own sentence about a plugin or person says everything; the ids behind it are under "Details".
+  const plain = (approval.action === "system.plugin_manage" && Boolean(request?.subject))
+    || (approval.action === "system.people_manage" && Boolean(sentence));
   const more = facts.length > MAX_FACTS || facts.includes("\n");
   const answer = (decision: "approved" | "denied") => {
     setBusy(true);

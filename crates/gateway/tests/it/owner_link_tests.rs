@@ -492,7 +492,10 @@ fn people_manage_descriptor_is_short_and_states_when_to_use() {
     let props = schema["properties"].as_object().expect("properties");
     assert!(props.contains_key("chat"));
     assert!(props.contains_key("phone"));
-    assert!(props.contains_key("owner"));
+    assert!(
+        !props.contains_key("owner"),
+        "owner? must be removed so models do not try to create the owner"
+    );
     assert!(
         props["actor_id"]["description"]
             .as_str()
@@ -1961,6 +1964,405 @@ async fn other_owner_escalation_paths_are_refused_while_cli_links_work() {
     assert!(
         err.contains("people_manage"),
         "expected people_manage hint: {err}"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11 #2b, #2c): On a fresh install, `list` must already include the owner as
+/// `actor_id: "owner"` with empty accounts, and `upsert_person` for the owner may only change
+/// `name` (refusing `owner: true`, `roles`, or no-op calls before any card appears).
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn fresh_list_shows_owner_and_upsert_owner_only_allows_name_change() {
+    let env = Env::new(false).await;
+
+    // 1. list on fresh install is read-only (no approval card) and shows the owner row with
+    //    actor_id = "owner" and empty accounts.
+    let before_list = env
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    env.provider.arm(
+        "list fresh people",
+        CAP_PEOPLE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({ "action": "list" }),
+    );
+    let mut lp = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        env.clock.now(),
+        OpaquePayload::from_bytes(b"list fresh people"),
+    );
+    lp.taint = Taint::Trusted;
+    lp.addressees = vec![ActorId::new("soul")];
+    env.owner
+        .handle()
+        .try_submit(Input::Percept(Box::new(lp)))
+        .expect("submit list");
+    let list_events = wait_receipts(&env.owner, before_list + 1).await;
+    let list_ev = list_events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Receipt)
+        .expect("list receipt");
+    let payload: Value = serde_json::from_slice(list_ev.payload.as_bytes()).expect("list json");
+    let configured = payload["people"]["configured_persons"]
+        .as_array()
+        .expect("configured_persons array");
+    let owner_row = configured
+        .iter()
+        .find(|p| p["is_owner"] == true)
+        .expect("fresh list must include an owner row");
+    assert_eq!(owner_row["actor_id"], "owner");
+    assert_eq!(owner_row["accounts"], json!([]));
+
+    // 2. upsert_person { actor_id: "owner", owner: true } -> refused before card with exact hint.
+    let err = assert_refused_before_card(
+        &env,
+        "upsert owner without accounts",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "upsert_person",
+            "actor_id": "owner",
+            "owner": true,
+            "human_prompt": "Boleh aku catat nomor WhatsApp itu sebagai kamu?",
+        }),
+    )
+    .await;
+    assert!(
+        err.contains("add_account") && err.contains("owner") && err.contains("chat"),
+        "expected exact add_account hint mentioning owner and chat/phone: {err}"
+    );
+
+    // 3. upsert_person for owner with roles -> refused before card.
+    let err = assert_refused_before_card(
+        &env,
+        "upsert owner roles",
+        CAP_PEOPLE_MANAGE,
+        json!({ "action": "upsert_person", "actor_id": "owner", "roles": ["trusted"] }),
+    )
+    .await;
+    assert!(err.contains("add_account"), "hint: {err}");
+
+    // 4. upsert_person for owner with no change -> refused before card.
+    let err = assert_refused_before_card(
+        &env,
+        "upsert owner empty",
+        CAP_PEOPLE_MANAGE,
+        json!({ "action": "upsert_person", "actor_id": "owner" }),
+    )
+    .await;
+    assert!(err.contains("add_account"), "hint: {err}");
+
+    // 5. upsert_person for owner with name only -> allowed, card names the change in plain words,
+    //    writes actor_id = "per_owner" (never "owner"), and owner keeps all tools.
+    let (_, text) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({ "action": "upsert_person", "actor_id": "owner", "name": "Dimas" }),
+    )
+    .expect("owner rename card must have harness text");
+    assert!(
+        text["id"].running.contains("Dimas"),
+        "id: {}",
+        text["id"].running
+    );
+    assert!(
+        text["en"].running.contains("Dimas"),
+        "en: {}",
+        text["en"].running
+    );
+    let (rename_out, _) = env
+        .submit_owner_turn_and_approve(
+            "rename owner",
+            json!({ "action": "upsert_person", "actor_id": "owner", "name": "Dimas" }),
+        )
+        .await;
+    assert_eq!(rename_out, ReceiptOutcome::Done);
+
+    let persons = env.owner.persons();
+    let owner_p = persons.iter().find(|p| p.is_owner).expect("owner row");
+    assert_eq!(owner_p.actor_id.as_str(), OWNER_ID);
+    assert_eq!(owner_p.name.as_deref(), Some("Dimas"));
+
+    // Owner in web:soul still has system.people_manage right after.
+    env.clock.advance_by(1_000);
+    let before_after = env
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    env.provider.arm(
+        "list after rename",
+        CAP_PEOPLE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({ "action": "list" }),
+    );
+    let mut lp2 = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        env.clock.now(),
+        OpaquePayload::from_bytes(b"list after rename"),
+    );
+    lp2.taint = Taint::Trusted;
+    lp2.addressees = vec![ActorId::new("soul")];
+    env.owner
+        .handle()
+        .try_submit(Input::Percept(Box::new(lp2)))
+        .expect("submit list after rename");
+    let after_events = wait_receipts(&env.owner, before_after + 1).await;
+    let after_ev = after_events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Receipt)
+        .expect("list after rename receipt");
+    assert!(matches!(
+        after_ev.detail,
+        Some(EventDetail::Receipt {
+            outcome: ReceiptOutcome::Done,
+            ..
+        })
+    ));
+
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11 #2a): Tools cannot change the owner's id or remove `owner = true`, and a
+/// settings file that already says `actor_id = "owner"` (or another id) still leaves the person in
+/// the app as the owner with all rights, chats, and memory after live reload and restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn owner_id_cannot_change_via_tools_and_legacy_owner_toml_keeps_rights_chats_and_memory() {
+    let env = Env::new(false).await;
+    let (mut wa_w, _wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+
+    // 1. config_apply cannot create owner row with actor_id = "owner" instead of per_owner.
+    let bad = env
+        .owner
+        .config_apply(&json!({
+            "person": [{ "actor_id": "owner", "owner": true }]
+        }))
+        .await;
+    assert!(
+        bad.is_err(),
+        "config_apply must refuse changing owner actor_id to 'owner', got {bad:?}"
+    );
+
+    // 2. config_apply cannot remove owner = true once an owner row exists.
+    let ok = env
+        .owner
+        .config_apply(&json!({
+            "person": [{ "actor_id": OWNER_ID, "owner": true }]
+        }))
+        .await;
+    assert!(
+        ok.is_ok(),
+        "setting owner row with runtime id must work: {ok:?}"
+    );
+    let demote = env
+        .owner
+        .config_apply(&json!({
+            "person": [{ "actor_id": OWNER_ID, "owner": false }]
+        }))
+        .await;
+    assert!(
+        demote.is_err(),
+        "config_apply must refuse removing owner = true, got {demote:?}"
+    );
+
+    // 3. Manually edit monoharness.toml to say actor_id = "owner" (simulating u11-b2-r1b damage)
+    //    and live-reload: person in app keeps owner rights (per_owner) and linked WA account works.
+    let cfg_path = env._dir.path().join("monoharness.toml");
+    let raw = std::fs::read_to_string(&cfg_path).unwrap();
+    let damaged = format!(
+        "{}\n[[person]]\nactor_id = \"owner\"\nowner = true\naccounts = [{{ body_id = \"body-whatsapp\", account_id = \"wa:user:6280000000066@s.whatsapp.net\" }}]\n",
+        raw.split("[[person]]").next().unwrap()
+    );
+    std::fs::write(&cfg_path, &damaged).unwrap();
+    env.owner.config_reload().await.expect("live reload");
+
+    assert_eq!(
+        env.identity.resolve_registered(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6280000000066@s.whatsapp.net"
+        ),
+        Some(ActorId::new(OWNER_ID)),
+        "linked account must resolve to app owner_actor after live reload"
+    );
+    let (outcome, _) = env
+        .submit_owner_turn_and_approve(
+            "rename after legacy reload",
+            json!({ "action": "upsert_person", "actor_id": "owner", "name": "Owner1" }),
+        )
+        .await;
+    assert_eq!(
+        outcome,
+        ReceiptOutcome::Done,
+        "owner in web:soul must keep all tools after live reload of actor_id='owner' TOML"
+    );
+
+    // 4. Same check for an arbitrary owner id in TOML ("custom_owner").
+    let damaged_custom = damaged.replace("actor_id = \"owner\"", "actor_id = \"custom_owner\"");
+    std::fs::write(&cfg_path, &damaged_custom).unwrap();
+    env.owner.config_reload().await.expect("live reload custom");
+    assert_eq!(
+        env.identity.resolve_registered(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:6280000000066@s.whatsapp.net"
+        ),
+        Some(ActorId::new(OWNER_ID)),
+    );
+    let (outcome2, _) = env
+        .submit_owner_turn_and_approve(
+            "rename after custom reload",
+            json!({ "action": "upsert_person", "actor_id": "owner", "name": "Owner2" }),
+        )
+        .await;
+    assert_eq!(outcome2, ReceiptOutcome::Done);
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11 #3 & #4): WhatsApp `@lid` accounts must NEVER show a `+` prefix (same
+/// shared formatter in Valve and Gateway/Web), and `link_verify` with an unknown challenge /
+/// `link_initiate` with unknown accounts must be refused before any card appears.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn whatsapp_lid_card_formats_without_plus_and_bogus_links_refused_before_card() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+
+    env.emit_from_app(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        "wa:user:123456789012345@lid",
+        "wa:dm:123456789012345@lid",
+        "private",
+        "lid-msg-1",
+        "Halo Mono dari LID",
+    )
+    .await;
+
+    // 1. link_verify with unknown challenge -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "link_verify unknown challenge",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "link_verify",
+            "challenge": "ch-fake-1",
+            "nonce1": "n1",
+            "nonce2": "n2",
+            "owner_confirmed": true,
+        }),
+    )
+    .await;
+
+    // 2. link_initiate with accounts that do not exist -> refused before card.
+    let _ = assert_refused_before_card(
+        &env,
+        "link_initiate nonexistent",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "link_initiate",
+            "primary_body": "body-whatsapp",
+            "primary_account": "wa:user:6289999999901@s.whatsapp.net",
+            "secondary_body": "body-whatsapp",
+            "secondary_account": "wa:user:6289999999902@s.whatsapp.net",
+            "emit_nonces": true,
+        }),
+    )
+    .await;
+
+    // 3. @lid approval card must NOT add '+' and must use shared bilingual wording.
+    crate::settled_events(env.owner.handle()).await;
+    env.clock.advance_by(3_700_000);
+    let before = env
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    env.provider.arm(
+        "link lid owner",
+        CAP_PEOPLE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": "wa:dm:123456789012345@lid",
+        }),
+    );
+    let mut p = Percept::minimal(
+        ActorId::new(OWNER_ID),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([ActorId::new(OWNER_ID), ActorId::new("soul")]),
+        env.clock.now(),
+        OpaquePayload::from_bytes(b"link lid owner"),
+    );
+    p.taint = Taint::Trusted;
+    p.addressees = vec![ActorId::new("soul")];
+    env.owner
+        .handle()
+        .try_submit(Input::Percept(Box::new(p)))
+        .expect("submit lid link");
+    let _ = wait_receipts(&env.owner, before + 1).await;
+    let card = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let list = env.owner.approvals_pending().await.expect("pending list");
+            if let Some(last) = list.last() {
+                return last.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("expected lid pending card");
+    let summary = monoharness_valve::requires_mandatory_owner_approval(
+        &card.capability_id,
+        card.canonical_payload_utf8.as_bytes(),
+    )
+    .expect("summary");
+    assert_eq!(
+        summary,
+        "Count WhatsApp account without a visible number (ID 123456789012345) as you, the owner. Whoever holds it can do everything."
+    );
+    assert!(
+        !summary.contains("+123456789012345"),
+        "LID must never be formatted with '+': {summary}"
+    );
+    let args: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
+    let (_, text) = monoharness_gateway::concierge::people_approval_text(&env.owner, &args)
+        .expect("people_approval_text for @lid");
+    assert_eq!(
+        text["en"].running,
+        "Count WhatsApp account without a visible number (ID 123456789012345) as you, the owner. Whoever holds it can do everything."
+    );
+    assert_eq!(
+        text["id"].running,
+        "Anggap akun WhatsApp tanpa nomor yang terlihat (ID 123456789012345) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
     );
 
     wa_w.shutdown().await.ok();

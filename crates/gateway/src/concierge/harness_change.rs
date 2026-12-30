@@ -41,11 +41,12 @@ pub(super) fn is_owner_trusted(
         .map(|person| person.actor_id.as_str())
         .collect();
     let origin = p.origin_actor.as_str();
-    let ok = if owner_actors.is_empty() {
-        origin == "owner" || origin == "per_owner"
-    } else {
-        owner_actors.contains(&origin)
-    };
+    let ok = origin == owner.owner_actor().as_str()
+        || if owner_actors.is_empty() {
+            origin == "owner" || origin == "per_owner"
+        } else {
+            owner_actors.contains(&origin)
+        };
     if !ok {
         return Err(format!(
             "{capability} refused: actor '{origin}' is not the owner"

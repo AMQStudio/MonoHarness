@@ -25,10 +25,10 @@ pub use approvals::{
     MIN_TRUSTED_SLOTS_PER_HOUR, ProjectedPendingApproval, RUBBER_STAMP_LATENCY_MS, RiskTier,
     approval_signing_preimage, approved_action_ids, canonical_json_bytes, classify_action_risk,
     compute_h_act, default_test_approval_mac_key, derive_approval_mac_key,
-    flatten_config_patch_keys, held_as_embodied, is_concierge_mutating_capability,
-    is_concierge_readonly_capability, is_security_sensitive_config_key,
-    project_pending_approvals_from_events, requires_mandatory_owner_approval,
-    sign_approval_resolution, verify_approval_signature,
+    flatten_config_patch_keys, format_account_for_card, held_as_embodied,
+    is_concierge_mutating_capability, is_concierge_readonly_capability,
+    is_security_sensitive_config_key, project_pending_approvals_from_events,
+    requires_mandatory_owner_approval, sign_approval_resolution, verify_approval_signature,
 };
 pub use config::{
     DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, DEFAULT_OWNER_TAKEOVER_MINUTES,

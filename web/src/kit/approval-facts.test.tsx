@@ -62,3 +62,38 @@ it("shows plain title and prompt for interaction_request and hides raw schema un
   expect(facts).not.toMatch(/default_value|secret_input|section|fields/);
   expect(screen.queryByTestId("approval-subject")).toBeNull();
 });
+
+it("hides technical fields under Details when people_manage has its own sentence", () => {
+  useStore.setState({ resolvedLocale: "id", souls: [] });
+  const link = {
+    ...asks({
+      action: "add_account",
+      actor_id: "per_owner",
+      body_id: "body-whatsapp",
+      account_id: "wa:user:628110000101@s.whatsapp.net",
+      owner: true,
+    }),
+    action: "system.people_manage",
+    request: {
+      label: "Orang",
+      subject: "+628110000101 (WhatsApp)",
+      activity: {
+        id: {
+          running: "Anggap +628110000101 (WhatsApp) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya.",
+          done: "Menganggap +628110000101 (WhatsApp) sebagai kamu, pemiliknya.",
+        },
+      },
+      arguments: {
+        action: "add_account",
+        actor_id: "per_owner",
+        body_id: "body-whatsapp",
+        account_id: "wa:user:628110000101@s.whatsapp.net",
+        owner: true,
+      },
+    },
+  } as unknown as Approval;
+  render(<ApprovalCard approval={link} waiting={1} />);
+  const facts = screen.getByTestId("approval-facts").textContent ?? "";
+  expect(facts).toBe("Anggap +628110000101 (WhatsApp) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya.");
+  expect(facts).not.toMatch(/account_id|account id|body-whatsapp|per_owner|add_account|Aktif/i);
+});

@@ -213,6 +213,41 @@ pub fn owner_actor_from_cfg(cfg: Option<PolicySections<'_>>) -> ActorId {
         .unwrap_or_else(|| ActorId::new("per_owner"))
 }
 
+/// Resolves the boot-time owner actor and normalizes `cfg.persons` if an existing `hot.db`
+/// already stores owner web chats under `per_owner` while the config names a different owner id
+/// (for example after an older tool wrote `actor_id = "owner"`).
+#[must_use]
+pub fn resolve_boot_owner_actor(
+    cfg: &mut crate::config::GatewayConfig,
+    store_dir: &std::path::Path,
+) -> ActorId {
+    let default_owner = ActorId::new("per_owner");
+    let cfg_owner = owner_actor_from_cfg(Some(cfg.policy_sections()));
+    if cfg_owner == default_owner {
+        return cfg_owner;
+    }
+    let db_path = store_dir.join("hot.db");
+    let has_per_owner = db_path.exists()
+        && rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()
+        .is_some_and(|conn| {
+            conn.query_row(
+                "SELECT 1 FROM events WHERE kind_name = 'percept' AND actor = 'per_owner' AND place LIKE 'web:%' LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .is_ok()
+        });
+    if has_per_owner {
+        let _ = crate::owner::normalize_owner_row_to_runtime(&default_owner, cfg);
+        return default_owner;
+    }
+    cfg_owner
+}
+
 /// Replays `events` and lists every pending approval.
 #[must_use]
 pub fn pending_approvals(

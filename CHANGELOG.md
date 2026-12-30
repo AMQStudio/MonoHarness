@@ -74,7 +74,14 @@
   status without calling unseen numbers "guest", and renders bilingual (`en`/`id`) owner permission
   cards showing the bound account and app. Its description is shortened to one sentence, and
   `/link` now gives plain bilingual instructions to tell Mono in the app without naming removed
-  pages or commands (AMQ-81).
+  pages or commands (AMQ-81). On a fresh installation `list` now includes the owner as
+  `actor_id: "owner"`, `upsert_person` for the owner may only change `name` (refusing `owner`,
+  `roles`, or empty calls before any card), `owner?` is removed from the tool schema, tools can no
+  longer change the owner's `actor_id` or remove `owner = true` (and legacy TOML files with a
+  different owner id are normalized to the running owner on live reload/boot), internal `...@lid`
+  accounts are displayed without a `+` prefix via a shared formatter, `system.people_manage` cards
+  keep technical fields under Details when a harness sentence is present, and `link_verify` with an
+  unknown challenge or `link_initiate` with an unknown primary account is refused before a card.
 - Caller identity, conversation place, and role across concierge and workspace capabilities now come
   strictly from harness-verified provenance and Waist-2 header metadata rather than model-supplied
   arguments (AMQ-78): `skill.read` ignores `soul_id` and returns the identical `SKILL_NOT_FOUND`

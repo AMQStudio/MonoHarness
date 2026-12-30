@@ -388,14 +388,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         with_arguments(
             json!({
                 "action": "list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink",
-                "actor_id?": "string: 'owner' for the owner, or a person's id",
+                "actor_id?": "string: 'owner' for the owner (already exists), or a person's id",
                 "chat?": "string: chat id from chats.read",
                 "phone?": "string: phone number",
-                "name?": "string",
+                "name?": "string: display name",
                 "roles?": ["string"],
                 "body_id?": "string: app id (optional with chat/phone)",
                 "account_id?": "string: account id (optional with chat/phone)",
-                "owner?": "bool",
                 "primary_body?": "string",
                 "primary_account?": "string",
                 "secondary_body?": "string",
@@ -421,7 +420,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_PEOPLE_MANAGE,
-                "Use when the owner says a number or account is their own, or to manage or unlink people's accounts.",
+                "Owner already exists. Use when the owner says a number or account is their own (add_account with chat or phone).",
                 true,
                 150,
             ),

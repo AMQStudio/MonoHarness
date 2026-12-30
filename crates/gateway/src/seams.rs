@@ -603,7 +603,9 @@ pub(crate) fn put_people(
 ) {
     let tz = timezone.trim();
     snap.assistant_timezone = if tz.is_empty() { "UTC" } else { tz }.to_owned();
-    if let Some(owner) = persons.iter().rfind(|person| person.is_owner) {
+    if snap.owner_actor_id.is_none()
+        && let Some(owner) = persons.iter().rfind(|person| person.is_owner)
+    {
         snap.owner_actor_id = Some(owner.actor_id.clone());
     }
     snap.limited = persons

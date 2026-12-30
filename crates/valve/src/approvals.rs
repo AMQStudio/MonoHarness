@@ -615,18 +615,35 @@ fn format_rbac_approval_summary(payload: &[u8]) -> String {
     }
 }
 
-fn display_account_for_summary(body_id: &str, account_id: &str) -> String {
+/// Formats a messaging account for bilingual permission cards without adding a `+` phone prefix
+/// to internal identifiers such as `...@lid`.
+#[must_use]
+pub fn format_account_for_card(
+    body_id: &str,
+    account_id: &str,
+    app_label: &str,
+    locale: &str,
+) -> String {
+    let is_id = locale.eq_ignore_ascii_case("id");
     if body_id == "*" {
-        return account_id.to_owned();
+        let app = if is_id { "semua aplikasi" } else { "all apps" };
+        return format!("{account_id} ({app})");
     }
-    if let Some((before_at, _)) = account_id.split_once('@') {
+    if let Some((before_at, domain)) = account_id.split_once('@') {
         let user = before_at.rsplit(':').next().unwrap_or(before_at);
-        let digits = user.trim_start_matches('+');
-        if digits.len() >= 7 && digits.bytes().all(|b| b.is_ascii_digit()) {
-            return format!("+{digits}");
+        let bare = user.trim_start_matches('+');
+        if domain.eq_ignore_ascii_case("lid") {
+            return if is_id {
+                format!("akun {app_label} tanpa nomor yang terlihat (ID {bare})")
+            } else {
+                format!("{app_label} account without a visible number (ID {bare})")
+            };
+        }
+        if bare.len() >= 7 && bare.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("+{bare} ({app_label})");
         }
     }
-    account_id.to_owned()
+    format!("{account_id} ({app_label})")
 }
 
 fn format_people_approval_summary(payload: &[u8]) -> String {
@@ -634,55 +651,59 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     else {
         return "Modify people/identity mapping (unparseable payload)".to_owned();
     };
-    let action = obj
-        .get("action")
-        .or_else(|| obj.get("op"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let actor = obj
-        .get("actor_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+    let get_str = |k: &str| {
+        obj.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let action = get_str("action").or_else(|| get_str("op")).unwrap_or("");
+    let actor = get_str("actor_id").unwrap_or("");
     let targets_owner = actor.eq_ignore_ascii_case("owner")
         || actor == "per_owner"
         || obj.get("owner").and_then(serde_json::Value::as_bool) == Some(true);
-    let body_id = obj
-        .get("body_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let account_id = obj
-        .get("account_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let app_label = obj
-        .get("app_label")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let body_id = get_str("body_id");
+    let account_id = get_str("account_id");
+    let app_label = get_str("app_label");
 
     // Canonical pre-resolved owner account link / unlink: read ONLY `(body_id, account_id, app_label)`
     // so the summary can never diverge from the bound action.
     if targets_owner && let (Some(bid), Some(acct)) = (body_id, account_id) {
-        let display = display_account_for_summary(bid, acct);
-        let app = if bid == "*" {
-            "all apps"
-        } else {
-            app_label.unwrap_or(bid)
-        };
+        let app = app_label.unwrap_or(bid);
+        let subj = format_account_for_card(bid, acct, app, "en");
         if action == "add_account" {
             return sanitize_approval_summary(&format!(
-                "Count {display} ({app}) as you, the owner. Whoever holds it can do everything."
+                "Count {subj} as you, the owner. Whoever holds it can do everything."
             ));
         }
         if action == "remove_account" {
+            return sanitize_approval_summary(&format!("Unlink {subj} from your owner account."));
+        }
+    }
+    match (action, get_str("name")) {
+        ("add_account", _) if let (Some(bid), Some(acct)) = (body_id, account_id) => {
+            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), "en");
+            return sanitize_approval_summary(&format!("Link {subj} to {actor}."));
+        }
+        ("remove_account", _) if let (Some(bid), Some(acct)) = (body_id, account_id) => {
+            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), "en");
+            return sanitize_approval_summary(&format!("Unlink {subj} from {actor}."));
+        }
+        ("upsert_person" | "create_person" | "update_person", Some(name)) if targets_owner => {
             return sanitize_approval_summary(&format!(
-                "Unlink {display} ({app}) from your owner account."
+                "Change your owner display name to {name}."
             ));
         }
+        ("upsert_person" | "create_person" | "update_person", Some(name)) if !actor.is_empty() => {
+            return sanitize_approval_summary(&format!("Save person {actor} ({name})."));
+        }
+        ("upsert_person" | "create_person" | "update_person", None) if !actor.is_empty() => {
+            return sanitize_approval_summary(&format!("Save person {actor}."));
+        }
+        ("delete_person" | "remove_person", _) if !actor.is_empty() => {
+            return sanitize_approval_summary(&format!("Remove person {actor}."));
+        }
+        _ => {}
     }
     let mut parts = Vec::new();
     for field in ["action", "op", "actor_id", "name", "body_id", "account_id"] {

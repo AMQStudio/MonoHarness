@@ -9,6 +9,9 @@ use crate::waist2::{BodyRouter, KnownApp};
 const OWNER_ALIAS: &str = "owner";
 const OWNER_LINK_HINT: &str = "owner accounts can only be linked or unlinked via \
     system.people_manage action 'add_account' or 'remove_account' with actor_id='owner'";
+const OWNER_UPSERT_HINT: &str = "the owner already exists; call system.people_manage with \
+    action='add_account', actor_id='owner', and 'chat' or 'phone' to link an account \
+    (or pass only 'name' to rename the owner)";
 const ALLOWED_ACTIONS: [&str; 8] = [
     "list",
     "upsert_person",
@@ -150,6 +153,27 @@ impl PeopleResolveEnv {
             .iter()
             .any(|a| a.body_id == *bid && a.is_messaging)
     }
+
+    fn is_known_account(&self, body_id: &str, account_id: &str) -> bool {
+        let bid = BodyId::new(body_id);
+        self.persons.iter().any(|p| {
+            p.accounts
+                .iter()
+                .any(|a| a.body_id == bid && a.account_id == account_id)
+        }) || self
+            .guest_aliases
+            .iter()
+            .any(|(b, a)| b == &bid && a == account_id)
+            || self
+                .place_senders
+                .values()
+                .flatten()
+                .any(|(b, a)| b == &bid && a == account_id)
+            || self
+                .identity
+                .as_ref()
+                .is_some_and(|id| id.has_active_link(&bid, account_id))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,23 +185,34 @@ struct ResolvedAccount {
     app_label: String,
 }
 
-impl ResolvedAccount {
-    fn display_account(&self) -> String {
-        if self.body_id != crate::config::ANY_APP
-            && let Some((before_at, _)) = self.account_id.split_once('@')
-        {
-            let user = before_at.rsplit(':').next().unwrap_or(before_at);
-            let digits = user.trim_start_matches('+');
-            if digits.len() >= 7 && digits.bytes().all(|b| b.is_ascii_digit()) {
-                return format!("+{digits}");
-            }
-        }
-        self.account_id.clone()
+/// Ensures `configured_persons` always includes the owner with `actor_id: "owner"` (also on a
+/// fresh installation) so callers never think they must create the owner first.
+fn ensure_owner_in_list(list: &mut Value, persons: &[PersonMappingConfig]) {
+    let Some(arr) = list
+        .get_mut("configured_persons")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if let Some(row) = arr.iter_mut().find(|p| p["is_owner"] == true) {
+        row["actor_id"] = json!(OWNER_ALIAS);
+        return;
+    }
+    if !persons.iter().any(|p| p.is_owner) {
+        arr.insert(
+            0,
+            json!({
+                "actor_id": OWNER_ALIAS,
+                "name": Value::Null,
+                "is_owner": true,
+                "accounts": [],
+            }),
+        );
     }
 }
 
-/// Renders bilingual permission-card text for owner `add_account` / `remove_account` from the
-/// pre-resolved canonical payload (or the same single resolver when called with raw arguments).
+/// Renders bilingual permission-card text for `system.people_manage` calls using the single
+/// account resolver and Valve's shared `format_account_for_card` helper.
 #[must_use]
 pub fn people_approval_text(
     owner: &GatewayOwner,
@@ -185,59 +220,102 @@ pub fn people_approval_text(
 ) -> Option<(String, BTreeMap<String, ActivityText>)> {
     let obj = args.as_object()?;
     let action = extract_action_str(obj)?;
-    if !matches!(action, "add_account" | "remove_account") {
-        return None;
-    }
     let env = PeopleResolveEnv::from_owner(owner);
-    let resolved =
-        parse_bound_account(obj, &env).or_else(|| resolve_account_call(action, obj, &env).ok())?;
-    if !resolved.is_owner {
-        return None;
-    }
-    let all_apps = resolved.body_id == crate::config::ANY_APP;
-    let display = resolved.display_account();
-    let subject = if all_apps {
-        display
-    } else {
-        format!("{display} ({})", resolved.app_label)
-    };
-    let (en_app, id_app) = if all_apps {
-        (" (all apps)", " (semua aplikasi)")
-    } else {
-        ("", "")
-    };
     let txt = |running, done| ActivityText { running, done };
-    let (en, id) = if action == "add_account" {
-        (
-            txt(
-                format!(
-                    "Count {{subject}}{en_app} as you, the owner. Whoever holds it can do everything."
-                ),
-                format!("Counted {{subject}}{en_app} as you, the owner."),
-            ),
-            txt(
-                format!(
-                    "Anggap {{subject}}{id_app} sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
-                ),
-                format!("Menganggap {{subject}}{id_app} sebagai kamu, pemiliknya."),
-            ),
-        )
-    } else {
-        (
-            txt(
-                format!("Unlink {{subject}}{en_app} from your owner account."),
-                format!("Unlinked {{subject}}{en_app} from your owner account."),
-            ),
-            txt(
-                format!("Lepas {{subject}}{id_app} dari akun pemilikmu."),
-                format!("Melepas {{subject}}{id_app} dari akun pemilikmu."),
-            ),
-        )
+    let pair = |en_run, en_done, id_run, id_done| {
+        BTreeMap::from([
+            ("en".to_owned(), txt(en_run, en_done)),
+            ("id".to_owned(), txt(id_run, id_done)),
+        ])
     };
-    Some((
-        subject,
-        BTreeMap::from([("en".to_owned(), en), ("id".to_owned(), id)]),
-    ))
+    match action {
+        "add_account" | "remove_account" => {
+            let resolved = parse_bound_account(obj, &env)
+                .or_else(|| resolve_account_call(action, obj, &env).ok())?;
+            let en_subj = monoharness_valve::format_account_for_card(
+                &resolved.body_id,
+                &resolved.account_id,
+                &resolved.app_label,
+                "en",
+            );
+            let id_subj = monoharness_valve::format_account_for_card(
+                &resolved.body_id,
+                &resolved.account_id,
+                &resolved.app_label,
+                "id",
+            );
+            let map = match (action, resolved.is_owner) {
+                ("add_account", true) => pair(
+                    format!(
+                        "Count {en_subj} as you, the owner. Whoever holds it can do everything."
+                    ),
+                    format!("Counted {en_subj} as you, the owner."),
+                    format!(
+                        "Anggap {id_subj} sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+                    ),
+                    format!("Menganggap {id_subj} sebagai kamu, pemiliknya."),
+                ),
+                ("remove_account", true) => pair(
+                    format!("Unlink {en_subj} from your owner account."),
+                    format!("Unlinked {en_subj} from your owner account."),
+                    format!("Lepas {id_subj} dari akun pemilikmu."),
+                    format!("Melepas {id_subj} dari akun pemilikmu."),
+                ),
+                ("add_account", false) => pair(
+                    format!("Link {en_subj} to {}.", resolved.actor_id),
+                    format!("Linked {en_subj} to {}.", resolved.actor_id),
+                    format!("Tautkan {id_subj} ke {}.", resolved.actor_id),
+                    format!("Menautkan {id_subj} ke {}.", resolved.actor_id),
+                ),
+                _ => pair(
+                    format!("Unlink {en_subj} from {}.", resolved.actor_id),
+                    format!("Unlinked {en_subj} from {}.", resolved.actor_id),
+                    format!("Lepas {id_subj} dari {}.", resolved.actor_id),
+                    format!("Melepas {id_subj} dari {}.", resolved.actor_id),
+                ),
+            };
+            Some((en_subj, map))
+        }
+        "upsert_person" | "create_person" | "update_person" => {
+            let actor = req_non_empty_str(obj, "actor_id")?;
+            let name = req_non_empty_str(obj, "name");
+            if env.is_owner_actor(actor) {
+                let name = name?;
+                return Some((
+                    name.to_owned(),
+                    pair(
+                        format!("Change your owner display name to {name}."),
+                        format!("Changed your owner display name to {name}."),
+                        format!("Ubah nama tampilan pemilik menjadi {name}."),
+                        format!("Mengubah nama tampilan pemilik menjadi {name}."),
+                    ),
+                ));
+            }
+            let who = name.map_or_else(|| actor.to_owned(), |n| format!("{n} ({actor})"));
+            Some((
+                who.clone(),
+                pair(
+                    format!("Save person {who}."),
+                    format!("Saved person {who}."),
+                    format!("Simpan data orang {who}."),
+                    format!("Menyimpan data orang {who}."),
+                ),
+            ))
+        }
+        "delete_person" | "remove_person" => {
+            let actor = req_non_empty_str(obj, "actor_id")?;
+            Some((
+                actor.to_owned(),
+                pair(
+                    format!("Remove person {actor}."),
+                    format!("Removed person {actor}."),
+                    format!("Hapus data orang {actor}."),
+                    format!("Menghapus data orang {actor}."),
+                ),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// Validates and canonicalizes a `system.people_manage` action before the permission card appears
@@ -344,14 +422,25 @@ fn check_owner_policy(
             {
                 return err(
                     "SINGLE_OWNER_INVARIANT",
-                    "cannot create a second owner; use actor_id='owner' with action='add_account'",
+                    format!("cannot create a second owner; {OWNER_UPSERT_HINT}"),
                 );
             }
-            let touches = ["accounts", "chat", "phone", "body_id", "account_id"]
+            if env.is_owner_actor(actor) || req_owner == Some(true) {
+                let forbidden = [
+                    "owner",
+                    "is_owner",
+                    "roles",
+                    "accounts",
+                    "chat",
+                    "phone",
+                    "body_id",
+                    "account_id",
+                ]
                 .iter()
                 .any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
-            if (env.is_owner_actor(actor) || req_owner == Some(true)) && touches {
-                return err("OWNER_LINK_USE_ADD_ACCOUNT", OWNER_LINK_HINT);
+                if forbidden || req_non_empty_str(args, "name").is_none() {
+                    return err("OWNER_LINK_USE_ADD_ACCOUNT", OWNER_UPSERT_HINT);
+                }
             }
         }
         "link_initiate" => {
@@ -367,14 +456,30 @@ fn check_owner_policy(
             }) {
                 return err("OWNER_LINK_USE_ADD_ACCOUNT", OWNER_LINK_HINT);
             }
+            if let (Some(pb), Some(pa)) = (
+                req_non_empty_str(args, "primary_body"),
+                req_non_empty_str(args, "primary_account"),
+            ) && !env.is_known_account(pb, pa)
+            {
+                return err(
+                    "UNKNOWN_ACCOUNT",
+                    format!("primary account ({pb}, {pa}) does not exist"),
+                );
+            }
         }
         "link_verify" => {
-            if req_non_empty_str(args, "challenge").is_some_and(|ch| {
-                env.identity
-                    .as_ref()
-                    .is_some_and(|id| id.challenge_involves_owner(ch))
-            }) {
-                return err("OWNER_LINK_USE_ADD_ACCOUNT", OWNER_LINK_HINT);
+            if let Some(ch) = req_non_empty_str(args, "challenge")
+                && let Some(id) = &env.identity
+            {
+                if id.challenge_involves_owner(ch) {
+                    return err("OWNER_LINK_USE_ADD_ACCOUNT", OWNER_LINK_HINT);
+                }
+                if !id.has_challenge(ch) {
+                    return err(
+                        "UNKNOWN_CHALLENGE",
+                        format!("link challenge '{ch}' does not exist"),
+                    );
+                }
             }
         }
         "link_unlink" => {
@@ -436,7 +541,10 @@ pub(super) async fn handle_people_manage(
     match action {
         "list" => {
             match owner.with_identity_resolver(|r| Ok(links::link_list_json(&persons_now, r))) {
-                Ok(list) => done(json!({ "ok": true, "action": "list", "people": list })),
+                Ok(mut list) => {
+                    ensure_owner_in_list(&mut list, &persons_now);
+                    done(json!({ "ok": true, "action": "list", "people": list }))
+                }
                 Err(err) => failed("PEOPLE_LIST_FAILED", err.message),
             }
         }
@@ -451,7 +559,8 @@ pub(super) async fn handle_people_manage(
             let Some(idx) = persons.iter().position(|p| p.actor_id.as_str() == actor_id) else {
                 return refuse_msg("UNKNOWN_PERSON", format!("person '{actor_id}' not found"));
             };
-            if (persons[idx].is_owner && persons.iter().filter(|p| p.is_owner).count() <= 1)
+            if env.is_owner_actor(actor_id)
+                || (persons[idx].is_owner && persons.iter().filter(|p| p.is_owner).count() <= 1)
                 || actor_id == owner.owner_actor().as_str()
             {
                 return refuse_msg(
@@ -554,15 +663,24 @@ async fn handle_upsert_person(
     if let Err(e) = check_owner_policy(action, args, env) {
         return refuse_err(e);
     }
-    let Some(actor_id) = req_non_empty_str(args, "actor_id") else {
+    let Some(raw_actor) = req_non_empty_str(args, "actor_id") else {
         return refuse_msg("MISSING_ACTOR_ID", "non-empty 'actor_id' is required");
+    };
+    let is_owner_target = env.is_owner_actor(raw_actor);
+    let actor_id = if is_owner_target {
+        env.owner_actor.as_str()
+    } else {
+        raw_actor
     };
     let idx = persons.iter().position(|p| p.actor_id.as_str() == actor_id);
     let owners = persons.iter().filter(|p| p.is_owner).count();
-    let req_owner = args
-        .get("owner")
-        .or_else(|| args.get("is_owner"))
-        .and_then(Value::as_bool);
+    let req_owner = if is_owner_target {
+        Some(true)
+    } else {
+        args.get("owner")
+            .or_else(|| args.get("is_owner"))
+            .and_then(Value::as_bool)
+    };
     if let Some(new_owner) = req_owner {
         let was_owner = idx.is_some_and(|i| persons[i].is_owner);
         if was_owner && !new_owner && owners <= 1 {
@@ -1262,19 +1380,23 @@ fn read_back_account_outcome(
         Some(aid) => aid.as_str().to_owned(),
         None => "guest".to_owned(),
     };
-    let disp = target.display_account();
+    let disp = monoharness_valve::format_account_for_card(
+        &target.body_id,
+        &target.account_id,
+        &target.app_label,
+        "en",
+    );
     let summary = match (action, is_owner, target.body_id == crate::config::ANY_APP) {
         ("add_account", true, true) => {
-            format!("{disp} counts as the owner in all apps as soon as it writes.")
+            format!("{disp} counts as the owner as soon as it writes.")
         }
         ("add_account", true, false) => {
-            format!("{disp} ({}) now counts as the owner.", target.app_label)
+            format!("{disp} now counts as the owner.")
         }
-        ("remove_account", false, _) => format!(
-            "{disp} ({}) is unlinked and now counts as {counts_as}.",
-            target.app_label
-        ),
-        _ => format!("{disp} ({}) now counts as {counts_as}.", target.app_label),
+        ("remove_account", false, _) => {
+            format!("{disp} is unlinked and now counts as {counts_as}.")
+        }
+        _ => format!("{disp} now counts as {counts_as}."),
     };
     if let Some(res) = detail.as_object_mut().and_then(|o| {
         o.entry("result")
