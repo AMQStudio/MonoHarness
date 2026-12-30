@@ -898,7 +898,7 @@ pub(crate) type Unaddressed = (
 type CrashedSettlements = Vec<(Receipt, Option<String>)>;
 
 /// Parses the soul binding recorded in a per-soul instance body id `"{plugin}@{soul}"`.
-fn soul_binding_of(body_id: &BodyId) -> Option<String> {
+pub(crate) fn soul_binding_of(body_id: &BodyId) -> Option<String> {
     let raw = body_id.as_str();
     let (plugin, soul) = raw.split_once('@')?;
     if plugin.is_empty() || soul.is_empty() || soul.contains('@') {

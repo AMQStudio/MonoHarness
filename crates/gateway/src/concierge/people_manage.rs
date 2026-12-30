@@ -211,6 +211,46 @@ fn ensure_owner_in_list(list: &mut Value, persons: &[PersonMappingConfig]) {
     }
 }
 
+fn derive_dm_place(account_id: &str) -> Option<String> {
+    let (scheme, rest) = account_id.split_once(':')?;
+    let peer = rest.split_once(':').map_or(rest, |(_, p)| p).trim();
+    (!scheme.is_empty() && !peer.is_empty()).then(|| format!("{scheme}:dm:{peer}"))
+}
+
+fn lookup_archive_title_for_account(
+    env: &PeopleResolveEnv,
+    body_id: &str,
+    account_id: &str,
+) -> Option<String> {
+    if body_id == crate::config::ANY_APP {
+        return None;
+    }
+    let archive = env.archive.as_ref()?;
+    let bid = BodyId::new(body_id);
+    let mut places: Vec<String> = env
+        .place_senders
+        .iter()
+        .filter(|(place, senders)| {
+            !env.is_group_place(place) && senders.iter().any(|(b, a)| b == &bid && a == account_id)
+        })
+        .map(|(place, _)| place.clone())
+        .collect();
+    if let Some(derived) = derive_dm_place(account_id)
+        && !places.contains(&derived)
+    {
+        places.push(derived);
+    }
+    let soul = crate::waist2::soul_binding_of(&bid)
+        .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+    places.into_iter().find_map(|place| {
+        archive.title(&soul, &place).or_else(|| {
+            (soul != crate::souls::DEFAULT_SOUL_ID)
+                .then(|| archive.title(crate::souls::DEFAULT_SOUL_ID, &place))
+                .flatten()
+        })
+    })
+}
+
 /// Renders bilingual permission-card text for `system.people_manage` calls using the single
 /// account resolver and Valve's shared `format_account_for_card` helper.
 #[must_use]
@@ -232,16 +272,20 @@ pub fn people_approval_text(
         "add_account" | "remove_account" => {
             let resolved = parse_bound_account(obj, &env)
                 .or_else(|| resolve_account_call(action, obj, &env).ok())?;
+            let display_name =
+                lookup_archive_title_for_account(&env, &resolved.body_id, &resolved.account_id);
             let en_subj = monoharness_valve::format_account_for_card(
                 &resolved.body_id,
                 &resolved.account_id,
                 &resolved.app_label,
+                display_name.as_deref(),
                 "en",
             );
             let id_subj = monoharness_valve::format_account_for_card(
                 &resolved.body_id,
                 &resolved.account_id,
                 &resolved.app_label,
+                display_name.as_deref(),
                 "id",
             );
             let map = match (action, resolved.is_owner) {
@@ -1384,6 +1428,7 @@ fn read_back_account_outcome(
         &target.body_id,
         &target.account_id,
         &target.app_label,
+        None,
         "en",
     );
     let summary = match (action, is_owner, target.body_id == crate::config::ANY_APP) {

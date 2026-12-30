@@ -817,6 +817,6 @@ fn manage_capabilities_allow_owner_list_keep_mutations_held_and_refuse_guests() 
     .expect("owner remove_account requires approval");
     assert_eq!(
         owner_unlink_summary,
-        "Unlink tg:user:555001 (Telegram) from your owner account."
+        "Unlink Telegram account with ID 555001 from your owner account."
     );
 }

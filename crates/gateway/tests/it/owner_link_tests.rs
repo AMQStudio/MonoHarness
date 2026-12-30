@@ -1411,7 +1411,7 @@ async fn card_matches_linked_account_and_plus_phone_rejects_foreign_ending() {
         people_approval_text(&env.owner, &card_payload).expect("explicit tg card");
     assert_eq!(
         activity["en"].running.replace("{subject}", &subject),
-        "Count tg:user:555022 (Telegram) as you, the owner. Whoever holds it can do everything."
+        "Count Telegram account with ID 555022 as you, the owner. Whoever holds it can do everything."
     );
     let (outcome, detail) = resolve_card(&env, before, &card).await;
     assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
@@ -2365,6 +2365,262 @@ async fn whatsapp_lid_card_formats_without_plus_and_bogus_links_refused_before_c
         "Anggap akun WhatsApp tanpa nomor yang terlihat (ID 123456789012345) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
     );
 
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11b #1): `people.link` / `people.unlink` titles shown on cards must stay plain
+/// words (no `system.people_manage`, `actor_id`, or `tool`), while `harness.state` still keeps the
+/// hint for the model in its input schema.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn people_link_card_hides_model_hint_while_harness_state_keeps_it() {
+    let env = Env::new(true).await;
+    for id in ["people.link", "people.unlink"] {
+        let entry = monoharness_gateway::action_registry::find_action(id).expect("action entry");
+        for shown in [entry.title.as_str(), entry.title_id.as_str()] {
+            assert!(
+                !shown.contains("system.people_manage")
+                    && !shown.contains("actor_id")
+                    && !shown.to_ascii_lowercase().contains("tool"),
+                "{id} card title leaks model hint: {shown}"
+            );
+        }
+        let schema_str = entry.input_schema.to_string();
+        assert!(
+            schema_str.contains("system.people_manage") && schema_str.contains("actor_id='owner'"),
+            "{id} harness.state schema must keep model hint: {schema_str}"
+        );
+    }
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11b #2): Approval cards show sanitized archive names paired with ID or phone,
+/// never expose `tg:user:` / `wa:user:` prefixes, and sanitize sender-chosen control/bidi chars.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_prefix() {
+    let env = Env::new(true).await;
+    let (mut tg_w, mut tg_r) = env
+        .connect_app(None, "body-telegram", "telegram", "Telegram", "tg:system")
+        .await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn emit_named(
+        w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        r: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        clock: Time,
+        rpc_id: i64,
+        raw_actor: &str,
+        place: &str,
+        msg_id: &str,
+        chat_name: &str,
+    ) {
+        let payload = json!({
+            "type": "text",
+            "chat_kind": "private",
+            "message_id": msg_id,
+            "chat_title": chat_name,
+            "sender_name": chat_name,
+            "text": "Halo",
+        })
+        .to_string();
+        let mut p = Percept::minimal(
+            ActorId::new(raw_actor),
+            PlaceId::new(place),
+            Audience::new([ActorId::new(raw_actor), ActorId::new("soul")]),
+            clock,
+            OpaquePayload::from_bytes(payload.as_bytes()),
+        );
+        p.addressees = vec![ActorId::new("soul")];
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(format!("idem-{msg_id}")), p),
+        );
+        w.write_all(serde_json::to_string(&req).unwrap().as_bytes())
+            .await
+            .unwrap();
+        w.write_all(b"\n").await.unwrap();
+        w.flush().await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), r.read_line(&mut line))
+            .await
+            .expect("ack timeout")
+            .expect("read ack");
+    }
+
+    let archive = env.owner.handle().router().archive().expect("archive");
+    let save_archive = |place: &str, msg_id: &str, chat_name: &str| {
+        let payload = json!({
+            "type": "text",
+            "chat_kind": "private",
+            "message_id": msg_id,
+            "chat_title": chat_name,
+            "sender_name": chat_name,
+            "text": "Halo",
+        })
+        .to_string();
+        archive
+            .keep_message("soul", place, payload.as_bytes(), env.clock.now())
+            .expect("archive keep_message");
+    };
+
+    // 1. Telegram WITH name.
+    emit_named(
+        &mut tg_w,
+        &mut tg_r,
+        env.clock.now(),
+        1,
+        "tg:user:515199",
+        "tg:dm:515199",
+        "tg-1",
+        "Pengirim TG",
+    )
+    .await;
+    save_archive("tg:dm:515199", "tg-1", "Pengirim TG");
+    let (_, tg_txt) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:515199",
+            "app_label": "Telegram",
+        }),
+    )
+    .expect("tg approval text");
+    assert_eq!(
+        tg_txt["id"].running,
+        "Anggap Pengirim TG (Telegram, ID 515199) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    assert_eq!(
+        tg_txt["en"].running,
+        "Count Pengirim TG (Telegram, ID 515199) as you, the owner. Whoever holds it can do everything."
+    );
+    assert!(!tg_txt["id"].running.contains("tg:user:"));
+
+    // 2. Telegram WITHOUT name.
+    let (_, tg_no_name) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:515999",
+            "app_label": "Telegram",
+        }),
+    )
+    .expect("tg unnamed approval text");
+    assert_eq!(
+        tg_no_name["id"].running,
+        "Anggap akun Telegram dengan ID 515999 sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    assert!(!tg_no_name["id"].running.contains("tg:user:"));
+
+    // 3. WhatsApp @lid WITH hostile sender-chosen name (newline, bidi override, control char, >40 chars).
+    emit_named(
+        &mut wa_w,
+        &mut wa_r,
+        env.clock.now(),
+        2,
+        "wa:user:123456789012345@lid",
+        "wa:dm:123456789012345@lid",
+        "wa-lid-1",
+        "Budi\n\u{202E}Evil\x07   NameThatIsWayLongerThanFortyChars",
+    )
+    .await;
+    save_archive(
+        "wa:dm:123456789012345@lid",
+        "wa-lid-1",
+        "Budi\n\u{202E}Evil\x07   NameThatIsWayLongerThanFortyChars",
+    );
+    let (lid_subj, lid_txt) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-whatsapp",
+            "account_id": "wa:user:123456789012345@lid",
+            "app_label": "WhatsApp",
+        }),
+    )
+    .expect("lid named text");
+    assert!(
+        !lid_subj.contains('\n') && !lid_subj.contains('\u{202E}') && !lid_subj.contains('\x07'),
+        "sender name must be sanitized: {lid_subj:?}"
+    );
+    assert!(
+        lid_subj.contains("(WhatsApp, ID 123456789012345)"),
+        "lid card must pair sanitized name with app and ID: {lid_subj}"
+    );
+    assert!(
+        !lid_txt["id"].running.contains("wa:user:"),
+        "must not expose wa:user:"
+    );
+    let name_part = lid_subj.split(" (WhatsApp").next().unwrap();
+    assert!(
+        name_part.chars().count() <= 40,
+        "name must be capped at 40 chars: {name_part:?}"
+    );
+
+    // 4. WhatsApp phone WITH name.
+    emit_named(
+        &mut wa_w,
+        &mut wa_r,
+        env.clock.now(),
+        3,
+        "wa:user:628110000101@s.whatsapp.net",
+        "wa:dm:628110000101@s.whatsapp.net",
+        "wa-ph-1",
+        "Budi Test",
+    )
+    .await;
+    save_archive("wa:dm:628110000101@s.whatsapp.net", "wa-ph-1", "Budi Test");
+    let (_, wa_txt) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-whatsapp",
+            "account_id": "wa:user:628110000101@s.whatsapp.net",
+            "app_label": "WhatsApp",
+        }),
+    )
+    .expect("wa named text");
+    assert_eq!(
+        wa_txt["id"].running,
+        "Anggap Budi Test, +628110000101 (WhatsApp) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    assert!(!wa_txt["id"].running.contains("wa:user:"));
+
+    // 5. Valve plain summary never exposes tg:user: either.
+    let vsum = monoharness_valve::requires_mandatory_owner_approval(
+        CAP_PEOPLE_MANAGE,
+        serde_json::to_vec(&json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:515199",
+            "app_label": "Telegram",
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .expect("valve summary");
+    assert!(
+        !vsum.contains("tg:user:"),
+        "valve summary leaked prefix: {vsum}"
+    );
+    assert!(vsum.contains("515199"), "valve summary missing ID: {vsum}");
+
+    tg_w.shutdown().await.ok();
     wa_w.shutdown().await.ok();
     env.rt.shutdown().await;
 }

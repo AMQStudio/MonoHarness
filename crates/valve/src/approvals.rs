@@ -615,35 +615,78 @@ fn format_rbac_approval_summary(payload: &[u8]) -> String {
     }
 }
 
-/// Formats a messaging account for bilingual permission cards without adding a `+` phone prefix
-/// to internal identifiers such as `...@lid`.
+/// Sanitizes a sender-chosen chat name for display on a permission card: single line, no control
+/// or bidi/direction characters, collapsed whitespace, at most 40 characters.
+fn sanitize_card_name(raw: &str) -> Option<String> {
+    let is_bidi = |c: char| {
+        matches!(
+            c,
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
+        )
+    };
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || is_bidi(ch) || ch.is_whitespace() {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        out.push(ch);
+        prev_space = false;
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(40).collect())
+}
+
+/// Formats a messaging account for bilingual permission cards without exposing internal prefixes
+/// (`<scheme>:user:`) or inventing a `+` prefix for non-phone IDs (`...@lid`, numeric chat IDs).
 #[must_use]
 pub fn format_account_for_card(
     body_id: &str,
     account_id: &str,
     app_label: &str,
+    display_name: Option<&str>,
     locale: &str,
 ) -> String {
     let is_id = locale.eq_ignore_ascii_case("id");
+    let clean_name = display_name.and_then(sanitize_card_name);
     if body_id == "*" {
         let app = if is_id { "semua aplikasi" } else { "all apps" };
-        return format!("{account_id} ({app})");
+        return match clean_name {
+            Some(name) => format!("{name}, {account_id} ({app})"),
+            None => format!("{account_id} ({app})"),
+        };
     }
-    if let Some((before_at, domain)) = account_id.split_once('@') {
-        let user = before_at.rsplit(':').next().unwrap_or(before_at);
-        let bare = user.trim_start_matches('+');
-        if domain.eq_ignore_ascii_case("lid") {
-            return if is_id {
-                format!("akun {app_label} tanpa nomor yang terlihat (ID {bare})")
-            } else {
-                format!("{app_label} account without a visible number (ID {bare})")
-            };
-        }
-        if bare.len() >= 7 && bare.bytes().all(|b| b.is_ascii_digit()) {
-            return format!("+{bare} ({app_label})");
-        }
+    let (before_at, domain) = account_id
+        .split_once('@')
+        .map_or((account_id, None), |(b, d)| (b, Some(d)));
+    let bare = before_at.rsplit(':').next().unwrap_or(before_at).trim();
+    let bare_digits = bare.trim_start_matches('+');
+    let is_lid = domain.is_some_and(|d| d.eq_ignore_ascii_case("lid"));
+    let is_phone = !is_lid
+        && domain.is_some()
+        && bare_digits.len() >= 7
+        && bare_digits.bytes().all(|b| b.is_ascii_digit());
+
+    if is_phone {
+        return match clean_name {
+            Some(name) => format!("{name}, +{bare_digits} ({app_label})"),
+            None => format!("+{bare_digits} ({app_label})"),
+        };
     }
-    format!("{account_id} ({app_label})")
+    let id_text = if is_lid { bare_digits } else { bare };
+    match clean_name {
+        Some(name) => format!("{name} ({app_label}, ID {id_text})"),
+        None if is_lid && is_id => {
+            format!("akun {app_label} tanpa nomor yang terlihat (ID {id_text})")
+        }
+        None if is_lid => format!("{app_label} account without a visible number (ID {id_text})"),
+        None if is_id => format!("akun {app_label} dengan ID {id_text}"),
+        None => format!("{app_label} account with ID {id_text}"),
+    }
 }
 
 fn format_people_approval_summary(payload: &[u8]) -> String {
@@ -670,7 +713,7 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     // so the summary can never diverge from the bound action.
     if targets_owner && let (Some(bid), Some(acct)) = (body_id, account_id) {
         let app = app_label.unwrap_or(bid);
-        let subj = format_account_for_card(bid, acct, app, "en");
+        let subj = format_account_for_card(bid, acct, app, None, "en");
         if action == "add_account" {
             return sanitize_approval_summary(&format!(
                 "Count {subj} as you, the owner. Whoever holds it can do everything."
@@ -682,11 +725,11 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     }
     match (action, get_str("name")) {
         ("add_account", _) if let (Some(bid), Some(acct)) = (body_id, account_id) => {
-            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), "en");
+            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), None, "en");
             return sanitize_approval_summary(&format!("Link {subj} to {actor}."));
         }
         ("remove_account", _) if let (Some(bid), Some(acct)) = (body_id, account_id) => {
-            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), "en");
+            let subj = format_account_for_card(bid, acct, app_label.unwrap_or(bid), None, "en");
             return sanitize_approval_summary(&format!("Unlink {subj} from {actor}."));
         }
         ("upsert_person" | "create_person" | "update_person", Some(name)) if targets_owner => {
