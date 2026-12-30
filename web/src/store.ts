@@ -1630,7 +1630,7 @@ export const useStore = create<State>((set, get) => ({
 
   deleteSession: async (place, options) => {
     try {
-      await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place)) : api.deleteSession(place, options));
+      await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place), options) : api.deleteSession(place, options));
       const wasOpen = get().activePlace === place;
       leaveAnswer(place);
       set((s) => {

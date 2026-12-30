@@ -111,8 +111,24 @@ describe("the list of conversations", () => {
     await waitFor(() => expect(api.updateChannel).toHaveBeenCalledWith("1", { title: "Supper" }));
     expect(await screen.findByText("Supper")).toBeInTheDocument();
     await choose("web:ch-1", "Delete channel");
-    fireEvent.click(within(await screen.findByTestId("delete-chat-modal")).getByRole("button", { name: /Delete/ }));
-    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1"));
+    const modal = await screen.findByTestId("delete-chat-modal");
+    expect(within(modal).getByRole("checkbox", { name: "Also delete the documents created in this chat" })).not.toBeChecked();
+    fireEvent.click(within(modal).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1", { deleteFiles: false }));
+    await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
+  });
+
+  it("deleting a channel with the documents box ticked forwards deleteFiles: true", async () => {
+    const api = mockApi({ deleteChannel: undefined });
+    show();
+    fireEvent.contextMenu(row("web:ch-1").getByRole("button"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel" }));
+    const modal = await screen.findByTestId("delete-chat-modal");
+    const checkbox = within(modal).getByRole("checkbox", { name: "Also delete the documents created in this chat" });
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+    fireEvent.click(within(modal).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1", { deleteFiles: true }));
     await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
   });
 

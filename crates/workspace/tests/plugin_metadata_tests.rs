@@ -431,6 +431,87 @@ fn artifact_written_in_turn_survives_session_delete_without_delete_files() {
 }
 
 #[test]
+fn channel_session_delete_removes_only_ticked_channel_artifact() {
+    use monoharness_workspace::waist2_io::{
+        ActionExecuteParams, ActionId, ActorId, Audience, BodyHandler, CapabilityId, MetaValue,
+        OpaquePayload, PlaceId, Waist2Headers,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws_root = tmp.path().join("ws");
+    let mut body = monoharness_workspace::WorkspaceBody::default()
+        .with_workspace_root(&ws_root)
+        .with_rbac_enabled(false);
+    let mut write_doc = |id: &str, place: &str| {
+        let mut headers = Waist2Headers::new(format!("ch-write-{id}"));
+        headers
+            .meta
+            .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
+        headers
+            .meta
+            .insert("conversation_place".to_owned(), MetaValue::String(place.to_owned()));
+        let exec = body
+            .execute(ActionExecuteParams {
+                headers,
+                action_id: ActionId::new(format!("act-{id}")),
+                capability_id: CapabilityId::new("artifact.write"),
+                places: vec![PlaceId::new("cap:workspace")],
+                audience: Audience::new([ActorId::new("per_owner")]),
+                payload: OpaquePayload::from_bytes(
+                    serde_json::json!({
+                        "id": id,
+                        "title": id,
+                        "content": format!("doc for {place}")
+                    })
+                    .to_string(),
+                ),
+                timeout_ms: Some(5_000),
+                h_act: None,
+            })
+            .expect("artifact.write");
+        assert_eq!(
+            exec.receipt.expect("receipt").outcome,
+            monoharness_workspace::waist2_io::ReceiptOutcome::Done
+        );
+    };
+    write_doc("ch_keep_doc", "web:ch-keep");
+    write_doc("ch_del_doc", "web:ch-del");
+    let keep_file = ws_root.join("per_owner/.artifacts/ch_keep_doc.json");
+    let del_file = ws_root.join("per_owner/.artifacts/ch_del_doc.json");
+    assert!(keep_file.exists() && del_file.exists());
+
+    // Unticked channel delete removes nothing.
+    let ev_keep = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:ch-del",
+                "soul_id": "soul",
+                "delete_files": false
+            }),
+        )
+        .expect("unticked session.deleted");
+    assert_eq!(ev_keep["deleted"], 0);
+    assert_eq!(ev_keep["kept"], true);
+    assert!(keep_file.exists() && del_file.exists());
+
+    // Ticked channel delete removes only that channel's document.
+    let ev_del = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:ch-del",
+                "soul_id": "soul",
+                "delete_files": true
+            }),
+        )
+        .expect("ticked session.deleted");
+    assert_eq!(ev_del["deleted"], 1);
+    assert!(keep_file.exists(), "other channel document must stay");
+    assert!(!del_file.exists(), "ticked channel document must be removed");
+}
+
+#[test]
 fn ui_html_has_no_inline_scripts_or_styles() {
     let ui_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     let entries = std::fs::read_dir(&ui_dir).expect("read ui/");
