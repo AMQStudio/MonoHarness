@@ -408,7 +408,10 @@ fn artifact_written_in_turn_survives_session_delete_without_delete_files() {
         .expect("session.deleted false");
     assert_eq!(ev_false["deleted"], 0);
     assert_eq!(ev_false["kept"], true);
-    assert!(art_file.exists(), "artifact must survive delete_files=false");
+    assert!(
+        art_file.exists(),
+        "artifact must survive delete_files=false"
+    );
 
     let ev_true = body
         .handle_event(
@@ -421,7 +424,10 @@ fn artifact_written_in_turn_survives_session_delete_without_delete_files() {
         )
         .expect("session.deleted true");
     assert_eq!(ev_true["deleted"], 1);
-    assert!(!art_file.exists(), "artifact must be deleted when delete_files=true");
+    assert!(
+        !art_file.exists(),
+        "artifact must be deleted when delete_files=true"
+    );
 }
 
 #[test]

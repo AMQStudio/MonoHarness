@@ -1725,8 +1725,9 @@ fn background_completion_wakes_once_without_raw_plugin_message_across_chat_place
         );
         start.addressees = vec![ActorId::new("soul")];
         start.correlation_id = Some(monoharness_protocol::CorrelationId::new("turn-bg-e"));
-        let wake1 = wake_request(&core.step(Input::Percept(Box::new(start)), t(100), &mut doors)?)
-            .expect("initial wake");
+        let wake1 =
+            wake_request(&core.step(Input::Percept(Box::new(start)), t(100), &mut doors)?)
+                .expect("initial wake");
         let run_act = act("workspace.run", br#"{"command":"sleep 2"}"#, &[wake1]);
         let eff = core.step(
             Input::ModelResult {
@@ -1791,7 +1792,10 @@ fn background_completion_wakes_once_without_raw_plugin_message_across_chat_place
             .iter()
             .find(|e| e.kind == monoharness_core::EventKind::ActionFeedback)
             .expect("ActionFeedback recorded");
-        assert_eq!(fb.place, place, "{place_str}: feedback stays in origin place");
+        assert_eq!(
+            fb.place, place,
+            "{place_str}: feedback stays in origin place"
+        );
         assert_eq!(
             fb.audience, audience,
             "{place_str}: feedback stays in origin audience"

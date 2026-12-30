@@ -281,7 +281,10 @@ sandbox = false
         }
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
-    assert!(got_keep_event, "expected event/notify for session.deleted (keep)");
+    assert!(
+        got_keep_event,
+        "expected event/notify for session.deleted (keep)"
+    );
 
     // --- Contract 4b: session.deleted?delete_files=true -> event/notify ---
     let (status, _, body) = call(
@@ -311,7 +314,10 @@ sandbox = false
         }
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
-    assert!(got_event, "expected event/notify for session.deleted (delete)");
+    assert!(
+        got_event,
+        "expected event/notify for session.deleted (delete)"
+    );
 
     // --- Contract 5: PartBody::PluginPart wire shape ---
     let part = PartBody::PluginPart {

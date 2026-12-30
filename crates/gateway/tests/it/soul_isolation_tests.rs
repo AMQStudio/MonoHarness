@@ -3391,11 +3391,7 @@ async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_d
             "third-spoof-mia",
             json!({ "slug": "own-mia", "soul_id": "bot-2" }),
         ),
-        (
-            "soul",
-            "mono-nonexist",
-            json!({ "slug": "does-not-exist" }),
-        ),
+        ("soul", "mono-nonexist", json!({ "slug": "does-not-exist" })),
         ("bot-2", "mia-reads-off", json!({ "slug": "own-off" })),
         ("soul", "soul-global", json!({ "slug": "global-sop" })),
         ("soul", "soul-plugin", json!({ "slug": "plug-sop" })),
@@ -3447,7 +3443,11 @@ async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_d
 
     // Seed global, plugin, Mia-private enabled, and Mia-private disabled skills.
     let data_dir = owner.data_dir().to_path_buf();
-    let write_skill = |base: std::path::PathBuf, slug: &str, name: &str, enabled: bool, body: &str| {
+    let write_skill = |base: std::path::PathBuf,
+                       slug: &str,
+                       name: &str,
+                       enabled: bool,
+                       body: &str| {
         let d = base.join(slug);
         std::fs::create_dir_all(&d).expect("mkdir skill");
         std::fs::write(
@@ -3521,7 +3521,10 @@ async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_d
                 .read_events_for_soul(Some(soul))
                 .await
                 .expect("events");
-            let receipts: Vec<_> = evs.iter().filter(|e| e.kind == EventKind::Receipt).collect();
+            let receipts: Vec<_> = evs
+                .iter()
+                .filter(|e| e.kind == EventKind::Receipt)
+                .collect();
             if receipts.len() > before {
                 let r = receipts[before];
                 let raw = String::from_utf8_lossy(r.payload.as_bytes());
@@ -3533,7 +3536,8 @@ async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_d
                     }) => (*outcome, reason_code.clone()),
                     _ => panic!("not receipt"),
                 };
-                let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
+                let val: Value =
+                    serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
                 found = Some((outcome, reason_code, val));
                 break;
             }
@@ -3564,7 +3568,10 @@ async fn skill_read_uses_provenance_not_model_soul_id_and_preserves_global_and_d
         assert_eq!(code.as_deref(), Some("SKILL_NOT_FOUND"), "{label}: {val}");
         assert_eq!(val["code"], nonex_val["code"], "{label}: {val}");
         assert_eq!(
-            val["message"].as_str().unwrap_or("").replace("own-mia", "X"),
+            val["message"]
+                .as_str()
+                .unwrap_or("")
+                .replace("own-mia", "X"),
             nonex_val["message"]
                 .as_str()
                 .unwrap_or("")
@@ -3687,12 +3694,15 @@ async fn delegated_peer_turn_cannot_invoke_owner_management_or_state_capabilitie
                 .read_events_for_soul(Some("bot-2"))
                 .await
                 .expect("events");
-            let receipts: Vec<_> = evs.iter().filter(|e| e.kind == EventKind::Receipt).collect();
-            if receipts.len() > before {
-                if let Some(EventDetail::Receipt { outcome: out, .. }) = &receipts[before].detail {
-                    outcome = Some(*out);
-                    break;
-                }
+            let receipts: Vec<_> = evs
+                .iter()
+                .filter(|e| e.kind == EventKind::Receipt)
+                .collect();
+            if receipts.len() > before
+                && let Some(EventDetail::Receipt { outcome: out, .. }) = &receipts[before].detail
+            {
+                outcome = Some(*out);
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

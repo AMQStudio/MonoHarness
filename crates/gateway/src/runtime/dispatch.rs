@@ -968,10 +968,7 @@ pub(super) fn dispatch_step_effects(
                             now,
                             LogLevel::Warn,
                             "gateway.takeover",
-                            &format!(
-                                "failed to settle dropped reply {}: {err}",
-                                action.action_id
-                            ),
+                            &format!("failed to settle dropped reply {}: {err}", action.action_id),
                         );
                     }
                     ctx.diagnostics.log(
@@ -1275,7 +1272,12 @@ mod tests {
             base - 1_000,
             serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "book" }),
         );
-        assert!(should_default_group_reply_to(&[a_recent, root_b.clone()], &root_b, "soul", &cur));
+        assert!(should_default_group_reply_to(
+            &[a_recent, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // Other wrote 6m before B -> no quote.
         let a_old = ev_percept(
@@ -1284,15 +1286,30 @@ mod tests {
             base - RECENT_OTHER_MS - 60_000,
             serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "hi" }),
         );
-        assert!(!should_default_group_reply_to(&[a_old, root_b.clone()], &root_b, "soul", &cur));
+        assert!(!should_default_group_reply_to(
+            &[a_old, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // Assistant spoke AFTER B (excluding current action) -> quote B.
         let other_speak = ev_speak(11, "act-other", base + 500);
-        assert!(should_default_group_reply_to(&[root_b.clone(), other_speak], &root_b, "soul", &cur));
+        assert!(should_default_group_reply_to(
+            &[root_b.clone(), other_speak],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // Current turn's own chat.speak action does not trigger self-quoting.
         let own_speak = ev_speak(11, "act-cur", base + 500);
-        assert!(!should_default_group_reply_to(&[root_b.clone(), own_speak], &root_b, "soul", &cur));
+        assert!(!should_default_group_reply_to(
+            &[root_b.clone(), own_speak],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // Single person talking to assistant (even after assistant replied earlier) -> no quote.
         let prev_same = ev_percept(
@@ -1302,7 +1319,12 @@ mod tests {
             serde_json::json!({ "chat_kind": "group", "message_id": "B0", "text": "hi" }),
         );
         let prev_speak = ev_speak(8, "act-prev", base - 5_000);
-        assert!(!should_default_group_reply_to(&[prev_same, prev_speak, root_b.clone()], &root_b, "soul", &cur));
+        assert!(!should_default_group_reply_to(
+            &[prev_same, prev_speak, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // Reaction from someone else before B does not trigger quoting.
         let react = ev_percept(
@@ -1311,7 +1333,12 @@ mod tests {
             base - 1_000,
             serde_json::json!({ "chat_kind": "group", "type": "reaction", "text": "👍" }),
         );
-        assert!(!should_default_group_reply_to(&[react, root_b.clone()], &root_b, "soul", &cur));
+        assert!(!should_default_group_reply_to(
+            &[react, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
 
         // from_me percept after B triggers quoting.
         let from_me_after = ev_percept(
@@ -1320,6 +1347,11 @@ mod tests {
             base + 500,
             serde_json::json!({ "chat_kind": "group", "from_me": true, "text": "ok" }),
         );
-        assert!(should_default_group_reply_to(&[root_b.clone(), from_me_after], &root_b, "soul", &cur));
+        assert!(should_default_group_reply_to(
+            &[root_b.clone(), from_me_after],
+            &root_b,
+            "soul",
+            &cur
+        ));
     }
 }

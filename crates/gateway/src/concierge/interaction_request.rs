@@ -6,10 +6,7 @@ pub(super) async fn handle_skill_read(
     payload: &[u8],
     prov: Option<&crate::waist2::ActionProvenance>,
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let Some(caller_soul_id) = prov
-        .map(|p| p.soul_id.trim())
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(caller_soul_id) = prov.map(|p| p.soul_id.trim()).filter(|s| !s.is_empty()) else {
         return refuse(
             "FORBIDDEN",
             json!({

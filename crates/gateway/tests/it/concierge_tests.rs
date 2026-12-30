@@ -3514,8 +3514,14 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
     assert_eq!(is_called(2), ("seru ya kemarin", false));
     assert_eq!(is_called(3), ("rapat jam berapa", false));
     let events = handle.read_events().await.expect("log");
-    assert!(has_answered_at(&events, named), "named group question must be answered");
-    assert!(!has_answered_at(&events, other), "unnamed group must stay quiet");
+    assert!(
+        has_answered_at(&events, named),
+        "named group question must be answered"
+    );
+    assert!(
+        !has_answered_at(&events, other),
+        "unnamed group must stay quiet"
+    );
     {
         let captured = h.captured.lock().expect("captured");
         let weigh_reqs: Vec<_> = (captured.iter())
@@ -3641,7 +3647,11 @@ async fn records_read_reports_cancelled_entries_of_this_chat_only() {
     assert_eq!(cancelled[0]["id"], id_a);
     assert_eq!(cancelled[0]["status"], "cancelled");
     assert_eq!(cancelled[0]["thing"], "Ruang A");
-    assert!(cancelled[0]["cancelled_at"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(
+        cancelled[0]["cancelled_at"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
     assert!(!read_a.to_string().contains("Secret SARI"));
     assert!(read_a["next"].as_str().unwrap_or("").contains("CANCELLED"));
     h.shutdown().await;

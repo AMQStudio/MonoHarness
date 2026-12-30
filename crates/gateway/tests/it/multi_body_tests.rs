@@ -1074,20 +1074,10 @@ async fn background_completion_pins_verified_origin_place_and_audience() {
     .await;
     let handle = rt.handle();
     let ws_place = PlaceId::new("cap:workspace");
-    let (_ws, mut ep_ws) = connect_duplex_body(
-        &handle,
-        "plugin-workspace",
-        vec![ws_place],
-        "workspace.run",
-    )
-    .await;
+    let (_ws, mut ep_ws) =
+        connect_duplex_body(&handle, "plugin-workspace", vec![ws_place], "workspace.run").await;
 
-    let action = make_action(
-        "act-bg-pin-1",
-        "workspace.run",
-        "cap:workspace",
-        1_000_010,
-    );
+    let action = make_action("act-bg-pin-1", "workspace.run", "cap:workspace", 1_000_010);
     handle.router().spawn_dispatch_action_in_place(
         action,
         Some("soul".to_owned()),
@@ -1095,13 +1085,11 @@ async fn background_completion_pins_verified_origin_place_and_audience() {
         Some("web:soul:real-chat".to_owned()),
         None,
     );
-    let exec_req = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        ep_ws.executed_rx.recv(),
-    )
-    .await
-    .expect("exec timeout")
-    .expect("exec req");
+    let exec_req =
+        tokio::time::timeout(std::time::Duration::from_secs(2), ep_ws.executed_rx.recv())
+            .await
+            .expect("exec timeout")
+            .expect("exec req");
     assert_eq!(
         exec_req.headers.meta.get("soul_id"),
         Some(&monoharness_protocol::MetaValue::String("soul".to_owned()))
@@ -1138,13 +1126,10 @@ async fn background_completion_pins_verified_origin_place_and_audience() {
             spoofed.as_bytes(),
         ),
     );
-    let resp = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        ep_ws.responses_rx.recv(),
-    )
-    .await
-    .expect("resp timeout")
-    .expect("resp");
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(2), ep_ws.responses_rx.recv())
+        .await
+        .expect("resp timeout")
+        .expect("resp");
     assert!(resp.error.is_none(), "{resp:?}");
     assert!(
         handle

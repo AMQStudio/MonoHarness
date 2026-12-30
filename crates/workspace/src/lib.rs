@@ -101,8 +101,7 @@ use crate::waist2_io::{
     ApprovalResolveParams, ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult,
     BodyHandler, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilityKind, MetaValue, PerceptEmitParams, PerceptEmitResult, PlaceId,
-    ReceiptOutcome,
-    TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
+    ReceiptOutcome, TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
     make_refused_receipt, make_terminal_receipt, sort_capabilities,
 };
 use base64::Engine as _;
@@ -4036,10 +4035,9 @@ mod wave3_tests {
         let actor_root = dir.path().join("per_owner");
         fs::create_dir_all(&actor_root).unwrap();
         let mut headers = Waist2Headers::new("bg-promo");
-        headers.meta.insert(
-            "soul_id".to_owned(),
-            MetaValue::String("soul".to_owned()),
-        );
+        headers
+            .meta
+            .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
         headers.meta.insert(
             "conversation_place".to_owned(),
             MetaValue::String("web:soul:test".to_owned()),

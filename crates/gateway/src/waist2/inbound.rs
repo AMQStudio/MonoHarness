@@ -207,7 +207,10 @@ impl BodyRouter {
             }
             if !origin.audience.is_empty() {
                 percept.audience = monoharness_protocol::Audience::new(
-                    origin.audience.iter().map(monoharness_protocol::ActorId::new),
+                    origin
+                        .audience
+                        .iter()
+                        .map(monoharness_protocol::ActorId::new),
                 );
             }
             if let Some(sid) = origin.soul_id.as_deref().filter(|s| !s.trim().is_empty())
@@ -215,9 +218,8 @@ impl BodyRouter {
             {
                 obj.insert("soul_id".to_owned(), serde_json::json!(sid));
             }
-            percept.payload = monoharness_protocol::OpaquePayload::from_bytes(
-                completion.to_string().as_bytes(),
-            );
+            percept.payload =
+                monoharness_protocol::OpaquePayload::from_bytes(completion.to_string().as_bytes());
             percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
             if !self
                 .submit_receipt_tagged(
@@ -459,7 +461,10 @@ impl BodyRouter {
             if let Some(weigh) = weigh {
                 let (ack, heard) = tokio::sync::oneshot::channel();
                 let ack_opt = rpc_id.is_some().then_some(ack);
-                if weigh.send((holder.clone(), percept.clone(), ack_opt)).is_ok() {
+                if weigh
+                    .send((holder.clone(), percept.clone(), ack_opt))
+                    .is_ok()
+                {
                     return reply_when_heard(rpc_id, heard, outbound_tx);
                 }
             }
@@ -876,7 +881,12 @@ mod tests {
                 Some("core:background")
             );
             assert_eq!(percept.place.as_str(), *expected_place);
-            let mut members: Vec<&str> = percept.audience.members.iter().map(|a| a.as_str()).collect();
+            let mut members: Vec<&str> = percept
+                .audience
+                .members
+                .iter()
+                .map(|a| a.as_str())
+                .collect();
             members.sort_unstable();
             let mut expected_sorted: Vec<&str> =
                 expected_audience.iter().map(String::as_str).collect();
