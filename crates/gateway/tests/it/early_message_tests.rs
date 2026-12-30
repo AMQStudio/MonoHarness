@@ -775,3 +775,155 @@ async fn failed_duplicate_connect_does_not_disconnect_live_body() {
     );
     body1_write.shutdown().await.ok();
 }
+
+/// AMQ-80 (10b #4): EOF immediately after the `body/discover` answer on an app with an
+/// `expected_body_id` must cleanly disconnect the dead body so a subsequent connect succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eof_right_after_discover_with_expected_id_allows_reconnect() {
+    let (router, ingress, _clock) = make_router(&[]);
+    let expected = BodyId::new("chat-app@bot2");
+
+    // Run several rapid iterations to hit both EOF-before-insert and EOF-after-insert timings.
+    for round in 0..10 {
+        let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+        let (gw_read, gw_write) = tokio::io::split(gw_stream);
+        let (body_read, mut body_write) = tokio::io::split(body_stream);
+        let mut body_reader = BufReader::new(body_read);
+
+        let r1 = router.clone();
+        let exp1 = expected.clone();
+        let t1 = tokio::spawn(async move {
+            r1.connect_ndjson_stream_for_soul(gw_read, gw_write, Some(exp1), None, Some("chat-app"))
+                .await
+        });
+
+        let discover_req = read_json_line(&mut body_reader).await;
+        let ok = discover_ok_line(
+            discover_req["id"].clone(),
+            "chat-app",
+            "wa:system",
+            CURRENT_PROTOCOL_VERSION,
+        );
+        body_write.write_all(ok.as_bytes()).await.unwrap();
+        body_write.write_all(b"\n").await.unwrap();
+        body_write.flush().await.unwrap();
+        // Immediate EOF right after body/discover answer.
+        drop(body_write);
+        drop(body_reader);
+
+        let _ = tokio::time::timeout(Duration::from_secs(5), t1)
+            .await
+            .expect("first connect must settle")
+            .expect("connect join");
+
+        // Wait briefly for the spawned reader task to finish disconnect cleanup.
+        let cleaned = tokio::time::timeout(Duration::from_secs(2), async {
+            while router.connected_bodies().contains(&expected) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            cleaned.is_ok(),
+            "round {round}: dead body '{expected}' remained stuck in router after EOF right after discover"
+        );
+    }
+
+    // Reconnect with the same expected_body_id must now succeed cleanly.
+    let (gw2_stream, body2_stream) = tokio::io::duplex(64 * 1024);
+    let (gw2_read, gw2_write) = tokio::io::split(gw2_stream);
+    let (body2_read, mut body2_write) = tokio::io::split(body2_stream);
+    let mut body2_reader = BufReader::new(body2_read);
+
+    let r2 = router.clone();
+    let exp2 = expected.clone();
+    let t2 = tokio::spawn(async move {
+        r2.connect_ndjson_stream_for_soul(gw2_read, gw2_write, Some(exp2), None, Some("chat-app"))
+            .await
+    });
+    let d2 = read_json_line(&mut body2_reader).await;
+    let ok2 = discover_ok_line(
+        d2["id"].clone(),
+        "chat-app",
+        "wa:system",
+        CURRENT_PROTOCOL_VERSION,
+    );
+    let msg = percept_line(
+        901,
+        "wa:user:6280000000088@s.whatsapp.net",
+        "wa:dm:6280000000088@s.whatsapp.net",
+        "after-eof-reconnect",
+        "reconnected ok",
+        5_000_901,
+    );
+    body2_write
+        .write_all(format!("{ok2}\n{msg}\n").as_bytes())
+        .await
+        .unwrap();
+    body2_write.flush().await.unwrap();
+
+    let bid = tokio::time::timeout(Duration::from_secs(5), t2)
+        .await
+        .expect("reconnect timed out")
+        .expect("reconnect join")
+        .expect("reconnect with expected_body_id must succeed");
+    assert_eq!(bid, expected);
+
+    let soul_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some((_, env)) = ingress.try_pop()
+                && matches!(env.input, Input::Percept(_))
+            {
+                return env.soul_id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("reconnected percept enqueued");
+    assert_eq!(soul_id.as_deref(), Some("bot2"));
+    body2_write.shutdown().await.ok();
+}
+
+/// AMQ-80 (10b #4): EOF with a non-empty `early` queue and no `body/discover` answer must fail
+/// immediately with Disconnected instead of waiting for `hook_timeout_ms`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eof_with_early_request_and_no_discover_fails_immediately() {
+    let (router, _ingress, _clock) = make_router(&[]);
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let mut body_reader = BufReader::new(body_read);
+
+    let r = router.clone();
+    let t = tokio::spawn(async move {
+        r.connect_ndjson_stream_for_soul(gw_read, gw_write, None, None, Some("telegram"))
+            .await
+    });
+    let _discover_req = read_json_line(&mut body_reader).await;
+
+    // Send an early request, then immediately close stdout without answering discover.
+    let msg = percept_line(
+        902,
+        "tg:user:555099",
+        "tg:dm:555099",
+        "early-then-eof",
+        "crash before discover",
+        5_000_902,
+    );
+    body_write.write_all(msg.as_bytes()).await.unwrap();
+    body_write.write_all(b"\n").await.unwrap();
+    body_write.flush().await.unwrap();
+    drop(body_write);
+    drop(body_reader);
+
+    // hook_timeout_ms is 5_000 ms; with pending RPCs dropped on EOF this must settle well under 1s.
+    let res = tokio::time::timeout(Duration::from_millis(800), t)
+        .await
+        .expect("connect must fail immediately on EOF instead of waiting for discover timeout")
+        .expect("connect join");
+    assert!(
+        res.is_err(),
+        "connect must fail when body closes before discover"
+    );
+}

@@ -146,6 +146,10 @@ impl BodyRouter {
                             Ok(()) => {
                                 let ready_bid = ready_rx.borrow().clone();
                                 if let Some(bid) = ready_bid {
+                                    if eof_seen {
+                                        registered_bid = Some(bid);
+                                        break;
+                                    }
                                     while let Some(val) = early.pop_front() {
                                         router_r
                                             .handle_inbound_request_value(val, &bid, &outbound_r)
@@ -169,9 +173,11 @@ impl BodyRouter {
                     read = buf_reader.read_line(&mut line), if !eof_seen => {
                         match read {
                             Ok(0) => {
-                                if early.is_empty() {
-                                    break;
-                                }
+                                // Drop pending RPCs immediately so an unanswered `body/discover`
+                                // fails at once instead of waiting for `hook_timeout_ms`, then
+                                // wait for registration to settle so a completed registration is
+                                // disconnected cleanly.
+                                drop_pending_rpcs(&pending_r);
                                 eof_seen = true;
                             }
                             Ok(_) => {
@@ -211,6 +217,7 @@ impl BodyRouter {
                                     "gateway.body",
                                     &format!("body <registering> read error: {err}"),
                                 );
+                                drop_pending_rpcs(&pending_r);
                                 while let Some(val) = early.pop_front() {
                                     reject_early_request(
                                         &val,
@@ -218,7 +225,7 @@ impl BodyRouter {
                                         &outbound_r,
                                     );
                                 }
-                                break;
+                                eof_seen = true;
                             }
                         }
                     }
