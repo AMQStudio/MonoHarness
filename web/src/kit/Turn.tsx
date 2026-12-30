@@ -20,7 +20,7 @@ import { UserAttachmentView, UserText } from "./UserMessageParts";
 import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
-const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden pointer-coarse:min-h-11 pointer-coarse:py-3 pointer-coarse:-my-3";
+const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden pointer-coarse:relative pointer-coarse:z-1 pointer-coarse:min-h-11 pointer-coarse:py-3 pointer-coarse:-my-3";
 /** What an assistant says. */
 export const BUBBLE = "w-fit max-w-full rounded-2xl rounded-bl-[7px] bg-surface2 px-4 py-2.5";
 const CARD = "overflow-hidden rounded-lg border border-border";
@@ -227,7 +227,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive, parts: partsO
   let textIndex = textOffset;
   const prose = (index: number, text: string): ReactNode => index < contentLength
     ? <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
-    : <p className="whitespace-pre-wrap">{text}</p>;
+    : <p className="whitespace-pre-wrap wrap-anywhere">{text}</p>;
   const card = (part: TurnPart): ReactNode => {
     switch (part.kind) {
       case "speech": return prose(textIndex++, part.text);
@@ -238,7 +238,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive, parts: partsO
       case "artifact": return (
         <div data-testid="linked-artifact-card" data-artifact-id={part.artifact_id} className={cn(CARD, "flex items-center gap-2.5 bg-surface px-3 py-2 text-sm font-medium")}>
           <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-          <span className="min-w-0 break-words">{part.title || t.artifacts}</span>
+          <span className="min-w-0 wrap-anywhere">{part.title || t.artifacts}</span>
         </div>
       );
       default: return null;
@@ -253,7 +253,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive, parts: partsO
     <div className="min-w-0 space-y-2 text-base text-fg pointer-coarse:isolate" data-testid="turn">
       {blocks.map((block) => block.type === "steps"
         ? <StepGroup key={block.key} steps={block.steps} />
-        : <div key={block.part.id} {...partAttrs(block.part)} className={cn("pointer-coarse:relative pointer-coarse:z-1", block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
+        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
       {showTail && message.pending && message.preview_text ? (
         <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}
@@ -271,9 +271,9 @@ export function JoinedMessage({ part }: { part: Extract<TurnPart, { kind: "messa
   if (part.schedule) return <ScheduleLine name={part.schedule} className="mono-msg px-4 pt-4" />;
   return (
     <div className="mono-msg flex w-full justify-end px-4 py-1.5" data-testid="joined-message" {...partAttrs(part)}>
-      <div className="flex max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[76%]">
+      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[76%]">
         {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
-        <div className="mono-who ms-auto w-fit rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
+        <div className="mono-who ms-auto w-fit max-w-full rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
           <UserText type="text" text={part.text} status={{ type: "complete" }} />
         </div>
       </div>

@@ -42,6 +42,8 @@ describe("a turn", () => {
     expect(steps).not.toHaveAttribute("open");
     const summary = steps.querySelector("summary")!;
     expect(summary).toHaveTextContent("Ran npm test · didn’t work");
+    expect(summary.className).toContain("pointer-coarse:relative");
+    expect(summary.className).toContain("pointer-coarse:z-1");
     expect(summary.className).toContain("pointer-coarse:min-h-11");
     expect(summary.className).toContain("pointer-coarse:py-3");
     expect(summary.className).toContain("pointer-coarse:-my-3");
