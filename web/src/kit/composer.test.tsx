@@ -399,4 +399,81 @@ describe("notification offer", () => {
     expect(await screen.findByTestId("notify-offer-result")).toHaveTextContent("This browser cannot show notifications.");
     expect(localStorage.getItem("mono_notifications_offered")).toBe("1");
   });
+
+  it("auto-dismisses granted after 6s or on send, while denied and unsupported stay until closed or sent", async () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        schedules: [{ schedule_id: "s1", place: PLACE, name: "Reminder", prompt: "Ping", enabled: true, next_run_ms: 1 }] as never,
+        submit: vi.fn(async () => undefined),
+      });
+
+      // 1. Granted auto-dismisses after 6 seconds.
+      setNotification("default", async () => "granted");
+      const first = renderWithStore(<Chat />);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+      });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(5999); });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.queryByTestId("notify-offer-result")).toBeNull();
+      first.unmount();
+
+      // 2. Granted disappears early when owner sends a message, and unmounting cleans up timer.
+      localStorage.clear();
+      setNotification("default", async () => "granted");
+      const second = renderWithStore(<Chat />);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+      });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      type("Halo");
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      expect(screen.queryByTestId("notify-offer-result")).toBeNull();
+      second.unmount();
+
+      // 3. Timer is cleared on unmount while granted result is still shown.
+      localStorage.clear();
+      setNotification("default", async () => "granted");
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const third = renderWithStore(<Chat />);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+      });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      third.unmount();
+      expect(clearSpy).toHaveBeenCalled();
+
+      // 4. Denied stays past 6s until closed manually or message sent.
+      localStorage.clear();
+      setNotification("default", async () => "denied");
+      const fourth = renderWithStore(<Chat />);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+      });
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("notify-offer-close"));
+      expect(screen.queryByTestId("notify-offer-result")).toBeNull();
+      fourth.unmount();
+
+      // 5. Unsupported stays past 6s until owner sends a message.
+      localStorage.clear();
+      setNotification("default", undefined);
+      const fifth = renderWithStore(<Chat />);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("notify-offer")).getByRole("button", { name: "Notify me" }));
+      });
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getByTestId("notify-offer-result")).toBeInTheDocument();
+      type("Pesan");
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      expect(screen.queryByTestId("notify-offer-result")).toBeNull();
+      fifth.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

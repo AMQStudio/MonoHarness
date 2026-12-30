@@ -116,7 +116,13 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
     input.current?.setSelectionRange(at + what.length, at + what.length);
     suggestions.moved();
   };
-  const send = () => { if (canSend) void submit(text); };
+  const [sentCount, setSentCount] = useState(0);
+  const send = () => {
+    if (canSend) {
+      setSentCount((n) => n + 1);
+      void submit(text);
+    }
+  };
   const main = souls.find((x) => x.id === chat?.main)?.name || "Mono";
   const placeholder = answering ? t.placeholderRequest.replace("{name}", main) : working ? t.placeholderWorking : t.messageTo.replace("{name}", chat?.kind === "channel" ? chatName(chat, souls, t) : main);
 
@@ -206,7 +212,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       <AssistantState />
       {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
       <div className="mx-3 divide-y divide-border rounded-t-xl border-border bg-surface2 [&:not(:empty)]:border [&:not(:empty)]:border-b-0" data-testid="composer-attached">
-        <NotifyOffer />
+        <NotifyOffer sentCount={sentCount} />
       </div>
       <div className={cn("mono-glass relative rounded-3xl transition-colors")} data-testid="composer">
         <Reveal>{requests.length > 0 ? <div className="rounded-t-3xl border-b border-border"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
@@ -344,16 +350,35 @@ function Contexts() {
 }
 
 const OFFERED_KEY = "mono_notifications_offered";
+const NOTIFY_GRANTED_DISMISS_MS = 6000;
 
 /** Offers notifications on this device once, when work first goes on in the background or something is scheduled. */
-function NotifyOffer() {
+function NotifyOffer({ sentCount }: { sentCount: number }) {
   const t = useT();
   const background = useStore((s) => inBackground(s.messages));
   const scheduled = useStore((s) => s.schedules.length > 0);
+  const userCount = useStore((s) => s.messages.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0));
   const [offered, setOffered] = useState(() => localStorage.getItem(OFFERED_KEY) !== null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<NotifyStatus | null>(null);
+  const [result, setResult] = useState<{ status: NotifyStatus; sentAt: number; userAt: number } | null>(null);
   const offer = (background || scheduled) && !offered && browserNotificationPermission() === "default";
+  const showResult = (status: NotifyStatus) => {
+    setResult({ status, sentAt: sentCount, userAt: userCount });
+  };
+
+  useEffect(() => {
+    if (!result) return;
+    if (sentCount > result.sentAt || userCount > result.userAt) {
+      setResult(null);
+    }
+  }, [result, sentCount, userCount]);
+
+  useEffect(() => {
+    if (result?.status !== "granted") return;
+    const timer = window.setTimeout(() => setResult(null), NOTIFY_GRANTED_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+
   const answer = async (accepted: boolean) => {
     if (!accepted) {
       localStorage.setItem(OFFERED_KEY, "1");
@@ -363,7 +388,7 @@ function NotifyOffer() {
     if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") {
       localStorage.setItem(OFFERED_KEY, "1");
       setOffered(true);
-      setResult("unsupported");
+      showResult("unsupported");
       return;
     }
     setBusy(true);
@@ -372,7 +397,7 @@ function NotifyOffer() {
       if (reply === "granted" || reply === "denied") {
         localStorage.setItem(OFFERED_KEY, "1");
         setOffered(true);
-        setResult(reply);
+        showResult(reply);
       }
     } catch {
       // Leave un-offered when the permission request failed without an answer.
@@ -380,9 +405,15 @@ function NotifyOffer() {
       setBusy(false);
     }
   };
-  const outcome = result ? notificationStatusText(result, t) : undefined;
+  const outcome = result ? notificationStatusText(result.status, t) : undefined;
+  const dismissible = result !== null && (result.status === "denied" || result.status === "unsupported");
   return <Reveal>{outcome ? (
-    <div role="status" data-testid="notify-offer-result" className="px-3.5 py-2 text-sm text-fg2">{outcome}</div>
+    <div role="status" data-testid="notify-offer-result" className="flex items-center gap-2 px-3.5 py-2 text-sm text-fg2">
+      <span className="min-w-0 flex-1">{outcome}</span>
+      {dismissible ? (
+        <IconButton size="icon-sm" label={t.close} data-testid="notify-offer-close" onClick={() => setResult(null)}><X aria-hidden="true" /></IconButton>
+      ) : null}
+    </div>
   ) : offer ? (
     <div role="group" aria-label={t.notifyOffer} data-testid="notify-offer" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 py-2 text-sm text-fg2">
       <span className="min-w-0 flex-1 basis-60">{background ? t.notifyOffer : t.notifyOfferScheduled}</span>
