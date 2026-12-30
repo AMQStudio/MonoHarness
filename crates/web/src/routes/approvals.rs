@@ -83,7 +83,7 @@ fn shown_payload(
 }
 
 /// Describes a held action from the payload that will run; `None` as in [`shown_payload`].
-pub(super) fn approval_request(
+pub(super) async fn approval_request(
     owner: &GatewayOwner,
     capability_id: &str,
     payload_utf8: &str,
@@ -98,7 +98,7 @@ pub(super) fn approval_request(
     let text = text.for_call(capability_id, Some(&arguments));
     let (subject, activity) = if capability_id == "system.people_manage"
         && let Some((people_subject, people_activity)) =
-            monoharness_gateway::concierge::people_approval_text(owner, &arguments)
+            monoharness_gateway::concierge::people_approval_text(owner, &arguments).await
     {
         (Some(people_subject), people_activity)
     } else {
@@ -207,34 +207,32 @@ fn own_chat(soul_id: &str, places: &[String]) -> Option<String> {
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
     match all_pending_approvals(&s).await {
         Ok(entries) => {
-            let list: Vec<Value> = entries
-                .iter()
-                .map(|e| {
-                    let (soul_id, soul_name) = approval_soul(&s.owner, &e.places, &e.audience);
-                    let request =
-                        approval_request(&s.owner, &e.capability_id, &e.canonical_payload_utf8);
-                    let mut row = json!({
-                        "id": e.action_id, "action_id": e.action_id,
-                        "capability_id": e.capability_id, "places": e.places,
-                        "audience": e.audience, "taint": e.taint,
-                        "state_epoch": e.state_epoch, "h_act": e.h_act,
-                        "reason_code": e.reason_code, "requester": e.requester,
-                        "origin": e.origin, "timestamp_ms": e.timestamp_ms,
-                        "expires_at_ms": e.expires_at_ms,
-                        "soul_id": soul_id, "soul_name": soul_name,
-                        "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
-                        "warning": s.owner.handle().router().approval_warning(&e.action_id),
-                        "displayable": request.is_some(),
-                        "chat": s.turns.chat_waiting_for(&e.action_id).or_else(|| own_chat(&soul_id, &e.places)),
-                    });
-                    if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
-                        for (key, value) in fields {
-                            row[key] = value;
-                        }
+            let mut list: Vec<Value> = Vec::with_capacity(entries.len());
+            for e in &entries {
+                let (soul_id, soul_name) = approval_soul(&s.owner, &e.places, &e.audience);
+                let request =
+                    approval_request(&s.owner, &e.capability_id, &e.canonical_payload_utf8).await;
+                let mut row = json!({
+                    "id": e.action_id, "action_id": e.action_id,
+                    "capability_id": e.capability_id, "places": e.places,
+                    "audience": e.audience, "taint": e.taint,
+                    "state_epoch": e.state_epoch, "h_act": e.h_act,
+                    "reason_code": e.reason_code, "requester": e.requester,
+                    "origin": e.origin, "timestamp_ms": e.timestamp_ms,
+                    "expires_at_ms": e.expires_at_ms,
+                    "soul_id": soul_id, "soul_name": soul_name,
+                    "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
+                    "warning": s.owner.handle().router().approval_warning(&e.action_id),
+                    "displayable": request.is_some(),
+                    "chat": s.turns.chat_waiting_for(&e.action_id).or_else(|| own_chat(&soul_id, &e.places)),
+                });
+                if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
+                    for (key, value) in fields {
+                        row[key] = value;
                     }
-                    row
-                })
-                .collect();
+                }
+                list.push(row);
+            }
             ok_json(json!({ "approvals": list, "pending": list }))
         }
         Err(e) => admin_err(&e),
@@ -263,6 +261,7 @@ pub async fn approval_resolve_handler(
             &entry.capability_id,
             &entry.canonical_payload_utf8,
         )
+        .await
         .is_none()
     {
         return err_json(StatusCode::CONFLICT, "approval_not_displayable");

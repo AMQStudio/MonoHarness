@@ -217,7 +217,26 @@ fn derive_dm_place(account_id: &str) -> Option<String> {
     (!scheme.is_empty() && !peer.is_empty()).then(|| format!("{scheme}:dm:{peer}"))
 }
 
-fn lookup_archive_title_for_account(
+fn private_sender_name_from_events(
+    place: &str,
+    events: &[monoharness_core::EventRecord],
+) -> Option<String> {
+    events.iter().rev().find_map(|ev| {
+        let msg = crate::concierge::chats::AppMessage::read(place, ev.payload.as_bytes())?;
+        if msg.from_me || msg.assistant.is_some() || msg.is_group {
+            return None;
+        }
+        msg.chat
+            .as_deref()
+            .or(msg.from.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    })
+}
+
+async fn lookup_display_name_for_account(
+    owner: &GatewayOwner,
     env: &PeopleResolveEnv,
     body_id: &str,
     account_id: &str,
@@ -225,7 +244,6 @@ fn lookup_archive_title_for_account(
     if body_id == crate::config::ANY_APP {
         return None;
     }
-    let archive = env.archive.as_ref()?;
     let bid = BodyId::new(body_id);
     let mut places: Vec<String> = env
         .place_senders
@@ -236,12 +254,31 @@ fn lookup_archive_title_for_account(
         .map(|(place, _)| place.clone())
         .collect();
     if let Some(derived) = derive_dm_place(account_id)
+        && !env.is_group_place(&derived)
         && !places.contains(&derived)
     {
         places.push(derived);
     }
     let soul = crate::waist2::soul_binding_of(&bid)
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+    let kinds = [monoharness_core::EventKind::Percept];
+    for place in &places {
+        if let Ok(events) = owner
+            .handle()
+            .place_tail_for_soul(
+                Some(&soul),
+                PlaceId::new(place.as_str()),
+                &kinds,
+                None,
+                50,
+            )
+            .await
+            && let Some(name) = private_sender_name_from_events(place, &events)
+        {
+            return Some(name);
+        }
+    }
+    let archive = env.archive.as_ref()?;
     places.into_iter().find_map(|place| {
         archive.title(&soul, &place).or_else(|| {
             (soul != crate::souls::DEFAULT_SOUL_ID)
@@ -254,7 +291,7 @@ fn lookup_archive_title_for_account(
 /// Renders bilingual permission-card text for `system.people_manage` calls using the single
 /// account resolver and Valve's shared `format_account_for_card` helper.
 #[must_use]
-pub fn people_approval_text(
+pub async fn people_approval_text(
     owner: &GatewayOwner,
     args: &Value,
 ) -> Option<(String, BTreeMap<String, ActivityText>)> {
@@ -273,7 +310,8 @@ pub fn people_approval_text(
             let resolved = parse_bound_account(obj, &env)
                 .or_else(|| resolve_account_call(action, obj, &env).ok())?;
             let display_name =
-                lookup_archive_title_for_account(&env, &resolved.body_id, &resolved.account_id);
+                lookup_display_name_for_account(owner, &env, &resolved.body_id, &resolved.account_id)
+                    .await;
             let en_subj = monoharness_valve::format_account_for_card(
                 &resolved.body_id,
                 &resolved.account_id,

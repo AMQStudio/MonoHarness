@@ -636,8 +636,12 @@ impl TurnDriver {
             let mut held = ev.clone();
             held["payload"] = json!(payload);
             self.tool_action(&held, aid, cap);
-            let request = payload
-                .and_then(|text| super::approvals::approval_request(&self.owner, cap, &text));
+            let request = match payload {
+                Some(text) => {
+                    super::approvals::approval_request(&self.owner, cap, &text).await
+                }
+                None => None,
+            };
             self.hold(aid, request);
             self.pending_tool_ids.remove(aid);
             return;
@@ -1246,9 +1250,12 @@ impl TurnDriver {
                     && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
                 {
                     let payload = self.held_payload(aid).await;
-                    let request = payload.and_then(|text| {
-                        super::approvals::approval_request(&self.owner, cap, &text)
-                    });
+                    let request = match payload {
+                        Some(text) => {
+                            super::approvals::approval_request(&self.owner, cap, &text).await
+                        }
+                        None => None,
+                    };
                     self.hold(aid, request);
                     update_activity(self, "waiting_approval".to_owned());
                 } else {

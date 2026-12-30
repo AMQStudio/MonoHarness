@@ -539,8 +539,9 @@ async fn owner_links_and_unlinks_whatsapp_chat_and_telegram_without_restart() {
         "actor_id": "owner",
         "chat": "wa:dm:6280000000001@s.whatsapp.net",
     });
-    let (subject, activity) =
-        people_approval_text(&env.owner, &link_args).expect("owner link card text");
+    let (subject, activity) = people_approval_text(&env.owner, &link_args)
+        .await
+        .expect("owner link card text");
     assert!(subject.contains("6280000000001"));
     assert!(subject.contains("WhatsApp"));
     assert!(activity["en"].running.contains("owner"));
@@ -646,7 +647,9 @@ async fn owner_links_and_unlinks_whatsapp_chat_and_telegram_without_restart() {
         "actor_id": "owner",
         "chat": "wa:dm:6280000000001@s.whatsapp.net",
     });
-    let (_u_subj, u_act) = people_approval_text(&env.owner, &unlink_args).expect("unlink card");
+    let (_u_subj, u_act) = people_approval_text(&env.owner, &unlink_args)
+        .await
+        .expect("unlink card");
     assert!(u_act["en"].running.to_ascii_lowercase().contains("unlink"));
     assert!(u_act["id"].running.to_ascii_lowercase().contains("lepas"));
     let (outcome, detail) = env
@@ -1319,8 +1322,9 @@ async fn card_matches_linked_account_and_plus_phone_rejects_foreign_ending() {
         card_payload["account_id"],
         json!("wa:user:6280000000011@s.whatsapp.net")
     );
-    let (subject, activity) =
-        people_approval_text(&env.owner, &card_payload).expect("bilingual card");
+    let (subject, activity) = people_approval_text(&env.owner, &card_payload)
+        .await
+        .expect("bilingual card");
     let en = activity["en"].running.replace("{subject}", &subject);
     let id = activity["id"].running.replace("{subject}", &subject);
     assert_eq!(
@@ -1354,8 +1358,9 @@ async fn card_matches_linked_account_and_plus_phone_rejects_foreign_ending() {
     let card_payload: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
     assert_eq!(card_payload["body_id"], json!("*"));
     assert_eq!(card_payload["account_id"], json!("+6581234567"));
-    let (subject, activity) =
-        people_approval_text(&env.owner, &card_payload).expect("unseen phone card");
+    let (subject, activity) = people_approval_text(&env.owner, &card_payload)
+        .await
+        .expect("unseen phone card");
     let en = activity["en"].running.replace("{subject}", &subject);
     let id = activity["id"].running.replace("{subject}", &subject);
     assert_eq!(
@@ -1407,8 +1412,9 @@ async fn card_matches_linked_account_and_plus_phone_rejects_foreign_ending() {
     )
     .await;
     let card_payload: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
-    let (subject, activity) =
-        people_approval_text(&env.owner, &card_payload).expect("explicit tg card");
+    let (subject, activity) = people_approval_text(&env.owner, &card_payload)
+        .await
+        .expect("explicit tg card");
     assert_eq!(
         activity["en"].running.replace("{subject}", &subject),
         "Count Telegram account with ID 555022 as you, the owner. Whoever holds it can do everything."
@@ -2069,6 +2075,7 @@ async fn fresh_list_shows_owner_and_upsert_owner_only_allows_name_change() {
         &env.owner,
         &json!({ "action": "upsert_person", "actor_id": "owner", "name": "Dimas" }),
     )
+    .await
     .expect("owner rename card must have harness text");
     assert!(
         text["id"].running.contains("Dimas"),
@@ -2355,6 +2362,7 @@ async fn whatsapp_lid_card_formats_without_plus_and_bogus_links_refused_before_c
     );
     let args: Value = serde_json::from_str(&card.canonical_payload_utf8).unwrap();
     let (_, text) = monoharness_gateway::concierge::people_approval_text(&env.owner, &args)
+        .await
         .expect("people_approval_text for @lid");
     assert_eq!(
         text["en"].running,
@@ -2467,7 +2475,7 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
             .expect("archive keep_message");
     };
 
-    // 1. Telegram WITH name.
+    // 1. Telegram WITH name (from live percept, even when app_archive.db has no history row).
     emit_named(
         &mut tg_w,
         &mut tg_r,
@@ -2479,7 +2487,6 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
         "Pengirim TG",
     )
     .await;
-    save_archive("tg:dm:515199", "tg-1", "Pengirim TG");
     let (_, tg_txt) = monoharness_gateway::concierge::people_approval_text(
         &env.owner,
         &json!({
@@ -2491,6 +2498,7 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
             "app_label": "Telegram",
         }),
     )
+    .await
     .expect("tg approval text");
     assert_eq!(
         tg_txt["id"].running,
@@ -2514,6 +2522,7 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
             "app_label": "Telegram",
         }),
     )
+    .await
     .expect("tg unnamed approval text");
     assert_eq!(
         tg_no_name["id"].running,
@@ -2549,6 +2558,7 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
             "app_label": "WhatsApp",
         }),
     )
+    .await
     .expect("lid named text");
     assert!(
         !lid_subj.contains('\n') && !lid_subj.contains('\u{202E}') && !lid_subj.contains('\x07'),
@@ -2592,6 +2602,7 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
             "app_label": "WhatsApp",
         }),
     )
+    .await
     .expect("wa named text");
     assert_eq!(
         wa_txt["id"].running,
@@ -2622,5 +2633,311 @@ async fn approval_card_shows_sanitized_archive_name_with_id_or_phone_and_no_pref
 
     tg_w.shutdown().await.ok();
     wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 11b): live message arrives in hot.db, Mono restarts (empty in-memory router),
+/// then the owner link card is requested -> card still shows the sender name from hot.db and
+/// skips newer `from_me` messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_card_keeps_sender_name_after_restart_from_hot_db() {
+    let dir = tempfile::Builder::new()
+        .prefix("owner-card-name-restart-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    let id_log = dir.path().join("identity_events.jsonl");
+
+    let base_cfg = crate::fixtures::mock_config("mock-model");
+    write_default_config(&config_path, &base_cfg).expect("default config");
+    let mut raw = std::fs::read_to_string(&config_path).unwrap();
+    raw.push_str("\n[[person]]\nactor_id = \"per_owner\"\nname = \"Owner\"\nowner = true\n");
+    std::fs::write(&config_path, raw).unwrap();
+
+    let mac_key = default_test_approval_mac_key();
+    let boot = |t_ms: u64| {
+        let dir_path = dir.path().to_path_buf();
+        let store_dir = dir.path().join("store");
+        let cfg_p = config_path.clone();
+        let sec_p = secrets_path.clone();
+        let id_p = id_log.clone();
+        async move {
+            let raw_cfg = std::fs::read_to_string(&cfg_p).unwrap();
+            let mut cfg = parse_config_str(&raw_cfg, &cfg_p, &sec_p).expect("parse cfg");
+            cfg.data_dir = Some(dir_path.clone());
+            let clock = Arc::new(VirtualClock::new(Time::from_millis(t_ms)));
+            let owner_actor = ActorId::new(OWNER_ID);
+            let valve_cfg = build_valve_config(cfg.policy_sections());
+            let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, clock.now());
+            snap.known_actors.insert(ActorId::new("soul"));
+            let mut valve =
+                tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
+                    .expect("valve");
+            valve.set_approval_attestation_key(mac_key);
+
+            let identity = Arc::new(
+                IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(id_p))
+                    .expect("identity"),
+            );
+            let seams = GatewaySeams {
+                identity: Some(Arc::clone(&identity)),
+                ..GatewaySeams::default()
+            };
+            let provider = Arc::new(OneShotProvider::new());
+            let secrets = ProviderSecrets::default();
+            let rt = GatewayRuntime::start(
+                cfg.clone(),
+                &secrets,
+                move || {
+                    monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(
+                        store_dir.clone(),
+                    ))
+                    .map_err(|e| monoharness_core::StoreError::Backend(e.to_string()))
+                },
+                monoharness_core::CoreConfig::default(),
+                ValveDoorController::new(valve),
+                GatewayOptions {
+                    seams,
+                    ..runtime_options(&secrets, clock.clone(), Some(provider.clone()))
+                },
+            )
+            .await
+            .expect("start sqlite runtime");
+            let handle = rt.handle();
+            let runlog = RunLog::new(
+                Arc::clone(handle.clock()),
+                handle.diagnostics().clone(),
+                None,
+            );
+            let supervisor = PluginSupervisor::new(
+                handle.clone(),
+                PluginEnvContext {
+                    config_dir: Some(dir_path.clone()),
+                    data_dir: Some(dir_path.clone()),
+                    rbac_enabled: false,
+                    plugin_env: BTreeMap::new(),
+                },
+                Arc::clone(handle.clock()),
+                runlog.clone(),
+                RestartPolicy::default(),
+                Vec::new(),
+            );
+            let owner = Arc::new(GatewayOwner::new(OwnerParams {
+                handle,
+                supervisor,
+                runlog,
+                mode: OwnerMode::Serve,
+                config: cfg,
+                config_path: cfg_p,
+                secrets_path: sec_p,
+                data_dir: dir_path,
+                owner_actor,
+            }));
+            owner.wait_concierge_ready().await;
+            (rt, owner, clock)
+        }
+    };
+
+    let connect_tg = |owner: Arc<GatewayOwner>| async move {
+        let (gw_s, b_s) = tokio::io::duplex(64 * 1024);
+        let (gw_r, gw_w) = tokio::io::split(gw_s);
+        let (b_r, mut b_w) = tokio::io::split(b_s);
+        let mut br = BufReader::new(b_r);
+        let router = owner.handle().router().clone();
+        let ct = tokio::spawn(async move {
+            router
+                .connect_ndjson_stream_for_soul(gw_r, gw_w, None, None, Some("telegram"))
+                .await
+        });
+        let mut line = String::new();
+        br.read_line(&mut line).await.unwrap();
+        let req: Value = serde_json::from_str(line.trim()).unwrap();
+        let resp = json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "protocol_version": { "major": 1, "minor": 0 },
+                "body_id": "body-telegram",
+                "places": ["tg:system"],
+                "capabilities": [{
+                    "id": "chat.speak",
+                    "description": "send",
+                    "places": ["tg:system"],
+                    "flags": { "communicative": true, "identity_changing": false, "irreversible": false, "kind": "write" },
+                    "typical_latency_ms": 100,
+                    "capability_schema_hash": "0000000000000000"
+                }],
+                "_meta": { "display_name": "Telegram" }
+            }
+        });
+        b_w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        b_w.flush().await.unwrap();
+        ct.await.unwrap().expect("tg connected");
+        (b_w, br)
+    };
+
+    // Session 1: live message from Pengirim TG arrives, followed by a from_me message.
+    let (rt1, owner1, clock1) = boot(40_000_000).await;
+    let (mut tg_w1, mut tg_r1) = connect_tg(Arc::clone(&owner1)).await;
+    for (rpc_id, msg_id, from_me, sender_name) in [
+        (1, "tg-in-1", false, "Pengirim TG"),
+        (2, "tg-out-2", true, "Owner Phone"),
+    ] {
+        let payload = json!({
+            "type": "text",
+            "chat_kind": "private",
+            "message_id": msg_id,
+            "sender_name": sender_name,
+            "from_me": from_me,
+            "text": "Halo",
+        })
+        .to_string();
+        let mut p = Percept::minimal(
+            ActorId::new("tg:user:515199"),
+            PlaceId::new("tg:dm:515199"),
+            Audience::new([ActorId::new("tg:user:515199"), ActorId::new("soul")]),
+            clock1.now(),
+            OpaquePayload::from_bytes(payload.as_bytes()),
+        );
+        p.addressees = vec![ActorId::new("soul")];
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(format!("idem-{msg_id}")), p),
+        );
+        tg_w1
+            .write_all(serde_json::to_string(&req).unwrap().as_bytes())
+            .await
+            .unwrap();
+        tg_w1.write_all(b"\n").await.unwrap();
+        tg_w1.flush().await.unwrap();
+        let mut ack = String::new();
+        tokio::time::timeout(Duration::from_secs(5), tg_r1.read_line(&mut ack))
+            .await
+            .expect("ack timeout")
+            .expect("read ack");
+        clock1.advance_by(1_000);
+    }
+    crate::settled_events(owner1.handle()).await;
+    drop(tg_w1);
+    drop(tg_r1);
+    rt1.shutdown().await;
+
+    // Session 2: fresh runtime & empty router; ask for link card -> name MUST come from hot.db.
+    let (rt2, owner2, _clock2) = boot(40_010_000).await;
+    let (tg_w2, tg_r2) = connect_tg(Arc::clone(&owner2)).await;
+    let (subj, txt) = monoharness_gateway::concierge::people_approval_text(
+        &owner2,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:515199",
+            "app_label": "Telegram",
+        }),
+    )
+    .await
+    .expect("post-restart card text");
+    assert_eq!(subj, "Pengirim TG (Telegram, ID 515199)");
+    assert_eq!(
+        txt["id"].running,
+        "Anggap Pengirim TG (Telegram, ID 515199) sebagai kamu, pemiliknya. Siapa pun yang memegangnya bisa melakukan segalanya."
+    );
+    assert_eq!(
+        txt["en"].running,
+        "Count Pengirim TG (Telegram, ID 515199) as you, the owner. Whoever holds it can do everything."
+    );
+    assert!(!txt["id"].running.contains("Owner Phone"));
+    assert!(!txt["id"].running.contains("tg:user:"));
+    drop(tg_w2);
+    drop(tg_r2);
+    rt2.shutdown().await;
+}
+
+/// AMQ-81 (Round 11b): when two different chats share the same display name, each card always
+/// carries the exact ID of the bound account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_card_same_name_other_chat_keeps_bound_account_id() {
+    let env = Env::new(true).await;
+    let (mut tg_w, mut tg_r) = env
+        .connect_app(None, "body-telegram", "telegram", "Telegram", "tg:system")
+        .await;
+
+    for (rpc_id, msg_id, actor, place) in [
+        (1, "same-1", "tg:user:515199", "tg:dm:515199"),
+        (2, "same-2", "tg:user:999888", "tg:dm:999888"),
+    ] {
+        let payload = json!({
+            "type": "text",
+            "chat_kind": "private",
+            "message_id": msg_id,
+            "sender_name": "Nama Kembar",
+            "text": "Halo",
+        })
+        .to_string();
+        let mut p = Percept::minimal(
+            ActorId::new(actor),
+            PlaceId::new(place),
+            Audience::new([ActorId::new(actor), ActorId::new("soul")]),
+            env.clock.now(),
+            OpaquePayload::from_bytes(payload.as_bytes()),
+        );
+        p.addressees = vec![ActorId::new("soul")];
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(format!("idem-{msg_id}")), p),
+        );
+        tg_w.write_all(serde_json::to_string(&req).unwrap().as_bytes())
+            .await
+            .unwrap();
+        tg_w.write_all(b"\n").await.unwrap();
+        tg_w.flush().await.unwrap();
+        let mut ack = String::new();
+        tokio::time::timeout(Duration::from_secs(5), tg_r.read_line(&mut ack))
+            .await
+            .expect("ack timeout")
+            .expect("read ack");
+        env.clock.advance_by(1_000);
+    }
+    crate::settled_events(env.owner.handle()).await;
+
+    let (subj_a, txt_a) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:515199",
+            "app_label": "Telegram",
+        }),
+    )
+    .await
+    .expect("card A");
+    assert_eq!(subj_a, "Nama Kembar (Telegram, ID 515199)");
+    assert!(!txt_a["id"].running.contains("999888"));
+    assert!(!txt_a["en"].running.contains("999888"));
+
+    let (subj_b, txt_b) = monoharness_gateway::concierge::people_approval_text(
+        &env.owner,
+        &json!({
+            "action": "add_account",
+            "actor_id": "per_owner",
+            "owner": true,
+            "body_id": "body-telegram",
+            "account_id": "tg:user:999888",
+            "app_label": "Telegram",
+        }),
+    )
+    .await
+    .expect("card B");
+    assert_eq!(subj_b, "Nama Kembar (Telegram, ID 999888)");
+    assert!(!txt_b["id"].running.contains("515199"));
+    assert!(!txt_b["en"].running.contains("515199"));
+
+    tg_w.shutdown().await.ok();
     env.rt.shutdown().await;
 }
