@@ -1906,6 +1906,19 @@ async fn handle_control_command(
             ));
             false
         }
+        ControlCommand::WouldAnswerInbound {
+            soul_id,
+            percept,
+            reply,
+        } => {
+            let sid = soul_id.as_deref().unwrap_or(default_id);
+            let now = ctx.clock.now();
+            let allowed = souls
+                .get(sid)
+                .is_some_and(|soul| soul.doors.would_answer_inbound(&percept, now));
+            let _ = reply.send(allowed);
+            false
+        }
         ControlCommand::TakeoverStart {
             soul_id,
             place,

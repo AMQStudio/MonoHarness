@@ -927,3 +927,81 @@ async fn eof_with_early_request_and_no_discover_fails_immediately() {
         "connect must fail when body closes before discover"
     );
 }
+
+/// Round 12: a slash command arriving while the program is starting and `control_tx` is not
+/// wired yet is NOT answered early and NOT dropped; it is kept in ingress as an ordinary percept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn command_before_control_channel_is_kept_as_ordinary_message_not_lost() {
+    let (router, ingress, _clock) = make_router(&[]);
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let mut body_reader = BufReader::new(body_read);
+
+    let r = router.clone();
+    let connect_task = tokio::spawn(async move {
+        r.connect_ndjson_stream_for_soul(gw_read, gw_write, None, None, Some("whatsapp"))
+            .await
+    });
+
+    let discover_req = read_json_line(&mut body_reader).await;
+    let discover_ok = discover_ok_line(
+        discover_req["id"].clone(),
+        "body-whatsapp",
+        "wa:dm:628110000401@s.whatsapp.net",
+        CURRENT_PROTOCOL_VERSION,
+    );
+    body_write.write_all(discover_ok.as_bytes()).await.unwrap();
+    body_write.write_all(b"\n").await.unwrap();
+    body_write.flush().await.unwrap();
+    let _bid = connect_task.await.unwrap().expect("connected");
+
+    let cmd = percept_line(
+        903,
+        "wa:user:628110000401@s.whatsapp.net",
+        "wa:dm:628110000401@s.whatsapp.net",
+        "startup-help",
+        "/help",
+        5_000_903,
+    );
+    body_write.write_all(cmd.as_bytes()).await.unwrap();
+    body_write.write_all(b"\n").await.unwrap();
+    body_write.flush().await.unwrap();
+
+    let env = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if let Some((_, env)) = ingress.try_pop()
+                && matches!(env.input, Input::Percept(_))
+            {
+                return env;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("slash command during startup must be enqueued as an ordinary percept");
+    let Input::Percept(p) = &env.input else {
+        unreachable!();
+    };
+    assert_eq!(
+        p.actor,
+        derive_guest_actor_id(
+            &BodyId::new("body-whatsapp"),
+            "wa:user:628110000401@s.whatsapp.net"
+        )
+    );
+    let body_json: Value = serde_json::from_slice(p.payload.as_bytes()).expect("json payload");
+    assert_eq!(body_json["text"], json!("/help"));
+
+    // No action/execute reply may be emitted while control_tx is absent (keep `env` alive so its
+    // ack sender does not fire the gateway-stopped response).
+    let mut line = String::new();
+    let unexpected =
+        tokio::time::timeout(Duration::from_millis(100), body_reader.read_line(&mut line)).await;
+    assert!(
+        unexpected.is_err(),
+        "unexpected outbound frame while control_tx is absent: {line}"
+    );
+    drop(env);
+    body_write.shutdown().await.ok();
+}

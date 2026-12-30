@@ -100,7 +100,12 @@ fn command_name(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
+fn whoami(
+    ctx: &CommandContext,
+    actor: &ActorId,
+    display_actor: &ActorId,
+    place: &PlaceId,
+) -> String {
     let is_owner = ctx.owner.as_ref() == Some(actor);
     let registered = ctx.is_registered(actor);
     let role = if is_owner {
@@ -143,9 +148,22 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
     };
     format!(
         "account: {}\nrole: {role}\nregistered: {}\nuse the agent: {use_agent_str}",
-        actor.as_str(),
+        display_actor.as_str(),
         if registered { "yes" } else { "no (guest)" },
     )
+}
+
+fn denied_text(ctx: &CommandContext) -> String {
+    let lang = if ctx.soul_language.trim().is_empty() {
+        crate::notices::DEFAULT_SOUL_LANGUAGE
+    } else {
+        ctx.soul_language.as_str()
+    };
+    if lang.trim().to_ascii_lowercase().starts_with("id") {
+        "Perintah ini hanya bisa dipakai oleh pemilik atau peran yang diizinkan.".to_owned()
+    } else {
+        "This command can only be used by the owner or an allowed role.".to_owned()
+    }
 }
 
 fn link_text(ctx: &CommandContext, actor: &ActorId) -> String {
@@ -310,15 +328,19 @@ pub fn answer(
         ctx.rbac.as_ref(),
         capabilities,
     )?;
-    format_outcome(ctx, percept, text, outcome, None)
+    format_outcome(ctx, percept, None, text, outcome, None)
 }
 
 /// Runtime-telemetry-aware variant powering zero-LLM `/status` and owner-only `/context`.
+///
+/// Permissions and roles are always evaluated against `percept.actor` (canonical actor id);
+/// `display_actor` is used only for the `account:` line shown by `/whoami`.
 #[must_use]
 pub fn answer_with_runtime(
     registry: &CommandRegistry,
     ctx: &CommandContext,
     percept: &Percept,
+    display_actor: Option<&ActorId>,
     text: &str,
     capabilities: &[CapabilityDescriptor],
     runtime: Option<&CommandRuntimeSnapshot>,
@@ -344,12 +366,13 @@ pub fn answer_with_runtime(
         capabilities,
         &data,
     )?;
-    format_outcome(ctx, percept, text, outcome, runtime)
+    format_outcome(ctx, percept, display_actor, text, outcome, runtime)
 }
 
 fn format_outcome(
     ctx: &CommandContext,
     percept: &Percept,
+    display_actor: Option<&ActorId>,
     text: &str,
     outcome: CommandOutcome,
     runtime: Option<&CommandRuntimeSnapshot>,
@@ -359,7 +382,12 @@ fn format_outcome(
             reply_text,
             actions: _,
         } => Some(match command_name(text).as_str() {
-            "whoami" => whoami(ctx, &percept.actor, &percept.place),
+            "whoami" => whoami(
+                ctx,
+                &percept.actor,
+                display_actor.unwrap_or(&percept.actor),
+                &percept.place,
+            ),
             "link" => link_text(ctx, &percept.actor),
             "status" => status_text(ctx, &percept.actor, runtime),
             "context" => context_text(ctx, runtime),
@@ -369,7 +397,7 @@ fn format_outcome(
             "model" => model_text(runtime),
             _ => reply_text,
         }),
-        CommandOutcome::Denied { reason } => Some(reason),
+        CommandOutcome::Denied { .. } => Some(denied_text(ctx)),
         CommandOutcome::ForwardToPlugin { .. } => None,
     }
 }

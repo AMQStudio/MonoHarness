@@ -312,6 +312,12 @@ pub(crate) enum ControlCommand {
         id: EventId,
         reply: oneshot::Sender<Result<Option<EventRecord>, GatewayError>>,
     },
+    /// Read-only preview of whether `soul_id`'s inbound door would answer `percept` right now.
+    WouldAnswerInbound {
+        soul_id: Option<String>,
+        percept: Box<monoharness_protocol::Percept>,
+        reply: oneshot::Sender<bool>,
+    },
     /// Whether an open bundle has unfinished work left from restart (O(1)).
     HasUnfinishedWork {
         soul_id: String,

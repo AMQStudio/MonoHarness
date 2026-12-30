@@ -43,6 +43,21 @@
 - `background_origins.json` stores structured `BackgroundOrigin` objects (`body_id`, `action_id`,
   `soul_id`, `place`, `audience`). The previous 3-tuple array format is no longer read; an
   unreadable or old file starts with an empty list (AMQ-78).
+- Slash commands from connected apps (`/help`, `/whoami`, `/link`, built-in and plugin commands)
+  are now answered only when the inbound door would answer an ordinary message from that sender
+  in that place (`answer_everyone`, `always_answer`, `guest_in`, `never_answer`, `agent.converse`,
+  registered people, and owner takeover). Senders Mono does not answer receive nothing (recorded as
+  an ordinary message, zero read marks/typing/replies/model calls).
+- `/usage`, `/plugins`, and `/model` now require `Admin` tier (like `/doctor` and `/roles`),
+  unless a configured role allows them by name. Without RBAC configured, non-owners can run only
+  `Guest`-tier commands and see only `is_for_everyone` capabilities in `/help`; refused commands
+  to allowed non-owners reply with one plain sentence in the assistant's language (ID/EN).
+
+### Fixed
+
+- `GET /api/config` now includes `valve.never_answer`, `valve.always_answer`, and
+  `valve.guest_in` in its `valve` projection so the settings UI shows saved entries instead of
+  an empty box.
 
 ### Privacy
 

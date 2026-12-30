@@ -156,6 +156,13 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
         .ok()
         .is_some_and(|message| {
+            if message
+                .get("sender_phone")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|phone| is_id_or_number(entry, &[phone]))
+            {
+                return true;
+            }
             let meant = lower_words(entry);
             let named = |key: &str| message.get(key).and_then(|n| n.as_str()).map(lower_words);
             let by =
@@ -891,32 +898,26 @@ impl Valve {
         }
     }
 
-    /// Why nobody answers this message of a connected app, in every mode: it is old, the owner
-    /// wrote it, or the owner holds the chat. Implicit replies still let named calls through;
-    /// explicit takeovers hold all inbound replies until return or expiry.
-    fn left_to_the_owner(&mut self, percept: &Percept) -> Option<&'static str> {
+    /// Why nobody answers this message of a connected app, without mutating takeover state.
+    fn left_to_the_owner_reason(&self, percept: &Percept, now: Time) -> Option<&'static str> {
         let marks = AppMarks::of(percept);
-        if marks.is_owner_talking() {
-            self.set_takeover(
-                percept.place.clone(),
-                self.snapshot.t_now,
-                None,
-                TakeoverSource::OwnerReply,
-            );
-        }
         if marks.from_me || marks.history {
             return Some(ONLY_RECORDED);
         }
-        let active = self.takeover_for(&percept.place, self.snapshot.t_now)?;
+        let active = self.takeover_for(&percept.place, now)?;
         (active.source == TakeoverSource::Explicit || percept.named.is_empty())
             .then_some(OWNER_IS_TALKING)
     }
 
-    fn judge_inbound(
-        &mut self,
+    /// Read-only inbound door decision shared by [`Self::judge_inbound`] and
+    /// [`Self::would_answer_inbound`]. Keeps the exact check order and audit rule names.
+    fn inbound_verdict(
+        &self,
         percept: &Percept,
+        now: Time,
+        include_brakes: bool,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
-        if let Some(reason) = self.left_to_the_owner(percept) {
+        if let Some(reason) = self.left_to_the_owner_reason(percept, now) {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.inbound.manners".to_owned(),
@@ -942,7 +943,7 @@ impl Valve {
             );
         }
 
-        if self.config.is_rule_active(ValveRuleToggle::ChainBrake) {
+        if include_brakes && self.config.is_rule_active(ValveRuleToggle::ChainBrake) {
             let chain_wakes = percept
                 .reply_to
                 .and_then(|id| self.snapshot.chain_wake_counts.get(&id).copied())
@@ -959,7 +960,8 @@ impl Valve {
             }
         }
 
-        if self.config.is_rule_active(ValveRuleToggle::PeerLoopBrake)
+        if include_brakes
+            && self.config.is_rule_active(ValveRuleToggle::PeerLoopBrake)
             && self.snapshot.automated_actors.contains(&percept.actor)
         {
             let consecutive = self
@@ -1011,10 +1013,7 @@ impl Valve {
             }
         }
 
-        if self.config.mode != ValveMode::Off
-            && !self.snapshot.is_owner(&percept.actor)
-            && is_named(&self.config.never_answer, percept)
-        {
+        if !self.snapshot.is_owner(&percept.actor) && is_named(&self.config.never_answer, percept) {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.inbound.never_answer".to_owned(),
@@ -1027,7 +1026,7 @@ impl Valve {
 
         // Waking the agent is the permission `agent.converse`: registered people have it, others
         // when everyone is answered, unless a role or place rule denies it.
-        if self.config.mode != ValveMode::Off && !self.agent_converse_permitted(percept) {
+        if !self.agent_converse_permitted(percept) {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.inbound.rbac".to_owned(),
@@ -1038,11 +1037,41 @@ impl Valve {
             );
         }
 
-        // Propagate per-turn taint from admitted inbound percept across the 3-door boundary
-        // without leaking stale taint permanently from earlier turns.
-        self.context_turn_taint = Some(combine_taint(self.snapshot.turn_taint, percept.taint));
-
         (DoorDecision::Allow, None, "valve.inbound.allow".to_owned())
+    }
+
+    /// Read-only preview of whether the inbound door would answer `percept` at `now`.
+    /// Calls [`Self::inbound_verdict`] without mutating takeover windows, running wake-loop
+    /// brakes, propagating taint, or recording audit entries.
+    #[must_use]
+    pub fn would_answer_inbound(&self, percept: &Percept, now: Time) -> bool {
+        matches!(
+            self.inbound_verdict(percept, now, false).0,
+            DoorDecision::Allow
+        )
+    }
+
+    fn judge_inbound(
+        &mut self,
+        percept: &Percept,
+    ) -> (DoorDecision, Option<ValveReasonTag>, String) {
+        let marks = AppMarks::of(percept);
+        if marks.is_owner_talking() {
+            self.set_takeover(
+                percept.place.clone(),
+                self.snapshot.t_now,
+                None,
+                TakeoverSource::OwnerReply,
+            );
+        }
+
+        let (decision, tag, rule) = self.inbound_verdict(percept, self.snapshot.t_now, true);
+        if matches!(decision, DoorDecision::Allow) && rule != "valve.off" {
+            // Propagate per-turn taint from admitted inbound percept across the 3-door boundary
+            // without leaking stale taint permanently from earlier turns.
+            self.context_turn_taint = Some(combine_taint(self.snapshot.turn_taint, percept.taint));
+        }
+        (decision, tag, rule)
     }
 
     fn judge_context(

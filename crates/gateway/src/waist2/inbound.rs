@@ -391,38 +391,40 @@ impl BodyRouter {
                 .map(|_| monoharness_protocol::OriginActor::new(percept.actor.clone()));
         }
 
-        // Slash commands from an adapter are answered here, with no model call, for every
-        // admitted sender (guests included) and filtered by their permissions.
+        // Slash commands from an adapter are answered here, with no model call, only when the
+        // inbound door would answer an ordinary message from this sender in this place.
         if let Some(text) = percept_commands::percept_text(&percept)
             && text.trim_start().starts_with('/')
         {
-            let capabilities = self.all_capabilities();
-            let mut cmd_percept = percept.clone();
-            if cmd_percept.actor.as_str().starts_with("guest_") && !claims_reserved_actor {
-                cmd_percept.actor = raw_actor.clone();
-            }
-            let rt_snap = self.build_command_runtime_snapshot();
-            let reply = {
-                let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
-                let registry = self.commands.lock_unpoisoned("commands lock");
-                percept_commands::answer_with_runtime(
-                    &registry,
-                    &ctx,
-                    &cmd_percept,
-                    &text,
-                    &capabilities,
-                    rt_snap.as_ref(),
-                )
-            };
-            if let Some(reply) = reply {
-                let soul = self.body_soul(body_id);
-                self.spawn_direct_reply(
-                    soul.as_deref(),
-                    percept.place.clone(),
-                    percept.actor.clone(),
-                    reply,
-                );
-                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            let soul = self.body_soul(body_id);
+            if self.would_answer_inbound(soul.as_deref(), &percept).await {
+                let capabilities = self.all_capabilities();
+                let display_actor = (percept.actor.as_str().starts_with("guest_")
+                    && !claims_reserved_actor)
+                    .then_some(&raw_actor);
+                let rt_snap = self.build_command_runtime_snapshot();
+                let reply = {
+                    let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
+                    let registry = self.commands.lock_unpoisoned("commands lock");
+                    percept_commands::answer_with_runtime(
+                        &registry,
+                        &ctx,
+                        &percept,
+                        display_actor,
+                        &text,
+                        &capabilities,
+                        rt_snap.as_ref(),
+                    )
+                };
+                if let Some(reply) = reply {
+                    self.spawn_direct_reply(
+                        soul.as_deref(),
+                        percept.place.clone(),
+                        percept.actor.clone(),
+                        reply,
+                    );
+                    return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+                }
             }
         }
 
@@ -612,6 +614,29 @@ impl BodyRouter {
                 acknowledged_at_ms: now,
             },
         )
+    }
+
+    async fn would_answer_inbound(
+        &self,
+        soul: Option<&str>,
+        percept: &monoharness_protocol::Percept,
+    ) -> bool {
+        let Some(control_tx) = self.control_tx.lock_unpoisoned("control_tx lock").clone() else {
+            return false;
+        };
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if control_tx
+            .send(crate::runtime::ControlCommand::WouldAnswerInbound {
+                soul_id: soul.map(ToOwned::to_owned),
+                percept: Box::new(percept.clone()),
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.await.unwrap_or(false)
     }
 
     async fn handle_approval_resolve(

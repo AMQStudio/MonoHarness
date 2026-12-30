@@ -46,7 +46,7 @@ pub use quiet_hours::{
 pub use rbac::{
     ApprovalMode, CAP_OWNER_TELL, CAP_RECORDS_KEEP, CAP_RECORDS_READ, PERMISSION_AGENT_CONVERSE,
     PlaceAccessRule, RbacConfig, RbacDecision, RoleDefinition, RoleTier, agent_converse_permitted,
-    matches_pattern,
+    is_for_everyone, matches_pattern,
 };
 pub use reason_tags::{
     ValveGuideEntry, ValveReasonTag, build_valve_self_snapshot, valve_guide_entry,

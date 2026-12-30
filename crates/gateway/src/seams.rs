@@ -204,6 +204,11 @@ pub trait DoorController: Doors + Send {
         None
     }
 
+    /// Read-only preview of whether the inbound door would answer `percept` right now.
+    fn would_answer_inbound(&self, _percept: &Percept, _now: Time) -> bool {
+        true
+    }
+
     /// Earliest expiry timestamp across active takeovers.
     fn next_takeover_expiry(&self) -> Option<Time> {
         None
@@ -691,6 +696,9 @@ impl DoorController for ValveDoorController {
     }
     fn takeover_for(&self, place: &PlaceId, now: Time) -> Option<monoharness_valve::PlaceTakeover> {
         self.valve.takeover_for(place, now)
+    }
+    fn would_answer_inbound(&self, percept: &Percept, now: Time) -> bool {
+        self.valve.would_answer_inbound(percept, now)
     }
     fn next_takeover_expiry(&self) -> Option<Time> {
         self.valve.next_takeover_expiry()

@@ -21,11 +21,11 @@ Gateway SHALL parse `[plugins.<id>]` (`kind = "adapter" | "capability"`, preserv
 - **THEN** plugin A is skipped with a diagnostic warning, plugin B connects cleanly with `MONOHARNESS_PLUGIN_CONFIG` pointing to `<config_dir>/plugins/<id>.toml` and `MONOHARNESS_PLUGIN_STATE_DIR` pointing to `<data_dir>/plugins/<id>`, and plugin B owns creating and reading its own config file.
 
 ### Requirement: Gateway Command Registry and RBAC-Filtered `/help`
-Gateway SHALL maintain a `CommandRegistry` indexing built-in commands (`/help`, `/whoami`, `/link`, `/roles`, `/status`, `/promises`, `/doctor`, `/usage`, `/plugins`, `/model`, `/context`) and plugin-declared commands from `discover._meta.commands`, answering `/help` and authorized slash commands without invoking the reasoning model while filtering visible and executable commands by the sender's RBAC tier.
+Gateway SHALL index built-in commands (`Guest`: `/help`, `/whoami`, `/link`, `/status`, `/promises`; `Admin`: `/roles`, `/doctor`, `/usage`, `/plugins`, `/model`; owner-only: `/context`) and plugin commands from `discover._meta.commands`, answering without an LLM call and filtering by tier. Without RBAC configured, non-owners MAY run only `Guest` commands and see only `is_for_everyone` capabilities; roles MAY allow `Admin` commands by name. Plugin commands follow the same rules.
 
 #### Scenario: `/help` indexes built-in and plugin commands filtered by caller role
 - **WHEN** a `guest` actor and an `owner` actor each invoke `/help`
-- **THEN** Gateway answers both without an LLM call, showing the `guest` only commands permitted for `guest` while showing the `owner` all registered built-in and plugin commands.
+- **THEN** Gateway answers both without an LLM call, showing the `guest` only commands permitted for `guest` (and `is_for_everyone` capabilities when RBAC is unconfigured) while showing the `owner` all registered built-in and plugin commands.
 
 ### Requirement: Generic Adapter-Rendered Approval Prompts (`approval.prompt` -> `approval/resolve`)
 Gateway SHALL support dispatching the generic `approval.prompt` capability to any adapter that declares it so the adapter renders any `PendingApproval` using its platform's native UX and returns a generic `approval/resolve` request verified by Gateway/Valve (`owner` identity, `h_act`, `state_epoch`, TTL, single settlement), with zero hardcoded scenarios in Core, Valve, Gateway, or adapters.

@@ -173,11 +173,15 @@ Messages with `history: true` SHALL go to an archive outside the conversation lo
 - **THEN** the assistant finds it with `chats.read` and `words`.
 
 ### Requirement: Commands Are Answered Without a Model
-`/help`, `/whoami` and `/link` from a connected app SHALL be answered with no model call for every admitted sender, with only the commands and tools their permissions allow.
+Slash commands from connected apps SHALL be answered without a model call only when the inbound door would answer that sender in that place (`answer_everyone`, `always_answer`, `guest_in`, `never_answer`, `agent.converse`, registered people, takeover). Unanswered senders SHALL get nothing (recorded, zero outgoing/model calls). Without RBAC, non-owners get only `Guest` commands and `is_for_everyone` capabilities, with one plain ID/EN refusal sentence.
 
-#### Scenario: Whoami of a stranger
-- **WHEN** an unregistered sender writes `/whoami` while `answer_everyone` is `false`
-- **THEN** the reply says role `guest` and that they may not use the agent.
+#### Scenario: Stranger sends a command while `answer_everyone` is `false`
+- **WHEN** an unregistered sender not listed in `always_answer` writes `/whoami`, `/help`, `/link`, or `/doctor` while `answer_everyone` is `false` (in private or in a group)
+- **THEN** the message is kept as an ordinary message with zero outgoing calls (no reply, no read mark, no typing, and no model call).
+
+#### Scenario: Allowed customer sends a command
+- **WHEN** a sender allowed by `always_answer` or registered as a member writes `/whoami` or `/help` (and the chat is not taken over)
+- **THEN** `/whoami` replies with their identity and role, and `/help` lists only `Guest`-tier commands and `is_for_everyone` capabilities (never `/doctor`, `/roles`, `/usage`, `/plugins`, `/model`, or `/context`).
 
 ### Requirement: Words Go Only Through the App of the Chat
 Words for a chat of a connected app SHALL be sent through that app only. While the app is not connected the call SHALL be refused with `ERR_APP_NOT_CONNECTED` before the owner is asked, and SHALL NOT be recorded as delivered.
