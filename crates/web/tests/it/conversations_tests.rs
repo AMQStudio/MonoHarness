@@ -3459,6 +3459,24 @@ fn request_prompt_text(req: &ModelRequest) -> String {
         .join("\n")
 }
 
+fn is_finished_assistant_with_text(m: &Value) -> bool {
+    if m["role"] != "assistant" {
+        return false;
+    }
+    if !m["text"].as_str().is_some_and(|t| !t.trim().is_empty()) {
+        return false;
+    }
+    if m["meta"]["finished_at"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return true;
+    }
+    // In-progress turns overlaid by `overlay_live_turns` carry `events` and `meta.started_at`
+    // without `meta.finished_at`.
+    m.get("events").is_none() && m["meta"].get("started_at").is_none()
+}
+
 async fn wait_for_assistant_count(env: &common::Env, ch_place: &str, expected: usize) -> Vec<Value> {
     let mut last = Vec::new();
     for _ in 0..80 {
@@ -3475,8 +3493,13 @@ async fn wait_for_assistant_count(env: &common::Env, ch_place: &str, expected: u
             .filter(|m| m["role"] == "assistant")
             .cloned()
             .collect::<Vec<_>>();
-        if assistants.len() >= expected {
-            return assistants;
+        let finished = assistants
+            .iter()
+            .filter(|m| is_finished_assistant_with_text(m))
+            .cloned()
+            .collect::<Vec<_>>();
+        if finished.len() >= expected {
+            return finished;
         }
         last = assistants;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
