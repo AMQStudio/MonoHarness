@@ -237,7 +237,7 @@ export function MonoApp({
           "--stage-w": `${stageW}px`,
           "--vp-r": vpReady && rightOpen ? "calc(var(--right-w) + 10px)" : "0px",
         } as CSSProperties}
-        className="mono-page mono-shell relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg max-md:h-[calc(100dvh-var(--kb-h,0px))] md:p-2.5 md:pl-0"
+        className="mono-page mono-shell relative flex h-dvh w-full overflow-clip bg-sidebar text-fg max-md:h-[calc(100dvh-var(--kb-h,0px))] md:p-2.5 md:pl-0"
         data-testid="app-shell"
         inert={covered}
       >
@@ -265,7 +265,7 @@ export function MonoApp({
                 data-chat-stage=""
                 data-testid="custom-main-view"
                 inert={!wide && Boolean(activeCustomTabs) && sidePanel.open}
-                className="mono-chat-stage pointer-events-auto relative h-full w-full overflow-hidden max-md:fixed max-md:inset-0"
+                className="mono-chat-stage pointer-events-auto relative h-full w-full overflow-clip max-md:fixed max-md:inset-0"
               >
                 {customMainView}
               </div>
