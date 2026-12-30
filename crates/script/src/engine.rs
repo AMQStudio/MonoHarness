@@ -127,16 +127,48 @@ impl Host {
         format!("{}{}{}", self.mark, marked.len() - 1, self.mark)
     }
 
-    /// Puts the values in for the marks.
-    fn open(&self, text: &str) -> String {
+    /// Puts the values in for the marks, transforming each inserted secret with `escape`.
+    fn open_with(&self, text: &str, escape: impl Fn(&str) -> String) -> String {
         let marked = self.marked.borrow();
         let parts = text.split(&self.mark).enumerate();
         parts
             .map(|(at, part)| match part.parse::<usize>() {
-                Ok(n) if at % 2 == 1 => marked.get(n).cloned().unwrap_or_default(),
+                Ok(n) if at % 2 == 1 => marked.get(n).map_or_else(String::new, |v| escape(v)),
                 _ => part.to_owned(),
             })
             .collect()
+    }
+
+    /// Puts the values in for the marks verbatim.
+    fn open(&self, text: &str) -> String {
+        self.open_with(text, ToOwned::to_owned)
+    }
+
+    /// Puts the values in for the marks escaped as JSON string contents.
+    fn open_json(&self, text: &str) -> String {
+        self.open_with(text, |v| {
+            let quoted = serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_owned());
+            quoted[1..quoted.len() - 1].to_owned()
+        })
+    }
+
+    /// Encodes `[name, value]` pairs as percent-encoded `name=value&...`, opening marks before
+    /// encoding so special characters and mark delimiters are preserved safely.
+    fn encode_pairs(&self, value: &Value) -> Option<String> {
+        let items = value.as_array()?;
+        let encoded: Vec<String> = items
+            .iter()
+            .filter_map(|pair| {
+                let name = pair.get(0)?.as_str()?;
+                let val = pair.get(1)?.as_str()?;
+                Some(format!(
+                    "{}={}",
+                    percent_encode_utf8(&self.open(name)),
+                    percent_encode_utf8(&self.open(val))
+                ))
+            })
+            .collect();
+        (!encoded.is_empty()).then(|| encoded.join("&"))
     }
 
     /// Takes out marked values (and their encoded forms) that a service sent back.
@@ -167,10 +199,17 @@ impl Host {
             reqwest::Url::parse(url).map_err(|e| self.close(&format!("the address: {e}")))
         };
         self.check(&parse(url)?)?;
-        let url = parse(&self.open(url))?;
+        let mut url = parse(&self.open(url))?;
         self.check(&url)?;
         let options: Value =
             serde_json::from_str(options).map_err(|e| self.close(&e.to_string()))?;
+        if let Some(extra) = self.encode_pairs(&options["query"]) {
+            let combined = match url.query() {
+                Some(existing) if !existing.is_empty() => format!("{existing}&{extra}"),
+                _ => extra,
+            };
+            url.set_query(Some(&combined));
+        }
         let method = options["method"].as_str().unwrap_or("GET");
         if !matches!(method, "GET" | "HEAD") && !self.rights.may_change {
             return Err(format!(
@@ -184,8 +223,17 @@ impl Host {
         for (name, value) in options["headers"].as_object().into_iter().flatten() {
             request = request.header(name, self.open(value.as_str().unwrap_or_default()));
         }
-        if let Some(body) = options["body"].as_str() {
-            request = request.body(self.open(body));
+        if let Some(form) = self.encode_pairs(&options["form"]) {
+            request = request.body(form);
+        } else if options.get("form").is_some_and(Value::is_array) {
+            request = request.body(String::new());
+        } else if let Some(body) = options["body"].as_str() {
+            let opened = if options["json_body"].as_bool() == Some(true) {
+                self.open_json(body)
+            } else {
+                self.open(body)
+            };
+            request = request.body(opened);
         }
         let answer = request.send().map_err(|e| self.close(&reason(e)))?;
         let status = answer.status().as_u16();
@@ -238,6 +286,22 @@ impl Host {
             .and_then(|()| std::fs::rename(&new, &self.rights.store))
             .map_err(|e| format!("this was not kept: {e}"))
     }
+}
+
+/// Percent-encodes UTF-8 text per RFC 3986 (leaving only unreserved bytes literal).
+fn percent_encode_utf8(raw: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(raw.len() * 2);
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 /// A client that follows no redirect, since one could lead to another host.
@@ -712,5 +776,141 @@ mod tests {
         assert!(!err.contains(&esc_twice), "throw leaked e2: {err}");
         assert!(!err.contains(&esc_thrice), "throw leaked e3: {err}");
         assert!(err.contains("Laporan penjualan selesai."), "{err}");
+    }
+
+    #[test]
+    fn special_characters_in_secret_round_trip_for_json_form_query_and_header() {
+        let key = "a\"b\\c/+= é";
+
+        // Capture full raw HTTP request (request line, headers, body) once and return it encoded
+        // as hex so redaction does not mask the test's own assertion against what the service saw.
+        let capture_once = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+            let addr = listener.local_addr().expect("addr");
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len = None;
+                let mut head_end = None;
+                loop {
+                    let n = stream.read(&mut chunk).expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if head_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        head_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if let Some(he) = head_end
+                        && buf.len() >= he + content_len.unwrap_or(0)
+                    {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8(buf).expect("valid utf8 request");
+                tx.send(raw).expect("send");
+                let resp = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                stream.write_all(resp.as_bytes()).expect("write");
+            });
+            (format!("http://{addr}"), rx)
+        };
+
+        let rights = || Rights {
+            hosts: vec!["127.0.0.1".to_owned()],
+            may_change: true,
+            secrets: vec![("X".to_owned(), key.to_owned())],
+            ..Rights::default()
+        };
+
+        let split_req = |raw: String| -> (String, String, String) {
+            let (head, body) = raw.split_once("\r\n\r\n").expect("http split");
+            let first = head.lines().next().unwrap_or_default().to_owned();
+            (first, head.to_owned(), body.to_owned())
+        };
+
+        // 1. JSON body
+        let (url, rx) = capture_once();
+        let js = format!(
+            "return mono.fetch('{url}/j', {{ method: 'POST', json: {{ key: mono.secret('X') }} }}).status;"
+        );
+        assert_eq!(tool(&js, rights()), Ok(json!(200)));
+        let (_, _, body) = split_req(rx.recv().expect("req"));
+        let parsed: Value = serde_json::from_str(&body).expect("valid json body");
+        assert_eq!(parsed["key"].as_str(), Some(key), "raw body: {body}");
+
+        // 2. Form body
+        let (url, rx) = capture_once();
+        let js = format!(
+            "return mono.fetch('{url}/f', {{ method: 'POST', form: {{ key: mono.secret('X') }} }}).status;"
+        );
+        assert_eq!(tool(&js, rights()), Ok(json!(200)));
+        let (_, _, body) = split_req(rx.recv().expect("req"));
+        let form_pairs: Vec<(String, String)> =
+            reqwest::Url::parse(&format!("http://x/?{body}"))
+                .expect("parse form")
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+        assert_eq!(form_pairs, vec![("key".to_owned(), key.to_owned())], "raw form: {body}");
+
+        // 3. Query string (with an existing query parameter too)
+        let (url, rx) = capture_once();
+        let js = format!(
+            "return mono.fetch('{url}/q?keep=1', {{ query: {{ key: mono.secret('X') }} }}).status;"
+        );
+        assert_eq!(tool(&js, rights()), Ok(json!(200)));
+        let (first_line, _, _) = split_req(rx.recv().expect("req"));
+        let target = first_line.split_whitespace().nth(1).expect("target");
+        let q_pairs: Vec<(String, String)> =
+            reqwest::Url::parse(&format!("http://x{target}"))
+                .expect("parse query")
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+        assert_eq!(
+            q_pairs,
+            vec![
+                ("keep".to_owned(), "1".to_owned()),
+                ("key".to_owned(), key.to_owned()),
+            ],
+            "raw target: {target}"
+        );
+
+        // 4. Header (kept raw as provided)
+        let (url, rx) = capture_once();
+        let js = format!(
+            "return mono.fetch('{url}/h', {{ headers: {{ 'x-key': mono.secret('X') }} }}).status;"
+        );
+        assert_eq!(tool(&js, rights()), Ok(json!(200)));
+        let (_, head, _) = split_req(rx.recv().expect("req"));
+        let hdr_val = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim().eq_ignore_ascii_case("x-key").then(|| v.trim().to_owned())
+            })
+            .expect("x-key header");
+        assert_eq!(hdr_val, key, "raw header: {head}");
+
+        // 5. Raw body written as plugin's own text stays verbatim
+        let (url, rx) = capture_once();
+        let js = format!(
+            "return mono.fetch('{url}/r', {{ method: 'POST', headers: {{ 'content-type': 'text/plain' }}, body: 'raw=' + mono.secret('X') }}).status;"
+        );
+        assert_eq!(tool(&js, rights()), Ok(json!(200)));
+        let (_, _, body) = split_req(rx.recv().expect("req"));
+        assert_eq!(body, format!("raw={key}"));
     }
 }
