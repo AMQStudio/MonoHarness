@@ -620,8 +620,58 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     else {
         return "Modify people/identity mapping (unparseable payload)".to_owned();
     };
+    let action = obj
+        .get("action")
+        .or_else(|| obj.get("op"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let actor = obj
+        .get("actor_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let targets_owner = actor.eq_ignore_ascii_case("owner")
+        || actor == "per_owner"
+        || obj.get("owner").and_then(serde_json::Value::as_bool) == Some(true);
+    let target = ["phone", "chat", "account_id"].iter().find_map(|k| {
+        obj.get(*k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    let app = obj
+        .get("body_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if targets_owner && let Some(target) = target {
+        let where_text = match app {
+            Some("*") | None => String::new(),
+            Some(app) => format!(" ({app})"),
+        };
+        if action == "add_account" {
+            return sanitize_approval_summary(&format!(
+                "Make {target}{where_text} count as the owner — whoever has it can do everything"
+            ));
+        }
+        if action == "remove_account" {
+            return sanitize_approval_summary(&format!(
+                "Unlink {target}{where_text} from the owner account"
+            ));
+        }
+    }
     let mut parts = Vec::new();
-    for field in ["action", "op", "actor_id", "name", "body_id", "account_id"] {
+    for field in [
+        "action",
+        "op",
+        "actor_id",
+        "name",
+        "chat",
+        "phone",
+        "body_id",
+        "account_id",
+    ] {
         if let Some(serde_json::Value::String(v)) = obj.get(field) {
             let trimmed = v.trim();
             if !trimmed.is_empty() {

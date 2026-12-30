@@ -43,7 +43,7 @@ mod harness_change;
 mod interaction_request;
 pub(crate) mod open_groups;
 mod people_manage;
-pub use people_manage::persons_patch_json;
+pub use people_manage::{people_approval_text, persons_patch_json};
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;
@@ -385,11 +385,14 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         with_arguments(
             json!({
                 "action": "list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink",
-                "actor_id?": "string",
+                "actor_id?": "string: 'owner' for the owner, or a person's id",
+                "chat?": "string: chat id from chats.read",
+                "phone?": "string: phone number",
                 "name?": "string",
                 "roles?": ["string"],
-                "body_id?": "string: the app of the account",
-                "account_id?": "string",
+                "body_id?": "string: app id (optional with chat/phone)",
+                "account_id?": "string: account id (optional with chat/phone)",
+                "owner?": "bool",
                 "primary_body?": "string",
                 "primary_account?": "string",
                 "secondary_body?": "string",
@@ -401,10 +404,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             }),
             &[
                 (&["upsert_person", "delete_person"], &["actor_id"]),
-                (
-                    &["add_account", "remove_account"],
-                    &["actor_id", "body_id", "account_id"],
-                ),
+                (&["add_account", "remove_account"], &["actor_id"]),
                 (
                     &["link_initiate"],
                     &[
@@ -418,7 +418,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_PEOPLE_MANAGE,
-                "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation.",
+                "Use when the owner says a number or account is their own, or to manage or unlink people's accounts.",
                 true,
                 150,
             ),
@@ -926,7 +926,7 @@ async fn execute_concierge_action_with_provenance(
         CAP_PLUGIN_WRITE => plugin_write::handle_plugin_write(owner, payload, prov).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
-        CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
+        CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload, prov).await,
         CAP_SOUL_MANAGE => handle_soul_manage(owner, payload, prov).await,
         CAP_SCHEDULE_MANAGE => {
             let taint = prov.map_or(monoharness_protocol::Taint::Trusted, |p| p.taint);
@@ -1059,28 +1059,6 @@ async fn apply_config_patch_result(
             }),
         ),
     }
-}
-
-fn parse_account_triple(args: &Map<String, Value>) -> Result<(&str, &str, &str), ConciergeOutcome> {
-    let Some(actor_id) = req_non_empty_str(args, "actor_id") else {
-        return Err(refuse(
-            "MISSING_ACTOR_ID",
-            json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
-        ));
-    };
-    let Some(body_id) = req_non_empty_str(args, "body_id") else {
-        return Err(refuse(
-            "MISSING_BODY_ID",
-            json!({ "code": "MISSING_BODY_ID", "message": "non-empty 'body_id' is required" }),
-        ));
-    };
-    let Some(account_id) = req_non_empty_str(args, "account_id") else {
-        return Err(refuse(
-            "MISSING_ACCOUNT_ID",
-            json!({ "code": "MISSING_ACCOUNT_ID", "message": "non-empty 'account_id' is required" }),
-        ));
-    };
-    Ok((actor_id, body_id, account_id))
 }
 
 fn populate_soul_mutation_params(

@@ -759,6 +759,17 @@ impl IdentityResolver {
         guest_actor
     }
 
+    /// Returns a snapshot of recorded `(body_id, raw_account_id)` guest aliases.
+    #[must_use]
+    pub fn guest_aliases_snapshot(&self) -> Vec<(BodyId, String)> {
+        self.inner
+            .read_unpoisoned("identity lock")
+            .guest_aliases
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// Resolves a pseudonymized `guest_<hex16>` actor back to `(body_id, raw_account_id)`
     /// using the gateway's local guest alias map.
     #[must_use]

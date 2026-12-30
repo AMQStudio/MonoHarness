@@ -903,6 +903,17 @@ fn soul_binding_of(body_id: &BodyId) -> Option<String> {
     Some(soul.to_owned())
 }
 
+/// Metadata about a connected body/app used to resolve accounts without hardcoding plugin ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownApp {
+    pub body_id: BodyId,
+    pub plugin_id: Option<String>,
+    pub display_name: Option<String>,
+    pub soul_id: Option<String>,
+    pub schemes: Vec<String>,
+    pub is_messaging: bool,
+}
+
 impl BodyRouter {
     /// Creates a new [`BodyRouter`] wired to `ingress`, `diagnostics`, `cues`, and `clock`.
     #[must_use]
@@ -1485,6 +1496,49 @@ impl BodyRouter {
             }
         }
         matched.cloned()
+    }
+
+    /// Returns metadata for all currently connected bodies, sorted by body id.
+    #[must_use]
+    pub fn known_apps(&self) -> Vec<KnownApp> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        st.bodies
+            .values()
+            .map(|conn| {
+                let mut schemes = Vec::new();
+                for place in &conn.places {
+                    if let Some((prefix, _)) = place.as_str().split_once(':')
+                        && crate::concierge::chats::is_connected_app(&format!("{prefix}:"))
+                        && !schemes.iter().any(|s: &String| s == prefix)
+                    {
+                        schemes.push(prefix.to_owned());
+                    }
+                }
+                let is_messaging = !schemes.is_empty()
+                    || conn
+                        .capabilities()
+                        .iter()
+                        .any(|c| c.id.as_str() == "chat.speak");
+                let plugin_id = st.body_plugins.get(&conn.body_id).cloned();
+                let look_name = plugin_id
+                    .as_deref()
+                    .and_then(|pid| st.looks.of(pid))
+                    .and_then(|l| l.name.clone());
+                let display_name = st
+                    .body_display_names
+                    .get(&conn.body_id)
+                    .cloned()
+                    .or(look_name);
+                KnownApp {
+                    body_id: conn.body_id.clone(),
+                    plugin_id,
+                    display_name,
+                    soul_id: st.body_soul.get(&conn.body_id).cloned(),
+                    schemes,
+                    is_messaging,
+                }
+            })
+            .collect()
     }
 
     /// Returns declared `display_name` metadata (`_meta.display_name` from `body/discover`)

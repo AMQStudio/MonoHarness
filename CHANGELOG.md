@@ -56,6 +56,20 @@
 
 ### Fixes
 
+- Inbound Waist-2 requests from an app now wait in bounded FIFO order until the app finishes
+  `body/discover` registration (body id, assistant binding, places, and commands), while JSON-RPC
+  responses pass through immediately; failed or overflowing early requests are rejected with
+  back-pressure so the app re-delivers them. Inbound handlers require a non-optional `BodyId`,
+  preventing raw sender addresses, misrouted second-assistant messages, and duplicate events on
+  restart (AMQ-80).
+- `system.people_manage` (`add_account` / `remove_account`) now accepts `actor_id: "owner"` plus
+  either a chat id from `chats.read` (`chat`) or a phone number (`phone`), resolving the app and
+  account automatically, validating explicit `(body_id, account_id)` pairs instead of silently
+  accepting wrong values, refusing group chats and non-owner/other-assistant callers, reading back
+  who the account counts as after the live reload, and rendering bilingual (`en`/`id`) owner
+  permission cards that state full owner rights. Its description is shortened to one sentence, and
+  `/link` now gives plain bilingual instructions to tell Mono in the app without naming removed
+  pages or commands (AMQ-81).
 - Caller identity, conversation place, and role across concierge and workspace capabilities now come
   strictly from harness-verified provenance and Waist-2 header metadata rather than model-supplied
   arguments (AMQ-78): `skill.read` ignores `soul_id` and returns the identical `SKILL_NOT_FOUND`

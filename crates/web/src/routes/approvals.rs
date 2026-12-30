@@ -96,6 +96,14 @@ pub(super) fn approval_request(
         _ => id,
     });
     let text = text.for_call(capability_id, Some(&arguments));
+    let (subject, activity) = if capability_id == "system.people_manage"
+        && let Some((people_subject, people_activity)) =
+            monoharness_gateway::concierge::people_approval_text(owner, &arguments)
+    {
+        (Some(people_subject), people_activity)
+    } else {
+        (subject, text.activity)
+    };
     let context = chosen.map(ContextText::Chosen).or_else(|| {
         (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))
     });
@@ -104,7 +112,7 @@ pub(super) fn approval_request(
             kind: text.kind,
             label: text.label,
             subject,
-            activity: text.activity,
+            activity,
         },
         arguments,
         context,

@@ -15,6 +15,7 @@ mod long_work_tests;
 mod mcp_integration_tests;
 mod model_registry_tests;
 mod multi_body_tests;
+mod owner_link_tests;
 mod ownership_tests;
 mod parallel_tools_tests;
 mod plugins_and_commands_tests;

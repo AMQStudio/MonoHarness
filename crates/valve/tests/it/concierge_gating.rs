@@ -789,4 +789,22 @@ fn manage_capabilities_allow_owner_list_keep_mutations_held_and_refuse_guests() 
             "expected mandatory approval for {cap} payload {payload}"
         );
     }
+
+    let owner_link_summary = requires_mandatory_owner_approval(
+        "system.people_manage",
+        br#"{"action":"add_account","actor_id":"owner","phone":"+6280000000001","body_id":"body-whatsapp"}"#,
+    )
+    .expect("owner add_account requires approval");
+    assert!(owner_link_summary.contains("+6280000000001"));
+    assert!(owner_link_summary.contains("body-whatsapp"));
+    assert!(owner_link_summary.contains("owner"));
+    assert!(owner_link_summary.contains("everything"));
+
+    let owner_unlink_summary = requires_mandatory_owner_approval(
+        "system.people_manage",
+        br#"{"action":"remove_account","actor_id":"owner","chat":"tg:dm:555001"}"#,
+    )
+    .expect("owner remove_account requires approval");
+    assert!(owner_unlink_summary.contains("tg:dm:555001"));
+    assert!(owner_unlink_summary.to_ascii_lowercase().contains("unlink"));
 }

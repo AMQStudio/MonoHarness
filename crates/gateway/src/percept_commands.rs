@@ -149,14 +149,25 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
 }
 
 fn link_text(ctx: &CommandContext, actor: &ActorId) -> String {
-    if ctx.is_registered(actor) {
-        "This account is already registered. The owner can manage accounts in /people.".to_owned()
+    let lang = if ctx.soul_language.trim().is_empty() {
+        crate::notices::DEFAULT_SOUL_LANGUAGE
     } else {
-        format!(
-            "To link this account to a person, send the owner this account id: {}\n\
-             The owner adds it under /people (or runs `monoharness link`).",
-            actor.as_str()
-        )
+        ctx.soul_language.as_str()
+    };
+    let is_id = lang.trim().to_ascii_lowercase().starts_with("id");
+    if ctx.is_registered(actor) {
+        if is_id {
+            "Akun ini sudah terdaftar. Untuk mengubah atau melepasnya, beri tahu Mono di aplikasi."
+                .to_owned()
+        } else {
+            "This account is already registered. To change or unlink it, tell Mono in the app."
+                .to_owned()
+        }
+    } else if is_id {
+        "Untuk menautkan akun ini sebagai milikmu, buka aplikasi Mono dan beri tahu Mono bahwa akun ini milikmu.".to_owned()
+    } else {
+        "To link this account as yours, open the Mono app and tell Mono that this account is yours."
+            .to_owned()
     }
 }
 
@@ -359,5 +370,46 @@ fn format_outcome(
         }),
         CommandOutcome::Denied { reason } => Some(reason),
         CommandOutcome::ForwardToPlugin { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_text_is_bilingual_and_omits_commands_or_missing_pages() {
+        for lang in ["en", "id"] {
+            let mut ctx = CommandContext {
+                owner: Some(ActorId::new("per_owner")),
+                soul_language: lang.to_owned(),
+                ..Default::default()
+            };
+            for actor in [ActorId::new("guest_1"), ActorId::new("per_owner")] {
+                let text = link_text(&ctx, &actor);
+                assert!(!text.contains("/people"), "must not name /people: {text}");
+                assert!(
+                    !text.contains("monoharness link"),
+                    "must not name CLI command: {text}"
+                );
+                assert!(
+                    !text.contains('`'),
+                    "must not include command backticks: {text}"
+                );
+                if lang == "id" {
+                    assert!(text.contains("Mono"), "id text must mention Mono: {text}");
+                    assert!(
+                        text.contains("aplikasi"),
+                        "id text must mention aplikasi: {text}"
+                    );
+                } else {
+                    assert!(text.contains("Mono"), "en text must mention Mono: {text}");
+                    assert!(text.contains("app"), "en text must mention app: {text}");
+                }
+            }
+            ctx.registered.insert(ActorId::new("per_helper"));
+            let reg_text = link_text(&ctx, &ActorId::new("per_helper"));
+            assert!(!reg_text.contains("/people"));
+        }
     }
 }
