@@ -1,5 +1,21 @@
 //! Connecting bodies over stdio, sockets and in-process streams, and their read loops.
+use std::collections::VecDeque;
+
 use super::*;
+
+/// Maximum inbound requests held in FIFO order while a body finishes `body/discover` registration.
+const MAX_EARLY_INBOUND_LINES: usize = 256;
+
+fn reject_early_request(val: &Value, reason: &str, outbound_tx: &mpsc::Sender<String>) {
+    let rpc_id: Option<RpcId> = val
+        .get("id")
+        .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
+    if rpc_id.is_some()
+        && let Some(line) = serialize_err_response(rpc_id, RPC_BACKPRESSURE, reason)
+    {
+        let _ = try_send_bounded(outbound_tx, line, "waist2.outbound.early_reject");
+    }
+}
 
 impl BodyRouter {
     /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout` with extra
@@ -74,59 +90,144 @@ impl BodyRouter {
 
         spawn_ndjson_writer(writer, outbound_rx, Arc::clone(&alive), close_rx);
 
-        let body_slot: Arc<Mutex<Option<BodyId>>> = Arc::new(Mutex::new(expected_body_id.clone()));
+        let (ready_tx, mut ready_rx) = tokio::sync::watch::channel::<Option<BodyId>>(None);
 
         // Spawn reader task for NDJSON lines (responses + inbound body requests).
+        // Responses always get through immediately so `body/discover` can finish; inbound requests
+        // arriving before full registration wait in FIFO order (bounded) and are only handled once
+        // the body id, soul binding, places, and commands are registered. If registration fails,
+        // queued requests are rejected with back-pressure so the app re-delivers them.
         let router_r = self.clone();
         let pending_r = Arc::clone(&pending_rpcs);
         let outbound_r = outbound_tx.clone();
         let alive_r = Arc::clone(&alive);
-        let body_slot_r = Arc::clone(&body_slot);
         tokio::spawn(async move {
             let mut buf_reader = BufReader::new(reader);
             let mut line = String::new();
+            let mut registered_bid: Option<BodyId> = None;
+            let mut early: VecDeque<Value> = VecDeque::new();
+            let mut eof_seen = false;
+
             loop {
-                line.clear();
-                match buf_reader.read_line(&mut line).await {
-                    Ok(0) => {
-                        // EOF -> body exited or crashed.
+                if let Some(bid) = registered_bid.as_ref() {
+                    if eof_seen {
                         break;
                     }
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
+                    line.clear();
+                    match buf_reader.read_line(&mut line).await {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            router_r
+                                .handle_inbound_ndjson_line(trimmed, bid, &pending_r, &outbound_r)
+                                .await;
                         }
-                        let current_body_id = body_slot_r.lock_unpoisoned("body_slot lock").clone();
-                        router_r
-                            .handle_inbound_ndjson_line(
-                                trimmed,
-                                current_body_id.as_ref(),
-                                &pending_r,
-                                &outbound_r,
-                            )
-                            .await;
+                        Err(err) => {
+                            router_r.diagnostics.log(
+                                router_r.clock.now(),
+                                LogLevel::Warn,
+                                "gateway.body",
+                                &format!("body {} read error: {err}", bid.as_str()),
+                            );
+                            break;
+                        }
                     }
-                    Err(err) => {
-                        let bid = body_slot_r.lock_unpoisoned("body_slot lock").clone();
-                        router_r.diagnostics.log(
-                            router_r.clock.now(),
-                            LogLevel::Warn,
-                            "gateway.body",
-                            &format!(
-                                "body {} read error: {err}",
-                                bid.as_ref().map_or("<unknown>", BodyId::as_str)
-                            ),
-                        );
-                        break;
+                    continue;
+                }
+
+                line.clear();
+                tokio::select! {
+                    biased;
+                    changed = ready_rx.changed() => {
+                        match changed {
+                            Ok(()) => {
+                                let ready_bid = ready_rx.borrow().clone();
+                                if let Some(bid) = ready_bid {
+                                    while let Some(val) = early.pop_front() {
+                                        router_r
+                                            .handle_inbound_request_value(val, &bid, &outbound_r)
+                                            .await;
+                                    }
+                                    registered_bid = Some(bid);
+                                }
+                            }
+                            Err(_) => {
+                                while let Some(val) = early.pop_front() {
+                                    reject_early_request(
+                                        &val,
+                                        "body registration failed; retry message",
+                                        &outbound_r,
+                                    );
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    read = buf_reader.read_line(&mut line), if !eof_seen => {
+                        match read {
+                            Ok(0) => {
+                                if early.is_empty() {
+                                    break;
+                                }
+                                eof_seen = true;
+                            }
+                            Ok(_) => {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let val: Value = match serde_json::from_str(trimmed) {
+                                    Ok(v) => v,
+                                    Err(err) => {
+                                        router_r.send_parse_error(&err, &outbound_r);
+                                        continue;
+                                    }
+                                };
+                                if val.get("method").is_none() {
+                                    router_r.handle_response_value(val, &pending_r);
+                                } else if early.len() >= MAX_EARLY_INBOUND_LINES {
+                                    router_r.diagnostics.log(
+                                        router_r.clock.now(),
+                                        LogLevel::Warn,
+                                        "gateway.body",
+                                        "rejected early inbound request: registration queue full",
+                                    );
+                                    reject_early_request(
+                                        &val,
+                                        "body registration in progress; retry message",
+                                        &outbound_r,
+                                    );
+                                } else {
+                                    early.push_back(val);
+                                }
+                            }
+                            Err(err) => {
+                                router_r.diagnostics.log(
+                                    router_r.clock.now(),
+                                    LogLevel::Warn,
+                                    "gateway.body",
+                                    &format!("body <registering> read error: {err}"),
+                                );
+                                while let Some(val) = early.pop_front() {
+                                    reject_early_request(
+                                        &val,
+                                        "body stream read error before registration; retry message",
+                                        &outbound_r,
+                                    );
+                                }
+                                break;
+                            }
+                        }
                     }
                 }
             }
 
             alive_r.store(false, Ordering::SeqCst);
             drop_pending_rpcs(&pending_r);
-            let disconnected_bid = body_slot_r.lock_unpoisoned("body_slot lock").clone();
-            if let Some(bid) = disconnected_bid {
+            if let Some(bid) = registered_bid {
                 router_r
                     .handle_body_disconnect_async(&bid, "body stream closed unexpectedly")
                     .await;
@@ -179,7 +280,6 @@ impl BodyRouter {
         let body_id = expected_body_id
             .clone()
             .unwrap_or_else(|| discover.body_id.clone());
-        *body_slot.lock_unpoisoned("body_slot lock") = Some(body_id.clone());
 
         if let Some(cmds_val) = discover_val.get("_meta").and_then(|m| m.get("commands")) {
             match serde_json::from_value::<Vec<CommandSpec>>(cmds_val.clone()) {
@@ -308,6 +408,8 @@ impl BodyRouter {
         )
         .await;
 
+        let _ = ready_tx.send(Some(body_id.clone()));
+
         Ok(body_id)
     }
 
@@ -338,51 +440,6 @@ impl BodyRouter {
         sort_capabilities(&mut caps);
         let body_id = discover.body_id;
 
-        let router_r = self.clone();
-        let pending_r = Arc::clone(&pending_rpcs);
-        let outbound_r = outbound_tx.clone();
-        let alive_r = Arc::clone(&alive);
-        let bid_r = body_id.clone();
-        tokio::spawn(async move {
-            let mut buf_reader = BufReader::new(reader);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match buf_reader.read_line(&mut line).await {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        router_r
-                            .handle_inbound_ndjson_line(
-                                trimmed,
-                                Some(&bid_r),
-                                &pending_r,
-                                &outbound_r,
-                            )
-                            .await;
-                    }
-                    Err(err) => {
-                        router_r.diagnostics.log(
-                            router_r.clock.now(),
-                            LogLevel::Warn,
-                            "gateway.body",
-                            &format!("body {} read error: {err}", bid_r.as_str()),
-                        );
-                        break;
-                    }
-                }
-            }
-
-            alive_r.store(false, Ordering::SeqCst);
-            drop_pending_rpcs(&pending_r);
-            router_r
-                .handle_body_disconnect_async(&bid_r, "in-process body stream closed")
-                .await;
-        });
-
         let conn = BodyConnection {
             body_id: body_id.clone(),
             run_nonce: self.run_nonce,
@@ -390,11 +447,11 @@ impl BodyRouter {
             capabilities: caps.clone(),
             concurrent: false,
             resources: BTreeMap::new(),
-            outbound_tx,
+            outbound_tx: outbound_tx.clone(),
             close_writer,
-            pending_rpcs,
+            pending_rpcs: Arc::clone(&pending_rpcs),
             next_rpc_id,
-            alive,
+            alive: Arc::clone(&alive),
         };
 
         {
@@ -440,6 +497,46 @@ impl BodyRouter {
             });
         }
 
+        let router_r = self.clone();
+        let pending_r = Arc::clone(&pending_rpcs);
+        let outbound_r = outbound_tx;
+        let alive_r = alive;
+        let bid_r = body_id.clone();
+        tokio::spawn(async move {
+            let mut buf_reader = BufReader::new(reader);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match buf_reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        router_r
+                            .handle_inbound_ndjson_line(trimmed, &bid_r, &pending_r, &outbound_r)
+                            .await;
+                    }
+                    Err(err) => {
+                        router_r.diagnostics.log(
+                            router_r.clock.now(),
+                            LogLevel::Warn,
+                            "gateway.body",
+                            &format!("body {} read error: {err}", bid_r.as_str()),
+                        );
+                        break;
+                    }
+                }
+            }
+
+            alive_r.store(false, Ordering::SeqCst);
+            drop_pending_rpcs(&pending_r);
+            router_r
+                .handle_body_disconnect_async(&bid_r, "in-process body stream closed")
+                .await;
+        });
+
         body_id
     }
 }
@@ -464,11 +561,14 @@ pub(super) fn spawn_ndjson_writer<W>(
         if *close_rx.borrow() {
             return;
         }
+        let mut close_open = true;
         loop {
             tokio::select! {
                 biased;
-                changed = close_rx.changed() => {
-                    if changed.is_err() || *close_rx.borrow() {
+                changed = close_rx.changed(), if close_open => {
+                    if changed.is_err() {
+                        close_open = false;
+                    } else if *close_rx.borrow() {
                         break;
                     }
                 }

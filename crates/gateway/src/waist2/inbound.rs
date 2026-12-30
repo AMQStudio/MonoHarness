@@ -3,79 +3,101 @@ use super::*;
 use crate::runtime::GatewayError;
 
 impl BodyRouter {
+    pub(super) fn handle_response_value(&self, val: Value, pending_rpcs: &PendingRpcTable) {
+        let resp: Waist2Response<Value> = match serde_json::from_value(val) {
+            Ok(r) => r,
+            Err(err) => {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.waist2",
+                    &format!("malformed JSON-RPC response from body: {err}"),
+                );
+                return;
+            }
+        };
+        if let Some(id) = resp.id {
+            let key = RpcKey::from(&id);
+            let sender = pending_rpcs
+                .lock_unpoisoned("pending_rpcs lock")
+                .remove(&key);
+            if let Some(tx) = sender {
+                let payload = match (resp.result, resp.error) {
+                    (_, Some(err)) => Err(err),
+                    (Some(res), None) => Ok(res),
+                    (None, None) => Ok(Value::Null),
+                };
+                let _ = tx.send(payload);
+            }
+        }
+    }
+
+    pub(super) fn send_parse_error(
+        &self,
+        err: &serde_json::Error,
+        outbound_tx: &mpsc::Sender<String>,
+    ) {
+        self.diagnostics.log(
+            self.clock.now(),
+            LogLevel::Warn,
+            "gateway.waist2",
+            &format!("invalid JSON-RPC line from body: {err}"),
+        );
+        let resp: Waist2Response<Value> = Waist2Response::err(
+            None,
+            Waist2Error {
+                code: RPC_PARSE_ERROR,
+                message: format!("parse error: {err}"),
+                data: None,
+            },
+        );
+        if let Ok(s) = serde_json::to_string(&resp)
+            && matches!(
+                try_send_bounded(outbound_tx, s, "waist2.outbound.parse_error"),
+                BoundedSendOutcome::Full
+            )
+        {
+            self.diagnostics.log(
+                self.clock.now(),
+                LogLevel::Warn,
+                "gateway.waist2",
+                "dropped parse-error reply because body outbound queue is saturated",
+            );
+        }
+    }
+
     pub(super) async fn handle_inbound_ndjson_line(
         &self,
         line: &str,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
         pending_rpcs: &PendingRpcTable,
         outbound_tx: &mpsc::Sender<String>,
     ) {
         let val: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(err) => {
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Warn,
-                    "gateway.waist2",
-                    &format!("invalid JSON-RPC line from body: {err}"),
-                );
-                let resp: Waist2Response<Value> = Waist2Response::err(
-                    None,
-                    Waist2Error {
-                        code: RPC_PARSE_ERROR,
-                        message: format!("parse error: {err}"),
-                        data: None,
-                    },
-                );
-                if let Ok(s) = serde_json::to_string(&resp)
-                    && matches!(
-                        try_send_bounded(outbound_tx, s, "waist2.outbound.parse_error"),
-                        BoundedSendOutcome::Full
-                    )
-                {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.waist2",
-                        "dropped parse-error reply because body outbound queue is saturated",
-                    );
-                }
+                self.send_parse_error(&err, outbound_tx);
                 return;
             }
         };
 
         // Response to an outbound request?
         if val.get("method").is_none() {
-            let resp: Waist2Response<Value> = match serde_json::from_value(val) {
-                Ok(r) => r,
-                Err(err) => {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.waist2",
-                        &format!("malformed JSON-RPC response from body: {err}"),
-                    );
-                    return;
-                }
-            };
-            if let Some(id) = resp.id {
-                let key = RpcKey::from(&id);
-                let sender = pending_rpcs
-                    .lock_unpoisoned("pending_rpcs lock")
-                    .remove(&key);
-                if let Some(tx) = sender {
-                    let payload = match (resp.result, resp.error) {
-                        (_, Some(err)) => Err(err),
-                        (Some(res), None) => Ok(res),
-                        (None, None) => Ok(Value::Null),
-                    };
-                    let _ = tx.send(payload);
-                }
-            }
+            self.handle_response_value(val, pending_rpcs);
             return;
         }
 
-        // Inbound RPC request/notification from body.
+        self.handle_inbound_request_value(val, body_id, outbound_tx)
+            .await;
+    }
+
+    pub(super) async fn handle_inbound_request_value(
+        &self,
+        val: Value,
+        body_id: &BodyId,
+        outbound_tx: &mpsc::Sender<String>,
+    ) {
+        // Inbound RPC request/notification from a registered body.
         let rpc_id: Option<RpcId> = val
             .get("id")
             .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
@@ -127,7 +149,7 @@ impl BodyRouter {
         &self,
         rpc_id: Option<RpcId>,
         params: Value,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
         outbound_tx: &mpsc::Sender<String>,
     ) -> Option<String> {
         let parsed: PerceptEmitParams = match serde_json::from_value(params) {
@@ -154,7 +176,7 @@ impl BodyRouter {
         // (> 2s drift, e.g. WSL clock skew vs WhatsApp/Telegram server time) so Core's event log
         // stays monotonically ordered on one clock.
         let written = percept.timestamp_ms;
-        if body_id.is_some() {
+        {
             let gw_now = self.clock.now();
             if percept
                 .timestamp_ms
@@ -176,19 +198,19 @@ impl BodyRouter {
                 .and_then(Value::as_str)
                 .filter(|action| !action.is_empty())
         {
-            let origin = body_id.and_then(|body| {
+            let origin = {
                 let state = self.inner.lock_unpoisoned("router lock");
                 let mut matching = state
                     .background_origins
                     .iter()
-                    .filter(|o| &o.body_id == body && o.action_id.as_str() == action_id);
+                    .filter(|o| &o.body_id == body_id && o.action_id.as_str() == action_id);
                 let origin = matching.next().cloned();
                 if matching.next().is_none() {
                     origin
                 } else {
                     None
                 }
-            });
+            };
             let Some(origin) = origin else {
                 return serialize_err_response(
                     rpc_id,
@@ -239,9 +261,9 @@ impl BodyRouter {
         }
 
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
-        if let Some(bid) = body_id {
+        {
             let mut st = self.inner.lock_unpoisoned("router lock");
-            let claimed = claim_place(&mut st, bid, &percept.place);
+            let claimed = claim_place(&mut st, body_id, &percept.place);
             drop(st);
             if let Err(owner) = claimed {
                 self.diagnostics.log(
@@ -249,7 +271,7 @@ impl BodyRouter {
                     LogLevel::Warn,
                     "gateway.waist2",
                     &format!(
-                        "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
+                        "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{body_id}' attempted to claim place '{}' owned by '{owner}'",
                         percept.place
                     ),
                 );
@@ -265,13 +287,12 @@ impl BodyRouter {
         }
 
         // What was written before the app was connected is kept for searching, not heard.
-        if let Some(bid) = body_id
-            && monoharness_valve::AppMarks::of(&percept).history
+        if monoharness_valve::AppMarks::of(&percept).history
             && let Some(archive) = self.archive()
         {
             let soul = {
                 let st = self.inner.lock_unpoisoned("router lock");
-                st.body_soul.get(bid).cloned().unwrap_or_default()
+                st.body_soul.get(body_id).cloned().unwrap_or_default()
             };
             let kept =
                 tokio::task::spawn_blocking(move || archive.keep(&soul, &percept, written)).await;
@@ -292,8 +313,8 @@ impl BodyRouter {
 
         // An app that is linked to one assistant speaks to that one. It knows no name for the
         // assistant but `soul`, which is what the main one is called.
-        let holder = body_id
-            .and_then(|bid| self.body_soul(bid))
+        let holder = self
+            .body_soul(body_id)
             .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
         if let Some(holder) = &holder {
             let (called, own) = (
@@ -317,19 +338,20 @@ impl BodyRouter {
         // An unregistered account that claims a reserved id (owner, person, `soul`, `core`) is
         // pseudonymized like any other guest, so a body can never speak as the owner or the core.
         let raw_actor = percept.actor.clone();
-        let claims_reserved_actor = body_id.is_some()
-            && self
-                .command_ctx
-                .read_unpoisoned("command ctx lock")
-                .is_reserved_actor(&raw_actor);
-        if let Some(bid) = body_id {
+        let claims_reserved_actor = self
+            .command_ctx
+            .read_unpoisoned("command ctx lock")
+            .is_reserved_actor(&raw_actor);
+        {
             let pseudonymize = claims_reserved_actor || raw_actor.as_str().contains(":user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
                 percept.linked_since =
-                    id_seam.linked_without_history_since(bid, raw_actor.as_str());
-                let somebody = match id_seam.resolve_registered(bid, raw_actor.as_str()) {
+                    id_seam.linked_without_history_since(body_id, raw_actor.as_str());
+                let somebody = match id_seam.resolve_registered(body_id, raw_actor.as_str()) {
                     Some(canonical) => canonical,
-                    None if pseudonymize => id_seam.register_guest_alias(bid, raw_actor.as_str()),
+                    None if pseudonymize => {
+                        id_seam.register_guest_alias(body_id, raw_actor.as_str())
+                    }
                     None => raw_actor.clone(),
                 };
                 if is_group_message(&percept) {
@@ -338,7 +360,7 @@ impl BodyRouter {
                     somebody
                 }
             } else if pseudonymize {
-                crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
+                crate::identity::derive_guest_actor_id(body_id, raw_actor.as_str())
             } else {
                 raw_actor.clone()
             };
@@ -355,8 +377,7 @@ impl BodyRouter {
 
         // Slash commands from an adapter are answered here, with no model call, for every
         // admitted sender (guests included) and filtered by their permissions.
-        if body_id.is_some()
-            && let Some(text) = percept_commands::percept_text(&percept)
+        if let Some(text) = percept_commands::percept_text(&percept)
             && text.trim_start().starts_with('/')
         {
             let capabilities = self.all_capabilities();
@@ -378,7 +399,7 @@ impl BodyRouter {
                 )
             };
             if let Some(reply) = reply {
-                let soul = body_id.and_then(|body| self.body_soul(body));
+                let soul = self.body_soul(body_id);
                 self.spawn_direct_reply(
                     soul.as_deref(),
                     percept.place.clone(),
@@ -390,10 +411,10 @@ impl BodyRouter {
         }
 
         // Seam 4.4: inline attachment custody if wired; reject oversized inline payloads cleanly.
-        if let (Some(att_seam), Some(bid)) = (&self.seams.attachments, body_id) {
+        if let Some(att_seam) = &self.seams.attachments {
             if let Err(err) = att_seam
                 .lock_unpoisoned("attachments seam lock")
-                .ingest_percept_attachments(bid, &mut percept)
+                .ingest_percept_attachments(body_id, &mut percept)
             {
                 return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string());
             }
@@ -452,7 +473,7 @@ impl BodyRouter {
 
         let is_called = !percept.addressees.is_empty()
             && !crate::concierge::open_groups::is_only_quoted(&percept);
-        if body_id.is_some() && !is_called {
+        if !is_called {
             let weigh = self
                 .inner
                 .lock_unpoisoned("router lock")
@@ -581,7 +602,7 @@ impl BodyRouter {
         &self,
         rpc_id: Option<RpcId>,
         params: Value,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
     ) -> Option<String> {
         let mut parsed: ApprovalResolveParams = match serde_json::from_value(params) {
             Ok(p) => p,
@@ -608,27 +629,22 @@ impl BodyRouter {
             );
         };
 
-        if let (Some(id_seam), Some(bid)) = (&self.seams.identity, body_id)
-            && let Some(resolved) = id_seam.resolve_registered(bid, parsed.resolver.as_str())
+        if let Some(id_seam) = &self.seams.identity
+            && let Some(resolved) = id_seam.resolve_registered(body_id, parsed.resolver.as_str())
             && resolved != parsed.resolver
         {
             parsed.resolver = resolved;
         }
 
-        let is_attested_oob = body_id.is_some_and(|bid| {
-            self.inner
-                .lock_unpoisoned("router lock")
-                .attested_oob_bodies
-                .contains(bid)
-        });
+        let is_attested_oob = self
+            .inner
+            .lock_unpoisoned("router lock")
+            .attested_oob_bodies
+            .contains(body_id);
         let from_in_band_body = if is_attested_oob {
             None
         } else {
-            Some(
-                body_id
-                    .cloned()
-                    .unwrap_or_else(|| BodyId::new("unknown_in_band_body")),
-            )
+            Some(body_id.clone())
         };
 
         let (tx, rx) = oneshot::channel();
@@ -862,7 +878,7 @@ mod tests {
             })
             .to_string();
             router
-                .handle_inbound_ndjson_line(&req, Some(&ws_body), &pending, &tx)
+                .handle_inbound_ndjson_line(&req, &ws_body, &pending, &tx)
                 .await;
 
             assert!(

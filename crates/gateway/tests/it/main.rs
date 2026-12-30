@@ -2,6 +2,7 @@ mod attachment_tests;
 mod audience_tests;
 mod concierge_tests;
 mod connect_tests;
+mod early_message_tests;
 mod fixtures;
 mod gateway_tests;
 mod give_up_tests;
