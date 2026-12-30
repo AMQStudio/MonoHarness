@@ -223,20 +223,38 @@ fn replace_tolerant(haystack: &str, needle: &str, has_pct: bool, replacement: &s
         return haystack.to_owned();
     }
     let pct_hex = compile_percent_hex_mask(&chars, has_pct);
+    let mut first_buf = [0u8; 4];
+    let first_b = chars[0].encode_utf8(&mut first_buf).as_bytes()[0];
     let h = haystack.as_bytes();
     let mut out: Option<String> = None;
     let mut last = 0usize;
     let mut i = 0usize;
     while i < h.len() {
-        if let Some(end) = match_tolerant_from(h, i, &chars, &pct_hex) {
+        // UTF-8 leading bytes and `\` never match continuation bytes (0x80..=0xBF),
+        // so byte-stepping here always stops on a valid UTF-8 boundary.
+        let b = h[i];
+        if b != first_b && b != b'\\' {
+            i += 1;
+            continue;
+        }
+        let bs_end = if b == b'\\' {
+            skip_backslashes(h, i)
+        } else {
+            i
+        };
+        if let Some(end) =
+            match_tolerant_from(h, i, (bs_end > i).then_some(bs_end), &chars, &pct_hex)
+        {
             let buf = out.get_or_insert_with(|| String::with_capacity(haystack.len()));
             buf.push_str(&haystack[last..i]);
             buf.push_str(replacement);
             i = end;
             last = i;
+        } else if bs_end > i {
+            // Every start inside this backslash run reaches the same `bs_end`, so skip it once.
+            i = bs_end;
         } else {
-            let step = haystack[i..].chars().next().map_or(1, char::len_utf8);
-            i += step;
+            i += 1;
         }
     }
     match out {
@@ -266,12 +284,26 @@ fn compile_percent_hex_mask(chars: &[char], has_pct: bool) -> Vec<bool> {
     mask
 }
 
-fn match_tolerant_from(h: &[u8], start: usize, needle: &[char], pct_hex: &[bool]) -> Option<usize> {
+fn skip_backslashes(h: &[u8], mut pos: usize) -> usize {
+    while h.get(pos) == Some(&b'\\') {
+        pos += 1;
+    }
+    pos
+}
+
+fn match_tolerant_from(
+    h: &[u8],
+    start: usize,
+    first_bs_end: Option<usize>,
+    needle: &[char],
+    pct_hex: &[bool],
+) -> Option<usize> {
     let mut p = start;
     let mut i = 0usize;
     while i < needle.len() {
         let c = needle[i];
         let ci = pct_hex[i];
+        let pre_bs = if i == 0 { first_bs_end } else { None };
         if c == '\\' {
             let mut r = 0usize;
             while i + r < needle.len() && needle[i + r] == '\\' {
@@ -279,11 +311,12 @@ fn match_tolerant_from(h: &[u8], start: usize, needle: &[char], pct_hex: &[bool]
             }
             let next = needle.get(i + r).copied();
             let next_ci = pct_hex.get(i + r).copied().unwrap_or(false);
-            p = match_backslash_run(h, p, r, next, next_ci)?;
+            p = match_backslash_run(h, p, pre_bs, r, next, next_ci)?;
             i += r;
             continue;
         }
-        p = match_literal_char(h, p, c, ci).or_else(|| match_backslash_escape(h, p, c, ci))?;
+        p = match_literal_char(h, p, c, ci)
+            .or_else(|| match_backslash_escape(h, p, pre_bs, c, ci))?;
         i += 1;
     }
     Some(p)
@@ -292,6 +325,7 @@ fn match_tolerant_from(h: &[u8], start: usize, needle: &[char], pct_hex: &[bool]
 fn match_backslash_run(
     h: &[u8],
     mut p: usize,
+    mut pre_bs_end: Option<usize>,
     r: usize,
     next: Option<char>,
     next_ci: bool,
@@ -301,10 +335,7 @@ fn match_backslash_run(
         if h.get(p) != Some(&b'\\') {
             return None;
         }
-        let mut q = p;
-        while h.get(q) == Some(&b'\\') {
-            q += 1;
-        }
+        let q = pre_bs_end.take().unwrap_or_else(|| skip_backslashes(h, p));
         let k = q - p;
         let remaining_bs = r - matched;
         if let Some((_, after_u)) = match_u_escape_code(h, q).filter(|(u, _)| *u == 0x005c) {
@@ -330,27 +361,33 @@ fn match_backslash_run(
 }
 
 fn match_literal_char(h: &[u8], pos: usize, c: char, ascii_ci: bool) -> Option<usize> {
-    if ascii_ci && c.is_ascii_alphabetic() {
-        if h.get(pos)
-            .is_some_and(|b| b.eq_ignore_ascii_case(&(c as u8)))
-        {
-            return Some(pos + 1);
-        }
-        return None;
+    if c.is_ascii() {
+        let cb = c as u8;
+        let hit = h.get(pos).is_some_and(|&b| {
+            if ascii_ci {
+                b.eq_ignore_ascii_case(&cb)
+            } else {
+                b == cb
+            }
+        });
+        return hit.then_some(pos + 1);
     }
     let mut buf = [0u8; 4];
     let cb = c.encode_utf8(&mut buf).as_bytes();
     h.get(pos..)?.starts_with(cb).then_some(pos + cb.len())
 }
 
-fn match_backslash_escape(h: &[u8], pos: usize, c: char, ascii_ci: bool) -> Option<usize> {
+fn match_backslash_escape(
+    h: &[u8],
+    pos: usize,
+    pre_bs_end: Option<usize>,
+    c: char,
+    ascii_ci: bool,
+) -> Option<usize> {
     if h.get(pos) != Some(&b'\\') {
         return None;
     }
-    let mut q = pos;
-    while h.get(q) == Some(&b'\\') {
-        q += 1;
-    }
+    let q = pre_bs_end.unwrap_or_else(|| skip_backslashes(h, pos));
     if let Some(end) = match_structured_escape_at(h, q, c, ascii_ci) {
         return Some(end);
     }
@@ -723,5 +760,72 @@ mod tests {
         // Multi-byte UTF-8 next to redacted secret stays valid UTF-8.
         let mixed = "halo 😀 Ab\\u002bCd\\u005cEf\\u003d\\u00e9 selesai 🎉";
         assert_eq!(redactor.redact(mixed, "***"), "halo 😀 *** selesai 🎉");
+    }
+
+    #[test]
+    fn long_runs_of_backslashes_and_unicode_escapes_stay_linear() {
+        let secret = "Ab+Cd\\Ef=é";
+        let bs_secret = "\\b+Cd/Ef=1";
+        let redactor = PreparedRedactor::new(&[secret, bs_secret]);
+        let run = "\\".repeat(200_000);
+        let limit = std::time::Duration::from_secs(1);
+
+        // 200,000 backslashes alone.
+        let t0 = std::time::Instant::now();
+        let got_only = redactor.redact(&run, "***");
+        assert!(t0.elapsed() < limit, "bare run took {:?}", t0.elapsed());
+        assert_eq!(got_only.len(), run.len());
+
+        // 200,000 backslashes followed by a key starting with a letter (plain and \u-escaped).
+        let with_plain = format!("{run}{secret}");
+        let t1 = std::time::Instant::now();
+        let got_plain = redactor.redact(&with_plain, "***");
+        assert!(
+            t1.elapsed() < limit,
+            "plain after run took {:?}",
+            t1.elapsed()
+        );
+        assert_eq!(got_plain, format!("{run}***"));
+
+        let with_esc_first = format!("{run}u0041b\\u002bCd\\u005cEf\\u003d\\u00e9");
+        let t2 = std::time::Instant::now();
+        let got_esc_first = redactor.redact(&with_esc_first, "***");
+        assert!(
+            t2.elapsed() < limit,
+            "escaped first char after run took {:?}",
+            t2.elapsed()
+        );
+        assert_eq!(got_esc_first, "***");
+
+        // 200,000 backslashes followed by a key starting with a backslash.
+        let with_bs_key = format!("{run}b+Cd/Ef=1");
+        let t3 = std::time::Instant::now();
+        let got_bs_key = redactor.redact(&with_bs_key, "***");
+        assert!(
+            t3.elapsed() < limit,
+            "backslash-leading key after run took {:?}",
+            t3.elapsed()
+        );
+        assert_eq!(got_bs_key, "***");
+
+        // 200,000 repetitions of \u0041 (no match, and match right after).
+        // Under parallel unoptimized debug builds, scanning 1.2 MB across ~28 variants
+        // stays linear well within 3s (quadratic would take minutes).
+        let u_limit = std::time::Duration::from_secs(3);
+        let u_run = "\\u0041".repeat(200_000);
+        let t4 = std::time::Instant::now();
+        let got_u = redactor.redact(&u_run, "***");
+        assert!(t4.elapsed() < u_limit, "u0041 run took {:?}", t4.elapsed());
+        assert_eq!(got_u.len(), u_run.len());
+
+        let with_u_key = format!("{u_run}{secret}");
+        let t5 = std::time::Instant::now();
+        let got_u_key = redactor.redact(&with_u_key, "***");
+        assert!(
+            t5.elapsed() < u_limit,
+            "key after u0041 run took {:?}",
+            t5.elapsed()
+        );
+        assert_eq!(got_u_key, format!("{u_run}***"));
     }
 }
