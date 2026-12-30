@@ -457,7 +457,7 @@ export const id: Dictionary = {
   phaseRetry: "Mencoba ulang (#{n})…",
   deleteChatTitle: "Hapus obrolan?",
   deleteChatBody: "Tindakan ini tidak dapat dibatalkan. Tugas terjadwal yang terhubung dengan obrolan ini juga akan dijeda.",
-  deleteChatFiles: "Hapus juga file yang diunggah atau dibuat di obrolan ini",
+  deleteChatFiles: "Hapus juga dokumen yang dibuat di obrolan ini",
   deleteChatConfirm: "Hapus obrolan",
   diagramCode: "Kode",
   diagramPreview: "Pratinjau",

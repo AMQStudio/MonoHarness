@@ -455,7 +455,7 @@ export const en = {
   phaseRetry: "Retrying (#{n})…",
   deleteChatTitle: "Delete chat?",
   deleteChatBody: "This can't be undone. This will also pause any scheduled tasks linked to this chat.",
-  deleteChatFiles: "Also delete files uploaded or created in this chat",
+  deleteChatFiles: "Also delete the documents created in this chat",
   deleteChatConfirm: "Delete chat",
   diagramCode: "Code",
   diagramPreview: "Preview",
