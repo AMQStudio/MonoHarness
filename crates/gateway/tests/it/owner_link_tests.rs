@@ -278,7 +278,7 @@ impl Env {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn emit_from_app(
+    async fn emit_from_app_with_from_me(
         &self,
         writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
         reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
@@ -288,12 +288,14 @@ impl Env {
         chat_kind: &str,
         msg_id: &str,
         text: &str,
+        from_me: bool,
     ) {
         let payload = json!({
             "type": "text",
             "chat_kind": chat_kind,
             "message_id": msg_id,
             "text": text,
+            "from_me": from_me,
         })
         .to_string();
         let mut p = Percept::minimal(
@@ -323,6 +325,24 @@ impl Env {
             .expect("read ack");
         let ack: Value = serde_json::from_str(line.trim()).unwrap();
         assert_eq!(ack["result"]["accepted"], json!(true), "ack was: {ack}");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn emit_from_app(
+        &self,
+        writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        rpc_id: i64,
+        raw_actor: &str,
+        place: &str,
+        chat_kind: &str,
+        msg_id: &str,
+        text: &str,
+    ) {
+        self.emit_from_app_with_from_me(
+            writer, reader, rpc_id, raw_actor, place, chat_kind, msg_id, text, false,
+        )
+        .await;
     }
 
     async fn submit_owner_turn_and_approve(
@@ -2939,5 +2959,304 @@ async fn approval_card_same_name_other_chat_keeps_bound_account_id() {
     assert!(!txt_b["en"].running.contains("515199"));
 
     tg_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 13): person writes, then owner answers from the bot's own phone (`from_me: true`
+/// with bot account B). Linking by chat produces exactly one held approval for P, and after allow
+/// only P is linked (never B).
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn from_me_reply_does_not_block_linking_private_chat() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+    let person_acct = "wa:user:628110000101@s.whatsapp.net";
+    let bot_acct = "wa:user:628990000202@s.whatsapp.net";
+    let chat = "wa:dm:628110000101@s.whatsapp.net";
+
+    env.emit_from_app_with_from_me(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        person_acct,
+        chat,
+        "dm",
+        "r13-p-1",
+        "halo dari hp pemilik",
+        false,
+    )
+    .await;
+    env.emit_from_app_with_from_me(
+        &mut wa_w,
+        &mut wa_r,
+        2,
+        bot_acct,
+        chat,
+        "dm",
+        "r13-bot-2",
+        "balasan dari hp bot",
+        true,
+    )
+    .await;
+    crate::settled_events(env.owner.handle()).await;
+
+    let (before, card) = submit_until_card(
+        &env,
+        "that was me",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": chat,
+        }),
+    )
+    .await;
+    let pending = env.owner.approvals_pending().await.expect("pending");
+    assert_eq!(pending.len(), 1, "expected exactly 1 pending card: {pending:?}");
+    let card_payload = &card.canonical_payload_utf8;
+    assert!(
+        card_payload.contains("628110000101") && !card_payload.contains("628990000202"),
+        "card payload must target P and never B: {card_payload}"
+    );
+
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["body_id"], json!("body-whatsapp"));
+    assert_eq!(detail["result"]["account_id"], json!(person_acct));
+
+    let persons = env.identity.persons_snapshot();
+    let owner_row = persons.iter().find(|p| p.is_owner).expect("owner row");
+    assert_eq!(owner_row.accounts.len(), 1, "accounts: {:?}", owner_row.accounts);
+    assert_eq!(owner_row.accounts[0].body_id.as_str(), "body-whatsapp");
+    assert_eq!(owner_row.accounts[0].account_id, person_acct);
+    assert!(
+        env.identity
+            .resolve_registered(&BodyId::new("body-whatsapp"), bot_acct)
+            .is_none(),
+        "bot account B must never be linked"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 13): same order (person writes, owner answers from bot's phone), link by chat
+/// and allow, then unlink by chat -> P is unlinked and the list is as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn from_me_reply_does_not_block_unlinking_private_chat() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+    let person_acct = "wa:user:628110000101@s.whatsapp.net";
+    let bot_acct = "wa:user:628990000202@s.whatsapp.net";
+    let chat = "wa:dm:628110000101@s.whatsapp.net";
+
+    let persons_before = env.identity.persons_snapshot();
+    env.emit_from_app_with_from_me(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        person_acct,
+        chat,
+        "dm",
+        "r13-u-p-1",
+        "halo",
+        false,
+    )
+    .await;
+    env.emit_from_app_with_from_me(
+        &mut wa_w,
+        &mut wa_r,
+        2,
+        bot_acct,
+        chat,
+        "dm",
+        "r13-u-bot-2",
+        "balas",
+        true,
+    )
+    .await;
+    crate::settled_events(env.owner.handle()).await;
+
+    let (link_outcome, _) = env
+        .submit_owner_turn_and_approve(
+            "link chat",
+            json!({
+                "action": "add_account",
+                "actor_id": "owner",
+                "chat": chat,
+            }),
+        )
+        .await;
+    assert_eq!(link_outcome, ReceiptOutcome::Done);
+
+    let (before_rm, rm_card) = submit_until_card(
+        &env,
+        "unlink chat",
+        json!({
+            "action": "remove_account",
+            "actor_id": "owner",
+            "chat": chat,
+        }),
+    )
+    .await;
+    let pending = env.owner.approvals_pending().await.expect("pending");
+    assert_eq!(pending.len(), 1, "expected 1 unlink card: {pending:?}");
+    let rm_payload = &rm_card.canonical_payload_utf8;
+    assert!(
+        rm_payload.contains("628110000101") && !rm_payload.contains("628990000202"),
+        "unlink card payload must target P and never B: {rm_payload}"
+    );
+
+    let (rm_outcome, rm_detail) = resolve_card(&env, before_rm, &rm_card).await;
+    assert_eq!(rm_outcome, ReceiptOutcome::Done, "rm_detail: {rm_detail}");
+    let persons_after = env.identity.persons_snapshot();
+    assert_eq!(persons_after, persons_before, "persons list must match before link");
+    assert!(
+        env.identity
+            .resolve_registered(&BodyId::new("body-whatsapp"), person_acct)
+            .is_none(),
+        "P must be unlinked"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 13): owner writes FIRST from the bot's phone (`from_me: true` with bot account B)
+/// before the person writes. Linking by chat must never resolve to B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn from_me_first_never_resolves_private_chat_to_bot_account() {
+    let env = Env::new(true).await;
+    let (mut wa_w, mut wa_r) = env
+        .connect_app(None, "body-whatsapp", "whatsapp", "WhatsApp", "wa:system")
+        .await;
+    let person_acct = "wa:user:628110000101@s.whatsapp.net";
+    let bot_acct = "wa:user:628990000202@s.whatsapp.net";
+    let chat = "wa:dm:628110000101@s.whatsapp.net";
+
+    env.emit_from_app_with_from_me(
+        &mut wa_w,
+        &mut wa_r,
+        1,
+        bot_acct,
+        chat,
+        "dm",
+        "r13-first-bot-1",
+        "halo duluan dari hp bot",
+        true,
+    )
+    .await;
+    crate::settled_events(env.owner.handle()).await;
+
+    let (before, card) = submit_until_card(
+        &env,
+        "link first chat",
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": chat,
+        }),
+    )
+    .await;
+    let card_payload = &card.canonical_payload_utf8;
+    assert!(
+        card_payload.contains("628110000101") && !card_payload.contains("628990000202"),
+        "card payload must never resolve to bot account B: {card_payload}"
+    );
+
+    let (outcome, detail) = resolve_card(&env, before, &card).await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "detail: {detail}");
+    assert_eq!(detail["result"]["account_id"], json!(person_acct));
+    assert!(
+        env.identity
+            .resolve_registered(&BodyId::new("body-whatsapp"), bot_acct)
+            .is_none(),
+        "bot account B must never be linked"
+    );
+
+    wa_w.shutdown().await.ok();
+    env.rt.shutdown().await;
+}
+
+/// AMQ-81 (Round 13): two different connected apps that genuinely both know the same private chat
+/// must still be refused with AMBIGUOUS_APP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_different_apps_knowing_same_chat_still_return_ambiguous_app() {
+    let env = Env::new(true).await;
+    let (mut wa1_w, mut wa1_r) = env
+        .connect_app(
+            Some("body-whatsapp-a"),
+            "body-whatsapp-a",
+            "whatsapp",
+            "WhatsApp A",
+            "wa:system",
+        )
+        .await;
+    let (mut wa2_w, mut wa2_r) = env
+        .connect_app(
+            Some("body-whatsapp-b"),
+            "body-whatsapp-b",
+            "whatsapp",
+            "WhatsApp B",
+            "wa:system",
+        )
+        .await;
+    let person_acct = "wa:user:628110000101@s.whatsapp.net";
+    let chat = "wa:dm:628110000101@s.whatsapp.net";
+
+    env.emit_from_app_with_from_me(
+        &mut wa1_w,
+        &mut wa1_r,
+        1,
+        person_acct,
+        chat,
+        "dm",
+        "r13-amb-1",
+        "hi on app A",
+        false,
+    )
+    .await;
+    env.emit_from_app_with_from_me(
+        &mut wa2_w,
+        &mut wa2_r,
+        2,
+        person_acct,
+        chat,
+        "dm",
+        "r13-amb-2",
+        "hi on app B",
+        false,
+    )
+    .await;
+    crate::settled_events(env.owner.handle()).await;
+
+    let refusal = assert_refused_before_card(
+        &env,
+        "link ambiguous chat",
+        CAP_PEOPLE_MANAGE,
+        json!({
+            "action": "add_account",
+            "actor_id": "owner",
+            "chat": chat,
+        }),
+    )
+    .await;
+    let events = env.owner.handle().read_events().await.expect("read events");
+    let reason_code = events.iter().rev().find_map(|e| match &e.detail {
+        Some(EventDetail::Receipt { reason_code, .. }) => reason_code.clone(),
+        _ => None,
+    });
+    assert_eq!(reason_code.as_deref(), Some("call.arguments"));
+    assert!(
+        refusal.contains("matches multiple apps")
+            && refusal.contains("body-whatsapp-a")
+            && refusal.contains("body-whatsapp-b"),
+        "expected AMBIGUOUS_APP refusal naming both apps, got: {refusal}"
+    );
+
+    wa1_w.shutdown().await.ok();
+    wa2_w.shutdown().await.ok();
     env.rt.shutdown().await;
 }

@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- Connected-app `from_me` messages are no longer recorded as private-chat senders, so linking or unlinking that chat resolves to the other person instead of returning `AMBIGUOUS_APP` or the bot account (AMQ-81).
 - `GET /api/config` now includes `valve.never_answer`, `valve.always_answer`, and
   `valve.guest_in` in its `valve` projection so the settings UI shows saved entries instead of
   an empty box.

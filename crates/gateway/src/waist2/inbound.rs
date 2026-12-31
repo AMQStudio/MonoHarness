@@ -339,11 +339,12 @@ impl BodyRouter {
         // pseudonymized like any other guest, so a body can never speak as the owner or the core.
         let raw_actor = percept.actor.clone();
         let group_msg = is_group_message(&percept);
+        let from_me = monoharness_valve::AppMarks::of(&percept).from_me;
         if crate::concierge::chats::is_connected_app(percept.place.as_str()) {
             let mut st = self.inner.lock_unpoisoned("router lock");
             if group_msg {
                 st.group_places.insert(percept.place.as_str().to_owned());
-            } else {
+            } else if !from_me {
                 let entry = st
                     .place_senders
                     .entry(percept.place.as_str().to_owned())
