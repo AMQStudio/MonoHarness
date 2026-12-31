@@ -239,6 +239,7 @@ We have limited review capacity. Small, focused bug fixes are the most likely to
 - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before reporting a bug or opening a pull request.
 - Report bugs in [Issues](https://github.com/AMQStudio/MonoHarness/issues).
 - Put feature ideas in [Discussions](https://github.com/AMQStudio/MonoHarness/discussions).
+- Contributions are licensed under Apache 2.0. Sign off your commits with `git commit -s` ([details](CONTRIBUTING.md#sign-off-your-commits)).
 
 ---
 
@@ -254,7 +255,8 @@ In accordance with **Section 6 of the Apache License 2.0**, the open-source lice
 
 If you fork, redistribute, or build on MonoHarness's source code:
 
-- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
+- **Personal, educational, and non-commercial forks** may keep the brand assets as they are.
+- **Commercial products, commercial redistribution, and hosted services need their own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, and Harness names, wordmarks, and logos.
 - **Be explicitly clear that your project is unofficial.** Do not use our names, wordmarks, logos, or branding in a way that suggests official status, affiliation, or endorsement by Abdul Muqsith (AMQStudio).
 
 Using our trademarks or brand assets in a way that implies official status or affiliation is trademark infringement. See [`TRADEMARK.md`](TRADEMARK.md) and [`assets/Mono_Brand_Kit/LICENSE.md`](assets/Mono_Brand_Kit/LICENSE.md) for the full branding policy.

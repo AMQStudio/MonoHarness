@@ -70,6 +70,26 @@ Every PR targeting `main` must pass **100%** of automated gates — fix root cau
 - **Desloppify Health Scan:** Mechanical codebase health scan passes for both Rust (`crates/`) and Web SPA (`web/src/`).
 - **Docs Sync:** Behavior, CLI, config, plugin contract, or architecture changes must update in-repo docs (`openspec/specs/`, `docs/`, `README.md`) and keep **`https://docs.amqs.net`** in sync.
 
+### Sign off your commits
+
+Your contribution is licensed under the [Apache License 2.0](LICENSE), like the rest of the source code. You keep the copyright to what you wrote. There is no contributor license agreement to sign.
+
+We use the [Developer Certificate of Origin](https://developercertificate.org/) (DCO). By signing off a commit you confirm that you wrote the change, or have the right to submit it under this license. Add the sign-off with `-s`:
+
+```bash
+git commit -s -m "fix: describe the fix"
+```
+
+This adds a line with the name and email from your Git settings:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+- That line stays in the public history. You can use your GitHub `noreply` address if you want to keep your email private.
+- Forgot it? Run `git rebase --signoff origin/main` and push your branch again with `--force-with-lease`.
+- If you include work from somebody else, name the source and its license in the PR.
+
 ### Show that it works
 
 Explain how you found the bug, how you verified the fix, and what you actually observed. **"Tests pass" alone is not evidence.**

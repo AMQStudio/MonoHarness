@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0-rc.4 (unreleased)
+## v0.1.0-rc.4 (2026-12-31)
 
 ### Breaking changes
 
