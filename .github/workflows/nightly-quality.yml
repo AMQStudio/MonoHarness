@@ -186,10 +186,20 @@ jobs:
             --ci \
             --json-out release-bugs-results.json
 
+      - name: Run recorded real-model replay bank (offline, loopback only)
+        run: |
+          python3 -u MonoHarness/scripts/release-bugs/test_replay.py \
+            --monoharness MonoHarness/target/debug/monoharness \
+            --wa-bin mono-whatsapp/target/debug/body-whatsapp \
+            --ci \
+            --json-out replay-results.json
+
       - name: Upload release bug bank results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-bug-bank-results
-          path: release-bugs-results.json
+          path: |
+            release-bugs-results.json
+            replay-results.json
           retention-days: 14

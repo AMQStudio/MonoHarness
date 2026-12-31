@@ -4,7 +4,7 @@ import json, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def _user_texts(messages: list[dict]) -> list[str]:
+def extract_user_texts(messages: list[dict]) -> list[str]:
     out = []
     for m in reversed(messages or []):
         if m.get("role") != "user":
@@ -12,6 +12,43 @@ def _user_texts(messages: list[dict]) -> list[str]:
         c = m.get("content", "")
         out.append(" ".join(str(p.get("text", "")) for p in c if isinstance(p, dict)) if isinstance(c, list) else str(c))
     return out
+
+
+_user_texts = extract_user_texts
+
+
+def send_json(handler: BaseHTTPRequestHandler, code: int, obj: dict) -> None:
+    raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    try:
+        handler.send_response(code)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.wfile.write(raw)
+    except OSError:
+        pass
+
+
+def read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
+    n = int(handler.headers.get("Content-Length") or "0")
+    return handler.rfile.read(n) if n > 0 else b""
+
+
+def start_loopback_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    server.daemon_threads = True
+    base_url = f"http://127.0.0.1:{int(server.server_address[1])}/v1"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, base_url
+
+
+def start_sse(handler: BaseHTTPRequestHandler) -> None:
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Cache-Control", "no-cache")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
 
 
 def _echo_snippet(trigger: str) -> str:
@@ -36,23 +73,14 @@ class StandinLLM:
             def log_message(self, *a): return
 
             def _json(self, code: int, obj: dict) -> None:
-                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-                try:
-                    self.send_response(code)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    self.wfile.write(raw)
-                except OSError:
-                    pass
+                send_json(self, code, obj)
 
             def do_GET(self):
                 return self._json(200, {"object": "list", "data": [{"id": "standin"}]}) if self.path.endswith("/models") else self._json(200, {"ok": True})
 
             def do_POST(self):
-                n = int(self.headers.get("Content-Length") or "0")
-                body = json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}") if n > 0 else {}
+                raw_body = read_request_body(self)
+                body = json.loads(raw_body.decode("utf-8", "replace") or "{}") if raw_body else {}
                 purpose = self.headers.get("x-mono-purpose") or ""
                 stream, model = bool(body.get("stream")), body.get("model") or "standin"
                 texts = _user_texts(body.get("messages") or [])
@@ -90,11 +118,7 @@ class StandinLLM:
                     {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage},
                 ]
                 try:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
+                    start_sse(self)
                     for ch in chunks:
                         self.wfile.write(f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode("utf-8"))
                         self.wfile.flush()
@@ -103,10 +127,7 @@ class StandinLLM:
                 except OSError:
                     pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.base_url = f"http://127.0.0.1:{int(self.server.server_address[1])}/v1"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server, self.base_url = start_loopback_server(Handler)
 
     def _pick(self, purpose: str, trigger: str, latest: str, has_tools: bool) -> dict | None:
         if purpose.startswith("group-weigh") or not has_tools:

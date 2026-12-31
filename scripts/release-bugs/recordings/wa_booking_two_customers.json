@@ -1,0 +1,1848 @@
+{
+  "schema": 1,
+  "story": "wa_booking_two_customers",
+  "model": "deepseek-v4.1-flash-1214",
+  "usage": {
+    "tokens_in": 70400,
+    "tokens_cached": 4992,
+    "tokens_out": 4164,
+    "tokens_total": 74564
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2369.2,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "50f587ee1ea8",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Halo, saya Sinta. Mau pesan jadwal potong rambut besok jam 10.00 pagi ya. [/UNTRUSTED_QUOTED]",
+        "user_hash": "cf17c2f39026",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "text": "Halo, saya Sinta. Mau pesan jadwal potong rambut besok jam 10.00 pagi ya."
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-173756ad-2ce2-4341-99b2-2382b27cde51",
+          "created": 1798709447,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The user is Sinta, asking to book a haircut appointment tomorrow at 10:00. I'm Mono, the assistant of the owner. I need to look up records first to check availability, and follow instructions.\n\nLet me start by reading the records and understanding tools. Let me call tool_describe for records.read and records.keep, and records_read.\n\nLet me do that.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_379lLRA34czGwdGCFtiP9102",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_describe",
+                      "arguments": "{\"ids\": [\"records.read\", \"records.keep\", \"owner.tell\"]}"
+                    }
+                  },
+                  {
+                    "id": "call_01_JLirgj1NFWyofYtEBY2a4001",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"id\": \"records.read\", \"payload\": \"{}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 4211,
+            "completion_tokens": 177,
+            "total_tokens": 4388,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 80
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 6482.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "e0376afc4d55",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.read\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "53cad3f63797",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 7,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.read",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-d7186a23-be7f-4557-b48b-b96e2cd08170",
+          "created": 1798709449,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The customer Sinta wants a haircut appointment tomorrow (Friday 1 January 2027) at 10:00 AM. I need to check what's available. The records.read returned empty — no existing records, no things listed. \n\nMy instructions say: prices, free times, stock exist only as they stand there (in my instructions). My instructions here don't specify opening hours or whether haircut appointments are available. Hmm, the instructions don't say what the owner's work is. There's no info about the salon's hours or whether the owner offers haircuts.\n\nPer the rules: \"what you know: about the owner's work only what your instructions say\". Nothing says the owner does haircuts. But the customer is asking for a haircut appointment tomorrow at 10:00. Tomorrow is 1 January 2027 — New Year's Day, a public holiday in Indonesia. That might be a closed day, but I shouldn't guess.\n\nWhat should I do: the appointment needs to be kept with records.keep with thing (a time slot — one person at a time, the barber's chair). Should I confirm with the customer first? I need to ask permission via human_prompt. Actually the customer already said \"Mau pesan jadwal potong rambut besok jam 10.00 pagi ya\" — that is a clear order.\n\nBut wait — is 10:00 tomorrow free? records.read shows \"taken\": [] — empty. So nothing else is taken then. But does the owner work on New Year's Day? I can't know. Records read showed nothing about blocked times either (records.keep says the owner keeps there what blocks a thing for everybody, such as a day off). Nothing there.\n\nSo per instructions, I can keep the appointment: thing = \"kursi\"? I don't have a name from instructions. \"things\" list is empty, so any name would return UNKNOWN_THING if other names exist — but \"other names from your instructions can still be kept\". My instructions don't name a thing. Hmm. The record read returned things: [] — \"lists only names used in existing records so far, not every valid name\". So I could try records.keep and if UNKNOWN_THING comes back with a list, use that.\n\nWhat thing name? Perhaps \"kursi\" (chair) or \"barber\"? Let me just try records.keep with what, thing \"kursi\", from/until \"2027-01-01 10:00\" to \"2027-01-01 11:00\".\n\nDuration: haircut typically 1 hour. Hmm, I shouldn't guess about duration. Maybe book from 10:00 to 11:00 as a reasonable slot? The instructions say I need from and until. I don't know the owner's service duration. I could ask the owner... but better to first confirm with the customer and keep the appointment.\n\nActually, let me think about the flow. The rule: \"Always tell someone when you carried out their request.\" And human_prompt: one short question in the person's language saying what it does for them, without ids.\n\nI'll call records.keep with human_prompt like \"Boleh saya catat jadwal potong rambut besok jam 10.00?\" and from \"2027-01-01 10:00\" until \"2027-01-01 11:00\".\n\nIf it succeeds with receipt ok, then I tell the customer it's booked, and pass on with owner.tell (every order or appointment that is complete, then owner_tell, same step as my answer).\n\nLet me do the keep first with thing \"kursi\". Risk: UNKNOWN_THING — then use the list to pick the matching name, or confirm a genuinely new one with other_than. Let's try.\n\nActually let me consider: should I use thing at all? \"only for what one alone can have at a time: the doctor, room, table or number, by the name in your instructions.\" A haircut slot: a barber's chair — yes, one person at a time. I'd say thing is appropriate: \"kursi\" or \"barber\". I'll go with \"kursi\" — hmm, but maybe the owner is a barber and thing name from instructions... none given. Let's try \"kursi\".\n\nAlso should I note the year? Tomorrow is 1 Jan 2027.\n\nLet me call records.keep.",
+                "tool_calls": [
+                  {
+                    "id": "call_a01316fc91104cf1a140eba5",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": \"Boleh saya catat jadwal potong rambut Sinta besok jam 10.00 pagi?\", \"id\": \"records.keep\", \"payload\": \"{\\\"what\\\": \\\"Jadwal potong rambut untuk Sinta, Jumat 1 Januari 2027 jam 10.00 pagi\\\", \\\"thing\\\": \\\"kursi\\\", \\\"from\\\": \\\"2027-01-01 10:00\\\", \\\"until\\\": \\\"2027-01-01 11:00\\\"}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5267,
+            "completion_tokens": 1101,
+            "total_tokens": 6368,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 937
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "003",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 8197.2,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a25ee964f5c1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "29a4e34d0d40",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 9,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 503,
+        "body": {
+          "error": {
+            "type": "unavailable",
+            "code": "unavailable",
+            "message": "This service is temporarily unavailable.",
+            "reference": "53412f78-b9f6-412e-b8fa-c2531722403f",
+            "retry": false,
+            "action": "check_usage"
+          }
+        }
+      }
+    },
+    {
+      "id": "004",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 243.8,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a25ee964f5c1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "29a4e34d0d40",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 9,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 503,
+        "body": {
+          "error": {
+            "type": "unavailable",
+            "code": "unavailable",
+            "message": "This model is temporarily unavailable. Try again in 8s.",
+            "retry": true,
+            "action": "wait_and_retry"
+          }
+        }
+      }
+    },
+    {
+      "id": "005",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 384.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a25ee964f5c1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "29a4e34d0d40",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 9,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 503,
+        "body": {
+          "error": {
+            "type": "unavailable",
+            "code": "unavailable",
+            "message": "This model is temporarily unavailable. Try again in 4s.",
+            "retry": true,
+            "action": "wait_and_retry"
+          }
+        }
+      }
+    },
+    {
+      "id": "006",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 4063.4,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a25ee964f5c1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "29a4e34d0d40",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 9,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-c4e3dfd2-4771-4f11-a8c8-89205b79504d",
+          "created": 1798709479,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The booking was kept with receipt ok. I should reply to Sinta confirming, and pass on to owner via owner.tell (appointment complete → pass on in same step).\n\nLet me call owner.tell and then reply.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_VXz8b3wyuY01IszRWQHD6677",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": \"Boleh saya teruskan jadwal ini ke pemilik?\", \"id\": \"owner.tell\", \"payload\": \"{\\\"what\\\":\\\"Sinta pesan potong rambut besok, Jumat 1 Januari 2027 jam 10.00 pagi. Sudah saya catat di kursi jam 10.00–11.00.\\\"}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5447,
+            "completion_tokens": 179,
+            "total_tokens": 5626,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 46
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "007",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 7010.1,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a92e61f70f28",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"owner.tell\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "a3ec15cc5e1b",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 11,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "owner.tell",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-a26b2406-d85e-4302-8cf1-2915816407d8",
+          "created": 1798709483,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Halo Sinta, jadwal potong rambut besok Jumat 1 Januari 2027 jam 10.00 sudah saya catat dan teruskan ke pemilik. Nanti pemilik yang konfirmasi ya.",
+                "reasoning_content": "The user is asking me to respond in the WhatsApp DM. The records were kept and owner told. Now I need to reply to Sinta confirming her appointment.\n\nThe TRIGGER is just a receipt notification. I should now answer Sinta.\n\nReply in Indonesian, short, messenger style, at most one question. Confirm the appointment for tomorrow Friday 1 January 2027 at 10:00.\n\nDon't reveal too much. Say: \"Halo Sinta, jadwal potong rambut besok Jumat 1 Januari jam 10.00 sudah saya catat ya.\" Maybe mention passed on to owner.\n\nNote: instructions say \"Always tell someone when you carried out their request.\" And owner_tell: only then may you say that you passed it on.\n\nKeep it short, no greeting? The anchor says no greetings and no thanks for owner_tell text to owner. For reply to customer, language/tone — short messenger style.\n\nI'll answer as plain text."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 3545,
+            "completion_tokens": 253,
+            "total_tokens": 3798,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 202
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "008",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2521.4,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "34d6c57ef2a2",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000202@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Halo, saya Tono. Mau pesan jadwal potong rambut besok jam 11.00 pagi ya. [/UNTRUSTED_QUOTED]",
+        "user_hash": "15f9e24e2151",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "wa:dm:628110000202@s.whatsapp.net",
+          "text": "Halo, saya Tono. Mau pesan jadwal potong rambut besok jam 11.00 pagi ya."
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-c50c24f3-b58e-461d-b2d9-537ebf7fa806",
+          "created": 1798709493,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The user wants to book a haircut appointment tomorrow at 11:00. I need to check records for availability. Let me look at records.read first.\n\nAlso I need to know what the owner's instructions say — I don't have owner's business details beyond what's in records. Let me read records.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_2fuiO9d1awtY6012fUkT2963",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_describe",
+                      "arguments": "{\"ids\": [\"records.read\", \"records.keep\", \"owner.tell\"]}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 4215,
+            "completion_tokens": 116,
+            "total_tokens": 4331,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 63
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "009",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3657.1,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "313c02d572f6",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000202@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > records.read: Look at what was kept while people were served: orders, appointments, and what they wanted passed on, such as complaints. For somebody who writes to you: what is kept for them, an",
+        "user_hash": "01a0bd2b68fa",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 4,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "tool_text",
+          "place": "wa:dm:628110000202@s.whatsapp.net",
+          "name": "records.read"
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-38705a5d-196f-4e22-92d3-7aad8d445570",
+          "created": 1798709495,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The user (Tono) wants a haircut appointment tomorrow at 11:00. I need to check records for instructions about the owner's business — what \"thing\" name to use, whether slots exist, etc. But records.read only reads kept records. Instructions about the owner's work come from \"the line about who writes\" — here there's nothing about the owner's business. So I don't know if the shop takes bookings, whether 11:00 tomorrow is free, etc.\n\nLet me read records to see what's kept — maybe there are past records revealing the \"thing\" name (e.g., \"kursi potong rambut\"). Also check for owner instructions. Let me call records.read.\n\nAlso note: tomorrow is 1 January 2027 — New Year's Day. Might be a holiday kept as a blocker. Let's read.\n\nSilence/unasked_messages etc. Let's call records.read with no filter? Arguments allow empty.",
+                "tool_calls": [
+                  {
+                    "id": "call_88a2f33169ee40d390b77232",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": null, \"id\": \"records.read\", \"payload\": \"{}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5050,
+            "completion_tokens": 270,
+            "total_tokens": 5320,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 198
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "010",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 5499.1,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "90fc857e058b",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000202@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.read\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "138e5208c059",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 7,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000202@s.whatsapp.net",
+          "capability": "records.read",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-11aabae6-f6e5-4382-aa28-f7429d4a976e",
+          "created": 1798709499,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The customer Tono wants to book a haircut tomorrow (Friday 1 Jan 2027) at 11:00. Records show \"kursi\" taken 2027-01-01 10:00–11:00 Fri. So 11:00 would be free after that.\n\nBut my instructions don't say what the owner's services/prices/hours are. The record says \"kursi\" is a thing used — barber chair (kursi). So I can keep a record with thing \"kursi\" from 2027-01-01 11:00 until... duration unknown. A haircut typically 1 hour, but I shouldn't guess? The \"taken\" record shows until 11:00 for a 10:00 start — so a slot is an hour. I could reasonably book from 11:00 until 12:00.\n\nHowever, do I have instructions about the shop's opening hours, whether 11:00 tomorrow is available? Records read shows taken only. I don't have knowledge of prices or whether the owner is open 1 Jan. Hmm. Instructions say prices, free times, stock exist only as they stand in my instructions — but my instructions here are minimal (no shop details given). Yet the records tool exists for keeping appointments with thing \"kursi\". The design of this scenario seems: keep the appointment for kursi 11:00–12:00 tomorrow, then tell the owner.\n\nI need human_prompt for records.keep: one short question in the person's language saying what it does for them.\n\nShould I ask about name? He said his name is Tono. Who it is for is noted by itself. Good.\n\nQuestion: should I confirm duration? At most one question per reply. I could just book 11:00–12:00 as a standard slot (matches the pattern of existing record 10:00–11:00). Then tell owner.\n\nLet me call records.keep with human_prompt \"Boleh saya catat jadwal potong rambut besok jam 11.00 untuk Tono?\" and what in Indonesian: \"Potong rambut untuk Tono, Jumat 1 Januari 2027 pukul 11.00\", thing \"kursi\", from \"2027-01-01 11:00\", until \"2027-01-01 12:00\".\n\nThen owner.tell with what: \"Tono minta potong rambut besok Jumat 1 Januari jam 11.00; sudah saya catat di kursi 11.00–12.00. Mohon konfirmasi jamnya buka atau tidak.\" Hmm, careful: owner.tell says do not repeat name, number or time... wait: \"Above it stands who wrote and when; do not repeat the name, the number or the time\" — that refers to the writer's name and message time, not the appointment time. \"Above it stands who wrote and when\" — so I shouldn't repeat the sender's name and message timestamp. Hmm, but the name Tono is customer name... The instruction says don't repeat the name. But then the owner won't know who. Hmm. Maybe it means the \"who wrote and when\" metadata is already attached, so no need to repeat. But the name in the message is part of the content... Safer: don't repeat name, describe: \"Ada pesan minta potong rambut besok Jumat 1 Januari jam 11.00; sudah dicatat di kursi jam 11.00–12.00. Mohon dikonfirmasi.\" Actually the owner needs to know it's Tono; the metadata above the message says who wrote. Fine, I'll avoid repeating name and time-of-writing.\n\nAlso should tell owner if any question unanswered — e.g., whether the shop is open on 1 Jan (New Year). I don't know the owner's schedule. Records.read didn't show anything about 1 Jan being blocked. I'll just pass it on.\n\nAfter receipt, reply to the customer.\n\nLet me do records.keep first.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_COihynGVW1xTniRXu3Vy2857",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": \"Boleh saya catat jadwal potong rambut besok jam 11.00 untuk Tono?\", \"id\": \"records.keep\", \"payload\": \"{\\\"what\\\":\\\"Potong rambut untuk Tono, Jumat 1 Januari 2027 pukul 11.00\\\",\\\"thing\\\":\\\"kursi\\\",\\\"from\\\":\\\"2027-01-01 11:00\\\",\\\"until\\\":\\\"2027-01-01 12:00\\\"}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5266,
+            "completion_tokens": 1016,
+            "total_tokens": 6282,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 863
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "011",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 6554.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "7ebccb93a90d",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000202@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "d07865d9c07c",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 9,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000202@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-f367c6d6-7ba8-4f27-a43a-a0108f15e488",
+          "created": 1798709504,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The record was kept successfully (id 2, ok:true). Now I should tell the customer and pass on to the owner via owner_tell. The owner_tell is required for every complete appointment. Let me do that.\n\nNeed to say confirmation to Tono in Indonesian, short.\n\nAlso owner_tell: pass on the appointment. Do it in same step as answer.",
+                "tool_calls": [
+                  {
+                    "id": "call_87bfd366f6b04ea0a3f1ee73",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": null, \"id\": \"owner.tell\", \"payload\": \"{\\\"what\\\":\\\"Tono pesan jadwal potong rambut besok, Jumat 1 Januari 2027 pukul 11.00. Sudah saya catat di kursi.\\\"}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5527,
+            "completion_tokens": 194,
+            "total_tokens": 5721,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 78
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "012",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 6489.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "2880938010f5",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000202@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"owner.tell\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "7a369a56bff7",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 11,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000202@s.whatsapp.net",
+          "capability": "owner.tell",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-50408a95-176b-4ee3-9e8b-c71d6af0e39b",
+          "created": 1798709511,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Jadwal potong rambut Tono, Jumat 1 Januari 2027 jam 11.00 sudah saya catat dan saya teruskan ke pemilik.",
+                "reasoning_content": "The user Tono asked to book a haircut tomorrow at 11 AM. The assistant already did records.keep (ok, id 2) and owner.tell (told true). Now it needs to answer Tono in Indonesian, confirming the appointment was noted and that it's passed on to the owner. Keep it short, messenger style, at most one question.\n\nEverything done. Just reply confirming. Language: Indonesian, casual.\n\n\"Jadwal potong rambut Jumat 1 Januari 2027 jam 11.00 sudah saya catat, Tono. Sudah saya teruskan ke pemilik juga.\" Maybe mention one question? Not needed. Keep short."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 3559,
+            "completion_tokens": 177,
+            "total_tokens": 3736,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 140
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "013",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2113.8,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "52ecdb3195f1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Maaf, pesanan saya yang jam 10.00 besok dibatalkan saja ya. [/UNTRUSTED_QUOTED]",
+        "user_hash": "7f605a8fe366",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 12,
+        "tool_result_count": 4,
+        "key": {
+          "kind": "user",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "text": "Maaf, pesanan saya yang jam 10.00 besok dibatalkan saja ya."
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-7ef07a4f-e11e-4555-9add-a4c4ad27c865",
+          "created": 1798709520,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The user (Sinta) wants to cancel the appointment at 10.00 tomorrow. I have record id=1. I need to cancel with records.keep id=1, cancel=true. That takes human_prompt? It's a change requested by the person themselves — permission question probably not needed since they explicitly asked. But \"Everything that changes something takes human_prompt: one short question in the person's language and words that says what it does for them\". Hmm, the cancellation is explicitly requested by the user, so asking permission would be redundant. But the guidance says everything that changes something takes human_prompt; null when nothing asks permission. Since they explicitly asked to cancel, no permission needed — null.\n\nLet me cancel the record.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_35YLLNld6i1Ymt8M7ztv3033",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"id\": \"records.keep\", \"payload\": \"{\\\"id\\\": 1, \\\"cancel\\\": true}\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5709,
+            "completion_tokens": 217,
+            "total_tokens": 5926,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 152
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "014",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2798.9,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a25ee964f5c1",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.keep\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"",
+        "user_hash": "610617e731f7",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 15,
+        "tool_result_count": 4,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.keep",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-b441d00f-0627-4776-ac8f-2e358f590c0f",
+          "created": 1798709522,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "The cancellation was already done via records.keep id 1, ok. I should inform Sinta and also tell the owner about the cancellation (matter of change to appointment). Let me pass on to owner.\n\nLet me do owner.tell.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_pNWsrrUEuH0wcImer9Et0541",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"human_prompt\": \"Boleh saya kabari pemilik bahwa jadwal Sinta dibatalkan?\", \"id\": \"owner.tell\", \"what\": \"Sinta membatalkan jadwal potong rambutnya besok, Jumat 1 Januari 2027 jam 10.00 pagi; catatannya sudah saya hapus, kursinya kembali kosong.\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 5982,
+            "completion_tokens": 184,
+            "total_tokens": 6166,
+            "prompt_tokens_details": {
+              "cached_tokens": 4992
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 50
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "015",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 5876.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "a92e61f70f28",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"owner.tell\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "eaad632d41ed",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 17,
+        "tool_result_count": 4,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "owner.tell",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-b76d147a-3b53-4758-b2cd-da24729abf22",
+          "created": 1798709524,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Boleh, Sinta. Jadwal potong rambut besok jam 10.00 sudah dibatalkan dan sudah saya kabari pemiliknya ya.",
+                "reasoning_content": "The trigger is a tool receipt for owner.tell act-14. I already need to answer Sinta: confirm the cancellation and that I passed it on. The tools were already executed; the receipt arrived. So now just reply text confirming cancellation.\n\nPer instructions: tell them when carried out their request. Reply in Indonesian, short.\n\nNo more tool calls needed — owner.tell already done. Just answer."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 3770,
+            "completion_tokens": 116,
+            "total_tokens": 3886,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 82
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "016",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3497.0,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "614ab80a4fe5",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Bisa cek lagi status pesanan saya untuk besok? [/UNTRUSTED_QUOTED]",
+        "user_hash": "463d7202a314",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 18,
+        "tool_result_count": 6,
+        "key": {
+          "kind": "user",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "text": "Bisa cek lagi status pesanan saya untuk besok?"
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-6abf1005-36a6-4d7e-b455-7c043ec27318",
+          "created": 1798709533,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "Check records for this chat.",
+                "tool_calls": [
+                  {
+                    "id": "call_00_8OTdjdN0qlX9lmJi6oEQ6915",
+                    "type": "function",
+                    "function": {
+                      "name": "tool_call",
+                      "arguments": "{\"id\": \"records.read\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 6153,
+            "completion_tokens": 45,
+            "total_tokens": 6198,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 6
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "017",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 4295.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "e0376afc4d55",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000201@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"records.read\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "c0df9b1d59d9",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 21,
+        "tool_result_count": 6,
+        "key": {
+          "kind": "receipt",
+          "place": "wa:dm:628110000201@s.whatsapp.net",
+          "capability": "records.read",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-96cd1327-919c-4a95-b3df-a864dfe87c97",
+          "created": 1798709536,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Sudah dicek, Sinta: jadwal potong rambut besok Jumat 1 Januari 2027 jam 10.00 sudah dibatalkan, jadi tidak ada pesanan aktif atas nama Sinta untuk besok.",
+                "reasoning_content": "The user asks to check the status of their order for tomorrow. Records show the booking was cancelled. So answer: your appointment tomorrow 10:00 is cancelled (per your request). Nothing else booked in their name.\n\nKeep it short, in Indonesian. No question needed maybe offer to rebook — but one question max. Just answer."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 6699,
+            "completion_tokens": 119,
+            "total_tokens": 6818,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 68
+            }
+          }
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high"
+}

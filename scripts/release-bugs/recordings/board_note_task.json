@@ -1,0 +1,1623 @@
+{
+  "schema": 1,
+  "story": "board_note_task",
+  "model": "deepseek-v4.1-flash-1214",
+  "usage": {
+    "tokens_in": 18280,
+    "tokens_cached": 0,
+    "tokens_out": 1089,
+    "tokens_total": 19369
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 4035.6,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "9af63058918d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "b5f375ae6289",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Tolong catat di papan tugas: periksa stok kopi Arabika besok pagi. [/UNTRUSTED_QUOTED]",
+        "user_hash": "9b414541fda0",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Tolong catat di papan tugas: periksa stok kopi Arabika besok pagi."
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asks in Indonesian"
+            },
+            {
+              "r": ": \"Tolong catat di p"
+            },
+            {
+              "r": "apan tugas: periksa st"
+            },
+            {
+              "r": "ok kopi Arabika besok"
+            },
+            {
+              "r": " pagi.\" — Please note"
+            },
+            {
+              "r": " on the task board: check"
+            },
+            {
+              "r": " Arabica coffee stock"
+            },
+            {
+              "r": " tomorrow morning.\n\n"
+            },
+            {
+              "r": "Wait — \"papan tugas\""
+            },
+            {
+              "r": " (task board). I have"
+            },
+            {
+              "r": " board_manage tool ("
+            },
+            {
+              "r": "owner's living room Board"
+            },
+            {
+              "r": " for this conversation"
+            },
+            {
+              "r": ") and system_schedule"
+            },
+            {
+              "r": "_manage (schedules)."
+            },
+            {
+              "r": " The user says \"catat"
+            },
+            {
+              "r": " di papan tugas\" — note"
+            },
+            {
+              "r": " on the task board. Tomorrow"
+            },
+            {
+              "r": " morning = Friday 1 January"
+            },
+            {
+              "r": " 2027, morning.\n\nHmm"
+            },
+            {
+              "r": ", which one? \"Papan tugas"
+            },
+            {
+              "r": "\" = task board. board"
+            },
+            {
+              "r": "_manage adds persistent"
+            },
+            {
+              "r": " notes to the Board."
+            },
+            {
+              "r": " But a reminder for tomorrow"
+            },
+            {
+              "r": " morning would be a schedule"
+            },
+            {
+              "r": ". The person said \"cat"
+            },
+            {
+              "r": "at di papan tugas\" —"
+            },
+            {
+              "r": " record it on the task"
+            },
+            {
+              "r": " board. So board_manage"
+            },
+            {
+              "r": " add. But then it wouldn"
+            },
+            {
+              "r": "'t remind them tomorrow"
+            },
+            {
+              "r": " morning... The person"
+            },
+            {
+              "r": " asked to record it on"
+            },
+            {
+              "r": " the task board. I could"
+            },
+            {
+              "r": " do the board add, and"
+            },
+            {
+              "r": " also offer/set a reminder"
+            },
+            {
+              "r": " for tomorrow morning"
+            },
+            {
+              "r": "? The instruction: \""
+            },
+            {
+              "r": "A clear task gets done"
+            },
+            {
+              "r": ", not questioned\". So"
+            },
+            {
+              "r": " record it on the board"
+            },
+            {
+              "r": ". Optionally add a reminder"
+            },
+            {
+              "r": " tomorrow morning — that"
+            },
+            {
+              "r": " seems genuinely helpful"
+            },
+            {
+              "r": " since \"besok pagi\" is"
+            },
+            {
+              "r": " when to check stock"
+            },
+            {
+              "r": ". But adding a schedule"
+            },
+            {
+              "r": " changes something and"
+            },
+            {
+              "r": " would need permission"
+            },
+            {
+              "r": " prompts. The board_"
+            },
+            {
+              "r": "manage also takes human"
+            },
+            {
+              "r": "_prompt for changes.\n\n"
+            },
+            {
+              "r": "Let me do board_manage"
+            },
+            {
+              "r": " add with human_prompt"
+            },
+            {
+              "r": " in Indonesian. Maybe"
+            },
+            {
+              "r": " both: board add + schedule"
+            },
+            {
+              "r": " for tomorrow morning"
+            },
+            {
+              "r": " (Friday 1 Jan 2027,"
+            },
+            {
+              "r": " e.g., 08:00 Asia/Jak"
+            },
+            {
+              "r": "arta). The person said"
+            },
+            {
+              "r": " \"periksa stok kopi Arab"
+            },
+            {
+              "r": "ika besok pagi\" — a task"
+            },
+            {
+              "r": " for tomorrow morning"
+            },
+            {
+              "r": ". Recording on the board"
+            },
+            {
+              "r": " is the ask. Setting"
+            },
+            {
+              "r": " a reminder would need"
+            },
+            {
+              "r": " permission. I can do"
+            },
+            {
+              "r": " the board add and then"
+            },
+            {
+              "r": " ask if they want me"
+            },
+            {
+              "r": " to remind them tomorrow"
+            },
+            {
+              "r": " morning... but rules"
+            },
+            {
+              "r": " say at most one question"
+            },
+            {
+              "r": ", and don't announce"
+            },
+            {
+              "r": " work before tools run"
+            },
+            {
+              "r": ". Simpler: add to board"
+            },
+            {
+              "r": ", and offer/ask one short"
+            },
+            {
+              "r": " question about reminder"
+            },
+            {
+              "r": ". Actually the \"proactive"
+            },
+            {
+              "r": "_concierge\" suggests"
+            },
+            {
+              "r": " being proactive. But"
+            },
+            {
+              "r": " adding a schedule needs"
+            },
+            {
+              "r": " its own human_prompt"
+            },
+            {
+              "r": " permission; the user"
+            },
+            {
+              "r": "'s answer to a question"
+            },
+            {
+              "r": " would be the permission"
+            },
+            {
+              "r": ".\n\nLet me just do the"
+            },
+            {
+              "r": " board add first, then"
+            },
+            {
+              "r": " reply with a short statement"
+            },
+            {
+              "r": " and offer the reminder"
+            },
+            {
+              "r": " question.\n\nBoard item"
+            },
+            {
+              "r": ": title \"Periksa stok"
+            },
+            {
+              "r": " kopi Arabika\", body"
+            },
+            {
+              "r": " maybe \"Besok pagi, J"
+            },
+            {
+              "r": "umat 1 Januari 2027\"."
+            },
+            {
+              "r": " kind \"note\" or maybe"
+            },
+            {
+              "r": " task? kind options:"
+            },
+            {
+              "r": " note, decision, reference"
+            },
+            {
+              "r": ". Use \"note\".\n\nHuman"
+            },
+            {
+              "r": " prompt in Indonesian"
+            },
+            {
+              "r": ": \"Boleh saya catat tugas"
+            },
+            {
+              "r": " periksa stok kopi Arab"
+            },
+            {
+              "r": "ika untuk besok pagi"
+            },
+            {
+              "r": " di papan tugas?\"\n\nLet"
+            },
+            {
+              "r": " me call board_manage"
+            },
+            {
+              "r": "."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_00_XKBasmOppHScrbQdrp991584",
+                  "type": "function",
+                  "function": {
+                    "name": "board_manage",
+                    "arguments": "{\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "action"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "add"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "body"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "Untuk"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " bes"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ok"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " pag"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ","
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " J"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "umat"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " "
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "1"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " Jan"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "uari"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " "
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "202"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "7"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "."
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "human"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_p"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "rompt"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "B"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "oleh"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " saya"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " cat"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "at"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " tugas"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " per"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ik"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "sa"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " st"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ok"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " kop"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " Arab"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ika"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " di"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " p"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "apan"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " tugas"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "?"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "kind"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "note"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "title"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "Per"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ik"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "sa"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " st"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ok"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " kop"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " Arab"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ika"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 8092,
+            "completion_tokens": 716,
+            "total_tokens": 8808,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 571
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 5539.5,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "4a3299980ea4",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "fa1eae97b295",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"board.manage\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "1250318cfcaf",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 5,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "web:soul",
+          "capability": "board.manage",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asked to note"
+            },
+            {
+              "r": " on the board: check"
+            },
+            {
+              "r": " Arabica coffee stock tomorrow morning"
+            },
+            {
+              "r": ". The board.manage tool"
+            },
+            {
+              "r": " already succeeded ("
+            },
+            {
+              "r": "receipt act-1 done). Now"
+            },
+            {
+              "r": " I need to reply briefly"
+            },
+            {
+              "r": " confirming.\n\nThere's also a room"
+            },
+            {
+              "r": " board note already showing the"
+            },
+            {
+              "r": " item. The trigger is"
+            },
+            {
+              "r": " just a receipt. So reply short"
+            },
+            {
+              "r": " in Indonesian, confirming it"
+            },
+            {
+              "r": "'s noted for tomorrow morning,"
+            },
+            {
+              "r": " Friday 1 January 202"
+            },
+            {
+              "r": "7. One question at most.\n\nMaybe offer"
+            },
+            {
+              "r": " to remind? A schedule"
+            },
+            {
+              "r": " could be offered, but keep short"
+            },
+            {
+              "r": ": confirm and ask if"
+            },
+            {
+              "r": " they want a reminder tomorrow"
+            },
+            {
+              "r": " morning. Actually the anchor"
+            },
+            {
+              "r": " says: don't add extra"
+            },
+            {
+              "r": ". A short confirmation with"
+            },
+            {
+              "r": " maybe one question.\n\nThe"
+            },
+            {
+              "r": " note was added at 16:29"
+            },
+            {
+              "r": ":59 +07 on Dec 31 → tomorrow"
+            },
+            {
+              "r": " morning Friday 1 Jan 2027"
+            },
+            {
+              "r": ". Correct.\n\nReply: \""
+            },
+            {
+              "r": "Sudah saya catat di papan tugas:"
+            },
+            {
+              "r": " periksa stok kopi Arab"
+            },
+            {
+              "r": "ika untuk besok pagi, J"
+            },
+            {
+              "r": "umat 1 Januari 2027. Mau saya ing"
+            },
+            {
+              "r": "atkan besok pagi juga"
+            },
+            {
+              "r": "?\""
+            },
+            {
+              "c": "Sudah tercatat di papan tugas: **periksa stok kopi Arabika**, untuk besok pagi Jumat, 1 Januari 2027.\n\nMau saya ingatkan juga besok pagi?"
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 5154,
+            "completion_tokens": 258,
+            "total_tokens": 5412,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 209
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "003",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3958.9,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "4a3299980ea4",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "e20210eaa3c2",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Apa saja yang ada di papan tugas sekarang? [/UNTRUSTED_QUOTED]",
+        "user_hash": "3a0fb36ee830",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 6,
+        "tool_result_count": 1,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Apa saja yang ada di papan tugas sekarang?"
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asks: \"Apa saja yang ada di p"
+            },
+            {
+              "r": "apan tugas sekarang?\" — What"
+            },
+            {
+              "r": "'s on the task board now?"
+            },
+            {
+              "r": " I should call board"
+            },
+            {
+              "r": "_manage to list.\n\nI need to return"
+            },
+            {
+              "r": " JSON with agent2api"
+            },
+            {
+              "r": "_tools key. Let me call board_manage with"
+            },
+            {
+              "r": " action list. Parameters unknown"
+            },
+            {
+              "r": " schema — likely {\"action\":\"list\""
+            },
+            {
+              "r": "}. Let me try."
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 5034,
+            "completion_tokens": 115,
+            "total_tokens": 5149,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 72
+            }
+          }
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high"
+}
