@@ -16,7 +16,7 @@ interface TakeoverFixtureState {
 
 async function setupAppChat(
   page: Page,
-  opts: { locale?: "en" | "id"; initialTakeover?: Partial<TakeoverFixtureState> } = {},
+  opts: { locale?: "en" | "id"; initialTakeover?: Partial<TakeoverFixtureState>; failOwnerReplyStatus?: number } = {},
 ) {
   const locale = opts.locale ?? "en";
   const now = Date.now();
@@ -128,6 +128,9 @@ async function setupAppChat(
       return json({ ...snapshot(), catchup_triggered: true });
     }
     if (method === "POST" && p === `/api/sessions/${encodeURIComponent(PLACE)}/owner-reply`) {
+      if (opts.failOwnerReplyStatus) {
+        return json({ code: "send_failed", error: "send_failed: phone is offline" }, opts.failOwnerReplyStatus);
+      }
       const body = req.postDataJSON() as { text?: string };
       const replyText = String(body.text ?? "").trim();
       const tNow = Date.now();
@@ -278,5 +281,19 @@ test.describe("MN-0010 Owner Takeover", () => {
       await page.screenshot({ path: path.join(SHOT_DIR, "takeover-owner-id-desktop-light.png") });
     }
     await checkA11y(page, testInfo);
+  });
+
+  test("keeps typed draft and shows plain error when owner reply fails with HTTP 502", async ({ page }) => {
+    await setupAppChat(page, { locale: "en", failOwnerReplyStatus: 502 });
+    await page.getByTestId("takeover-start").click();
+    await expect(page.getByTestId("takeover-bar")).toBeVisible();
+
+    const draft = "Draft reply while app is offline";
+    await page.getByTestId("chat-composer-input").fill(draft);
+    await page.getByTestId("owner-reply-send").click();
+
+    await expect(page.getByText("Your reply could not be delivered. Check the app connection and try again.")).toBeVisible();
+    await expect(page.getByTestId("chat-composer-input")).toHaveValue(draft);
+    await expect(page.getByTestId("chat-thread").getByText(draft)).toHaveCount(0);
   });
 });

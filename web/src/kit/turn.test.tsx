@@ -413,4 +413,26 @@ describe("channel waiting state and headers", () => {
     expect(joinedIdx).toBeGreaterThan(-1);
     expect(statusIdx).toBeGreaterThan(joinedIdx);
   });
+
+  it("switches status line from retrying to writing as soon as preview text arrives", () => {
+    const retrying = asstMsg(
+      "a-retry",
+      [part("retry:1", "running", { kind: "retry", attempt: 1, max: 3, state: "waiting" })],
+      { status: "running", extra: { pending: true } },
+    );
+    const view = show(retrying);
+    expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Retrying \(1\/3\)/);
+
+    act(() => {
+      useStore.setState({
+        messages: [
+          { id: "u1", role: "user", text: "go" },
+          { ...retrying, preview_text: "Partial backup answer" },
+        ],
+      });
+    });
+    expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Writing/);
+    expect(screen.getByText("Partial backup answer")).toBeInTheDocument();
+    view.unmount();
+  });
 });

@@ -568,5 +568,28 @@ mod tests {
             owner.interactions().list().is_empty(),
             "no card should open"
         );
+
+        let bad_provider = serde_json::to_vec(&json!({
+            "kind": "secret_input",
+            "title": "Unknown provider key",
+            "prompt": "Enter key",
+            "section": "provider",
+            "key": "no-such-provider"
+        }))
+        .expect("json");
+        let (outcome, code, detail) = handle_interaction_request(&owner, &bad_provider);
+        assert_eq!(outcome, ReceiptOutcome::Refused, "detail={detail}");
+        assert_eq!(code.as_deref(), Some("UNSUPPORTED_SECRET"));
+        assert!(
+            detail["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unknown provider"),
+            "detail={detail}"
+        );
+        assert!(
+            owner.interactions().list().is_empty(),
+            "no card should open for unknown provider"
+        );
     }
 }

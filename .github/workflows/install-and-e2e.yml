@@ -40,8 +40,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Parse scripts/install.ps1 with PowerShell AST parser
-        shell: pwsh
+      - name: Parse scripts/install.ps1 with Windows PowerShell 5.1 AST parser
+        shell: powershell
         run: |
           $errors = $null
           $tokens = $null
@@ -55,6 +55,13 @@ jobs:
             exit 1
           }
           Write-Host "scripts/install.ps1 parsed cleanly with 0 syntax errors."
+
+      - name: Run installer fixture suite on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-fixtures.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   cli-e2e:
     name: CLI & Live WebUI E2E (Linux)

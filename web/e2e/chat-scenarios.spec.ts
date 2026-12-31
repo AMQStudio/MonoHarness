@@ -224,3 +224,146 @@ test.describe("composer", () => {
     await expect(page.getByTestId("composer")).toHaveScreenshot("composer-multiline.png");
   });
 });
+
+test.describe("channel multi-assistant rendering", () => {
+  test("keeps two slow assistants ordered, hides internal wake text, and replaces a retried failure identically on reload", async ({ page }) => {
+    const place = "web:ch-ops";
+    const now = Date.now();
+    const channelMessages: Record<string, unknown>[] = [
+      {
+        id: "u-1",
+        role: "user",
+        text: "First question for both assistants",
+        route: { to: ["soul", "bot-2"], in_turn: false, sure: true, why: "director" },
+        timestamp_ms: now - 30_000,
+      },
+      {
+        id: "a-late-2",
+        role: "assistant",
+        soul_id: "bot-2",
+        text: "Answer from second assistant",
+        status: "completed",
+        reply_to: { id: "u-1", from: "person", text: "First question for both assistants" },
+        parts: [{ id: "speech:1", seq: 1, step: 1, status: "done", t0: now - 25_000, t1: now - 24_000, kind: "speech", role: "final", text: "Answer from second assistant" }],
+        meta: { started_at: new Date(now - 25_000).toISOString(), finished_at: new Date(now - 24_000).toISOString() },
+        timestamp_ms: now - 24_000,
+      },
+      {
+        id: "u-2",
+        role: "user",
+        text: "Follow-up after first answer",
+        route: { to: ["soul"], in_turn: false, sure: true, why: "director" },
+        timestamp_ms: now - 20_000,
+      },
+      {
+        id: "a-fail",
+        role: "assistant",
+        soul_id: "soul",
+        text: "",
+        status: "failed",
+        error: "Could not reach provider",
+        error_code: "provider_unreachable",
+        parts: [],
+        meta: {
+          started_at: new Date(now - 19_000).toISOString(),
+          finished_at: new Date(now - 18_000).toISOString(),
+          error: { code: "provider_unreachable", message: "Could not reach provider" },
+        },
+        timestamp_ms: now - 18_000,
+      },
+    ];
+    let retried = false;
+
+    await page.addInitScript(() => {
+      localStorage.setItem("mono_theme", "system");
+      localStorage.setItem("mono_locale", "en");
+    });
+
+    await page.route("**/api/**", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const p = url.pathname.slice(Math.max(0, url.pathname.indexOf("/api/")));
+      const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+      if (p === "/api/events/stream") {
+        return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body: "" });
+      }
+      if (req.method() === "POST" && p === `/api/sessions/${encodeURIComponent(place)}/chat`) {
+        retried = true;
+        const part = {
+          id: "speech:1",
+          seq: 2,
+          step: 1,
+          status: "done",
+          t0: now - 10_000,
+          t1: now - 9_000,
+          kind: "speech",
+          role: "final",
+          text: "Recovered answer from Mono",
+        };
+        channelMessages[3] = {
+          id: "a-fail",
+          role: "assistant",
+          soul_id: "soul",
+          text: "Recovered answer from Mono",
+          status: "completed",
+          parts: [part],
+          meta: { started_at: new Date(now - 10_000).toISOString(), finished_at: new Date(now - 9_000).toISOString() },
+          timestamp_ms: now - 9_000,
+        };
+        const sse = [
+          { v: 2, turn_id: "turn-retry", seq: 1, ts: now - 10_000, ev: { type: "turn.status", status: "running" } },
+          { v: 2, turn_id: "turn-retry", seq: 2, ts: now - 9_500, ev: { type: "part.upsert", part } },
+          { v: 2, turn_id: "turn-retry", seq: 3, ts: now - 9_000, ev: { type: "turn.status", status: "completed" } },
+        ]
+          .map((env) => `event: ${env.ev.type}\nid: ${env.seq}\ndata: ${JSON.stringify(env)}\n\n`)
+          .join("");
+        return route.fulfill({
+          status: 200,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+          body: sse,
+        });
+      }
+      if (p === `/api/sessions/${encodeURIComponent(place)}/messages`) {
+        return json({ messages: channelMessages });
+      }
+      switch (p) {
+        case "/api/auth/state":
+          return json({ registered: true, authenticated: true, username: "owner", needs_setup: false });
+        case "/api/status":
+          return json({ version: "0.1.0-e2e", csrf_token: "e2e-csrf", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 });
+        case "/api/souls":
+          return json([{ id: "soul", name: "Mono", is_default: true }, { id: "bot-2", name: "Helper", is_default: false }]);
+        case "/api/conversations":
+          return json({
+            contacts: [{ place: "web:soul", kind: "contact", title: "Mono", members: ["soul"], main: "soul", last_message: { text: "Ready.", from: "soul", timestamp_ms: now - 60_000 }, unread_count: 0, active_schedule_count: 0, running: [] }],
+            channels: [{ place, kind: "channel", title: "Ops", members: ["soul", "bot-2"], main: "soul", director: "auto", level: "host", last_message: { text: retried ? "Recovered answer from Mono" : "Follow-up after first answer", from: retried ? "soul" : "person", timestamp_ms: now - 18_000 }, unread_count: 0, active_schedule_count: 0, running: [] }],
+            pairs: [],
+            other: [],
+          });
+        case "/api/turns/active":
+          return json({ turns: [] });
+        default:
+          return json({});
+      }
+    });
+
+    await page.goto(`/?place=${encodeURIComponent(place)}`);
+    const thread = page.getByTestId("chat-thread");
+    await expect(thread).toBeVisible();
+    await expect(thread).not.toContainText("Please respond to the latest message");
+    await expect(page.getByTestId("route-finding")).toHaveCount(0);
+    await expect(page.getByTestId("turn-failure")).toHaveCount(1);
+
+    await page.getByRole("button", { name: /Retry|Try again/i }).click();
+    await expect(page.getByTestId("turn-failure")).toHaveCount(0);
+    await expect(thread).toContainText("Recovered answer from Mono");
+    const liveTexts = await thread.locator(".mono-msg").allInnerTexts();
+
+    await page.reload();
+    await expect(thread).toContainText("Recovered answer from Mono");
+    await expect(page.getByTestId("turn-failure")).toHaveCount(0);
+    await expect(page.getByTestId("route-finding")).toHaveCount(0);
+    const reloadTexts = await thread.locator(".mono-msg").allInnerTexts();
+    expect(reloadTexts).toEqual(liveTexts);
+  });
+});
