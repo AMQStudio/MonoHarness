@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::UpdateArgs;
 
 /// Canonical GitHub repository for releases and installer scripts.
-pub const DEFAULT_GITHUB_REPO: &str = "AMQStudio/MonoHarness";
+pub const DEFAULT_GITHUB_REPO: &str = "ergatiks/MonoHarness";
 
 /// Current compiled version (`RELEASE_TAG` without leading `v`, or `CARGO_PKG_VERSION`).
 pub const CURRENT_VERSION: &str = env!("MONOHARNESS_BUILD_VERSION");
@@ -510,7 +510,7 @@ mod tests {
     fn parses_github_latest_release_payload() {
         let raw = r#"{
             "tag_name": "v0.1.0",
-            "html_url": "https://github.com/AMQStudio/MonoHarness/releases/tag/v0.1.0",
+            "html_url": "https://github.com/ergatiks/MonoHarness/releases/tag/v0.1.0",
             "assets": [{"name": "monoharness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"}]
         }"#;
         let info = parse_latest_release_json(raw).expect("parse");

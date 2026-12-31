@@ -60,7 +60,7 @@ jobs:
         run: |
           cargo build --locked --bin monoharness-conformance --bin tck-core-harness
           if [ ! -d ../mono-sdk ]; then
-            git clone --depth 1 https://github.com/AMQStudio/mono-sdk.git ../mono-sdk
+            git clone --depth 1 https://github.com/ergatiks/mono-sdk.git ../mono-sdk
           fi
           cargo build --locked --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
           ./target/debug/monoharness-conformance core \

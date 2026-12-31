@@ -17,10 +17,10 @@ Things we are explicitly **NOT** interested in without prior maintainer approval
 - Broad unrelated refactors or style sweeps
 - Architecture overhauls (Core invariant changes — only the owner changes [`ARCHITECTURE.md`](ARCHITECTURE.md))
 - New auth schemes or bypasses around Valve / Cedar enforcement
-- Re-adding extracted external plugins or SDKs (`AMQStudio/mono-*`) back into this repository
+- Re-adding extracted external plugins or SDKs (`ergatiks/mono-*`) back into this repository
 - Support for additional platforms without an existing maintainer commitment
 
-The primary reason to open a PR is **fixing a bug**. If you want to propose anything from the list above, open an [Issue](https://github.com/AMQStudio/MonoHarness/issues) or [Discussion](https://github.com/AMQStudio/MonoHarness/discussions) first.
+The primary reason to open a PR is **fixing a bug**. If you want to propose anything from the list above, open an [Issue](https://github.com/ergatiks/MonoHarness/issues) or [Discussion](https://github.com/ergatiks/MonoHarness/discussions) first.
 
 ---
 
@@ -70,6 +70,26 @@ Every PR targeting `main` must pass **100%** of automated gates — fix root cau
 - **Desloppify Health Scan:** Mechanical codebase health scan passes for both Rust (`crates/`) and Web SPA (`web/src/`).
 - **Docs Sync:** Behavior, CLI, config, plugin contract, or architecture changes must update in-repo docs (`openspec/specs/`, `docs/`, `README.md`) and keep **`https://docs.amqs.net`** in sync.
 
+### Sign off your commits
+
+Your contribution is licensed under the [Apache License 2.0](LICENSE), like the rest of the source code. You keep the copyright to what you wrote. There is no contributor license agreement to sign.
+
+We use the [Developer Certificate of Origin](https://developercertificate.org/) (DCO). By signing off a commit you confirm that you wrote the change, or have the right to submit it under this license. Add the sign-off with `-s`:
+
+```bash
+git commit -s -m "fix: describe the fix"
+```
+
+This adds a line with the name and email from your Git settings:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+- That line stays in the public history. You can use your GitHub `noreply` address if you want to keep your email private.
+- Forgot it? Run `git rebase --signoff origin/main` and push your branch again with `--force-with-lease`.
+- If you include work from somebody else, name the source and its license in the PR.
+
 ### Show that it works
 
 Explain how you found the bug, how you verified the fix, and what you actually observed. **"Tests pass" alone is not evidence.**
@@ -106,17 +126,17 @@ If a PR violates a rule, a maintainer will note which rule was broken and how to
 
 If you want changes outside our scope, you are welcome to fork the Apache-2.0 licensed source code.
 
-That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoAgens**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved).
+That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoAgens**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Ergatik** (All Rights Reserved).
 
 - **Personal, educational, or non-commercial forks** (e.g., forking on GitHub to submit PRs, study, or self-host personally) do not need to strip the brand assets, provided you do not imply official affiliation or endorsement.
-- **Commercial redistribution, commercial products, or hosted/SaaS offerings** built from a fork or derivative **must remove the proprietary brand assets, use their own distinct name and logos, and make it unmistakably clear that they are unofficial and not affiliated with Abdul Muqsith (AMQStudio)**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
+- **Commercial redistribution, commercial products, or hosted/SaaS offerings** built from a fork or derivative **must remove the proprietary brand assets, use their own distinct name and logos, and make it unmistakably clear that they are unofficial and not affiliated with Ergatik**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
 
 ---
 
 ## Development Setup
 
 ```bash
-git clone https://github.com/AMQStudio/MonoHarness.git
+git clone https://github.com/ergatiks/MonoHarness.git
 cd MonoHarness
 source "$HOME/.cargo/env"
 

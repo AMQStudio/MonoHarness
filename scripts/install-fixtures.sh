@@ -45,6 +45,7 @@ printf '%s  %s\n' "$OTHER_SHA" "$ASSET" > "$WORK/fixtures/sums-mismatch"
 # --- stubs -------------------------------------------------------------------
 cat > "$WORK/stubbin/curl" <<'STUB'
 #!/usr/bin/env bash
+orig_args="$*"
 url="" out=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -75,7 +76,9 @@ case "$url" in
     if [[ "${FIXTURE_CASE:-}" == "missing-manifest" ]]; then exit 22; fi
     serve "$FIXTURE_SUMS" ;;
   *)
+    printf 'curl-asset %s\n' "$orig_args" >> "$FIXTURE_LOG"
     if [[ "${FIXTURE_CASE:-}" == "asset404" ]]; then exit 22; fi
+    if [[ "${FIXTURE_CASE:-}" == "dl-stalled" ]]; then exit 28; fi
     serve "$FIXTURE_ASSET" ;;
 esac
 STUB
@@ -170,9 +173,147 @@ expect_integrity_abort "malformed checksum entry aborts without source fallback"
 run_case mismatch valid "$WORK/fixtures/sums-mismatch" --version "$TAG"
 expect_integrity_abort "mismatched checksum aborts without source fallback"
 
-# asset absent (404 before any integrity check): documented source fallback
+# asset absent (404 / curl exit 22 before any integrity check): keeps message & source fallback
 run_case asset404 asset404 "$WORK/fixtures/sums-valid" --version "$TAG"
-expect_installed_source "missing prebuilt asset falls back to explicit source path"
+if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && grep -q '^cargo' "$DIR/log" \
+   && grep -q "No prebuilt asset ${ASSET} available to download." "$DIR/out" \
+   && ! grep -q 'was interrupted' "$DIR/out"; then
+  ok "missing prebuilt asset (exit 22) keeps message and falls back to source"
+else
+  bad "missing prebuilt asset (rc=$RC)"; sed 's/^/    /' "$DIR/out"
+fi
+
+# archive download passes stall-based curl limits instead of --max-time
+if grep -q '^curl-asset .*--connect-timeout 15 --speed-limit 1024 --speed-time 60' "$WORK/cases/valid-pinned/log" \
+   && ! grep -q '^curl-asset .*--max-time' "$WORK/cases/valid-pinned/log"; then
+  ok "archive download uses stall limits (--connect-timeout 15 --speed-limit 1024 --speed-time 60)"
+else
+  bad "archive download curl flags"; grep '^curl-asset ' "$WORK/cases/valid-pinned/log" || true
+fi
+
+# interrupted / stalled download (curl exit 28): distinct message & same source fallback
+run_case dl-stalled dl-stalled "$WORK/fixtures/sums-valid" --version "$TAG"
+if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && grep -q '^cargo' "$DIR/log" \
+   && grep -q 'was interrupted (curl exit 28)' "$DIR/out" \
+   && grep -q 'Running the command again' "$DIR/out" \
+   && ! grep -q "No prebuilt asset ${ASSET} available to download." "$DIR/out"; then
+  ok "stalled download (exit 28) reports interruption and falls back to source"
+else
+  bad "stalled download (rc=$RC)"; sed 's/^/    /' "$DIR/out"
+fi
+
+# real curl against local loopback HTTP server: slow steady succeeds, stalled aborts (exit 28)
+REAL_CURL="$(command -v curl || true)"
+if [[ -n "$REAL_CURL" ]] && command -v python3 >/dev/null 2>&1; then
+  PORT_FILE="$WORK/http.port"
+  python3 - "$WORK/fixtures/$ASSET" "$WORK/fixtures/sums-valid" "$PORT_FILE" <<'PY' &
+import http.server, os, sys, time
+asset_path, sums_path, port_file = sys.argv[1:4]
+asset_bytes = open(asset_path, "rb").read()
+sums_bytes = open(sums_path, "rb").read()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith("/SHA256SUMS.txt"):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(sums_bytes)))
+            self.end_headers()
+            self.wfile.write(sums_bytes)
+        elif "/stall/" in self.path:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(asset_bytes)))
+            self.end_headers()
+            self.wfile.write(asset_bytes[:10])
+            self.wfile.flush()
+            time.sleep(5.0)
+        elif "/slow/" in self.path:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(asset_bytes)))
+            self.end_headers()
+            chunks = 6
+            step = max(1, (len(asset_bytes) + chunks - 1) // chunks)
+            for i in range(0, len(asset_bytes), step):
+                time.sleep(0.5)
+                self.wfile.write(asset_bytes[i:i+step])
+                self.wfile.flush()
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, *args):
+        pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w") as f:
+    f.write(str(srv.server_address[1]))
+try:
+    srv.serve_forever()
+except KeyboardInterrupt:
+    pass
+PY
+  HTTP_PID=$!
+  trap 'kill "$HTTP_PID" 2>/dev/null || true; wait "$HTTP_PID" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+  for _ in $(seq 1 40); do [[ -s "$PORT_FILE" ]] && break; sleep 0.1; done
+  HTTP_PORT="$(cat "$PORT_FILE")"
+
+  mkdir -p "$WORK/realcurlbin"
+  ln -sf "$WORK/stubbin/git" "$WORK/realcurlbin/git"
+  ln -sf "$WORK/stubbin/cargo" "$WORK/realcurlbin/cargo"
+  cat > "$WORK/realcurlbin/curl" <<'STUB'
+#!/usr/bin/env bash
+args=()
+skip=""
+for a in "$@"; do
+  if [[ "$skip" == "speed-limit" ]]; then args+=("20"); skip=""; continue; fi
+  if [[ "$skip" == "speed-time" ]]; then args+=("2"); skip=""; continue; fi
+  if [[ "$skip" == "proto" ]]; then skip=""; continue; fi
+  case "$a" in
+    --proto) skip="proto" ;;
+    --tlsv1.2) ;;
+    --speed-limit) args+=("$a"); skip="speed-limit" ;;
+    --speed-time) args+=("$a"); skip="speed-time" ;;
+    https://github.com/*/releases/download/*/SHA256SUMS.txt)
+      args+=("http://127.0.0.1:${FIXTURE_HTTP_PORT}/SHA256SUMS.txt") ;;
+    https://github.com/*/releases/download/*)
+      name="$(basename "$a")"
+      args+=("http://127.0.0.1:${FIXTURE_HTTP_PORT}/${FIXTURE_HTTP_MODE}/${name}") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec "$FIXTURE_REAL_CURL" "${args[@]}"
+STUB
+  chmod +x "$WORK/realcurlbin/curl"
+
+  run_real_http_case() {
+    local name="$1" mode="$2"
+    local dir="$WORK/cases/$name"
+    mkdir -p "$dir/install" "$dir/src/.git" "$dir/home"
+    : > "$dir/log"
+    env -u MONO_VERSION -u MONO_FROM_SOURCE -u MONO_NO_MODIFY_PATH \
+      PATH="$WORK/realcurlbin:$PATH" HOME="$dir/home" SHELL="/bin/bash" \
+      MONO_INSTALL_DIR="$dir/install" MONO_SRC_DIR="$dir/src" \
+      FIXTURE_REAL_CURL="$REAL_CURL" FIXTURE_HTTP_PORT="$HTTP_PORT" FIXTURE_HTTP_MODE="$mode" \
+      FIXTURE_LOG="$dir/log" \
+      bash "$INSTALLER" --version "$TAG" > "$dir/out" 2>&1
+    RC=$?
+    DIR="$dir"
+  }
+
+  run_real_http_case real-slow slow
+  expect_installed_prebuilt "real curl slow steady download (longer than speed-time) succeeds"
+
+  run_real_http_case real-stall stall
+  if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && grep -q '^cargo' "$DIR/log" \
+     && grep -q 'was interrupted (curl exit 28)' "$DIR/out" \
+     && grep -q 'Running the command again' "$DIR/out"; then
+    ok "real curl stalled download aborts with exit 28 and reports interruption"
+  else
+    bad "real curl stalled download (rc=$RC)"; sed 's/^/    /' "$DIR/out"
+  fi
+
+  kill "$HTTP_PID" 2>/dev/null || true
+  wait "$HTTP_PID" 2>/dev/null || true
+  trap 'rm -rf "$WORK"' EXIT
+fi
 
 # explicit --from-source bypasses prebuilt entirely
 run_case from-source mismatch "$WORK/fixtures/sums-mismatch" --from-source

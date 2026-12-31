@@ -4,14 +4,14 @@ set -euo pipefail
 # MonoHarness installer for Linux, macOS, and WSL2.
 # Usage:
 #   curl -fsSL https://mono.amqs.net/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ergatiks/MonoHarness/main/scripts/install.sh | bash
 # Options:
 #   --version <tag>   Install a specific release tag (e.g. v0.1.0)
 #   --from-source     Build directly from GitHub `main` using Cargo
 #   --dir <path>      Install binary directory (default: ~/.local/bin)
 #   --no-modify-path  Do not append INSTALL_DIR to your shell profile
 
-REPO="${MONO_GITHUB_REPO:-AMQStudio/MonoHarness}"
+REPO="${MONO_GITHUB_REPO:-ergatiks/MonoHarness}"
 INSTALL_DIR="${MONO_INSTALL_DIR:-$HOME/.local/bin}"
 SRC_DIR="${MONO_SRC_DIR:-$HOME/.local/share/monoharness/src}"
 VERSION="${MONO_VERSION:-latest}"
@@ -267,8 +267,14 @@ install_prebuilt() {
   PREBUILT_TMPDIR="$tmpdir"
 
   info "Downloading ${asset}..."
-  if ! curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 "${base_url}/${asset}" -o "${tmpdir}/${asset}" 2>/dev/null; then
-    warn "No prebuilt asset ${asset} available to download."
+  local dl_rc=0
+  curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 "${base_url}/${asset}" -o "${tmpdir}/${asset}" 2>/dev/null || dl_rc=$?
+  if [[ "$dl_rc" -ne 0 ]]; then
+    if [[ "$dl_rc" -eq 22 ]]; then
+      warn "No prebuilt asset ${asset} available to download."
+    else
+      warn "Download of ${asset} was interrupted (curl exit ${dl_rc}). Running the command again may help."
+    fi
     return 1
   fi
 

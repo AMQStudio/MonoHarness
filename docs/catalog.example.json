@@ -3,7 +3,7 @@
   "entries": [
     {
       "id": "telegram",
-      "repo": "AMQStudio/mono-telegram",
+      "repo": "ergatiks/mono-telegram",
       "display_name": {
         "en": "Telegram",
         "id": "Telegram"
@@ -16,7 +16,7 @@
     },
     {
       "id": "whatsapp",
-      "repo": "AMQStudio/mono-whatsapp",
+      "repo": "ergatiks/mono-whatsapp",
       "display_name": {
         "en": "WhatsApp",
         "id": "WhatsApp"
@@ -29,7 +29,7 @@
     },
     {
       "id": "web-search",
-      "repo": "AMQStudio/mono-web-search",
+      "repo": "ergatiks/mono-web-search",
       "display_name": {
         "en": "Web Search",
         "id": "Pencarian Web"

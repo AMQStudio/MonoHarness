@@ -35,7 +35,7 @@ beforeEach(() => {
       { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: false, version: "0.2.0" },
     ],
     marketplace: [
-      { id: "plugin-web-search", name: "Web Search", description: "Search the web", repo: "AMQStudio/mono-web-search", installed: false },
+      { id: "plugin-web-search", name: "Web Search", description: "Search the web", repo: "ergatiks/mono-web-search", installed: false },
     ],
     pendingAttachments: [],
     isStreaming: false,

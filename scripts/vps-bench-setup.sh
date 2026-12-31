@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$HOME/MonoHarness}"
-REPO_URL="${REPO_URL:-https://github.com/AMQStudio/MonoHarness.git}"
+REPO_URL="${REPO_URL:-https://github.com/ergatiks/MonoHarness.git}"
 NODE_VERSION="${NODE_VERSION:-24.22.3}"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-2026.12.11}"
 HERMES_TAG="${HERMES_TAG:-v1.0.3}"

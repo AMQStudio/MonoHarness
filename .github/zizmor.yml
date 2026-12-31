@@ -1,4 +1,4 @@
-# Zizmor configuration for AMQStudio/MonoHarness
+# Zizmor configuration for ergatiks/MonoHarness
 # Keep all real workflow security audits (template-injection, excessive-permissions,
 # dangerous-triggers, artipacked, etc.) enforced while allowing version tag pins (@v4/@v2).
 rules:

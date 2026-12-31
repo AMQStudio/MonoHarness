@@ -41,7 +41,7 @@ curl -fsSL https://mono.amqs.net/install.sh | bash
 Direct GitHub mirror:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ergatiks/MonoHarness/main/scripts/install.sh | bash
 ```
 
 Windows (PowerShell):
@@ -53,7 +53,7 @@ irm https://mono.amqs.net/install.ps1 | iex
 Direct GitHub mirror:
 
 ```powershell
-irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/ergatiks/MonoHarness/main/scripts/install.ps1 | iex
 ```
 
 The installer places `monoharness` and its `mono` alias in `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies the release checksum (`SHA256SUMS.txt`). It does not perform signature verification.
@@ -77,7 +77,7 @@ What you see:
 
 - **Persistent contacts and channels.** Each assistant keeps one continuous private chat, and channels group one or more assistants together (`@Name` or `@all` directs replies). Up to 8 isolated assistants can run in one process, each with its own event log, model alias, settings, keys, apps, and hard-forget boundary.
 - **Built-in workspace with undo.** File reading/editing, shell commands, artifacts, and PDF search run through the built-in `crates/workspace` plugin. On Linux with `bwrap`, `workspace.run` executes confined to the folder without network access (`environment_mode = "sandbox"` by default); `workspace.run_online` runs with network access. File edits and commands record reversible per-task change sets so you can restore or reapply them.
-- **Apps (plugins) and MCP servers.** Connected messaging apps (such as WhatsApp and Telegram) and extra tools run out of process over the Waist-2 JSON-RPC protocol with SDKs in Rust, TypeScript, and Python ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)). On screen, plugins are called **Apps**. Enabled plugins start automatically with the program. MCP servers are configured separately under `[mcp_servers.*]` and connect directly through the gateway MCP client.
+- **Apps (plugins) and MCP servers.** Connected messaging apps (such as WhatsApp and Telegram) and extra tools run out of process over the Waist-2 JSON-RPC protocol with SDKs in Rust, TypeScript, and Python ([`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)). On screen, plugins are called **Apps**. Enabled plugins start automatically with the program. MCP servers are configured separately under `[mcp_servers.*]` and connect directly through the gateway MCP client.
 - **Privacy and three approval modes.** A deterministic policy table (`PolicyBundle`) outside the model enforces owner-only identity changes, per-audience visibility (`VisibleScope`), two-level taint tracking (`Trusted` / `Untrusted`), RBAC (`guest` to `owner`), quiet hours, and optional token budgets. Approvals have three modes: **ask always** (`strict`), **approve for me** (`default`, used for new installs), and **never ask** (`yolo`).
 - **Guest and group controls.** In connected apps, `valve.answer_everyone` is off by default so unknown senders are stored silently without replying. You can exclude senders or groups with `valve.never_answer`, allow specific people or groups with `valve.always_answer`, let the assistant join a group as a guest with `valve.guest_in`, or grant specific files/abilities to a person or group via `[[person]]` (`may` and `sees`).
 - **Models and usage.** 27 embedded provider presets (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, LM Studio, llama.cpp, vLLM, and more) plus custom `openai_chat`, `messages_api`, and `generate_content_api` endpoints registered in `models.toml`. Models and thinking levels are discovered from each provider, and usage tracks both dollars (when prices are known) and tokens per assistant.
@@ -172,9 +172,9 @@ mono conformance body --target <bin>      # Run Waist-2 Body or Core TCK
 
 - **Built in:** `crates/workspace` provides files, commands, artifacts, and PDF search over Waist-2 inside the `monoharness` binary.
 - **Written by an assistant:** Ask in the chat for a connection or a tool that does not exist yet. The assistant writes it, and a card shows what it may do before it starts. Every version can be restored. See [`docs/extension-api.md`](docs/extension-api.md#plugins-that-an-assistant-writes).
-- **External apps and tools:** Install prebuilt releases from a configured `plugin_catalog_url` (`schema_version: 2`, empty by default), from `--repo owner/repo`, or from a local binary path (`--command`). Official repositories include [`mono-telegram`](https://github.com/AMQStudio/mono-telegram), [`mono-whatsapp`](https://github.com/AMQStudio/mono-whatsapp), and [`mono-web-search`](https://github.com/AMQStudio/mono-web-search).
+- **External apps and tools:** Install prebuilt releases from a configured `plugin_catalog_url` (`schema_version: 2`, empty by default), from `--repo owner/repo`, or from a local binary path (`--command`). Official repositories include [`mono-telegram`](https://github.com/ergatiks/mono-telegram), [`mono-whatsapp`](https://github.com/ergatiks/mono-whatsapp), and [`mono-web-search`](https://github.com/ergatiks/mono-web-search).
 - **MCP servers:** Configure directly under `[mcp_servers.<id>]` in `monoharness.toml`; calls go through the gateway MCP client and Guardrails.
-- **SDKs:** Rust, TypeScript, and Python SDKs live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk) and are validated with `mono conformance`.
+- **SDKs:** Rust, TypeScript, and Python SDKs live in [`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk) and are validated with `mono conformance`.
 
 ---
 
@@ -191,7 +191,7 @@ mono conformance body --target <bin>      # Run Waist-2 Body or Core TCK
 Requires Rust stable (Edition 2024) and Node.js (for the WebUI SPA):
 
 ```bash
-git clone https://github.com/AMQStudio/MonoHarness.git
+git clone https://github.com/ergatiks/MonoHarness.git
 cd MonoHarness
 source "$HOME/.cargo/env"
 
@@ -237,24 +237,26 @@ The Continuum brand kit in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) co
 We have limited review capacity. Small, focused bug fixes are the most likely to be merged. Features require an approved discussion first.
 
 - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before reporting a bug or opening a pull request.
-- Report bugs in [Issues](https://github.com/AMQStudio/MonoHarness/issues).
-- Put feature ideas in [Discussions](https://github.com/AMQStudio/MonoHarness/discussions).
+- Report bugs in [Issues](https://github.com/ergatiks/MonoHarness/issues).
+- Put feature ideas in [Discussions](https://github.com/ergatiks/MonoHarness/discussions).
+- Contributions are licensed under Apache 2.0. Sign off your commits with `git commit -s` ([details](CONTRIBUTING.md#sign-off-your-commits)).
 
 ---
 
 ## License
 
-The source code and technical documentation in this repository are licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright © 2026 Abdul Muqsith (AMQStudio)`).
+The source code and technical documentation in this repository are licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright © 2026 Ergatik`).
 
 The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/Mono_Brand_Kit/03_Font/Figtree/) are licensed separately under the [SIL Open Font License 1.1](assets/Mono_Brand_Kit/03_Font/Figtree/OFL.txt). The **JetBrains Mono** files in [`web/public/fonts/`](web/public/fonts/) use the same license ([text](web/public/fonts/JetBrainsMono-OFL.txt)). So does **Noto Color Emoji** in the same folder ([text](web/public/fonts/NotoColorEmoji-OFL.txt)).
 
 ## Trademarks and forks
 
-In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Abdul Muqsith (AMQStudio)**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
+In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Ergatik**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
 
 If you fork, redistribute, or build on MonoHarness's source code:
 
-- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
-- **Be explicitly clear that your project is unofficial.** Do not use our names, wordmarks, logos, or branding in a way that suggests official status, affiliation, or endorsement by Abdul Muqsith (AMQStudio).
+- **Personal, educational, and non-commercial forks** may keep the brand assets as they are.
+- **Commercial products, commercial redistribution, and hosted services need their own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, and Harness names, wordmarks, and logos.
+- **Be explicitly clear that your project is unofficial.** Do not use our names, wordmarks, logos, or branding in a way that suggests official status, affiliation, or endorsement by Ergatik.
 
 Using our trademarks or brand assets in a way that implies official status or affiliation is trademark infringement. See [`TRADEMARK.md`](TRADEMARK.md) and [`assets/Mono_Brand_Kit/LICENSE.md`](assets/Mono_Brand_Kit/LICENSE.md) for the full branding policy.

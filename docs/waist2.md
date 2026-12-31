@@ -2,13 +2,13 @@
 
 > Normative contract: the `monoharness.body.v1` OpenRPC document and the Draft 2020-12 JSON Schemas generated from it, both shipped with `monoharness-protocol`. Byte-identical regeneration and schema validity are checked by the `schema_validation` tests of `monoharness-protocol`.
 
-Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** (the `monoharness-gateway` crate) and external **Bodies** (standalone `AMQStudio/mono-*` adapters and the `cleanroom-body` example). All protocol structs and error codes live in `waist2` in `monoharness-protocol` and `facts` in `monoharness-protocol`. Every cross-body invariant follows `ARCHITECTURE.md` and `RESEARCH.md` (`R-36`, `R-37`, `R-38`, `R-42`, `R-43`, `R-44`, `R-49`).
+Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** (the `monoharness-gateway` crate) and external **Bodies** (standalone `ergatiks/mono-*` adapters and the `cleanroom-body` example). All protocol structs and error codes live in `waist2` in `monoharness-protocol` and `facts` in `monoharness-protocol`. Every cross-body invariant follows `ARCHITECTURE.md` and `RESEARCH.md` (`R-36`, `R-37`, `R-38`, `R-42`, `R-43`, `R-44`, `R-49`).
 
 ---
 
 ## 1. Transport, Framing, and Version Negotiation
 
-- **JSON-RPC 2.0 NDJSON**: One JSON object per newline (`\n`) over `stdio` or a local Unix domain socket (no shared-memory shortcuts). Verified in the Rust, TypeScript, and Python SDKs ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) and Gateway transport handlers in `waist2` in `monoharness-gateway`.
+- **JSON-RPC 2.0 NDJSON**: One JSON object per newline (`\n`) over `stdio` or a local Unix domain socket (no shared-memory shortcuts). Verified in the Rust, TypeScript, and Python SDKs ([`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)) and Gateway transport handlers in `waist2` in `monoharness-gateway`.
 - **Headers**: Every request parameter object carries `headers: Waist2Headers`:
   - `idempotency_key: string` — dedup key across retries and crash restarts.
   - `protocol_version: { major: u16, minor: u16 }` — currently `{ major: 1, minor: 0 }` (`CURRENT_PROTOCOL_VERSION`).
@@ -119,11 +119,11 @@ Gateway is organized around a single `Core`-owner loop (`runtime` in `monoharnes
 
 ---
 
-## 6. Minimal Adapter Examples ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk))
+## 6. Minimal Adapter Examples ([`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk))
 
 All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see the `cleanroom-body` example, `331` lines, passing `B-MUST-01..07`).
 
-### Rust (`monoharness_body_sdk` in `AMQStudio/mono-sdk`)
+### Rust (`monoharness_body_sdk` in `ergatiks/mono-sdk`)
 
 ```rust
 use monoharness_body_sdk::*;
@@ -138,7 +138,7 @@ impl BodyHandler for EchoBody {
 // Use BodyRuntime::run_stdio for in-memory NDJSON or add MONOHARNESS_BODY_STATE_DIR persistence for SIGKILL durability.
 ```
 
-### TypeScript (`BodyAdapter` in `AMQStudio/mono-sdk`)
+### TypeScript (`BodyAdapter` in `ergatiks/mono-sdk`)
 
 ```ts
 import { BodyAdapter, PROTOCOL_VERSION } from "../sdk/typescript/src/index.js";
@@ -152,7 +152,7 @@ const adapter = new BodyAdapter({
 void adapter.runStdio();
 ```
 
-### Python (`monoharness_sdk.py` in `AMQStudio/mono-sdk`)
+### Python (`monoharness_sdk.py` in `ergatiks/mono-sdk`)
 
 ```python
 from monoharness_sdk import BodyAdapter, PROTOCOL_VERSION

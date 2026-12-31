@@ -183,14 +183,15 @@ describe("the list of conversations", () => {
       ...chatStoreState([]), sidebarCollapsed: false, activePlace: "web:soul",
       conversations: [chat(), ...Array.from({ length: 499 }, (_, i) => chat({ place: `web:${i}`, kind: "other", title: `Chat ${i}` }))],
     });
+    // Query before expanding all 500 rows so accessible-name resolution does not scan 500 sidebar items.
+    const box = screen.getByRole("textbox", { name: "Message" });
     fireEvent.click(screen.getByRole("button", { name: "Show 494 more" }));
     expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(500);
     commit.mockClear();
-    const box = screen.getByRole("textbox", { name: "Message" });
     for (const value of ["H", "He", "Hel"]) fireEvent.change(box, { target: { value } });
     act(() => useStore.setState({ messages: [{ id: "a", role: "assistant", text: "part", pending: true }] }));
     expect(commit).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it("says what was finished while the person was away, once", async () => {
     localStorage.setItem("mono_seen_at", String(Date.now() - 3 * HOUR));

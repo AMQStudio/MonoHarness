@@ -42,7 +42,7 @@ Pre-existing uncommitted changes in the original MonoHarness checkout SHALL NOT 
 
 Cutover from MonoHarness in-tree sources is complete for telegram and whatsapp: the
 gate requirements (independent repo tests green, B-MUST 7/7, offline install via
-local fixtures, standalone repositories published to the AMQStudio org) were met and
+local fixtures, standalone repositories published to the ergatiks org) were met and
 recorded before `plugins/telegram` and `plugins/whatsapp` were removed from
 MonoHarness. No real-account pairing, paid provider, or production install-path
 change was part of cutover. Reversal is by git revert to the pre-cutover tree.
@@ -58,7 +58,7 @@ change was part of cutover. Reversal is by git revert to the pre-cutover tree.
 - **WHEN** the standalone telegram/whatsapp repositories are deleted after cutover
 - **THEN** MonoHarness still builds and runs; only the telegram/whatsapp presets
   report their binaries as not found, and the sources remain recoverable from the
-  published AMQStudio repositories and MonoHarness git history
+  published ergatiks repositories and MonoHarness git history
 
 ### Requirement: Remaining First-Party Plugins Stage Independently
 
@@ -89,7 +89,7 @@ Staging `Mono-CLI` SHALL NOT remove or alter MonoHarness `plugins/cli` or its co
 ### Requirement: Cutover Remains Gated and Reversible for This Batch
 
 This batch SHALL be cut over: no plugin source remains in MonoHarness, each plugin
-lives in its published AMQStudio repository, and MonoHarness SHALL build and test
+lives in its published ergatiks repository, and MonoHarness SHALL build and test
 without any `plugins/` member. Deletion of a staged repository no longer leaves
 MonoHarness builds unchanged for that plugin's *binary*, but the harness itself
 (Gateway, CLI, TUI, core crates) builds identically; binary loss degrades only

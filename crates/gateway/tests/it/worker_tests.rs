@@ -14,7 +14,7 @@ use crate::guest_tests::{guest_rbac, spawn_mock_body_with_caps};
 use crate::registry_admin_tests::{Env, boot_guarded, config_text, registry_text, serve_with};
 use crate::tool_disclosure_tests::{
     PLACE, calls, capability, events_until, guarded_env, message_from, model_requests, outcomes,
-    say, script, speak,
+    say, speak,
 };
 
 fn read_cap(id: &str) -> monoharness_protocol::CapabilityDescriptor {
@@ -268,11 +268,25 @@ async fn worker_permissions_cannot_speak_to_people() {
 async fn worker_permissions_untrusted_parent_gives_untrusted_worker_and_report() {
     // When the parent turn sees untrusted content, the worker brief and its report MUST stay
     // Untrusted, and a sensitive action inside the worker MUST be held (never run unapproved).
-    let (base, _seen) = script(vec![
-        task_start_call("pay", "Check and run sensitive action", None),
-        calls("wallet_pay", &json!({ "payload": "{\"amount\":50}" })),
-        task_report_call("attempted sensitive action"),
-    ]);
+    let worker_step = AtomicUsize::new(0);
+    let started = AtomicBool::new(false);
+    let (base, _seen) = serve_with(move |line, body| {
+        if !line.contains("/chat/completions") {
+            return (404, "{}");
+        }
+        let tools = request_tool_names(body);
+        let reply = if tools.iter().any(|t| t == "task_report") {
+            match worker_step.fetch_add(1, Ordering::SeqCst) {
+                0 => calls("wallet_pay", &json!({ "payload": "{\"amount\":50}" })),
+                _ => task_report_call("attempted sensitive action"),
+            }
+        } else if tools.iter().any(|t| t == "task_start") && !started.swap(true, Ordering::SeqCst) {
+            task_start_call("pay", "Check and run sensitive action", None)
+        } else {
+            crate::registry_admin_tests::CHAT_REPLY
+        };
+        (200, reply)
+    });
     let env = guarded_env(&base, None).await;
     let (body, ctrl, _executed) = spawn_mock_body_with_caps(
         env.owner.handle(),
@@ -343,23 +357,28 @@ async fn worker_permissions_untrusted_parent_taints_report_after_clean_worker() 
     // owner reply answers it (so Request 2 and its `task.start` action are directly Trusted), and
     // then the parent spawns a worker that calls NO tools and only reports. Both brief and report
     // MUST still be Untrusted because of the parent turn's prior untrusted read.
-    let step = std::sync::Arc::new(AtomicUsize::new(0));
-    let step_srv = std::sync::Arc::clone(&step);
-    let (base, _seen) = serve_with(move |line, _body| {
+    let parent_step = AtomicUsize::new(0);
+    let (base, _seen) = serve_with(move |line, body| {
         if !line.contains("/chat/completions") {
             return (404, "{}");
         }
-        let n = step_srv.fetch_add(1, Ordering::SeqCst);
-        let reply = match n {
-            0 => calls("files_read", &json!({ "payload": "{\"path\":\"note\"}" })),
-            1 => calls(
-                "chat_speak",
-                &json!({
-                    "payload": "{\"speech_role\":\"question\",\"text\":\"Proceed with summary?\",\"options\":[\"Yes\",\"No\"]}"
-                }),
-            ),
-            2 => task_start_call("summarize", "Summarize nothing", None),
-            _ => task_report_call("clean summary"),
+        let tools = request_tool_names(body);
+        let reply = if tools.iter().any(|t| t == "task_report") {
+            task_report_call("clean summary")
+        } else if tools.iter().any(|t| t == "task_start" || t == "files_read") {
+            match parent_step.fetch_add(1, Ordering::SeqCst) {
+                0 => calls("files_read", &json!({ "payload": "{\"path\":\"note\"}" })),
+                1 => calls(
+                    "chat_speak",
+                    &json!({
+                        "payload": "{\"speech_role\":\"question\",\"text\":\"Proceed with summary?\",\"options\":[\"Yes\",\"No\"]}"
+                    }),
+                ),
+                2 => task_start_call("summarize", "Summarize nothing", None),
+                _ => crate::registry_admin_tests::CHAT_REPLY,
+            }
+        } else {
+            crate::registry_admin_tests::CHAT_REPLY
         };
         (200, reply)
     });
@@ -705,20 +724,27 @@ async fn worker_permissions_gets_only_plugins_of_its_assistant() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn worker_budget_share_asks_for_report_when_used() {
-    // Daily budget is 400 tokens -> worker share at first call (0 used) is 100 tokens.
-    // Call 1 (parent): 0 tokens (or 40 tokens -> remaining 360 -> share 90).
-    // Call 2 (worker): 120 tokens -> exceeds share -> AskForReport -> Call 3 only offers task_report.
-    let call_idx = AtomicUsize::new(0);
-    let (base, seen) = serve_with(move |line, _| {
+    // Daily budget is 400 tokens. Parent call uses 110 tokens -> remaining 290 -> worker share is 72.
+    // Worker step 0 uses 110 tokens -> exceeds share -> AskForReport -> worker step 1 only offers
+    // task_report. Background calls (e.g. consolidate, no tools) get a 1-token plain reply so they
+    // cannot exhaust the daily budget or change the outcome regardless of arrival order.
+    const BACKGROUND_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}"#;
+    let started = AtomicBool::new(false);
+    let worker_step = AtomicUsize::new(0);
+    let (base, seen) = serve_with(move |line, body| {
         if !line.contains("/chat/completions") {
             return (404, "{}");
         }
-        let at = call_idx.fetch_add(1, Ordering::SeqCst);
-        let reply = match at {
-            0 => task_start_call("search", "Search docs", Some(&["files.read"])),
-            1 => calls("files_read", &json!({ "payload": "{\"path\":\"a\"}" })),
-            2 => task_report_call("partial findings"),
-            _ => crate::registry_admin_tests::CHAT_REPLY,
+        let tools = request_tool_names(body);
+        let reply = if tools.iter().any(|t| t == "task_report") {
+            match worker_step.fetch_add(1, Ordering::SeqCst) {
+                0 => calls("files_read", &json!({ "payload": "{\"path\":\"a\"}" })),
+                _ => task_report_call("partial findings"),
+            }
+        } else if tools.iter().any(|t| t == "task_start") && !started.swap(true, Ordering::SeqCst) {
+            task_start_call("search", "Search docs", Some(&["files.read"]))
+        } else {
+            BACKGROUND_REPLY
         };
         (200, reply)
     });
@@ -754,29 +780,45 @@ async fn worker_budget_share_asks_for_report_when_used() {
 
     say(&env, "search docs", 1_000_000).await;
 
-    let mut reqs = Vec::new();
+    let mut worker_reqs = Vec::new();
     for _ in 0..400 {
-        reqs = model_requests(&seen);
-        if reqs.len() >= 3 {
+        let reqs = model_requests(&seen);
+        worker_reqs = reqs
+            .into_iter()
+            .filter(|r| {
+                r["tools"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "task_report"))
+            })
+            .collect();
+        if worker_reqs.len() >= 2 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(
-        reqs.len() >= 3,
-        "expected at least 3 model requests, got {}",
-        reqs.len()
+        worker_reqs.len() >= 2,
+        "expected at least 2 worker model requests, got {}",
+        worker_reqs.len()
     );
-    let tools: Vec<&str> = reqs[2]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .filter_map(|t| t["function"]["name"].as_str())
-        .collect();
+    fn tool_names(req: &Value) -> Vec<&str> {
+        req["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect()
+    }
+    let first_tools = tool_names(&worker_reqs[0]);
+    assert!(
+        first_tools.contains(&"files_read"),
+        "worker first step must offer files_read: {first_tools:?}"
+    );
+    let second_tools = tool_names(&worker_reqs[1]);
     assert_eq!(
-        tools,
+        second_tools,
         vec!["task_report"],
-        "after budget share is spent, worker step must offer only task_report: {tools:?}"
+        "after budget share is spent, worker step must offer only task_report: {second_tools:?}"
     );
     drop(body_tx);
 }

@@ -6,7 +6,7 @@ Checked invariants (aligned with ARCHITECTURE.md & AGENTS.md):
 1. Hourglass dependency DAG (one-way dependencies, no upward/lateral leaks, no lab in runtime).
 2. `unsafe_code` confinement: only `crates/gateway/src/supervisor.rs` may use `unsafe` /
    `#[allow(unsafe_code)]`; all other crates forbid unsafe code.
-3. Workspace boundary: no in-tree `plugins/` or `sdk/` directories (extracted to AMQStudio/mono-*).
+3. Workspace boundary: no in-tree `plugins/` or `sdk/` directories (extracted to ergatiks/mono-*).
 4. Docs & repo hygiene: zero broken relative Markdown links in root/docs/*.md and zero
    tracked secret/OS-metadata files (`key.txt`, `.env`, `*:Zone.Identifier`).
 """
@@ -139,7 +139,7 @@ def check_unsafe_confinement(errors: list[str]) -> None:
 def check_workspace_boundaries(errors: list[str]) -> None:
     for retired in ("plugins", "sdk"):
         if (ROOT / retired).exists():
-            errors.append(f"[BOUNDARY] Retired in-tree directory '{retired}/' must not be re-added (extracted to AMQStudio/mono-*)")
+            errors.append(f"[BOUNDARY] Retired in-tree directory '{retired}/' must not be re-added (extracted to ergatiks/mono-*)")
 
 
 def check_orphan_modules(errors: list[str]) -> None:
