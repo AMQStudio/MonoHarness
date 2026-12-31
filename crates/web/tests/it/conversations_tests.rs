@@ -1326,6 +1326,17 @@ fn model_thinks_for(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 
+/// Waits up to `max_ms` on a blocking provider thread until `flag` becomes true.
+fn wait_for_seen(flag: &std::sync::atomic::AtomicBool, max_ms: u64) {
+    let step_ms = 10;
+    for _ in 0..(max_ms / step_ms) {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        model_thinks_for(step_ms);
+    }
+}
+
 /// Flexible scripted provider for round-2 effect-verification tests.
 #[derive(Clone)]
 struct FlexibleProvider {
@@ -2968,7 +2979,7 @@ async fn director_woken_late_answer_stays_at_end_with_quote() {
         let n = seen_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == 0 {
             // Delay the first answer long enough for a second person message to arrive while running.
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            model_thinks_for(600);
             return make_speak_ok(req, json!({ "text": "Late first answer" }));
         }
         make_speak_ok(req, json!({ "text": "Second answer" }))
@@ -3367,7 +3378,7 @@ async fn unsure_director_wake_does_not_record_weigh_unavailable() {
                 r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"ambiguous"}"#,
             );
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        model_thinks_for(250);
         make_speak_ok(req, json!({ "text": "Here is the answer." }))
     }));
     let dir = common::test_dir("conv-unsure-no-quiet-");
@@ -3529,13 +3540,8 @@ async fn channel_director_wakes_each_chosen_assistant_regardless_of_route_order(
                 if new_msg.contains("Q1-FOR-HELPER") {
                     q1_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
                     if !reverse_order {
-                        for _ in 0..40 {
-                            if q2_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        wait_for_seen(&q2_seen_c, 400);
+                        model_thinks_for(80);
                     }
                     return make_classify_ok(
                         req,
@@ -3545,13 +3551,8 @@ async fn channel_director_wakes_each_chosen_assistant_regardless_of_route_order(
                 if new_msg.contains("Q2-FOR-MAIN") {
                     q2_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
                     if reverse_order {
-                        for _ in 0..40 {
-                            if q1_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        wait_for_seen(&q1_seen_c, 400);
+                        model_thinks_for(80);
                     }
                     return make_classify_ok(
                         req,
@@ -3646,12 +3647,7 @@ async fn channel_director_coalesces_two_for_a_and_keeps_one_for_b() {
                 .unwrap_or(&text);
             let helper = helper_c.lock().unwrap().clone();
             if new_msg.contains("Q1-TANGGAL") || new_msg.contains("Q2-TIKET") {
-                for _ in 0..40 {
-                    if q3_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_seen(&q3_seen_c, 400);
                 return make_classify_ok(
                     req,
                     &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"info"}}"#),
@@ -3787,12 +3783,7 @@ async fn channel_director_ordinary_talk_does_not_swallow_earlier_question() {
                 .unwrap_or(&text);
             let helper = helper_c.lock().unwrap().clone();
             if new_msg.contains("REAL-QUESTION") {
-                for _ in 0..40 {
-                    if talk_seen_c.load(std::sync::atomic::Ordering::SeqCst) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_seen(&talk_seen_c, 400);
                 return make_classify_ok(
                     req,
                     &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"q"}}"#),
