@@ -60,7 +60,7 @@ class TgSim:
                     mid = outer._next_mid
                     outer.outgoing.append({"at_ms": int(time.time() * 1000), "method": method, "chat_id": body.get("chat_id"), "text": body.get("text") or body.get("caption") or ""})
                     outer._cond.notify_all()
-                return self._send(200, {"ok": True, "result": {"message_id": mid, "chat": {"id": body.get("chat_id")}, "date": int(time.time()), "text": body.get("text", "")}})
+                return self._send(200, {"ok": True, "result": {"message_id": mid, "chat": {"id": int(body.get("chat_id") or 0)}, "date": int(time.time()), "text": "sent"}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
