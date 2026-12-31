@@ -16,7 +16,6 @@ import argparse
 import http.client
 import json
 import os
-import ssl
 import sys
 import threading
 import time
@@ -54,6 +53,8 @@ class RecordingProxy:
         parsed = urlparse(upstream_base_url.rstrip("/"))
         self.host, self.use_tls = parsed.hostname or "", parsed.scheme == "https"
         self.port = parsed.port or (443 if self.use_tls else 80)
+        if api_key and not self.use_tls and self.host not in ("127.0.0.1", "localhost"):
+            raise ValueError("a key is only sent over https, or to this computer")
         self.base_path, self.model, self._api_key, self.max_tokens = parsed.path.rstrip("/"), model, api_key, max_tokens
         self._turn_lock, self._state_lock = threading.Lock(), threading.Lock()
         self.entries: list[dict[str, Any]] = []
@@ -84,7 +85,7 @@ class RecordingProxy:
                 with outer._turn_lock:
                     t0, conn, chunks, status, ctype = time.monotonic(), None, [], 502, ""
                     try:
-                        conn = (http.client.HTTPSConnection(outer.host, outer.port, timeout=180, context=ssl.create_default_context())
+                        conn = (http.client.HTTPSConnection(outer.host, outer.port, timeout=180)
                                 if outer.use_tls else http.client.HTTPConnection(outer.host, outer.port, timeout=180))
                         conn.request(self.command, up_path, body=req_body or None, headers=fwd_headers)
                         resp = conn.getresponse()
@@ -196,15 +197,13 @@ def main() -> int:
     parser.add_argument("--wa-bin", default=os.environ.get("WA_BIN"))
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--max-tokens", type=int, default=400_000)
-    parser.add_argument("--out-dir", default=str(RECORDINGS_DIR))
     cfg = parser.parse_args()
     api_key = os.environ.get(cfg.key_env, "").strip() if cfg.key_env else ""
     if cfg.key_env and not api_key:
         print(f"ERROR: env var {cfg.key_env} is empty or unset", file=sys.stderr)
         return 2
     selected = list(test_replay.REPLAY_STORIES) if cfg.story == "all" else [(n, fn) for n, fn in test_replay.REPLAY_STORIES if n == cfg.story]
-    out_dir = Path(cfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    RECORDINGS_DIR.mkdir(exist_ok=True)
     spent = 0
     for name, fn in selected:
         if spent >= cfg.max_tokens:
@@ -215,7 +214,7 @@ def main() -> int:
             if proxy.fatal_error is not None:
                 raise proxy.fatal_error
             rec = proxy.build_recording(name, reasoning_effort=cfg.reasoning_effort or None)
-            out_path = out_dir / f"{name}.json"
+            out_path = RECORDINGS_DIR / f"{name}.json"
             out_path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", "utf-8")
             spent += proxy.tokens_total
             print(f"SAVED {out_path} ({out_path.stat().st_size / 1024:.1f} KB, {len(proxy.entries)} entries, {proxy.tokens_total} tokens)", flush=True)
@@ -224,7 +223,7 @@ def main() -> int:
             return 3
         except Exception:
             try:
-                (out_dir / f".partial-{name}.json").write_text(json.dumps(proxy.build_recording(name, reasoning_effort=cfg.reasoning_effort or None), indent=2, ensure_ascii=False) + "\n", "utf-8")
+                (RECORDINGS_DIR / f".partial-{name}.json").write_text(json.dumps(proxy.build_recording(name, reasoning_effort=cfg.reasoning_effort or None), indent=2, ensure_ascii=False) + "\n", "utf-8")
             except Exception:
                 pass
             raise

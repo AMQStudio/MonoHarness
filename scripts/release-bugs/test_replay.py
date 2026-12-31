@@ -286,8 +286,9 @@ def main() -> int:
                 cfg._replay_model, cfg._replay_effort = replay.model, replay.data.get("reasoning_effort")
                 detail = fn(cfg, replay.base_url, is_recording=False)
                 replay.assert_clean()
-                assert replay.base_url.startswith("http://127.0.0.1:") and all(h.startswith("127.0.0.1:") for h in replay.summary()["hosts_seen"])
                 summary = replay.summary()
+                if not all(h.startswith("127.0.0.1:") for h in summary["hosts_seen"]):
+                    raise RuntimeError(f"another address was contacted: {summary['hosts_seen']}")
                 detail["replay"] = summary
                 if summary["wording_drift"]:
                     note = f"recording older than the wording: {name}, {', '.join(summary['wording_drift'])}"

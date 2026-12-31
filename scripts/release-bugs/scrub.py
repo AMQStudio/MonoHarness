@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,7 @@ PHONE_PATTERNS = (
     re.compile(r"(?<!\d)(?:\+?62|0)8[1-9]\d{6,12}(?!\d)"),
     re.compile(r"(?<!\d)\+[1-9]\d{8,14}(?!\d)"),
 )
-TEMP_HOME_RE = re.compile(r"/tmp/mono-rbug-[A-Za-z0-9._-]+")
+TEMP_HOME_RE = re.compile(re.escape(tempfile.gettempdir()) + r"/mono-rbug-[A-Za-z0-9._-]+")
 
 
 def _is_allowed_phone(raw: str) -> bool:
@@ -148,11 +149,7 @@ def main() -> int:
         run_self_test()
         print("scrub guard self-test: PASS (7/7 planted cases rejected, scrub cleans cleanly)")
         return 0
-    targets = [Path(a) for a in sys.argv[1:] if not a.startswith("-")]
-    if not targets:
-        return 2
-    for t in targets:
-        print(f"OK: {len(check_recordings_dir(t))} recording(s)" if t.is_dir() else (check_recording(t) or f"OK: {t}"))
+    print(f"OK: {len(check_recordings_dir(Path(__file__).parent / 'recordings'))} recording(s)")
     return 0
 
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
@@ -41,7 +42,7 @@ _DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _CLOCK_RE = re.compile(r"\b\d{2}:\d{2}:\d{2}\b")
 _EPOCH_RE = re.compile(r"\b1[789]\d{8,11}\b")
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
-_TMP_RE = re.compile(r"/tmp/mono-rbug-[A-Za-z0-9._-]+")
+_TMP_RE = re.compile(re.escape(tempfile.gettempdir()) + r"/mono-rbug-[A-Za-z0-9._-]+")
 _PORT_RE = re.compile(r"(127\.0\.0\.1|localhost):\d+")
 _GUEST_RE = re.compile(r"\bguest_[0-9a-f]{8,}\b")
 _GEN_ID_RE = re.compile(r"\b(?:chatcmpl|call)_[A-Za-z0-9_-]{6,}|\bchatcmpl-[A-Za-z0-9_-]{6,}|\b(?:IN\d{10,}|FAKE\d{6,}|out_\d+|tg_\d+)\b")
