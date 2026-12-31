@@ -1,0 +1,2042 @@
+{
+  "schema": 1,
+  "story": "owner_permission_card",
+  "model": "deepseek-v4.1-flash-1214",
+  "reasoning_effort": "high",
+  "usage": {
+    "tokens_in": 49301,
+    "tokens_cached": 8704,
+    "tokens_out": 1160,
+    "tokens_total": 54924
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2941.6,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "894fe36be0c4",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:dm:628110000401@s.whatsapp.net [WhatsApp] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Halo Mono [/UNTRUSTED_QUOTED]",
+        "user_hash": "d2bab40d7028",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "wa:dm:628110000401@s.whatsapp.net",
+          "text": "Halo Mono"
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-8eb8cd6b-0d3e-4748-99ac-3f44f72e84c2",
+          "created": 1798709799,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Halo! Saya Mono. Ada yang bisa saya bantu?",
+                "reasoning_content": "The guest just says \"Halo Mono\". A greeting. The instructions say \"No greetings and no thanks\" — hmm, that applies to what I pass on with owner_tell (\"with it you pass on... No greetings and no thanks\"). Actually the anchor says under owner_tell: \"what, where, when, in the owner's language... No greetings and no thanks.\" That likely refers to the owner_tell content. But also general guidance: answer as a good helper at the counter. A simple greeting deserves a short friendly reply.\n\nI don't know the owner's work details — instructions say \"about the owner's work only what your instructions say\". There's no owner info here beyond name Mono. So I should reply friendly and ask what I can help with, one question.\n\nShould I check records? Not needed for a greeting. Keep it short, Indonesian (lang=id).\n\nReply: \"Halo, saya Mono. Ada yang bisa dibantu?\" That's one question. Fine.\n\nNo tool calls needed. Answer directly in text."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 4233,
+            "completion_tokens": 230,
+            "total_tokens": 4463,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 215
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2429.5,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "769216b8711d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "e3740a9c89f0",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Nomor WhatsApp +628110000401 itu punya saya sebagai pemilik. Tolong tautkan sebagai akun pemilik. [/UNTRUSTED_QUOTED]",
+        "user_hash": "2b9d3bd24af3",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Nomor WhatsApp +628110000401 itu punya saya sebagai pemilik. Tolong tautkan sebagai akun pemilik."
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user says: WhatsApp number +628110000401"
+            },
+            {
+              "r": " is theirs as owner. Please link as"
+            },
+            {
+              "r": " owner account.\n\nPer runtime: \"system"
+            },
+            {
+              "r": ".people_manage: Use when the owner says a number"
+            },
+            {
+              "r": " or account is their own (add_account with chat/phone"
+            },
+            {
+              "r": "; exists)\".\n\nSo I should call system"
+            },
+            {
+              "r": ".people_manage with add_account for phone +"
+            },
+            {
+              "r": "628110000401. Let me describe the tool first"
+            },
+            {
+              "r": ", then call it.\n\nAlso note runtime"
+            },
+            {
+              "r": " already lists [628110000401] as someone"
+            },
+            {
+              "r": " answered. But the owner wants it registered"
+            },
+            {
+              "r": " as owner account.\n\nLet me get the tool description"
+            },
+            {
+              "r": " first."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_735afb25c2f14879bc1befe8",
+                  "type": "function",
+                  "function": {
+                    "name": "tool_describe",
+                    "arguments": "{\"ids\": [\"system.people_manage\"]"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 9939,
+            "completion_tokens": 166,
+            "total_tokens": 10105,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 120
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "003",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2227.0,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "769216b8711d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "564ff417a1b3",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=unspecified > system.people_manage: Use when the owner says a number or account is their own (add_account with chat/phone; exists). Arguments (JSON Schema): {\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"upsert_",
+        "user_hash": "0f6d4ad85c01",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 4,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "tool_text",
+          "place": "web:soul",
+          "name": "system.people_manage"
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The owner says the WhatsApp"
+            },
+            {
+              "r": " number +628110000401"
+            },
+            {
+              "r": " is theirs, and asks"
+            },
+            {
+              "r": " to link it as owner"
+            },
+            {
+              "r": " account. I need to call"
+            },
+            {
+              "r": " system.people_manage"
+            },
+            {
+              "r": " with action add_account"
+            },
+            {
+              "r": ", actor_id \"owner\", phone"
+            },
+            {
+              "r": " \"+628110000401\" (maybe"
+            },
+            {
+              "r": " body_id whatsapp). Let"
+            },
+            {
+              "r": " me do it.\n\nThe runtime"
+            },
+            {
+              "r": " already says whom you"
+            },
+            {
+              "r": " answer includes [628"
+            },
+            {
+              "r": "110000401] but the owner"
+            },
+            {
+              "r": " wants it linked as their"
+            },
+            {
+              "r": " account. Let's call"
+            },
+            {
+              "r": " the tool.\n\nNote the"
+            },
+            {
+              "r": " tool_describe was already"
+            },
+            {
+              "r": " done in the quote. I"
+            },
+            {
+              "r": " should call tool_call"
+            },
+            {
+              "r": " for system.people_manage"
+            },
+            {
+              "r": ". Should I use human"
+            },
+            {
+              "r": "_prompt? It's a change"
+            },
+            {
+              "r": "... The rule: \"Everything"
+            },
+            {
+              "r": " that changes something"
+            },
+            {
+              "r": " takes human_prompt\"."
+            },
+            {
+              "r": " The person explicitly"
+            },
+            {
+              "r": " asked for it — it's"
+            },
+            {
+              "r": " a clear task, gets done"
+            },
+            {
+              "r": ". But human_prompt is"
+            },
+            {
+              "r": " described as one short"
+            },
+            {
+              "r": " permission question"
+            },
+            {
+              "r": ". Hmm, this is confirming"
+            },
+            {
+              "r": " what's about to be done"
+            },
+            {
+              "r": ". I'll include a short"
+            },
+            {
+              "r": " human_prompt in Indonesian"
+            },
+            {
+              "r": ".\n\nLet me call."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_00_sE6s5yH46yMEJs3Zne9K7111",
+                  "type": "function",
+                  "function": {
+                    "name": "tool_call",
+                    "arguments": "{\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "human"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_p"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "rompt"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "S"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "aya"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " taut"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "kan"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " nom"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "or"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " WhatsApp"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " +"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "628"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "110"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "000"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "401"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " sebagai"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " ak"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "un"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " pem"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ilik"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ","
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " ya"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "?"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "id"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "system"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "."
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "people"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "manage"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "payload"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "{\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "action"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\":\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "add"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_account"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\",\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "actor"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_id"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\":\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "owner"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\",\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "phone"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\":\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "+"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "628"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "110"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "000"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "401"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\",\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "body"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_id"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\":\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "what"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "s"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "app"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\\\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 10370,
+            "completion_tokens": 316,
+            "total_tokens": 10686,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 197
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "004",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2955.4,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "769216b8711d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "64e380d062ef",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"system.people_manage\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_Q",
+        "user_hash": "7ba6f72ed61b",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 7,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "web:soul",
+          "capability": "system.people_manage",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The system.people_manage add"
+            },
+            {
+              "r": "_account already succeeded: +"
+            },
+            {
+              "r": "628110000401 (WhatsApp)"
+            },
+            {
+              "r": " now counts as the owner."
+            },
+            {
+              "r": " So I should reply confirming"
+            },
+            {
+              "r": " to the owner, in Indonesian,"
+            },
+            {
+              "r": " short.\n\nNo further tool"
+            },
+            {
+              "r": " calls needed."
+            },
+            {
+              "c": "Sudah tertaut — nomor WhatsApp +628110000401 sekarang tercatat sebagai akun pemilik, jadi mulai sekarang pesan dari nomor itu di WhatsApp saya layani sebagai Anda sendiri."
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 6893,
+            "completion_tokens": 87,
+            "total_tokens": 6980,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 46
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "005",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2785.3,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "769216b8711d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "257129521413",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Sekarang tolong lepas tautan nomor WhatsApp +628110000401 dari akun pemilik saya. [/UNTRUSTED_QUOTED]",
+        "user_hash": "3686876ef45c",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 8,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Sekarang tolong lepas tautan nomor WhatsApp +628110000401 dari akun pemilik saya."
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The owner now asks to unlink the WhatsApp number +628"
+            },
+            {
+              "r": "110000401 from their owner account. The"
+            },
+            {
+              "r": " capability system.people_manage has action"
+            },
+            {
+              "r": " remove_account with actor_id, and phone/body_id"
+            },
+            {
+              "r": "/account_id. Earlier add_account was"
+            },
+            {
+              "r": " used with actor_id \"per_owner\", body_id \""
+            },
+            {
+              "r": "body-whatsapp\", account_id \"wa:user"
+            },
+            {
+              "r": ":628110000401@s.whatsapp.net\","
+            },
+            {
+              "r": " phone \"+628110000401\".\n\nSo"
+            },
+            {
+              "r": " call tool_call system.people_manage"
+            },
+            {
+              "r": " with action remove_account, actor_id per_owner, phone +"
+            },
+            {
+              "r": "628110000401 (and maybe body_id/account_id)."
+            },
+            {
+              "r": " It needs human_prompt — one short question in Indonesian"
+            },
+            {
+              "r": ". Since it's a change, human_prompt"
+            },
+            {
+              "r": ": \"Boleh saya lepas nom"
+            },
+            {
+              "r": "or WhatsApp +628110000401 dari akun pemilik"
+            },
+            {
+              "r": " Anda?\"\n\nLet me make the call."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_eb5489a43fff445ea0db0dfb",
+                  "type": "function",
+                  "function": {
+                    "name": "tool_call",
+                    "arguments": "{\"human_prompt\": \"Boleh saya lepas nomor WhatsApp +628"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "110000401 dari akun pemilik Anda?"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\", \"id\": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "system.people_manage\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \"payload\": \"{\\\"action\\\":\\\"remove"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_account\\\",\\\"actor_id\\\":\\\"per_owner\\\",\\\"phone\\\":\\\"+"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "628110000401\\\",\\\"body_id\\\":\\\"body-whats"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "app\\\",\\\"account_id\\\":\\\"wa:user:628110000"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "401@s.whatsapp.net\\\"}\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 10821,
+            "completion_tokens": 317,
+            "total_tokens": 11138,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 176
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "006",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3852.9,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "769216b8711d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "7a4f37012d8a",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"refused\",\"capability\":\"system.people_manage\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "a43b2f380e71",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 11,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "web:soul",
+          "capability": "system.people_manage",
+          "outcome": "refused",
+          "error_code": "",
+          "target": "",
+          "changes_state": null
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The person asked to unlink the WhatsApp number +"
+            },
+            {
+              "r": "628110000401 from the owner account. The action"
+            },
+            {
+              "r": " was held for approval and then denied by the owner via"
+            },
+            {
+              "r": " out-of-band approval. So the unlink didn"
+            },
+            {
+              "r": "'t happen.\n\nI should tell them plainly"
+            },
+            {
+              "r": ": it wasn't done — the approval"
+            },
+            {
+              "r": " was declined. And ask what they'd"
+            },
+            {
+              "r": " like: should I try again, or did"
+            },
+            {
+              "r": " they change their mind? Per rules:"
+            },
+            {
+              "r": " when somebody says no to a request,"
+            },
+            {
+              "r": " do without it, or ask what worries them; do not"
+            },
+            {
+              "r": " come back with the same in another form.\n\nThe"
+            },
+            {
+              "r": " denial came out-of-band, and the request"
+            },
+            {
+              "r": " in chat says to unlink. So there"
+            },
+            {
+              "r": "'s a mismatch — they asked here but denied"
+            },
+            {
+              "r": " the approval prompt. I should just say: the unlink didn"
+            },
+            {
+              "r": "'t go through because the approval was declined; the"
+            },
+            {
+              "r": " number is still linked as owner. Ask one"
+            },
+            {
+              "r": " short question: do they still want it un"
+            },
+            {
+              "r": "linked (maybe they declined by mistake),"
+            },
+            {
+              "r": " or keep it?\n\nAlso maybe I can explain"
+            },
+            {
+              "r": " why they might have declined — no. Just"
+            },
+            {
+              "r": " ask.\n\nKeep it short, Indonesian."
+            },
+            {
+              "c": "P"
+            },
+            {
+              "c": "elepasan tautan itu tidak jadi"
+            },
+            {
+              "c": " — persetujuannya ditolak, jadi"
+            },
+            {
+              "c": " nomor +628110000401 masih terc"
+            },
+            {
+              "c": "atat sebagai akun pemilik di WhatsApp.\n\nAp"
+            },
+            {
+              "c": "akah Anda masih ingin nomor itu dilepas,"
+            },
+            {
+              "c": " atau memang mau dibiarkan tertaut?"
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 11278,
+            "completion_tokens": 274,
+            "total_tokens": 11552,
+            "prompt_tokens_details": {
+              "cached_tokens": 8704
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 216
+            }
+          }
+        }
+      }
+    }
+  ],
+  "composed_from": "Two live sessions with deepseek-v4.1-flash-1214: entries 001-004 (WA greeting and add_account allowed once) from rekam-s5b; entries 005-006 (remove_account refused once) from rekam-s5c after replaying 001-004 and restarting."
+}

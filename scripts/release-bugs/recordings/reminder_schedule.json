@@ -1,0 +1,671 @@
+{
+  "schema": 1,
+  "story": "reminder_schedule",
+  "model": "deepseek-v4.1-flash-1214",
+  "usage": {
+    "tokens_in": 13221,
+    "tokens_cached": 0,
+    "tokens_out": 712,
+    "tokens_total": 13933
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 6835.9,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "9af63058918d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "18b00ef825c8",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Tolong ingatkan aku besok jam 09.00 pagi untuk kirim laporan mingguan ke Pak Dedi. [/UNTRUSTED_QUOTED]",
+        "user_hash": "0d60f807641a",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Tolong ingatkan aku besok jam 09.00 pagi untuk kirim laporan mingguan ke Pak Dedi."
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asks in Indonesian: \"Please"
+            },
+            {
+              "r": " remind me tomorrow at 09"
+            },
+            {
+              "r": ":00 AM to send the weekly report to Mr"
+            },
+            {
+              "r": ". Dedi.\" Today is Thursday"
+            },
+            {
+              "r": " 31 December 2026, 16"
+            },
+            {
+              "r": ":30 Asia/Jakarta. Tomorrow is Friday"
+            },
+            {
+              "r": " 1 January 2027 at 09:00"
+            },
+            {
+              "r": ".\n\nI should create a"
+            },
+            {
+              "r": " scheduled task. Use system_s"
+            },
+            {
+              "r": "chedule_manage. But the format:"
+            },
+            {
+              "r": " I must return ONLY JSON"
+            },
+            {
+              "r": " object with key \"agent2api"
+            },
+            {
+              "r": "_tools_d368b13a064433"
+            },
+            {
+              "r": "d55c479ee1\" and array"
+            },
+            {
+              "r": " of tool objects.\n\nI"
+            },
+            {
+              "r": " need the schema for system_schedule_manage"
+            },
+            {
+              "r": ". The tool descriptions"
+            },
+            {
+              "r": " say it's a deferred tool but here"
+            },
+            {
+              "r": " it's listed with functions..."
+            },
+            {
+              "r": " Actually the system message shows"
+            },
+            {
+              "r": " function definitions inline but parameters"
+            },
+            {
+              "r": " empty. I should use"
+            },
+            {
+              "r": " ToolSearch? But the protocol"
+            },
+            {
+              "r": " says: return ONLY JSON object with key \""
+            },
+            {
+              "r": "agent2api_tools_d368b13a064433"
+            },
+            {
+              "r": "d55c479ee1\". Hmm, but Tool"
+            },
+            {
+              "r": "Search is available too"
+            },
+            {
+              "r": ".\n\nThe instructions: \"Client"
+            },
+            {
+              "r": "-side tools are available. Do not"
+            },
+            {
+              "r": " execute substitute remote tools. To request"
+            },
+            {
+              "r": " tools, return ONLY a JSON"
+            },
+            {
+              "r": " object with key 'agent2"
+            },
+            {
+              "r": "api_tools_d368b13a064433d55"
+            },
+            {
+              "r": "c479ee1' and an array of"
+            },
+            {
+              "r": " objects {\"name\":\"declared name\",\"arguments\":"
+            },
+            {
+              "r": "{...}}.\"\n\nSo I should call system"
+            },
+            {
+              "r": "_schedule_manage with args"
+            },
+            {
+              "r": ". What arguments? Based"
+            },
+            {
+              "r": " on description: list"
+            },
+            {
+              "r": ", create, update (sche"
+            },
+            {
+              "r": "dule_id), pause, resume, delete"
+            },
+            {
+              "r": ". For creating: at a"
+            },
+            {
+              "r": " time (cron, delay_secs, run"
+            },
+            {
+              "r": "_at) or with watch.\n\nI'll"
+            },
+            {
+              "r": " use run_at: \"2027-01-01T09"
+            },
+            {
+              "r": ":00:00+07:00\", prompt:"
+            },
+            {
+              "r": " \"Ingatkan pengguna untuk mengirim l"
+            },
+            {
+              "r": "aporan mingguan ke Pak"
+            },
+            {
+              "r": " Dedi.\" Maybe a title"
+            },
+            {
+              "r": " too.\n\nLet me construct"
+            },
+            {
+              "r": " arguments reasonably"
+            },
+            {
+              "r": ": {\"action\":\"create\",\"title"
+            },
+            {
+              "r": "\":\"Kirim laporan mingguan ke"
+            },
+            {
+              "r": " Pak Dedi\",\"prompt\":\"Ingatkan"
+            },
+            {
+              "r": " pengguna untuk mengirim l"
+            },
+            {
+              "r": "aporan mingguan ke Pak D"
+            },
+            {
+              "r": "edi.\",\"run_at\":\"2027-01-01"
+            },
+            {
+              "r": "T09:00:00+07:00\"}\n\nMaybe \"sche"
+            },
+            {
+              "r": "dule\" key? Unknown. I'll go"
+            },
+            {
+              "r": " with run_at and prompt.\n\nAlso should"
+            },
+            {
+              "r": " I ask for permission"
+            },
+            {
+              "r": "? Human_prompt: \"Everything"
+            },
+            {
+              "r": " that changes something takes human"
+            },
+            {
+              "r": "_prompt\". This is a system tool"
+            },
+            {
+              "r": "; the protocol here just"
+            },
+            {
+              "r": " returns tool calls. I'll include"
+            },
+            {
+              "r": " the call only.\n\nLet me output"
+            },
+            {
+              "r": " only the JSON."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_a1cb5ae7d0ab4d779e6eeeb0_0",
+                  "type": "function",
+                  "function": {
+                    "name": "system_schedule_manage",
+                    "arguments": "{\"action\":\"create\",\"prompt\":\"Ingatkan pengguna untuk mengirim laporan mingguan ke Pak Dedi.\",\"run_at\":\"2027-01-01T09:00:00+07:00\",\"title\":\"Kirim laporan mingguan ke Pak Dedi\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 4701,
+            "completion_tokens": 598,
+            "total_tokens": 5299,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 506
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 1817.8,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "9af63058918d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "705a8ca30bd4",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"system.schedule_manage\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED",
+        "user_hash": "c6f9b4f800b5",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 5,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "web:soul",
+          "capability": "system.schedule_manage",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asked to be"
+            },
+            {
+              "r": " reminded tomorrow at"
+            },
+            {
+              "r": " 09:00 to send the weekly"
+            },
+            {
+              "r": " report to Pak Dedi."
+            },
+            {
+              "r": " The schedule was created"
+            },
+            {
+              "r": ": sched-179870942955"
+            },
+            {
+              "r": "7-1, at Friday 1 January"
+            },
+            {
+              "r": " 2027 09:00. Now I just"
+            },
+            {
+              "r": " confirm briefly in Indonesian"
+            },
+            {
+              "r": ".\n\nShort reply, 1-3 sentences"
+            },
+            {
+              "r": "."
+            },
+            {
+              "c": "Sud"
+            },
+            {
+              "c": "ah"
+            },
+            {
+              "c": " k"
+            },
+            {
+              "c": "uc"
+            },
+            {
+              "c": "atat"
+            },
+            {
+              "c": ":"
+            },
+            {
+              "c": " bes"
+            },
+            {
+              "c": "ok"
+            },
+            {
+              "c": ","
+            },
+            {
+              "c": " J"
+            },
+            {
+              "c": "umat"
+            },
+            {
+              "c": " "
+            },
+            {
+              "c": "1"
+            },
+            {
+              "c": " Jan"
+            },
+            {
+              "c": "uari"
+            },
+            {
+              "c": " "
+            },
+            {
+              "c": "202"
+            },
+            {
+              "c": "7"
+            },
+            {
+              "c": " p"
+            },
+            {
+              "c": "uk"
+            },
+            {
+              "c": "ul"
+            },
+            {
+              "c": " "
+            },
+            {
+              "c": "09"
+            },
+            {
+              "c": "."
+            },
+            {
+              "c": "00"
+            },
+            {
+              "c": " pag"
+            },
+            {
+              "c": "i"
+            },
+            {
+              "c": ","
+            },
+            {
+              "c": " aku"
+            },
+            {
+              "c": " ing"
+            },
+            {
+              "c": "at"
+            },
+            {
+              "c": "kan"
+            },
+            {
+              "c": " kamu"
+            },
+            {
+              "c": " untuk"
+            },
+            {
+              "c": " meng"
+            },
+            {
+              "c": "irim"
+            },
+            {
+              "c": " l"
+            },
+            {
+              "c": "aporan"
+            },
+            {
+              "c": " ming"
+            },
+            {
+              "c": "guan"
+            },
+            {
+              "c": " ke"
+            },
+            {
+              "c": " Pak"
+            },
+            {
+              "c": " D"
+            },
+            {
+              "c": "edi"
+            },
+            {
+              "c": "."
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 8520,
+            "completion_tokens": 114,
+            "total_tokens": 8634,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 68
+            }
+          }
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high"
+}

@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "story": "group_question_vs_chatter",
+  "model": "deepseek-v4.1-flash-1214",
+  "usage": {
+    "tokens_in": 3081,
+    "tokens_cached": 0,
+    "tokens_out": 559,
+    "tokens_total": 3640
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "group-weigh;v=2",
+      "duration_ms": 3208.1,
+      "match": {
+        "purpose": "group-weigh;v=2",
+        "stream": false,
+        "system_hash": "631bd0c5e939",
+        "tools_sig": [],
+        "last_role": "user",
+        "trigger_hash": "1ff95286df3e",
+        "trigger_preview": "You are Mono, an assistant in the group \"Grup Koordinasi\". You are a HOST: your owner put you here to serve on what your instructions are about. So a question or request on that subject which names nobody is yours, also when you can only say that you will ask, or ask what they mean. When people are about to act on something that is wrong by your instructions",
+        "user_hash": "1ff95286df3e",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "group_weigh"
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-e177a542-be9f-4013-9b69-3be2f0af5690",
+          "created": 1798709756,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "{\"heard\":\"Sinta menyapa grup soal cuaca; Tono bertanya kepada Mono berapa menit merebus telur setengah matang.\",\"open\":true,\"messages\":[{\"message\":1,\"from\":\"me\",\"say\":null,\"urgent\":false}],\"lesson\":null}",
+                "reasoning_content": "We need answer JSON. Message 0 greeting/weather, not open. Message 1 asks Mono egg half-boiled minutes. This is to me by name, question. But instructions? We have no specific topic instructions except role host? \"your instructions are about\" but given none! Need determine open true, message 1 from me, say from instructions? We don't know cooking times. Could say null because don't know? But general knowledge maybe not in instructions. The task says say from your instructions, conversation, or emergency. No cooking instruction. So null. Wait \"say\": must settle matter; when you do not know... null. We can answer \"Saya tidak tahu\" no, null. Open true because unanswered. But if say null, it remains open? Yet open true. Heard sentence Indonesian maybe. \"Sinta menyapa grup soal cuaca; Tono bertanya kepada Mono berapa menit merebus telur setengah matang.\" Need one short sentence. messages entry message 1, from me, say null, urgent false. Lesson null.\n\nCould we say \"Sekitar 6–7 menit\" as common knowledge? But instruction says from instructions/conversation. Not declared. No tools. Safety not issue. Yet \"say\" can be what anybody should do emergency only. We should not fabricate. Null. Open true. JSON only."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 841,
+            "completion_tokens": 345,
+            "total_tokens": 1186,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 284
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3830.0,
+      "match": {
+        "purpose": "",
+        "stream": false,
+        "system_hash": "84dbbca4a83a",
+        "tools_sig": [
+          [
+            "chat_delete",
+            "8ea390fab237"
+          ],
+          [
+            "chat_edit",
+            "8dde4a7a8395"
+          ],
+          [
+            "chat_mark_read",
+            "d967f2ae60ef"
+          ],
+          [
+            "chat_react",
+            "f5b00bc8bec7"
+          ],
+          [
+            "chat_send_media",
+            "e36061af02cb"
+          ],
+          [
+            "chat_send_poll",
+            "445ecf28b889"
+          ],
+          [
+            "chat_send_sticker",
+            "6402bcc56ded"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "chat_typing",
+            "a2e3f032ea4d"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "0e5dbe3a2880",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=guest_<ID> place=wa:group:120363000000000001@g.us [WhatsApp, group \"Grup Koordinasi\"] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=told > Mono, berapa menit biasanya merebus telur setengah matang? [/UNTRUSTED_QUOTED] called: no. This was said to a group that you serve. When it asks for something your instructions",
+        "user_hash": "9426cc777951",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "wa:group:120363000000000001@g.us",
+          "text": "Mono, berapa menit biasanya merebus telur setengah matang?"
+        }
+      },
+      "res": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-e0e55ce7-ee52-4e1b-857b-a716ac3548ac",
+          "created": 1798709761,
+          "model": "deepseek-v4.1-flash-1214",
+          "object": "chat.completion",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Sekitar 6–7 menit dihitung setelah air mendidih, lalu langsung angkat dan bilas air dingin. Kalau mau kuningnya sedikit lebih padat, 7–8 menit.",
+                "reasoning_content": "The user in the WhatsApp group asks: \"Mono, berapa menit biasanya merebus telur setengah matang?\" — \"Mono, how many minutes usually to boil a half-cooked egg (soft-boiled)?\" This is addressed to me directly. It's general knowledge, not owner's business. I can answer directly.\n\nSoft-boiled egg: about 6-7 minutes for a runny yolk. Let me answer concisely in Indonesian.\n\n\"Untuk telur setengah matang, rebus sekitar 6–7 menit setelah air mendidih (putih mulai matang, kuning masih cair). Kalau mau kuning sedikit lebih padat, 7–8 menit.\"\n\nAt most one question — no question needed. Just answer.\n\nNo tool call needed. Plain text reply."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 2240,
+            "completion_tokens": 214,
+            "total_tokens": 2454,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 166
+            }
+          }
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high"
+}

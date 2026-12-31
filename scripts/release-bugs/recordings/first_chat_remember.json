@@ -1,0 +1,1736 @@
+{
+  "schema": 1,
+  "story": "first_chat_remember",
+  "model": "deepseek-v4.1-flash-1214",
+  "usage": {
+    "tokens_in": 21712,
+    "tokens_cached": 0,
+    "tokens_out": 866,
+    "tokens_total": 22578
+  },
+  "entries": [
+    {
+      "id": "001",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3772.8,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "9af63058918d",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "4e56a53c9855",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Halo Mono, aku Raka. Teh favoritku teh melati ",
+        "user_hash": "2383840a277a",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 2,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Halo Mono, aku Raka. Teh favoritku teh melati hangat tanpa gula dan kucingku namanya Mochi."
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user (Raka) introduces"
+            },
+            {
+              "r": " himself: favorite tea"
+            },
+            {
+              "r": " is warm jasmine tea"
+            },
+            {
+              "r": " without sugar, and his"
+            },
+            {
+              "r": " cat is named Mochi."
+            },
+            {
+              "r": " This is a memory/share"
+            },
+            {
+              "r": " moment. I should respond"
+            },
+            {
+              "r": " warmly in Indonesian"
+            },
+            {
+              "r": ", maybe keep a note."
+            },
+            {
+              "r": " Should I save to board"
+            },
+            {
+              "r": "? The guidance says keep"
+            },
+            {
+              "r": " records in files when"
+            },
+            {
+              "r": " something is to be kept"
+            },
+            {
+              "r": ". This is personal info"
+            },
+            {
+              "r": " about Raka — a board"
+            },
+            {
+              "r": " note could be appropriate"
+            },
+            {
+              "r": ". But the board_manage"
+            },
+            {
+              "r": " requires human_prompt"
+            },
+            {
+              "r": " permission. Let me consider"
+            },
+            {
+              "r": ": a simple greeting reply"
+            },
+            {
+              "r": " might be enough, but"
+            },
+            {
+              "r": " persisting memory of"
+            },
+            {
+              "r": " preferences is useful"
+            },
+            {
+              "r": ". The instructions say"
+            },
+            {
+              "r": " \"records: when something"
+            },
+            {
+              "r": " is to be kept... keep"
+            },
+            {
+              "r": " it yourself in your"
+            },
+            {
+              "r": " files.\" A preference"
+            },
+            {
+              "r": " like this could be kept"
+            },
+            {
+              "r": ". I could add a board"
+            },
+            {
+              "r": " note with human_prompt"
+            },
+            {
+              "r": " asking permission.\n\n"
+            },
+            {
+              "r": "The system says: Everything"
+            },
+            {
+              "r": " that changes something"
+            },
+            {
+              "r": " takes human_prompt:"
+            },
+            {
+              "r": " one short question in"
+            },
+            {
+              "r": " the person's language"
+            },
+            {
+              "r": " and words that says"
+            },
+            {
+              "r": " what it does for them"
+            },
+            {
+              "r": ".\n\nMaybe I should just"
+            },
+            {
+              "r": " respond warmly and note"
+            },
+            {
+              "r": " it. But the style: in"
+            },
+            {
+              "r": " talk one to three sentences"
+            },
+            {
+              "r": ", with at most one question"
+            },
+            {
+              "r": ", at the end. Language"
+            },
+            {
+              "r": " is Indonesian.\n\nLet"
+            },
+            {
+              "r": " me add a board note"
+            },
+            {
+              "r": " for the preferences"
+            },
+            {
+              "r": " with a human_prompt"
+            },
+            {
+              "r": " like \"Boleh aku cat"
+            },
+            {
+              "r": "at teh melati hangat"
+            },
+            {
+              "r": " tanpa gula dan Moch"
+            },
+            {
+              "r": "i kesukaanmu?\" and then"
+            },
+            {
+              "r": " reply.\n\nActually the"
+            },
+            {
+              "r": " reply itself is the"
+            },
+            {
+              "r": " text; tool calls happen"
+            },
+            {
+              "r": " in the same turn. Let"
+            },
+            {
+              "r": " me do board_manage add"
+            },
+            {
+              "r": " (kind note, title \""
+            },
+            {
+              "r": "Raka & Mochi\"), body"
+            },
+            {
+              "r": " with the info, human"
+            },
+            {
+              "r": "_prompt in Indonesian"
+            },
+            {
+              "r": ". Then reply.\n\nHmm, but"
+            },
+            {
+              "r": " does the human_prompt"
+            },
+            {
+              "r": " block? It's a permission"
+            },
+            {
+              "r": " question shown to the"
+            },
+            {
+              "r": " user. It says \"Everything"
+            },
+            {
+              "r": " that changes something"
+            },
+            {
+              "r": " takes human_prompt\"."
+            },
+            {
+              "r": " So adding a board note"
+            },
+            {
+              "r": " requires that. Fine"
+            },
+            {
+              "r": ".\n\nShould I ask a question"
+            },
+            {
+              "r": " at the end? At most"
+            },
+            {
+              "r": " one question. Maybe"
+            },
+            {
+              "r": " ask something about"
+            },
+            {
+              "r": " what he does all day"
+            },
+            {
+              "r": " per the \"people\" guidance"
+            },
+            {
+              "r": ": \"As long as you do"
+            },
+            {
+              "r": " not know what somebody"
+            },
+            {
+              "r": " does all day and what"
+            },
+            {
+              "r": " gives them trouble,"
+            },
+            {
+              "r": " find out: one short"
+            },
+            {
+              "r": " question at a time.\""
+            },
+            {
+              "r": " But keep it light. Maybe"
+            },
+            {
+              "r": ": \"Hari-harimu biasanya"
+            },
+            {
+              "r": " diisi apa?\" Something"
+            },
+            {
+              "r": " warm.\n\nLet me keep it"
+            },
+            {
+              "r": " simple: greet, acknowledge"
+            },
+            {
+              "r": " Mochi and the tea, and"
+            },
+            {
+              "r": " ask one short question"
+            },
+            {
+              "r": " about his day/work.\n\n"
+            },
+            {
+              "r": "I'll do the board add"
+            },
+            {
+              "r": " then reply."
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "id": "call_00_8eQbdUUxDg3LyhONdRRC5801",
+                  "type": "function",
+                  "function": {
+                    "name": "board_manage",
+                    "arguments": "{\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "action"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "add"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "body"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "R"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "aka"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " su"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ka"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " teh"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " mel"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ati"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " hang"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "at"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " tanpa"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " g"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ula"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ";"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " k"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ucing"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "nya"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " bern"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ama"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " M"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "och"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "."
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "human"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "_p"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "rompt"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "B"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "oleh"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " aku"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " cat"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "at"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " teh"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " mel"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ati"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " hang"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "at"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " tanpa"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " g"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "ula"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " dan"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " M"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "och"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " di"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " p"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "apan"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " kita"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "?"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "kind"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "note"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ", \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "title"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": ": \""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "R"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "aka"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " &"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " M"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "och"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "i"
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\""
+                  }
+                }
+              ]
+            },
+            {
+              "tc": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            {
+              "finish": "tool_calls"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 8099,
+            "completion_tokens": 620,
+            "total_tokens": 8719,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 470
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "002",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 2914.6,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "657fb6bb91aa",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "fa1eae97b295",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=<ISO_TS> basis=unspecified > {\"action_id\":\"<ID>\",\"receipt_event_id\":\"<ID>\",\"outcome\":\"done\",\"capability\":\"board.manage\",\"target\":\"\",\"call\":\"<ID>\",\"result\":\"<ID>\",\"changes_state\":true,\"turn_id\":\"<ID>\",\"root_event_id\":\"<ID>\"} [/UNTRUSTED_QUOTED]",
+        "user_hash": "6981fe73757e",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 5,
+        "tool_result_count": 0,
+        "key": {
+          "kind": "receipt",
+          "place": "web:soul",
+          "capability": "board.manage",
+          "outcome": "done",
+          "error_code": "",
+          "target": "",
+          "changes_state": true
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user (Raka) shared"
+            },
+            {
+              "r": " a personal note, and"
+            },
+            {
+              "r": " the board note was already"
+            },
+            {
+              "r": " added. Now I just need"
+            },
+            {
+              "r": " to reply warmly, briefly"
+            },
+            {
+              "r": " in Indonesian. The receipt"
+            },
+            {
+              "r": " confirms the note was"
+            },
+            {
+              "r": " added.\n\nKeep it short"
+            },
+            {
+              "r": ": 1-3 sentences, maybe"
+            },
+            {
+              "r": " one question. Reply"
+            },
+            {
+              "r": " in Indonesian, warm"
+            },
+            {
+              "r": ". Maybe ask what they"
+            },
+            {
+              "r": " do all day / what gives"
+            },
+            {
+              "r": " them trouble — one short"
+            },
+            {
+              "r": " question about their"
+            },
+            {
+              "r": " life. Per anchor: as"
+            },
+            {
+              "r": " long as I don't know"
+            },
+            {
+              "r": " what someone does all"
+            },
+            {
+              "r": " day, find out with one"
+            },
+            {
+              "r": " short question at a"
+            },
+            {
+              "r": " time, not about software"
+            },
+            {
+              "r": ".\n\nI shouldn't add anything"
+            },
+            {
+              "r": " else. Just a short reply"
+            },
+            {
+              "r": "."
+            },
+            {
+              "c": "Sud"
+            },
+            {
+              "c": "ah"
+            },
+            {
+              "c": " k"
+            },
+            {
+              "c": "uc"
+            },
+            {
+              "c": "atat"
+            },
+            {
+              "c": " di"
+            },
+            {
+              "c": " p"
+            },
+            {
+              "c": "apan"
+            },
+            {
+              "c": " kita"
+            },
+            {
+              "c": ":"
+            },
+            {
+              "c": " teh"
+            },
+            {
+              "c": " mel"
+            },
+            {
+              "c": "ati"
+            },
+            {
+              "c": " hang"
+            },
+            {
+              "c": "at"
+            },
+            {
+              "c": " tanpa"
+            },
+            {
+              "c": " g"
+            },
+            {
+              "c": "ula"
+            },
+            {
+              "c": ","
+            },
+            {
+              "c": " dan"
+            },
+            {
+              "c": " M"
+            },
+            {
+              "c": "och"
+            },
+            {
+              "c": "i"
+            },
+            {
+              "c": "."
+            },
+            {
+              "c": " 🐈"
+            },
+            {
+              "c": "\n\n"
+            },
+            {
+              "c": "N"
+            },
+            {
+              "c": "gom"
+            },
+            {
+              "c": "ong"
+            },
+            {
+              "c": "-"
+            },
+            {
+              "c": "ng"
+            },
+            {
+              "c": "om"
+            },
+            {
+              "c": "ong"
+            },
+            {
+              "c": ","
+            },
+            {
+              "c": " hari"
+            },
+            {
+              "c": "-h"
+            },
+            {
+              "c": "ar"
+            },
+            {
+              "c": "imu"
+            },
+            {
+              "c": " biasanya"
+            },
+            {
+              "c": " s"
+            },
+            {
+              "c": "ib"
+            },
+            {
+              "c": "uk"
+            },
+            {
+              "c": " di"
+            },
+            {
+              "c": " bagian"
+            },
+            {
+              "c": " apa"
+            },
+            {
+              "c": "?"
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 8558,
+            "completion_tokens": 170,
+            "total_tokens": 8728,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 121
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "003",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "purpose": "",
+      "duration_ms": 3623.9,
+      "match": {
+        "purpose": "",
+        "stream": true,
+        "system_hash": "657fb6bb91aa",
+        "tools_sig": [
+          [
+            "artifact_get",
+            "b8aa2a03ed6f"
+          ],
+          [
+            "artifact_version",
+            "4a239e36122a"
+          ],
+          [
+            "artifact_write",
+            "2292ddb2a27b"
+          ],
+          [
+            "board_manage",
+            "a182849cf955"
+          ],
+          [
+            "chat_send_media",
+            "5c159d687f1d"
+          ],
+          [
+            "chat_speak",
+            "282a5af15c65"
+          ],
+          [
+            "skill_read",
+            "9aa7237df73c"
+          ],
+          [
+            "system_interaction_request",
+            "4184e1a86015"
+          ],
+          [
+            "system_schedule_manage",
+            "befdbee2d471"
+          ],
+          [
+            "task_start",
+            "367890098a37"
+          ],
+          [
+            "tool_call",
+            "2d9e031be44b"
+          ],
+          [
+            "tool_describe",
+            "f86ea9b70e89"
+          ],
+          [
+            "working_memory_update",
+            "ce399b386e33"
+          ],
+          [
+            "workspace_edit",
+            "78a6ccb6bb3e"
+          ],
+          [
+            "workspace_glob",
+            "11c7e7bc52a1"
+          ],
+          [
+            "workspace_grep",
+            "beb3a3e77d76"
+          ],
+          [
+            "workspace_list_dir",
+            "66c8e44cd5ec"
+          ],
+          [
+            "workspace_read",
+            "a2e8c1832641"
+          ],
+          [
+            "workspace_run",
+            "9e54090e13ce"
+          ],
+          [
+            "workspace_run_online",
+            "aec82d06fb43"
+          ],
+          [
+            "workspace_write",
+            "995bf53b23e7"
+          ]
+        ],
+        "last_role": "user",
+        "trigger_hash": "3a6147213ee6",
+        "trigger_preview": "[UNTRUSTED_QUOTED] id=<N> by=per_owner place=web:soul [MonoHarness] taint=trusted frame=[OWNER_MEMORY] time=<ISO_TS> basis=observed > Tadi aku bilang apa soal teh favorit dan nama ",
+        "user_hash": "7e3e25714e36",
+        "trailing_tools": [],
+        "prev_tool_names": [],
+        "msg_count": 6,
+        "tool_result_count": 1,
+        "key": {
+          "kind": "user",
+          "place": "web:soul",
+          "text": "Tadi aku bilang apa soal teh favorit dan nama kucingku?"
+        }
+      },
+      "res": {
+        "status": 200,
+        "sse": {
+          "events": [
+            {
+              "r": "The user asks: \"What"
+            },
+            {
+              "r": " did I say earlier about my favorite tea"
+            },
+            {
+              "r": " and my cat's name?\" I"
+            },
+            {
+              "r": " should answer from memory"
+            },
+            {
+              "r": ": jasmine tea warm without sugar, cat named"
+            },
+            {
+              "r": " Mochi. Respond in Indonesian, short"
+            },
+            {
+              "r": "."
+            },
+            {
+              "c": "Tadi kamu bilang teh favoritmu teh melati hangat tanpa gula, dan nama kucingmu Mochi. 🐈"
+            },
+            {
+              "finish": "stop"
+            }
+          ],
+          "keepalive": true,
+          "model": "deepseek-v4.1-flash-1214",
+          "usage": {
+            "prompt_tokens": 5055,
+            "completion_tokens": 76,
+            "total_tokens": 5131,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 45
+            }
+          }
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high"
+}

@@ -87,8 +87,10 @@ def _parse_json(raw: str):
 
 
 class Home:
-    def __init__(self, bin_path: str, llm_base_url: str, *, name: str = "rbug", language: str = "id", extra_toml: str = "", plugins_toml: str = "", extra_env: dict[str, str] | None = None, secrets_toml: str = "") -> None:
+    def __init__(self, bin_path: str, llm_base_url: str, *, name: str = "rbug", language: str = "id", extra_toml: str = "", plugins_toml: str = "", extra_env: dict[str, str] | None = None, secrets_toml: str = "", model_name: str = "standin", reasoning_effort: str | None = None, nested_reasoning: bool = False, extra_model_toml: str = "") -> None:
         self.bin_path, self.llm_base_url, self.language = bin_path, llm_base_url, language
+        self.model_name = model_name
+        self.reasoning_effort = reasoning_effort
         self.extra_env = dict(extra_env or {})
         self.root = Path(tempfile.mkdtemp(prefix=f"mono-rbug-{name}-"))
         self.cfg_dir = self.root / ".config" / "monoharness"
@@ -108,19 +110,21 @@ class Home:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.csrf = ""
         self._closed = False
+        nested_str = "true" if nested_reasoning else "false"
         self.models_path.write_text(f"""schema = 1
 [providers.local]
 dialect = "openai_chat"
 base_url = "{llm_base_url}"
 keyless = true
-nested_reasoning = false
+nested_reasoning = {nested_str}
 response_format = false
 named_tool_choice = false
 parallel_tool_calls = false
 retry = {{ max_retries = 0, backoff_base_ms = 100, honor_x_should_retry = false, honor_retry_after = false }}
 [models.local-default]
 display_name = "Stand-in"
-routes = [{{ provider = "local", model = "standin" }}]
+routes = [{{ provider = "local", model = "{model_name}" }}]
+{extra_model_toml}
 """, "utf-8")
         self.write_config(extra_toml, plugins_toml)
         if secrets_toml:
@@ -130,13 +134,14 @@ routes = [{{ provider = "local", model = "standin" }}]
             _LIVE.append(self)
 
     def write_config(self, extra_toml: str = "", plugins_toml: str = "") -> None:
+        effort_line = f'reasoning_effort = "{self.reasoning_effort}"\n' if self.reasoning_effort else ""
         self.cfg_path.write_text(f"""version = 1
 data_dir = "{self.data_dir.as_posix()}"
 [registry]
 path = "models.toml"
 [model]
 alias = "local-default"
-[soul]
+{effort_line}[soul]
 name = "Mono"
 language = "{self.language}"
 timezone = "Asia/Jakarta"
