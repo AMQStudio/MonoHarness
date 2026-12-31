@@ -60,18 +60,6 @@
   `valve.guest_in` in its `valve` projection so the settings UI shows saved entries instead of
   an empty box.
 
-### Privacy
-
-- MonoHarness sends no usage data anymore. The library that runs the memory model (ONNX Runtime)
-  did so by itself in the releases that ship this model, up to rc.3: a random device id, the
-  processor, the memory and operating system of the computer, and how often the model ran, to
-  Microsoft. Never messages or memories. What it kept is in
-  `~/.cache/Microsoft/DeveloperTools/.onnxruntime` and may be deleted.
-- What assistants share about you no longer holds unreadable bytes. They were added when two assistants
-  spoke with each other, and every answer paid for them.
-
-### Fixes
-
 - Inbound Waist-2 requests from an app now wait in bounded FIFO order until the app finishes
   `body/discover` registration (body id, assistant binding, places, and commands), while JSON-RPC
   responses pass through immediately; failed or overflowing early requests are rejected with
@@ -291,6 +279,89 @@
 - Retries and backup provider routes now continue streaming live preview drafts after failover
   (AMQ-61).
 
+- Stopping MonoHarness is no longer held up for seconds when the built-in workspace is running or
+  while the memory model is still loading. The workspace now exits by itself after answering
+  `body/shutdown`, Gateway closes a plugin's input right after `body/shutdown` so plugins that wait
+  for end of input also exit without being killed after two seconds, and `web` and `serve` finish
+  without waiting for a background model load whose result is no longer needed.
+- A model that repeats the same successful call with the same result (three times or more in a row)
+  now counts as a step without progress, so the turn ends like other stuck turns instead of running
+  until somebody presses Stop. Polling a background job that still runs is not counted.
+- A provider that accepts a request and then sends nothing no longer keeps a chat waiting without
+  end when `runtime.model_timeout_ms` is `0`: after 3 minutes of silence the call fails with a
+  timeout, the next route is tried, and the owner is told once about chats of other people.
+- The quick install (`install.sh`, `install.ps1`) and `mono update --check` use the newest
+  pre-release when there is no full release yet, and say so. `mono --version` shows the pre-release
+  (for example `0.1.0-rc.3`) of release builds.
+- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
+  now given after the start.
+- When MonoHarness was killed, an app could hand a message over again that was already in the log, and
+  whoever wrote it got two answers.
+- A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
+  it arrived.
+- A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
+  plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
+  even the command to end the app, until it was killed.
+- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
+  has it: it sees who has the app and that it runs there.
+- On a slow computer the workspace could stay unavailable for about a minute after the start: it
+  asked every program for its version before it answered. It now asks when somebody wants to know.
+- What you teach an assistant in its own chat stays when Mono changes that assistant later. Until now
+  Mono could put back an older text without noticing.
+- An answer that ended while the page was loading no longer stays at "Thinking" until the next
+  reload.
+- A message in a connected app is answered also when the app was restarted while the answer was being
+  written.
+- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
+  away, the first question was answered again instead of the second one.
+- An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
+  a chat go to the model as its own calls with their results. They were shown as words of the
+  person, so after some calls a model only announced the next one ("I will delete it") and stopped
+  there.
+- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
+  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
+- Closing a file leads back to the folder it was opened from, not to the first folder.
+- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
+  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
+- The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
+  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
+  behind the card.
+- An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
+  looked at its own files, saving was refused, and the owner only heard that it could not be stored.
+- An assistant that reads the chats of an app can also open the files that were sent there, also from
+  before the app was connected. It saw only their names.
+- A page that is loaded while an answer is written shows the answer from its first word.
+- What an assistant asks a tool or an app for is read the way the tool declares it, before you are
+  asked for permission: a number written as text counts, and a call that could only fail goes back to
+  the assistant with what is wrong and where. You no longer see a question or a card for a step that
+  cannot work.
+- Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
+  next answers hidden: those that wait for the same turn are answered in it, and shown there.
+- A message sent right after Mono was started again no longer leaves the chat "working" for ever when the
+  crash had interrupted a task there.
+- Several things asked for at once, such as nine new assistants, no longer end without an answer when
+  a limit stops two of them: the assistant hears of the limit first and says what was done and what
+  was not.
+- Typing works at once after you choose a chat in the search, create an assistant, or answer a card:
+  the cursor is in the message box again, not on the button you pressed or nowhere.
+- An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
+  that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
+  a change that stand beside its id. All of this was refused each time the model tried, so setting
+  up an app by chat ended half done.
+- A change can be taken back and made again: a price that went up, down and up again within ten
+  minutes was refused ("too many approvals"), although each change had been allowed.
+
+### Privacy
+
+- MonoHarness sends no usage data anymore. The library that runs the memory model (ONNX Runtime)
+  did so by itself in the releases that ship this model, up to rc.3: a random device id, the
+  processor, the memory and operating system of the computer, and how often the model ran, to
+  Microsoft. Never messages or memories. What it kept is in
+  `~/.cache/Microsoft/DeveloperTools/.onnxruntime` and may be deleted.
+- What assistants share about you no longer holds unreadable bytes. They were added when two assistants
+  spoke with each other, and every answer paid for them.
+
 ### Groups
 
 - In a group that an assistant may answer, it stays silent while the model cannot say who is meant.
@@ -364,81 +435,6 @@
 
 - An app that answers with the result of another step no longer leaves the assistant at work forever:
   the step ends as unknown, and the assistant says so.
-
-### Fixed
-
-- Stopping MonoHarness is no longer held up for seconds when the built-in workspace is running or
-  while the memory model is still loading. The workspace now exits by itself after answering
-  `body/shutdown`, Gateway closes a plugin's input right after `body/shutdown` so plugins that wait
-  for end of input also exit without being killed after two seconds, and `web` and `serve` finish
-  without waiting for a background model load whose result is no longer needed.
-- A model that repeats the same successful call with the same result (three times or more in a row)
-  now counts as a step without progress, so the turn ends like other stuck turns instead of running
-  until somebody presses Stop. Polling a background job that still runs is not counted.
-- A provider that accepts a request and then sends nothing no longer keeps a chat waiting without
-  end when `runtime.model_timeout_ms` is `0`: after 3 minutes of silence the call fails with a
-  timeout, the next route is tried, and the owner is told once about chats of other people.
-- The quick install (`install.sh`, `install.ps1`) and `mono update --check` use the newest
-  pre-release when there is no full release yet, and say so. `mono --version` shows the pre-release
-  (for example `0.1.0-rc.3`) of release builds.
-- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
-  now given after the start.
-- When MonoHarness was killed, an app could hand a message over again that was already in the log, and
-  whoever wrote it got two answers.
-- A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
-  it arrived.
-- A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
-  plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
-  even the command to end the app, until it was killed.
-- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
-  has it: it sees who has the app and that it runs there.
-- On a slow computer the workspace could stay unavailable for about a minute after the start: it
-  asked every program for its version before it answered. It now asks when somebody wants to know.
-- What you teach an assistant in its own chat stays when Mono changes that assistant later. Until now
-  Mono could put back an older text without noticing.
-- An answer that ended while the page was loading no longer stays at "Thinking" until the next
-  reload.
-- A message in a connected app is answered also when the app was restarted while the answer was being
-  written.
-- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
-  away, the first question was answered again instead of the second one.
-- An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
-  a chat go to the model as its own calls with their results. They were shown as words of the
-  person, so after some calls a model only announced the next one ("I will delete it") and stopped
-  there.
-- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
-  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
-- Closing a file leads back to the folder it was opened from, not to the first folder.
-- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
-  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
-- The program for Linux also starts on Ubuntu 22.04 and Debian 12.
-- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
-  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
-  behind the card.
-- An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
-  looked at its own files, saving was refused, and the owner only heard that it could not be stored.
-- An assistant that reads the chats of an app can also open the files that were sent there, also from
-  before the app was connected. It saw only their names.
-- A page that is loaded while an answer is written shows the answer from its first word.
-- What an assistant asks a tool or an app for is read the way the tool declares it, before you are
-  asked for permission: a number written as text counts, and a call that could only fail goes back to
-  the assistant with what is wrong and where. You no longer see a question or a card for a step that
-  cannot work.
-- Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
-  next answers hidden: those that wait for the same turn are answered in it, and shown there.
-- A message sent right after Mono was started again no longer leaves the chat "working" for ever when the
-  crash had interrupted a task there.
-- Several things asked for at once, such as nine new assistants, no longer end without an answer when
-  a limit stops two of them: the assistant hears of the limit first and says what was done and what
-  was not.
-- Typing works at once after you choose a chat in the search, create an assistant, or answer a card:
-  the cursor is in the message box again, not on the button you pressed or nowhere.
-- An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
-  that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
-  a change that stand beside its id. All of this was refused each time the model tried, so setting
-  up an app by chat ended half done.
-- A change can be taken back and made again: a price that went up, down and up again within ten
-  minutes was refused ("too many approvals"), although each change had been allowed.
 
 ## v0.1.0-rc.3 (2026-12-26)
 
