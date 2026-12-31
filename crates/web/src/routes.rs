@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
 
         let no_release = plugin_install_err(&AdminError::server(
-            "No prebuilt release published yet for AMQStudio/mono-whatsapp".to_owned(),
+            "No prebuilt release published yet for ergatiks/mono-whatsapp".to_owned(),
         ));
         assert_eq!(no_release.status(), StatusCode::NOT_FOUND);
     }

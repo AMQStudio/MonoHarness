@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- `scripts/install.sh` now stops archive downloads only when they stall (`--connect-timeout 15 --speed-limit 1024 --speed-time 60`) instead of after 60 seconds total, and tells an interrupted download apart from a missing archive.
 - Connected-app `from_me` messages are no longer recorded as private-chat senders, so linking or unlinking that chat resolves to the other person instead of returning `AMBIGUOUS_APP` or the bot account (AMQ-81).
 - `GET /api/config` now includes `valve.never_answer`, `valve.always_answer`, and
   `valve.guest_in` in its `valve` projection so the settings UI shows saved entries instead of
@@ -430,6 +431,7 @@
   model, which belongs to the host.
 - An app that was given to an assistant is now linked for that assistant. When Mono itself had it too,
   without a link, the phone was linked to Mono, which then answered the customers.
+- The project now lives at `github.com/ergatiks`, install and update use that address, and copyright and trademarks are now in the name of Ergatik.
 
 ### Plugins
 

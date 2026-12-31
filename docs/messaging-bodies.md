@@ -81,9 +81,9 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 
 ## 5. Chat UX Hygiene
 
-- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
-- **`working_cue` -> native typing indicator**: Gateway (`cues` in `monoharness-gateway`) and `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
-- **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
+- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
+- **`working_cue` -> native typing indicator**: Gateway (`cues` in `monoharness-gateway`) and `monoharness-body-kit` ([`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
+- **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in `monoharness-body-kit` ([`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
 - **Members**: the message of `type: "chat"` that makes a group known may list `members` as `{ "accounts", "name", "phone" }`, so that people who are not in the address book also have a name.
 - **Quotes**: with `quoted_text` say who wrote it in `quoted_from` as `{ "name", "me" }`.
 - **Mentions**: write names, not account numbers, into `text`, and list them in `mentions` as `{ "name", "me" }`, where `me` is the account of the plugin itself. The page shows them apart from the other words.
@@ -94,7 +94,7 @@ The payload of a message is a JSON object. Besides the words (`text`) and what i
 
 ## 6. External Messaging Plugins (`mono-telegram` & `mono-whatsapp`)
 
-Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the AMQStudio org (on screen they are called **Apps**; install them via `mono plugin install` or Settings → Plugins). In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
+Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the ergatiks org (on screen they are called **Apps**; install them via `mono plugin install` or Settings → Plugins). In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
 
 - **`mono-telegram`** (binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).
 - **`mono-whatsapp`** (binary `body-whatsapp`, powered by `whatsapp-rust 0.7`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).

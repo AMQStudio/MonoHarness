@@ -544,7 +544,7 @@ pub async fn update_check_handler(State(_s): State<AppState>) -> Response {
         "latest_version": Value::Null,
         "update_available": false,
         "checked": false,
-        "repository": "AMQStudio/MonoHarness",
-        "releases_url": "https://github.com/AMQStudio/MonoHarness/releases",
+        "repository": "ergatiks/MonoHarness",
+        "releases_url": "https://github.com/ergatiks/MonoHarness/releases",
     }))
 }

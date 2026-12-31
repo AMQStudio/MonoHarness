@@ -240,9 +240,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       try {
         await expect(
-          defaultApiClient.installPlugin({ id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" }),
+          defaultApiClient.installPlugin({ id: "mono-whatsapp", repo: "ergatiks/mono-whatsapp" }),
         ).rejects.toThrow();
-        expect(payloads).toEqual([{ id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" }]);
+        expect(payloads).toEqual([{ id: "mono-whatsapp", repo: "ergatiks/mono-whatsapp" }]);
       } finally {
         vi.unstubAllGlobals();
         localStorage.setItem("mono_mock_api", "1");

@@ -17,10 +17,10 @@ Things we are explicitly **NOT** interested in without prior maintainer approval
 - Broad unrelated refactors or style sweeps
 - Architecture overhauls (Core invariant changes — only the owner changes [`ARCHITECTURE.md`](ARCHITECTURE.md))
 - New auth schemes or bypasses around Valve / Cedar enforcement
-- Re-adding extracted external plugins or SDKs (`AMQStudio/mono-*`) back into this repository
+- Re-adding extracted external plugins or SDKs (`ergatiks/mono-*`) back into this repository
 - Support for additional platforms without an existing maintainer commitment
 
-The primary reason to open a PR is **fixing a bug**. If you want to propose anything from the list above, open an [Issue](https://github.com/AMQStudio/MonoHarness/issues) or [Discussion](https://github.com/AMQStudio/MonoHarness/discussions) first.
+The primary reason to open a PR is **fixing a bug**. If you want to propose anything from the list above, open an [Issue](https://github.com/ergatiks/MonoHarness/issues) or [Discussion](https://github.com/ergatiks/MonoHarness/discussions) first.
 
 ---
 
@@ -126,17 +126,17 @@ If a PR violates a rule, a maintainer will note which rule was broken and how to
 
 If you want changes outside our scope, you are welcome to fork the Apache-2.0 licensed source code.
 
-That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoAgens**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved).
+That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoAgens**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Ergatik** (All Rights Reserved).
 
 - **Personal, educational, or non-commercial forks** (e.g., forking on GitHub to submit PRs, study, or self-host personally) do not need to strip the brand assets, provided you do not imply official affiliation or endorsement.
-- **Commercial redistribution, commercial products, or hosted/SaaS offerings** built from a fork or derivative **must remove the proprietary brand assets, use their own distinct name and logos, and make it unmistakably clear that they are unofficial and not affiliated with Abdul Muqsith (AMQStudio)**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
+- **Commercial redistribution, commercial products, or hosted/SaaS offerings** built from a fork or derivative **must remove the proprietary brand assets, use their own distinct name and logos, and make it unmistakably clear that they are unofficial and not affiliated with Ergatik**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
 
 ---
 
 ## Development Setup
 
 ```bash
-git clone https://github.com/AMQStudio/MonoHarness.git
+git clone https://github.com/ergatiks/MonoHarness.git
 cd MonoHarness
 source "$HOME/.cargo/env"
 

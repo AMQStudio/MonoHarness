@@ -1,11 +1,11 @@
 # MonoHarness installer for native Windows (PowerShell).
 # Usage:
 #   irm https://mono.amqs.net/install.ps1 | iex
-#   irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/ergatiks/MonoHarness/main/scripts/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:MONO_GITHUB_REPO) { $env:MONO_GITHUB_REPO } else { "AMQStudio/MonoHarness" }
+$Repo = if ($env:MONO_GITHUB_REPO) { $env:MONO_GITHUB_REPO } else { "ergatiks/MonoHarness" }
 $InstallDir = if ($env:MONO_INSTALL_DIR) { $env:MONO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "MonoHarness\bin" }
 $SrcDir = if ($env:MONO_SRC_DIR) { $env:MONO_SRC_DIR } else { Join-Path $env:LOCALAPPDATA "MonoHarness\src" }
 $Version = if ($env:MONO_VERSION) { $env:MONO_VERSION } else { "latest" }

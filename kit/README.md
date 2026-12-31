@@ -55,7 +55,7 @@ copies against `web/public/` with their own check tooling.
 ## License
 
 Apache-2.0 — see [`../LICENSE`](../LICENSE) (MonoHarness root).
-Brand assets are AMQStudio marks, outside the software license.
+Brand assets are Ergatik marks, outside the software license.
 
 ## Builds outside this workspace
 

@@ -28,7 +28,7 @@ The marketplace helper module SHALL map supported host `(os, arch)` pairs to the
 When installing a prebuilt release binary, `mono plugin install` SHALL verify a well-formed 64-hex `SHA256SUMS.txt` digest matching the asset against downloaded bytes before extraction, install atomically to `<plugin_bin_dir>/<id>/<binary>` (`0755` on Unix), and update `monoharness.toml`. Any missing manifest, missing entry, malformed digest, or mismatch SHALL abort without installing or building from source.
 
 #### Scenario: Valid SHA256SUMS.txt installs plugin atomically
-- **WHEN** `mono plugin install --repo AMQStudio/mono-telegram --id telegram` downloads the target archive and a matching `SHA256SUMS.txt` entry
+- **WHEN** `mono plugin install --repo ergatiks/mono-telegram --id telegram` downloads the target archive and a matching `SHA256SUMS.txt` entry
 - **THEN** the extracted `body-telegram` binary is installed to the plugin directory with mode `0755`, `[plugins.telegram]` points to that path, and provenance is reported as `github`.
 
 #### Scenario: Missing manifest, missing asset entry, or tampered bytes fail closed

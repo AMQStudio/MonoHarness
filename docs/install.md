@@ -14,7 +14,7 @@ before running `cargo build --release` when Node.js is available.
 On Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/ergatiks/MonoHarness/main/scripts/install.ps1 | iex
 ```
 
 ## Build from source

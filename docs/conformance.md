@@ -103,7 +103,7 @@ The `mock_body` test fixture provides `good` plus 12 deliberately broken modes, 
 
 ## 5. Clean-Room External Adapter Proof (`examples/cleanroom-body`)
 
-The `cleanroom-body` example implements a minimal external Waist-2 body (`331` lines) using **only** `monoharness-body-sdk` (from [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)), `serde`, and `serde_json` (without depending on internal workspace crates).
+The `cleanroom-body` example implements a minimal external Waist-2 body (`331` lines) using **only** `monoharness-body-sdk` (from [`ergatiks/mono-sdk`](https://github.com/ergatiks/mono-sdk)), `serde`, and `serde_json` (without depending on internal workspace crates).
 
 Build and verify:
 

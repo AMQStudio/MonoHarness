@@ -375,7 +375,7 @@ mod online_marketplace_mock_tests {
 
         let mut api_routes = HashMap::new();
         api_routes.insert(
-            "/repos/AMQStudio/mono-telegram/releases/tags/v0.1.0".to_owned(),
+            "/repos/ergatiks/mono-telegram/releases/tags/v0.1.0".to_owned(),
             (
                 200,
                 "application/json".to_owned(),
@@ -392,7 +392,7 @@ mod online_marketplace_mock_tests {
                 "plugin",
                 "install",
                 "--repo",
-                "AMQStudio/mono-telegram",
+                "ergatiks/mono-telegram",
                 "--bin",
                 "body-telegram",
                 "--version",
@@ -410,7 +410,7 @@ mod online_marketplace_mock_tests {
         assert_eq!(installed["id"], "telegram");
         assert_eq!(installed["source"], "github");
         assert_eq!(installed["integrity"], "sha256-verified");
-        assert_eq!(installed["repo"], "AMQStudio/mono-telegram");
+        assert_eq!(installed["repo"], "ergatiks/mono-telegram");
         assert_eq!(installed["version"], "v0.1.0");
 
         let expected_bin = bin_root.join("telegram").join("body-telegram");
@@ -467,7 +467,7 @@ mod online_marketplace_mock_tests {
         .to_string();
         let mut api_routes_missing = HashMap::new();
         api_routes_missing.insert(
-            "/repos/AMQStudio/mono-telegram/releases/tags/v0.1.0".to_owned(),
+            "/repos/ergatiks/mono-telegram/releases/tags/v0.1.0".to_owned(),
             (
                 200,
                 "application/json".to_owned(),
@@ -526,7 +526,7 @@ mod online_marketplace_mock_tests {
         .to_string();
         let mut api_routes_bad = HashMap::new();
         api_routes_bad.insert(
-            "/repos/AMQStudio/mono-telegram/releases/tags/v0.1.0".to_owned(),
+            "/repos/ergatiks/mono-telegram/releases/tags/v0.1.0".to_owned(),
             (200, "application/json".to_owned(), release_bad.into_bytes()),
         );
         let api_bad = MockHttpServer::start(api_routes_bad);

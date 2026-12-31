@@ -357,8 +357,8 @@ export const mockPlugins: PluginInfo[] = [
 ];
 
 export const mockMarketplace: MarketplaceEntry[] = [
-  { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram" },
-  { id: "mono-web-search", name: "Web Search", description: "Search capability", repo: "AMQStudio/mono-web-search" },
+  { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "ergatiks/mono-telegram" },
+  { id: "mono-web-search", name: "Web Search", description: "Search capability", repo: "ergatiks/mono-web-search" },
 ];
 
 export const mockApprovals: Approval[] = [
