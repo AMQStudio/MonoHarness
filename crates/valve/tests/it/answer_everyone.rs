@@ -116,10 +116,10 @@ fn some_people_are_never_answered() {
         refusal(&v.inbound(&mut p)).is_none()
     };
     // The number as it is written at home, in full, the name the person writes under, or a group.
-    for entry in ["080000000960", "+62 80000000960", "lina", "RT 04 guyub"] {
+    for entry in ["080000000960", "+62 800-0000-0960", "lina", "RT 04 guyub"] {
         assert!(!answered(entry, "Lina (istri)"), "{entry}");
     }
-    for entry in ["080000000961", "2960", "Lin", "", "Guyub"] {
+    for entry in ["080000000961", "0960", "Lin", "", "Guyub"] {
         assert!(answered(entry, "Lina"), "{entry}");
     }
 }
@@ -154,10 +154,10 @@ fn an_answer_that_is_being_written_stops_when_its_reader_is_blocked() {
         }
     };
     let guest = "guest_225a3a903b634d00";
-    assert!(sent(&["080000000961"], guest));
-    assert!(!sent(&["080000000960"], guest));
+    assert!(sent(&["0800-0000-0961"], guest));
+    assert!(!sent(&["0800-0000-0960"], guest));
     assert!(
-        sent(&["080000000960"], "per_owner"),
+        sent(&["0800-0000-0960"], "per_owner"),
         "the owner may write"
     );
 }
@@ -766,7 +766,7 @@ fn never_answer_matches_sender_phone_in_groups_without_matching_short_or_partial
         real
     };
 
-    for entry in ["6280000000960", "080000000960", "+62 80000000960"] {
+    for entry in ["6280000000960", "080000000960", "+62 800-0000-0960"] {
         assert!(
             !answered(entry, "+6280000000960"),
             "never_answer entry {entry} must match sender_phone +6280000000960"
@@ -779,9 +779,9 @@ fn never_answer_matches_sender_phone_in_groups_without_matching_short_or_partial
 
     for entry in [
         "",
-        "2960",
-        "1242960",
-        "08511124",
+        "0960",
+        "0000960",
+        "08000000",
         "08000000096",
         "080000000961",
         "880000000960",
