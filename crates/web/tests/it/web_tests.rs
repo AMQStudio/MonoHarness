@@ -305,6 +305,33 @@ async fn souls_sessions_chat_and_messages_roundtrip() {
     );
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    // `/api/souls` `usage.tokens_today` reads the same tracker as `/api/usage?soul_id=`.
+    let r = json_req("GET", "/api/souls", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let souls_v: Value = serde_json::from_str(&body).expect("souls json");
+    let default_tokens = souls_v["souls"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s["soul_id"] == "soul" || s["id"] == "soul")
+        })
+        .and_then(|s| s["usage"]["tokens_today"].as_u64())
+        .expect("default soul tokens_today");
+    let r = json_req("GET", "/api/usage?soul_id=soul", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let usage_v: Value = serde_json::from_str(&body).expect("usage json");
+    assert_eq!(
+        Some(default_tokens),
+        usage_v["budget"]["used"].as_u64(),
+        "souls.usage.tokens_today must match /api/usage budget.used: souls={souls_v} usage={usage_v}"
+    );
+    assert!(
+        default_tokens > 0,
+        "expected tokens_today > 0 after a chat turn: usage={usage_v}"
+    );
     drop(env.rt);
 }
 
@@ -3623,5 +3650,39 @@ async fn config_get_returns_every_editable_config_key_including_valve_lists() {
             }
         }
     }
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_plugin_without_messaging_is_not_classified_as_messaging_or_listed_as_contact() {
+    let extra = r#"
+[plugins.alpha-tool]
+enabled = true
+kind = "capability"
+command = "monoharness-alpha-tool-nonexistent"
+
+[plugins.chat-bridge]
+enabled = true
+kind = "adapter"
+command = "monoharness-chat-bridge-nonexistent"
+"#;
+    let env = boot_with_config(extra).await;
+    assert!(
+        !env.state.owner.is_messaging_plugin("alpha-tool"),
+        "capability plugin without channel or pairing must not be treated as messaging"
+    );
+    assert!(
+        env.state.owner.is_messaging_plugin("chat-bridge"),
+        "adapter plugin must be treated as messaging"
+    );
+    let r = json_req("GET", "/api/conversations", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("conversations json");
+    let other = v["other"].as_array().expect("other array");
+    assert!(
+        !other.iter().any(|c| c["plugin"] == "alpha-tool"),
+        "non-messaging tool plugin must not appear as a contact group: {v}"
+    );
     drop(env.rt);
 }

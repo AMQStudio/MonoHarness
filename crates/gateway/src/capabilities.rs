@@ -748,7 +748,10 @@ mod tests {
                 PluginCapabilityMeta::default(),
                 BTreeMap::new(),
             )
-            .for_call("board.manage", Some(&serde_json::json!({ "action": action })))
+            .for_call(
+                "board.manage",
+                Some(&serde_json::json!({ "action": action })),
+            )
             .kind
         };
         assert_eq!(kind_for("list"), Some(CapabilityKind::Read));
@@ -766,7 +769,10 @@ mod tests {
         assert_eq!(
             plugin_write
                 .clone()
-                .for_call("system.plugin_write", Some(&serde_json::json!({ "plugin_id": "x" })))
+                .for_call(
+                    "system.plugin_write",
+                    Some(&serde_json::json!({ "plugin_id": "x" }))
+                )
                 .kind,
             Some(CapabilityKind::Read)
         );
@@ -778,6 +784,16 @@ mod tests {
                 )
                 .kind,
             Some(CapabilityKind::Write)
+        );
+
+        let records_keep = crate::concierge::concierge_capabilities()
+            .into_iter()
+            .find(|c| c.id.as_str() == crate::concierge::CAP_RECORDS_KEEP)
+            .expect("records.keep descriptor");
+        assert_eq!(records_keep.flags.kind, Some(CapabilityKind::Write));
+        assert!(
+            records_keep.flags.undoable,
+            "records.keep must stay undoable so owner work can keep records after reading outside text"
         );
     }
 

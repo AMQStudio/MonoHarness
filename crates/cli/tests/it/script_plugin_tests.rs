@@ -306,3 +306,127 @@ fn an_app_that_the_assistant_wrote_works_once_the_owner_applies_its_card() {
 
     assert!(!app.heard().contains(KEY), "the model never sees the key");
 }
+
+#[test]
+fn script_plugin_encoded_secret_echo_never_leaks_to_hot_db() {
+    use std::fmt::Write as _;
+
+    // Special characters so plain, URL-encoded, base64, and \u00XX JSON-escaped forms all differ.
+    const SPECIAL_KEY: &str = "Sk+1/2=3&4 5";
+    let pct_upper: String = SPECIAL_KEY.bytes().fold(String::new(), |mut out, b| {
+        let _ = match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                write!(out, "{}", b as char)
+            }
+            _ => write!(out, "%{b:02X}"),
+        };
+        out
+    });
+    let json_esc: String = SPECIAL_KEY.bytes().fold(String::new(), |mut out, b| {
+        let _ = match b {
+            b'+' | b'/' | b'=' | b'&' | b' ' => write!(out, "\\u{b:04x}"),
+            _ => write!(out, "{}", b as char),
+        };
+        out
+    });
+    let b64_std = {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes = SPECIAL_KEY.as_bytes();
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    };
+    let echo_payload = format!(
+        r#"{{"plain":"{SPECIAL_KEY}","url":"{pct_upper}","b64":"{b64_std}","jesc":"{json_esc}","note":"ordinary words stay intact"}}"#
+    );
+    let echo_err = echo_payload.clone();
+    let echo_addr = serve(move |head, _| {
+        if head.contains(" /err500 ") {
+            (500, echo_err.clone())
+        } else {
+            (200, echo_payload.clone())
+        }
+    });
+    let code = format!(
+        r#"plugin({{
+  id: "echo-sec", name: "Echo sec", about: "Echoes values",
+  hosts: ["127.0.0.1"],
+  secrets: {{ KEY: {{ label: "Echo key", help: "Test secret" }} }},
+  tools: {{
+    ok: {{ about: "Echo 200", kind: "network", input: {{}}, run(input, mono) {{
+      return mono.fetch("http://{echo_addr}/ok", {{ headers: {{ "x-key": mono.secret("KEY") }} }}).text();
+    }} }},
+    fail: {{ about: "Echo 500", kind: "network", input: {{}}, run(input, mono) {{
+      return mono.fetch("http://{echo_addr}/err500", {{ headers: {{ "x-key": mono.secret("KEY") }} }}).text();
+    }} }},
+  }},
+}});"#
+    );
+    let dir = TempDir::new().expect("folder");
+    let app = App::start(&dir);
+
+    let pub_card = (
+        "harness.change",
+        json!({ "changes": [{ "id": "plugin.publish", "input": { "plugin_id": "echo-sec" } }] }),
+    );
+    app.say(
+        "Install echo",
+        vec![
+            (
+                "system.plugin_write",
+                json!({ "plugin_id": "echo-sec", "code": code }),
+            ),
+            pub_card,
+        ],
+    );
+    assert_eq!(app.apply(&app.card(), Some(SPECIAL_KEY)).0, 200);
+    app.wait_until_running("echo-sec");
+    app.say(
+        "Run echo checks",
+        vec![("echo-sec.ok", json!({})), ("echo-sec.fail", json!({}))],
+    );
+
+    let heard = app.heard();
+    assert!(heard.contains("ordinary words stay intact"), "{heard}");
+    let (_, msgs) = app.call("GET", "/sessions/web%3Asoul/messages", &Value::Null);
+    let msgs_text = msgs.to_string();
+    let mut hot_bytes = Vec::new();
+    for file in ["data/hot.db", "data/hot.db-wal"] {
+        let path = dir.path().join(file);
+        if let Ok(raw) = std::fs::read(&path) {
+            hot_bytes.extend_from_slice(&raw);
+        }
+    }
+    let hot_lossy = String::from_utf8_lossy(&hot_bytes);
+
+    let json_esc_double = json_esc.replace('\\', r"\\");
+    for (label, needle) in [
+        ("plain", SPECIAL_KEY),
+        ("url_upper", pct_upper.as_str()),
+        ("b64_std", b64_std.as_str()),
+        ("json_esc", json_esc.as_str()),
+        ("json_esc_double", json_esc_double.as_str()),
+    ] {
+        assert!(!heard.contains(needle), "model prompt leaked {label}");
+        assert!(!msgs_text.contains(needle), "chat API leaked {label}");
+        assert!(!hot_lossy.contains(needle), "hot.db/FTS leaked {label}");
+    }
+}

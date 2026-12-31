@@ -102,3 +102,94 @@ jobs:
       - name: Release binary size breakdown (monoharness-cli)
         run: |
           cargo bloat --release -p monoharness-cli --crates -n 25
+
+  release-bug-bank:
+    name: Cross-Binary Release Bug Bank (WA & TG simulators)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: MonoHarness
+          persist-credentials: false
+
+      # Plugins reference ../mono-sdk via Cargo path dependencies.
+      # Pinned to the public main commits verified after the release-fix PRs:
+      # - mono-sdk: 82d05921 (latest public main)
+      # - mono-whatsapp: a5eb27c9 (PR #5: clean shutdown, fake-phone backoff, disconnect certainty)
+      # - mono-telegram: 11175135 (PR #7: clean shutdown with held getUpdates, disconnect certainty)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ergatiks/mono-sdk
+          ref: 82d05921c54bac56455ccb758eb547bf92ede0f1
+          path: mono-sdk
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ergatiks/mono-whatsapp
+          ref: a5eb27c909dd6d05e543e735b6b0e5fcb842b70b
+          path: mono-whatsapp
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ergatiks/mono-telegram
+          ref: 11175135085c33d95c164aaa2235fda2a7829603
+          path: mono-telegram
+          persist-credentials: false
+
+      - name: Install Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Build embedded Web SPA bundle
+        working-directory: MonoHarness/web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install system dependencies (cvc5, mold, clang)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang mold cvc5
+
+      - name: Configure fast linker (mold)
+        run: |
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            MonoHarness
+            mono-whatsapp
+            mono-telegram
+
+      - name: Build monoharness, body-whatsapp (fake-phone), and body-telegram
+        run: |
+          cargo build --locked --manifest-path MonoHarness/Cargo.toml -p monoharness-cli
+          cargo build --locked --manifest-path mono-whatsapp/Cargo.toml --features fake-phone
+          cargo build --locked --manifest-path mono-telegram/Cargo.toml
+
+      - name: Run cross-binary release bug bank (strict CI mode)
+        run: |
+          python3 -u MonoHarness/scripts/release-bugs/test_release_bugs.py \
+            --monoharness MonoHarness/target/debug/monoharness \
+            --wa-bin mono-whatsapp/target/debug/body-whatsapp \
+            --tg-bin mono-telegram/target/debug/body-telegram \
+            --ci \
+            --json-out release-bugs-results.json
+
+      - name: Upload release bug bank results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-bug-bank-results
+          path: release-bugs-results.json
+          retention-days: 14
