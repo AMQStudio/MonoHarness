@@ -4,7 +4,17 @@ use super::*;
 pub(super) async fn handle_skill_read(
     owner: &GatewayOwner,
     payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
 ) -> (ReceiptOutcome, Option<String>, Value) {
+    let Some(caller_soul_id) = prov.map(|p| p.soul_id.trim()).filter(|s| !s.is_empty()) else {
+        return refuse(
+            "FORBIDDEN",
+            json!({
+                "code": "FORBIDDEN",
+                "message": "skill.read requires verified caller provenance",
+            }),
+        );
+    };
     let args = match parse_optional_json_object(payload) {
         Ok(m) => m,
         Err(msg) => return invalid_params(&msg),
@@ -21,8 +31,8 @@ pub(super) async fn handle_skill_read(
             json!({ "code": "INVALID_PARAMS", "message": "missing string param 'slug'" }),
         );
     };
-    let soul_id = args.get("soul_id").and_then(Value::as_str);
-    match owner.skills_read(slug, soul_id).await {
+    // Caller identity comes strictly from verified provenance; ignore any `soul_id` argument.
+    match owner.skills_read(slug, Some(caller_soul_id)).await {
         Ok(skill) => done(json!({
             "ok": true,
             "skill": skill,
@@ -226,11 +236,31 @@ pub(super) fn handle_interaction_request(
                 );
             };
             let key = key.strip_prefix("env.").unwrap_or(key);
-            if section != "provider" && !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
+            if section == "provider" {
+                let known = owner
+                    .registry_view()
+                    .is_some_and(|r| r.provider(key).is_some());
+                if !known {
+                    return refuse(
+                        "UNSUPPORTED_SECRET",
+                        json!({
+                            "code": "UNSUPPORTED_SECRET",
+                            "message": format!(
+                                "unknown provider '{key}'. Use section \"env\" for environment keys, or for a plugin key write and publish the plugin (harness.change plugin.publish) so its card asks for the key."
+                            ),
+                        }),
+                    );
+                }
+            } else if let Err(err) = crate::owner::check_secret_target(&section, key) {
                 return refuse(
-                    "INVALID_SECRET_KEY",
-                    json!({ "code": "INVALID_SECRET_KEY", "message": "'key' is the name of a secret, such as SERVICE_API_KEY: letters, digits and _ only" }),
+                    "UNSUPPORTED_SECRET",
+                    json!({
+                        "code": "UNSUPPORTED_SECRET",
+                        "message": format!(
+                            "{}. Use section \"env\" for environment keys, or for a plugin key write and publish the plugin (harness.change plugin.publish) so its card asks for the key.",
+                            err.message
+                        ),
+                    }),
                 );
             }
             crate::interactions::InteractionKind::SecretInput {
@@ -443,4 +473,100 @@ pub(super) async fn build_plugin_status_row(
         row["who_is_answered"] = json!(owner.who_is_answered());
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn secret_input_refuses_unsupported_target_before_opening_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).expect("data_dir");
+        let cfg_path = dir.path().join("monoharness.toml");
+        let secrets_path = dir.path().join("secrets.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "version = 1\ndata_dir = {:?}\n",
+                data_dir.display().to_string()
+            ),
+        )
+        .expect("config");
+        std::fs::write(&secrets_path, "").expect("secrets");
+        let cfg = crate::config::load_config_file(&cfg_path, &secrets_path).expect("load config");
+        let secrets = monoharness_reason::ProviderSecrets::default();
+        let rt = crate::runtime::GatewayRuntime::start(
+            cfg.clone(),
+            &secrets,
+            || Ok(monoharness_core::MemStore::new()),
+            monoharness_core::CoreConfig::default(),
+            monoharness_core::NoopDoors,
+            crate::runtime::GatewayOptions {
+                clock: std::sync::Arc::new(crate::clock::SystemClock::new()),
+                provider: Some(std::sync::Arc::new(
+                    monoharness_reason::ScriptedModelProvider::new(),
+                )),
+                diagnostics: crate::DiagnosticSink::new(&secrets),
+                cues: crate::CueRecorder::new(),
+                seams: crate::GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
+            },
+        )
+        .await
+        .expect("start gateway");
+        let handle = rt.handle();
+        let runlog = crate::runlog::RunLog::new(
+            std::sync::Arc::clone(handle.clock()),
+            handle.diagnostics().clone(),
+            None,
+        );
+        let supervisor = crate::supervisor::PluginSupervisor::new(
+            handle.clone(),
+            crate::plugins::PluginEnvContext {
+                config_dir: None,
+                data_dir: Some(data_dir.clone()),
+                rbac_enabled: false,
+                plugin_env: Default::default(),
+            },
+            std::sync::Arc::clone(handle.clock()),
+            runlog.clone(),
+            crate::supervisor::RestartPolicy::default(),
+            cfg.effective_plugins(),
+        );
+        let owner = GatewayOwner::new(crate::owner::OwnerParams {
+            handle,
+            supervisor,
+            runlog,
+            mode: crate::OwnerMode::Serve,
+            config: cfg,
+            config_path: cfg_path,
+            secrets_path,
+            data_dir,
+            owner_actor: ActorId::new("per_owner"),
+        });
+
+        let payload = serde_json::to_vec(&json!({
+            "kind": "secret_input",
+            "title": "Kunci rahasia stok toko",
+            "prompt": "Masukkan kunci",
+            "section": "top",
+            "key": "STOK_KEY"
+        }))
+        .expect("json");
+        let (outcome, code, detail) = handle_interaction_request(&owner, &payload);
+        assert_eq!(outcome, ReceiptOutcome::Refused, "detail={detail}");
+        assert_eq!(code.as_deref(), Some("UNSUPPORTED_SECRET"));
+        let msg = detail["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("publish"),
+            "expected guidance to publish plugin: {msg}"
+        );
+        assert!(
+            owner.interactions().list().is_empty(),
+            "no card should open"
+        );
+    }
 }

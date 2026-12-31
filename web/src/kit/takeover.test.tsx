@@ -29,6 +29,8 @@ function makeTakeover(over: Partial<TakeoverState> = {}): TakeoverState {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date("2026-12-29T12:00:00.000Z"));
   localStorage.clear();
   localStorage.setItem("mono_mock_api", "1");
   useStore.setState({

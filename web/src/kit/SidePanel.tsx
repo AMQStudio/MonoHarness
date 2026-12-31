@@ -211,7 +211,7 @@ export const SidePanel = memo(function SidePanel({ customTabs }: { customTabs?: 
       {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={MIN_PANEL} keep={CHAT_MIN + leftOccupied} onDrag={(w) => dragPane("--right-w", w)} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
       <div className="flex h-[60px] shrink-0 items-center gap-1.5 px-2.5 max-md:pr-[calc(10px+env(safe-area-inset-right,0px))] max-md:pl-[calc(10px+env(safe-area-inset-left,0px))]">
         {phone ? <IconButton label={t.backToChat} className="mono-glass size-11 text-fg2 hover:text-fg" onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
-        <Tabs className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
+        <Tabs compact className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto max-md:pb-[env(safe-area-inset-bottom,0px)] md:rounded-b-3xl">

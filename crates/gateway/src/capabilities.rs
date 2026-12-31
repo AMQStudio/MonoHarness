@@ -67,11 +67,27 @@ impl CapabilityText {
                 | "tool.describe"
                 | "task.start"
                 | "task.report"
+                | "system.config_inspect"
+                | "system.status_diagnose"
+                | "system.subscription_info"
+                | "harness.state"
+        );
+        let writes = matches!(
+            id,
+            "harness.change"
+                | "records.keep"
+                | "owner.tell"
+                | "assistant.ask"
+                | "assistant.hand_over"
+                | "board.manage"
+                | "chat.speak"
+                | "chat.send_media"
         );
         Self {
             context_default,
-            // Its card is the consent, so only the words call it a change.
-            kind: if id == "harness.change" {
+            // Display/work-summary kind: every tool that stores, changes, or sends something
+            // counts as a change even when approval gating keeps its own descriptor flags.
+            kind: if writes {
                 Some(CapabilityKind::Write)
             } else {
                 kind.or(reads.then_some(CapabilityKind::Read))
@@ -141,7 +157,15 @@ impl CapabilityText {
         }
         // Looking something up with a tool that can also change it is no change.
         let looks = matches!(action, Some("list" | "status" | "discover" | "inspect"));
-        if looks && self.kind.is_some() && (id.starts_with("system.") || id == "board.manage") {
+        let reads_draft = id == "system.plugin_write"
+            && arguments.is_some_and(|a| {
+                a.get("code").is_none_or(serde_json::Value::is_null)
+                    && a.get("edits")
+                        .is_none_or(|e| e.is_null() || e.as_array().is_some_and(Vec::is_empty))
+            });
+        if (reads_draft || (looks && (id.starts_with("system.") || id == "board.manage")))
+            && self.kind.is_some()
+        {
             self.kind = Some(CapabilityKind::Read);
         }
         self
@@ -708,5 +732,91 @@ mod tests {
             .kind,
             Some(CapabilityKind::Read)
         );
+    }
+
+    #[test]
+    fn board_manage_descriptor_marks_mutations_as_write_and_list_as_read() {
+        let desc = crate::concierge::concierge_capabilities()
+            .into_iter()
+            .find(|c| c.id.as_str() == crate::concierge::CAP_BOARD_MANAGE)
+            .expect("board.manage descriptor");
+        let kind_for = |action: &str| {
+            CapabilityText::new(
+                "board.manage",
+                desc.flags.kind,
+                None,
+                PluginCapabilityMeta::default(),
+                BTreeMap::new(),
+            )
+            .for_call("board.manage", Some(&serde_json::json!({ "action": action })))
+            .kind
+        };
+        assert_eq!(kind_for("list"), Some(CapabilityKind::Read));
+        assert_eq!(kind_for("add"), Some(CapabilityKind::Write));
+        assert_eq!(kind_for("update"), Some(CapabilityKind::Write));
+        assert_eq!(kind_for("remove"), Some(CapabilityKind::Write));
+
+        let plugin_write = CapabilityText::new(
+            "system.plugin_write",
+            Some(CapabilityKind::Write),
+            None,
+            PluginCapabilityMeta::default(),
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            plugin_write
+                .clone()
+                .for_call("system.plugin_write", Some(&serde_json::json!({ "plugin_id": "x" })))
+                .kind,
+            Some(CapabilityKind::Read)
+        );
+        assert_eq!(
+            plugin_write
+                .for_call(
+                    "system.plugin_write",
+                    Some(&serde_json::json!({ "plugin_id": "x", "code": "export default {}" })),
+                )
+                .kind,
+            Some(CapabilityKind::Write)
+        );
+    }
+
+    #[test]
+    fn every_mutating_or_sending_capability_counts_as_write_in_work_summary() {
+        let kind_of = |id: &str| {
+            CapabilityText::new(
+                id,
+                Some(CapabilityKind::Read),
+                None,
+                PluginCapabilityMeta::default(),
+                BTreeMap::new(),
+            )
+            .kind
+        };
+        for id in [
+            "records.keep",
+            "owner.tell",
+            "assistant.ask",
+            "assistant.hand_over",
+            "harness.change",
+            "board.manage",
+            "chat.speak",
+            "chat.send_media",
+        ] {
+            assert_eq!(kind_of(id), Some(CapabilityKind::Write), "{id}");
+        }
+        for id in [
+            "records.read",
+            "chats.read",
+            "memory.search",
+            "skill.read",
+            "receipt.read",
+            "system.config_inspect",
+            "system.status_diagnose",
+            "system.subscription_info",
+            "harness.state",
+        ] {
+            assert_eq!(kind_of(id), Some(CapabilityKind::Read), "{id}");
+        }
     }
 }

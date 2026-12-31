@@ -212,7 +212,7 @@ export function Chat(props: { onShare?: (req: ShareRequest) => Promise<ShareResu
           data-chat-stage=""
           data-leaving={phone ? stay.leaving : undefined}
           data-still={stay.still}
-          className="mono-chat-stage pointer-events-auto relative h-full w-full max-md:fixed max-md:inset-0"
+          className="mono-chat-stage pointer-events-auto relative h-full w-full overflow-clip max-md:fixed max-md:inset-0"
         >
           <Conversation onShare={props.onShare} displayPlace={displayPlace} />
         </div>
@@ -500,11 +500,11 @@ const Conversation = memo(function Conversation({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <main tabIndex={-1} style={tint(activeSoul)} className="mono-who absolute inset-0 flex min-w-0 flex-col overflow-hidden outline-none" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
+        <main tabIndex={-1} style={tint(activeSoul)} className="mono-who absolute inset-0 flex min-w-0 flex-col overflow-clip outline-none" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
           <div ref={headerWrapRef} className="pointer-events-none absolute inset-x-0 top-0 z-20">
             <ChatHeader canShare={Boolean(onShare)} displayPlace={displayPlace} />
             {error ? (
-              <div role="alert" style={phone ? undefined : { paddingLeft: "calc(var(--settled-l, 0px) + 16px)", paddingRight: "calc(var(--settled-r, 0px) + 16px)" }} className="mono-pane-center pointer-events-auto shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
+              <div role="alert" style={phone ? undefined : { paddingLeft: "calc(var(--settled-l, 0px) + 16px)", paddingRight: "calc(var(--settled-r, 0px) + 16px)" }} className="mono-edge-left pointer-events-auto shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
                 {error}
               </div>
             ) : null}
@@ -593,14 +593,16 @@ const Conversation = memo(function Conversation({
                 style={{ marginRight: "var(--vp-r, 0px)" }}
               >
                 <div aria-hidden="true" className="mono-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-[calc(100%+18px)]" />
-                <div className="mono-pane-center relative">
+                <div
+                  className="mono-pane-center relative mx-auto w-full"
+                  style={{ maxWidth: "min(744px, calc(var(--chat-w, 776px) - 32px))" }}
+                >
                   <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
                   <div
                     data-testid="chat-composer-dropzone"
                     data-glide="composer"
-                    style={{ maxWidth: "min(744px, calc(var(--chat-w, 776px) - 32px))" }}
                     className={cn(
-                      "pointer-events-auto mx-auto w-full rounded-3xl border-2 border-dashed transition-[opacity,border-color]",
+                      "pointer-events-auto w-full rounded-3xl border-2 border-dashed transition-[opacity,border-color]",
                       dragMode === "artifact" && "border-accent",
                       dragMode === "files" && "border-borderstrong",
                       !dragMode && "border-transparent",

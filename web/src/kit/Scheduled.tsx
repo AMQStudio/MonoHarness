@@ -43,7 +43,7 @@ export function Scheduled() {
   const edited = schedules.find((s) => s.id === editing);
   return (
     <div className="relative h-full min-w-0 flex-1 max-md:fixed max-md:inset-0 max-md:z-20">
-      <div data-chat-stage className="mono-chat-stage relative h-full w-full">
+      <div data-chat-stage className="mono-chat-stage relative h-full w-full overflow-clip">
         <main className="thin-scroll absolute inset-0 overflow-y-auto" aria-label={t.scheduled} data-testid="scheduled-page">
           <div className="mono-pane-center mx-auto w-full px-4 py-6 max-md:pt-[calc(18px+env(safe-area-inset-top,0px))] max-md:pr-[calc(16px+env(safe-area-inset-right,0px))] max-md:pb-[calc(96px+env(safe-area-inset-bottom,0px))] max-md:pl-[calc(16px+env(safe-area-inset-left,0px))] md:py-10" style={{ maxWidth: "min(720px, var(--chat-w, 720px))" }}>
             {phone ? null : <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={() => close(null)}><ArrowLeft aria-hidden="true" />{t.backToChat}</Button>}

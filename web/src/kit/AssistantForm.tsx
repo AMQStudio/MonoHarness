@@ -39,7 +39,8 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
   const [look, setLook] = useState(() => (editing ? lookOf(editing) : freeLook(useStore.getState().souls)));
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const patch = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const [error, setError] = useState<string | null>(null);
+  const patch = (key: keyof typeof form) => (e: { target: { value: string } }) => { setError(null); setForm((f) => ({ ...f, [key]: e.target.value })); };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -56,9 +57,13 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
       if (!saved) return;
       toast("ok", t.saved);
     } else {
-      const soul = await createSoul(body);
+      setError(null);
+      const { soul, error: err } = await createSoul(body);
       setBusy(false);
-      if (!soul) return;
+      if (!soul) {
+        setError(err ?? t.errorGeneric);
+        return;
+      }
       await selectSession(`web:${soul.id}`);
     }
     onClose();
@@ -83,6 +88,7 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
           </div>
         </div>
       ) : null}</Reveal>
+      {error ? <p role="alert" data-testid="bot-form-error" className="text-sm text-err">{error}</p> : null}
       <Reveal>{confirmDelete ? null : (
         <div className="flex flex-wrap items-center justify-end gap-2">
           {editing && !editing.is_default ? <Button variant="destructive" className="mr-auto" onClick={() => setConfirmDelete(true)}>{t.deleteBot}</Button> : null}

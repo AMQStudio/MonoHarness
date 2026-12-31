@@ -51,7 +51,8 @@ function Try-InstallPrebuilt {
         }
         if (-not $tag) {
             try {
-                $releases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ "User-Agent" = "MonoHarness-Installer" } -TimeoutSec 10)
+                $releasesRaw = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ "User-Agent" = "MonoHarness-Installer" } -TimeoutSec 10
+                $releases = @($releasesRaw | ForEach-Object { $_ })
                 $live = @($releases | Where-Object { -not $_.draft -and $_.tag_name })
                 $chosen = ($live | Where-Object { -not $_.prerelease } | Select-Object -First 1)
                 if (-not $chosen) {
@@ -180,6 +181,8 @@ if ($FromSource -or -not (Try-InstallPrebuilt)) {
     Install-FromSource
 }
 
-Add-ToUserPath $InstallDir
+if ($env:MONO_NO_PATH_UPDATE -ne "1") {
+    Add-ToUserPath $InstallDir
+}
 Write-Host ""
 Write-Info "Done! Open a new terminal and run 'mono' (or 'monoharness'), or 'mono update' anytime to upgrade."

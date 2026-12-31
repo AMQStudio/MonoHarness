@@ -262,6 +262,8 @@ struct TurnRecord {
     park_since: Option<(u64, ParkReason)>,
     /// It has waited for something, so another turn of its chat may run beside it.
     waited: bool,
+    /// Person message id that a director-woken turn answers (has no `turn_id` on its percept).
+    asked_id: Option<u64>,
     /// Its view is in the event log.
     stored: bool,
     waiting_user_ms: u64,
@@ -1376,6 +1378,7 @@ impl ActiveTurnRegistry {
             pending_error: None,
             park_since: None,
             waited: false,
+            asked_id: None,
             stored: false,
             waiting_user_ms: 0,
             waiting_background_ms: 0,
@@ -1639,18 +1642,35 @@ impl ActiveTurnRegistry {
         })
     }
 
+    /// Records the person message id that a director-woken turn is answering.
+    pub fn set_asked_id(&self, turn_id: &str, asked_id: u64) {
+        if let Some(rec) = self.lock().turns.get_mut(turn_id) {
+            rec.asked_id = Some(asked_id);
+        }
+    }
+
+    /// The person message id that a director-woken turn is answering, if any.
+    #[must_use]
+    pub fn asked_id(&self, turn_id: &str) -> Option<u64> {
+        self.lock().turns.get(turn_id)?.asked_id
+    }
+
     /// What the client was shown of an ended turn, ready to be stored; `None` while it runs.
     #[must_use]
     pub fn ended_view(&self, turn_id: &str) -> Option<Value> {
         let inner = self.lock();
         let rec = inner.turns.get(turn_id)?;
         rec.status.is_terminal().then(|| {
-            json!({
+            let mut view = json!({
                 "started_at_ms": rec.started_at_ms,
                 "finished_at_ms": rec.finished_at_ms,
                 "waited": rec.waited,
                 "events": rec.compact_events(),
-            })
+            });
+            if let Some(asked_id) = rec.asked_id {
+                view["asked_id"] = json!(asked_id);
+            }
+            view
         })
     }
 

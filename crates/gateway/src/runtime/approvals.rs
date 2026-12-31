@@ -242,7 +242,14 @@ pub(super) fn handle_resolve_approval(
         return false;
     };
     let now = ctx.clock.now();
-    let (used, _limit) = soul.budget.snapshot(now);
+    let valve_limit = ctx
+        .base_config
+        .model
+        .daily_token_budget
+        .into_iter()
+        .chain(soul.budget.snapshot(now).1)
+        .min();
+    let used = super::dispatch::valve_budget_used(&ctx.budget, &soul.budget, valve_limit, now);
     let (soul_caps, _) = soul_capability_view(ctx, soul_id);
     soul.doors
         .sync_runtime_state(soul.core.state().last_seq, now, used, &soul_caps);

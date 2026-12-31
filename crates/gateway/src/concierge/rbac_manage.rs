@@ -242,7 +242,15 @@ pub(super) async fn handle_rbac_manage(
                 }
             }
             let mut persons = known_persons.clone();
-            let Some(person) = persons.iter_mut().find(|p| p.actor_id.as_str() == actor_id) else {
+            let resolved_actor = if actor_id.eq_ignore_ascii_case("owner") {
+                owner.owner_actor().as_str()
+            } else {
+                actor_id
+            };
+            let Some(person) = persons
+                .iter_mut()
+                .find(|p| p.actor_id.as_str() == resolved_actor)
+            else {
                 return refuse(
                     "UNKNOWN_PERSON",
                     json!({

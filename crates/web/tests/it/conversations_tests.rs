@@ -971,7 +971,7 @@ async fn stage2_routing_parallel_redirect_about_and_stop() {
         .find(|m| m["role"] == "user" && m["text"] == "Who can take this?")
         .expect("ambig msg");
     assert_eq!(ambig["route"]["why"], "off");
-    assert_eq!(ambig["route"]["sure"], false);
+    assert_eq!(ambig["route"]["sure"], true);
     assert_eq!(ambig["route"]["to"], json!(["soul"]));
 
     env.rt.shutdown().await;
@@ -1326,6 +1326,17 @@ fn model_thinks_for(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 
+/// Waits up to `max_ms` on a blocking provider thread until `flag` becomes true.
+fn wait_for_seen(flag: &std::sync::atomic::AtomicBool, max_ms: u64) {
+    let step_ms = 10;
+    for _ in 0..(max_ms / step_ms) {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        model_thinks_for(step_ms);
+    }
+}
+
 /// Flexible scripted provider for round-2 effect-verification tests.
 #[derive(Clone)]
 struct FlexibleProvider {
@@ -1643,15 +1654,51 @@ async fn two_quick_messages_for_nobody_in_particular_get_one_answer() {
 async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = Arc::clone(&step);
+    let helper_slot = Arc::new(std::sync::Mutex::new(String::new()));
+    let helper_slot_c = Arc::clone(&helper_slot);
+    let director_step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let director_step_c = Arc::clone(&director_step);
     let provider = Arc::new(FlexibleProvider::new(move |req| {
         if req.purpose == monoharness_core::ModelPurpose::Classify {
-            return make_classify_ok(
-                req,
-                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
-            );
+            let ds = director_step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let helper = helper_slot_c.lock().unwrap().clone();
+            return match ds {
+                // (1) Follow-up to A's question -> director picks A.
+                0 => make_classify_ok(
+                    req,
+                    &format!(
+                        r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"follow-up to question"}}"#
+                    ),
+                ),
+                // (2) Question in B's field after A asked -> director picks B.
+                1 => make_classify_ok(
+                    req,
+                    r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"in soul field"}"#,
+                ),
+                // (3) Director silent/errors after A asked -> falls back to A (why="asked").
+                _ => Err(monoharness_reason::ModelCallFailure {
+                    class: monoharness_reason::ProviderFailureClass::Timeout,
+                    record: Box::new(ModelCallRecord {
+                        request_id: req.request_id,
+                        purpose: req.purpose,
+                        provider: "flexible".to_owned(),
+                        model: req.model.clone(),
+                        usage: None,
+                        latency_ms: 5,
+                        outcome: CallOutcome::Failed(
+                            monoharness_reason::ProviderFailureClass::Timeout,
+                        ),
+                        strict_schema: false,
+                    }),
+                    status_code: None,
+                    failed_wake: None,
+                    detail: "director silent".to_owned(),
+                    raw_text: None,
+                }),
+            };
         }
         let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if n == 0 {
+        if n == 0 || n == 2 || n == 4 {
             make_speak_ok(
                 req,
                 json!({
@@ -1682,6 +1729,7 @@ async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
     )
     .await;
     let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_slot.lock().unwrap() = helper_id.clone();
     let (_, ch) = send_json(
         &env,
         "POST",
@@ -1722,21 +1770,98 @@ async fn round2_items_2_3_reply_to_message_id_and_last_asking_soul() {
 
     // Wait briefly for queue_channel_peer_forwards to record last_asking_soul.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Singapore please" })).await;
-    let (_, m2) = send_json(
-        &env,
-        "GET",
-        &format!("/api/sessions/{ch_place}/messages"),
-        None,
-    )
-    .await;
-    let asked_user = m2["messages"]
-        .as_array()
-        .unwrap()
+    let before_d1 = provider.captured().len();
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "ya, titipkan" })).await;
+    let mut followup_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "ya, titipkan")
+            && u["route"].is_object()
+        {
+            followup_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let d1_prompt = provider.captured()[before_d1..]
         .iter()
-        .rev()
-        .find(|x| x["role"] == "user" && x["text"] == "Singapore please")
-        .expect("singapore msg");
+        .find(|(purpose, _)| *purpose == monoharness_core::ModelPurpose::Classify)
+        .expect("director must be called when A asked last")
+        .1
+        .clone();
+    assert!(
+        d1_prompt.contains(&format!("Last assistant that ended with a question: {helper_id}")),
+        "{d1_prompt}"
+    );
+    assert_eq!(followup_user["route"]["why"], "director", "got {followup_user}");
+    assert_eq!(followup_user["route"]["to"], json!([helper_id]));
+
+    // (2) A asks again, person asks something in B's ("soul") field -> director routes to B.
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Helper ask again" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "What is in soul field?" })).await;
+    let mut switched_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2b) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2b["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "What is in soul field?")
+            && u["route"].is_object()
+        {
+            switched_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(switched_user["route"]["why"], "director", "got {switched_user}");
+    assert_eq!(switched_user["route"]["to"], json!(["soul"]));
+
+    // (3) A asks again, director is silent/errors -> falls back to A with why="asked".
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "@Helper ask third" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Singapore please" })).await;
+    let mut asked_user = json!(null);
+    for _ in 0..40 {
+        let (_, m2c) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(u) = m2c["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|x| x["role"] == "user" && x["text"] == "Singapore please")
+            && u["route"].is_object()
+        {
+            asked_user = u.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(asked_user["route"]["why"], "asked", "got {asked_user}");
     assert_eq!(asked_user["route"]["to"], json!([helper_id]));
 
@@ -1966,7 +2091,7 @@ async fn round2_item10_channel_pause_resets_and_records_quiet_with_weigh_header(
                 weigh_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return make_classify_ok(
                     req,
-                    r#"{"heard":"they are joking","open":false,"message":null,"from":"person","say":null,"urgent":false,"lesson":null}"#,
+                    r#"{"heard":"they are joking","open":false,"messages":[],"lesson":null}"#,
                 );
             }
             return make_classify_ok(
@@ -2162,14 +2287,14 @@ async fn host_channel_weigh_fails_closed_and_lets_only_urgent_through_quiet_hour
     assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Non-urgent open question waits during quiet hours.
-    *reply.lock().unwrap() = r#"{"heard":"deadline question","open":true,"message":0,"from":"me","say":"Due Friday.","urgent":false,"lesson":null}"#.to_owned();
+    *reply.lock().unwrap() = r#"{"heard":"deadline question","open":true,"messages":[{"message":0,"from":"me","say":"Due Friday.","urgent":false}],"lesson":null}"#.to_owned();
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "when is it due?" })).await;
     let q2 = wait_quiet_len(2).await;
     assert_eq!(q2["quiet"][1]["reason"], "quiet_hours", "q2: {q2}");
     assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Urgent answer bypasses quiet hours.
-    *reply.lock().unwrap() = r#"{"heard":"gas leak","open":true,"message":0,"from":"anyone","say":"Leave the room and shut the valve.","urgent":true,"lesson":null}"#.to_owned();
+    *reply.lock().unwrap() = r#"{"heard":"gas leak","open":true,"messages":[{"message":0,"from":"anyone","say":"Leave the room and shut the valve.","urgent":true}],"lesson":null}"#.to_owned();
     let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "it smells like gas" })).await;
     for _ in 0..50 {
         if woke.load(std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -2590,5 +2715,1330 @@ async fn the_result_of_a_handed_over_task_comes_back_by_itself() {
     let (_, list) = send_json(&env, "GET", "/api/conversations", None).await;
     let pair = &list["pairs"][0];
     assert_eq!(pair["last_message"]["from"], json!(scout), "{pair}");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_concurrent_channel_messages_each_settle_route_and_wake_only_latest() {
+    let answers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&answers);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            model_thinks_for(250);
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        make_speak_ok(req, json!({ "text": "Single reply for the burst" }))
+    }));
+    let dir = common::test_dir("conv-three-concurrent-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (st, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Burst",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    // Send 3 messages concurrently so their submits overlap before Classify completes.
+    let (r1, r2, r3) = tokio::join!(
+        post_chat_and_drain(&env, &place, json!({ "text": "First message" })),
+        post_chat_and_drain(&env, &place, json!({ "text": "Second message" })),
+        post_chat_and_drain(&env, &place, json!({ "text": "Third message" })),
+    );
+    assert_eq!(r1.0, StatusCode::OK);
+    assert_eq!(r2.0, StatusCode::OK);
+    assert_eq!(r3.0, StatusCode::OK);
+
+    // Every message must settle with a non-null route decision; none stuck at null/missing.
+    let mut settled_all = false;
+    let mut last_msgs = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        last_msgs = body.clone();
+        let users: Vec<&Value> = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "user")
+            .collect();
+        if users.len() == 3
+            && users
+                .iter()
+                .all(|u| u.get("route").is_some_and(|r| r.is_object() && r["why"] == "director"))
+        {
+            settled_all = true;
+            break;
+        }
+    }
+    assert!(
+        settled_all,
+        "all 3 channel messages must settle with a route decision: {last_msgs}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        answers.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "superseded rapid messages must not trigger duplicate wakes"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn director_woken_turn_records_failure_in_turn_registry_and_messages() {
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        Err(monoharness_reason::ModelCallFailure {
+            class: monoharness_reason::ProviderFailureClass::InvalidRequest,
+            record: Box::new(ModelCallRecord {
+                request_id: req.request_id,
+                purpose: req.purpose,
+                provider: "flexible".to_owned(),
+                model: req.model.clone(),
+                usage: None,
+                latency_ms: 5,
+                outcome: CallOutcome::Failed(monoharness_reason::ProviderFailureClass::InvalidRequest),
+                strict_schema: false,
+            }),
+            status_code: Some(400),
+            failed_wake: None,
+            detail: "Simulated provider failure".to_owned(),
+            raw_text: None,
+        })
+    }));
+    let dir = common::test_dir("conv-director-fail-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (st, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "FailChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    let (pst, _) = post_chat_and_drain(&env, &place, json!({ "text": "Will fail" })).await;
+    assert_eq!(pst, StatusCode::OK);
+
+    let mut failed_msg = None;
+    let mut last_body = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        last_body = body.clone();
+        if let Some(m) = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| {
+                m["role"] == "assistant"
+                    && m["events"]
+                        .as_array()
+                        .is_some_and(|evs| evs.iter().any(|e| e["ev"]["status"] == "failed"))
+            })
+        {
+            failed_msg = Some(m.clone());
+            break;
+        }
+    }
+    let failed = failed_msg.unwrap_or_else(|| {
+        panic!("director-woken failure must appear as a failed assistant turn: {last_body}")
+    });
+    assert_eq!(failed["soul_id"], "soul", "{failed}");
+    assert!(
+        failed["meta"].get("error").is_some_and(|e| !e.is_null()),
+        "failed turn must carry meta.error payload: {failed}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn channel_message_without_stored_or_pending_route_never_shows_null() {
+    let dir = common::test_dir("conv-restart-route-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(Arc::new(RecordingProvider::new("OK")))).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (_, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "RestartChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let place = channel["place"].as_str().unwrap().to_owned();
+    // Simulate a persisted channel message left behind by a restart mid-weighing (no route, no active director).
+    env.state
+        .owner
+        .chat_turn_submit_with_addressing("soul", &place, "Orphaned question", &[], None, false, None)
+        .await
+        .expect("submit user message");
+    let (_, body) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{place}/messages"),
+        None,
+    )
+    .await;
+    let user_msg = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .expect("user message");
+    assert!(
+        user_msg.get("route").is_none(),
+        "stale unweighed message after restart must not carry route:null: {user_msg}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn director_woken_late_answer_stays_at_end_with_quote() {
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_cb = Arc::clone(&seen);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        let n = seen_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            // Delay the first answer long enough for a second person message to arrive while running.
+            model_thinks_for(600);
+            return make_speak_ok(req, json!({ "text": "Late first answer" }));
+        }
+        make_speak_ok(req, json!({ "text": "Second answer" }))
+    }));
+    let dir = common::test_dir("conv-director-late-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (_, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "LateChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    let (st1, _) = post_chat_and_drain(&env, &place, json!({ "text": "First question" })).await;
+    assert_eq!(st1, StatusCode::OK);
+    // Let the first turn start running, then send a second message while the first still works.
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    let (st2, _) = post_chat_and_drain(&env, &place, json!({ "text": "Second question" })).await;
+    assert_eq!(st2, StatusCode::OK);
+
+    let mut settled = Value::Null;
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+        let has_first = msgs.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Late first answer"))
+        });
+        let has_second = msgs.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Second answer"))
+        });
+        if has_first && has_second {
+            settled = body;
+            break;
+        }
+    }
+    let msgs = settled["messages"].as_array().cloned().unwrap_or_default();
+    let second_q_idx = msgs
+        .iter()
+        .position(|m| m["role"] == "user" && m["text"] == "Second question")
+        .unwrap_or_else(|| panic!("missing second question: {settled}"));
+    let first_a_idx = msgs
+        .iter()
+        .position(|m| {
+            m["role"] == "assistant"
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Late first answer"))
+        })
+        .unwrap_or_else(|| panic!("missing late first answer: {settled}"));
+    assert!(
+        first_a_idx > second_q_idx,
+        "late director-woken answer must stand after the newer user message: {settled}"
+    );
+    assert_eq!(
+        msgs[first_a_idx]["reply_to"]["text"], "First question",
+        "late director-woken answer must quote the question it answered: {settled}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_channel_retry_replaces_failed_turn_without_duplicate_and_keeps_member() {
+    let fail_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fail_cb = Arc::clone(&fail_once);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            // Route to the non-main helper member (`bot-2`)!
+            return make_classify_ok(
+                req,
+                r#"{"to":["bot-2"],"mode":"parallel","sure":true,"reason":"helper"}"#,
+            );
+        }
+        if fail_cb.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(monoharness_reason::ModelCallFailure {
+                class: monoharness_reason::ProviderFailureClass::InvalidRequest,
+                record: Box::new(ModelCallRecord {
+                    request_id: req.request_id,
+                    purpose: req.purpose,
+                    provider: "flexible".to_owned(),
+                    model: req.model.clone(),
+                    usage: None,
+                    latency_ms: 5,
+                    outcome: CallOutcome::Failed(
+                        monoharness_reason::ProviderFailureClass::InvalidRequest,
+                    ),
+                    strict_schema: false,
+                }),
+                status_code: Some(400),
+                failed_wake: None,
+                detail: "Simulated helper failure".to_owned(),
+                raw_text: None,
+            });
+        }
+        make_speak_ok(req, json!({ "text": "Retried helper reply" }))
+    }));
+    let dir = common::test_dir("conv-director-retry-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Info Helper", "bio": "Event details" })),
+    )
+    .await;
+    let helper_id = helper["soul_id"].as_str().unwrap().to_owned();
+    let (_, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "RetryChan",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    let (st1, _) = post_chat_and_drain(&env, &place, json!({ "text": "Retry me" })).await;
+    assert_eq!(st1, StatusCode::OK);
+
+    let mut failed_turn_id = None;
+    let mut failed_soul_id = None;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        if let Some(m) = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["role"] == "assistant" && m["meta"].get("error").is_some())
+        {
+            failed_turn_id = m["turn_id"].as_str().map(ToOwned::to_owned);
+            failed_soul_id = m["soul_id"].as_str().map(ToOwned::to_owned);
+            break;
+        }
+    }
+    let failed_turn = failed_turn_id.expect("failed helper turn");
+    assert_eq!(failed_soul_id.as_deref(), Some(helper_id.as_str()));
+
+    let (st2, _) = post_chat_and_drain(
+        &env,
+        &place,
+        json!({ "text": "Retry me", "to": [helper_id], "replaces_turn": failed_turn }),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+
+    let mut settled = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        if body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| {
+                m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Retried helper reply"))
+            })
+        {
+            settled = body;
+            break;
+        }
+    }
+    let msgs = settled["messages"].as_array().cloned().unwrap_or_default();
+    let user_copies = msgs
+        .iter()
+        .filter(|m| m["role"] == "user" && m["text"] == "Retry me")
+        .count();
+    let err_cards = msgs
+        .iter()
+        .filter(|m| m["role"] == "assistant" && m["meta"].get("error").is_some())
+        .count();
+    let reply = msgs
+        .iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Retried helper reply"))
+        })
+        .unwrap_or_else(|| panic!("missing retried reply: {settled}"));
+    assert_eq!(
+        user_copies, 1,
+        "retry must not duplicate the user message: {settled}"
+    );
+    assert_eq!(
+        err_cards, 0,
+        "retry must replace the old failure card: {settled}"
+    );
+    assert_eq!(
+        reply["soul_id"], helper_id,
+        "retry must be answered by the member that failed: {settled}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_failure_marks_channel_row_not_private_contact_row() {
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"default"}"#,
+            );
+        }
+        Err(monoharness_reason::ModelCallFailure {
+            class: monoharness_reason::ProviderFailureClass::InvalidRequest,
+            record: Box::new(ModelCallRecord {
+                request_id: req.request_id,
+                purpose: req.purpose,
+                provider: "flexible".to_owned(),
+                model: req.model.clone(),
+                usage: None,
+                latency_ms: 5,
+                outcome: CallOutcome::Failed(
+                    monoharness_reason::ProviderFailureClass::InvalidRequest,
+                ),
+                strict_schema: false,
+            }),
+            status_code: Some(400),
+            failed_wake: None,
+            detail: "HTTP 400 bad request".to_owned(),
+            raw_text: None,
+        })
+    }));
+    let dir = common::test_dir("conv-ch-trouble-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    let base = std::path::Path::new(".");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&cfg_toml, &base.join("monoharness.toml"), base).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, helper) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper", "bio": "Event details" })),
+    )
+    .await;
+    let (_, channel) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "TroubleChan",
+            "members": ["soul", helper["soul_id"]],
+            "main": "soul",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let place = channel["place"].as_str().unwrap().to_owned();
+
+    let (st, _) = post_chat_and_drain(&env, &place, json!({ "text": "Trigger failure" })).await;
+    assert_eq!(st, StatusCode::OK);
+
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, body) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            None,
+        )
+        .await;
+        if body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["role"] == "assistant" && m["meta"].get("error").is_some())
+        {
+            break;
+        }
+    }
+
+    let (_, souls) = send_json(&env, "GET", "/api/souls", None).await;
+    let main_soul = souls["souls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["soul_id"] == "soul" || s["id"] == "soul")
+        .expect("main soul");
+    assert!(
+        main_soul["trouble"].is_null(),
+        "a non-account failure in a channel must not mark the assistant globally troubled: {main_soul}"
+    );
+
+    let (_, convs) = send_json(&env, "GET", "/api/conversations", None).await;
+    let ch_row = convs["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["place"] == place)
+        .expect("channel row");
+    assert!(
+        ch_row["trouble"].is_object(),
+        "channel row must carry trouble after its own turn failed: {ch_row}"
+    );
+    let contact_row = convs["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["place"] == "web:soul")
+        .expect("contact row");
+    assert!(
+        contact_row.get("trouble").is_none() || contact_row["trouble"].is_null(),
+        "private contact row must stay clean after a channel failure: {contact_row}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unsure_director_wake_does_not_record_weigh_unavailable() {
+    let weigh_hdr = (
+        monoharness_gateway::GROUP_WEIGH_HEADER.to_owned(),
+        monoharness_gateway::GROUP_WEIGH_HEADER_VALUE.to_owned(),
+    );
+    let weigh_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let weigh_calls_c = Arc::clone(&weigh_calls);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            if req.extra_headers.contains(&weigh_hdr) {
+                weigh_calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(monoharness_reason::ModelCallFailure {
+                    class: monoharness_reason::ProviderFailureClass::Server,
+                    record: Box::new(monoharness_reason::ModelCallRecord {
+                        request_id: req.request_id,
+                        purpose: req.purpose,
+                        provider: "mock".to_owned(),
+                        model: req.model.clone(),
+                        usage: None,
+                        latency_ms: 1,
+                        outcome: monoharness_reason::CallOutcome::Failed(
+                            monoharness_reason::ProviderFailureClass::Server,
+                        ),
+                        strict_schema: true,
+                    }),
+                    status_code: Some(500),
+                    failed_wake: None,
+                    detail: "HTTP 500".to_owned(),
+                    raw_text: None,
+                });
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":false,"reason":"ambiguous"}"#,
+            );
+        }
+        model_thinks_for(250);
+        make_speak_ok(req, json!({ "text": "Here is the answer." }))
+    }));
+    let dir = common::test_dir("conv-unsure-no-quiet-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Helper" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Ops",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+    let _ = send_json(
+        &env,
+        "PATCH",
+        &format!("/api/channels/{ch_place}"),
+        Some(json!({ "pause_ms": 50 })),
+    )
+    .await;
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "ticket price?" })).await;
+    let mut answered = false;
+    for _ in 0..50 {
+        let (_, msgs) = send_json(
+            &env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        if msgs["messages"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|m| m["role"] == "assistant" && m["text"].as_str().is_some_and(|t| t.contains("Here is the answer"))))
+        {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(answered, "director wake must answer the question");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let (_, q) = send_json(&env, "GET", &format!("/api/places/{ch_place}/quiet"), None).await;
+    assert_eq!(
+        q["quiet"].as_array().map(Vec::len),
+        Some(0),
+        "answered question must not record quiet/weigh_unavailable: {q}"
+    );
+    assert_eq!(
+        weigh_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "pause weigher must not run when director already woke an assistant"
+    );
+    env.rt.shutdown().await;
+}
+
+fn request_prompt_text(req: &ModelRequest) -> String {
+    req.messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .filter_map(|p| match p {
+            monoharness_reason::model::MessagePart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_finished_assistant_with_text(m: &Value) -> bool {
+    if m["role"] != "assistant" {
+        return false;
+    }
+    if !m["text"].as_str().is_some_and(|t| !t.trim().is_empty()) {
+        return false;
+    }
+    if m["meta"]["finished_at"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return true;
+    }
+    // In-progress turns overlaid by `overlay_live_turns` carry `events` and `meta.started_at`
+    // without `meta.finished_at`.
+    m.get("events").is_none() && m["meta"].get("started_at").is_none()
+}
+
+async fn wait_for_assistant_count(env: &common::Env, ch_place: &str, expected: usize) -> Vec<Value> {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        let (_, msgs) = send_json(
+            env,
+            "GET",
+            &format!("/api/sessions/{ch_place}/messages"),
+            None,
+        )
+        .await;
+        let arr = msgs["messages"].as_array().cloned().unwrap_or_default();
+        let assistants = arr
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .cloned()
+            .collect::<Vec<_>>();
+        let finished = assistants
+            .iter()
+            .filter(|m| is_finished_assistant_with_text(m))
+            .cloned()
+            .collect::<Vec<_>>();
+        if finished.len() >= expected {
+            return finished;
+        }
+        last = assistants;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    last
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_wakes_each_chosen_assistant_regardless_of_route_order() {
+    for reverse_order in [false, true] {
+        let prompts: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let prompts_c = Arc::clone(&prompts);
+        let q1_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let q2_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let q1_seen_c = Arc::clone(&q1_seen);
+        let q2_seen_c = Arc::clone(&q2_seen);
+        let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let helper_c = Arc::clone(&helper_holder);
+        let provider = Arc::new(FlexibleProvider::new(move |req| {
+            let text = request_prompt_text(req);
+            if req.purpose == monoharness_core::ModelPurpose::Classify {
+                let new_msg = text
+                    .split("New message from person:")
+                    .last()
+                    .unwrap_or(&text);
+                let helper = helper_c.lock().unwrap().clone();
+                if new_msg.contains("Q1-FOR-HELPER") {
+                    q1_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if !reverse_order {
+                        wait_for_seen(&q2_seen_c, 400);
+                        model_thinks_for(80);
+                    }
+                    return make_classify_ok(
+                        req,
+                        &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"q1"}}"#),
+                    );
+                }
+                if new_msg.contains("Q2-FOR-MAIN") {
+                    q2_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if reverse_order {
+                        wait_for_seen(&q1_seen_c, 400);
+                        model_thinks_for(80);
+                    }
+                    return make_classify_ok(
+                        req,
+                        r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"q2"}"#,
+                    );
+                }
+                return make_classify_ok(
+                    req,
+                    r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+                );
+            }
+            let who = if text.contains("Helper") {
+                "helper"
+            } else {
+                "main"
+            };
+            prompts_c.lock().unwrap().push((who.to_owned(), text.clone()));
+            let reply = if text.contains("Q1-FOR-HELPER") && !text.contains("Q2-FOR-MAIN") {
+                "ANSWER-Q1"
+            } else if text.contains("Q2-FOR-MAIN") {
+                "ANSWER-Q2"
+            } else {
+                "ANSWER-OTHER"
+            };
+            make_speak_ok(req, json!({ "text": reply }))
+        }));
+        let dir = common::test_dir("conv-part-a-order-");
+        let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+        std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+        let mut cfg: GatewayConfig = parse_config_str(
+            &cfg_toml,
+            std::path::Path::new("monoharness.toml"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        cfg.data_dir = Some(dir.path().to_path_buf());
+        let env = common::finish_boot(cfg, dir, Some(provider)).await;
+        let (_, s2) = send_json(
+            &env,
+            "POST",
+            "/api/souls",
+            Some(json!({ "display_name": "Helper" })),
+        )
+        .await;
+        let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+        *helper_holder.lock().unwrap() = helper_id.clone();
+        let (_, ch) = send_json(
+            &env,
+            "POST",
+            "/api/channels",
+            Some(json!({
+                "title": "Team",
+                "members": ["soul", helper_id],
+                "main": "soul",
+                "level": "host",
+                "director": "auto"
+            })),
+        )
+        .await;
+        let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+        let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q1-FOR-HELPER" })).await;
+        let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q2-FOR-MAIN" })).await;
+
+        let assistants = wait_for_assistant_count(&env, &ch_place, 2).await;
+        let souls: Vec<&str> = assistants
+            .iter()
+            .filter_map(|m| m["soul_id"].as_str())
+            .collect();
+        assert!(
+            souls.contains(&helper_id.as_str()) && souls.contains(&"soul"),
+            "reverse_order={reverse_order}: both helper and main must answer, got: {assistants:?}"
+        );
+        env.rt.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_coalesces_two_for_a_and_keeps_one_for_b() {
+    let reason_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let reason_c = Arc::clone(&reason_calls);
+    let q3_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let q3_seen_c = Arc::clone(&q3_seen);
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_c = Arc::clone(&helper_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            let new_msg = text
+                .split("New message from person:")
+                .last()
+                .unwrap_or(&text);
+            let helper = helper_c.lock().unwrap().clone();
+            if new_msg.contains("Q1-TANGGAL") || new_msg.contains("Q2-TIKET") {
+                wait_for_seen(&q3_seen_c, 400);
+                return make_classify_ok(
+                    req,
+                    &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"info"}}"#),
+                );
+            }
+            if new_msg.contains("Q3-SLIDE") {
+                q3_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return make_classify_ok(
+                    req,
+                    r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"sec"}"#,
+                );
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+            );
+        }
+        let soul = req.conversation_id.clone().unwrap_or_default();
+        reason_c.lock().unwrap().push((soul, text.clone()));
+        let wake_part = text
+            .split("Please respond only to")
+            .last()
+            .and_then(|s| s.split('\n').take(4).collect::<Vec<_>>().join("\n").into())
+            .unwrap_or_else(|| text.clone());
+        let wake_part = wake_part.split("\n[").next().unwrap_or(&wake_part);
+        if wake_part.contains("Q1-TANGGAL") && wake_part.contains("Q2-TIKET") && !wake_part.contains("Q3-SLIDE") {
+            make_speak_ok(req, json!({ "text": "HELPER-Q1-Q2" }))
+        } else if wake_part.contains("Q3-SLIDE") && !wake_part.contains("Q1-TANGGAL") && !wake_part.contains("Q2-TIKET") {
+            make_speak_ok(req, json!({ "text": "MAIN-Q3" }))
+        } else {
+            make_speak_ok(req, json!({ "text": format!("UNEXPECTED:{wake_part}") }))
+        }
+    }));
+    let dir = common::test_dir("conv-part-a-coalesce-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Info Peserta" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q1-TANGGAL" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q2-TIKET" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Q3-SLIDE" })).await;
+
+    let assistants = wait_for_assistant_count(&env, &ch_place, 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, msgs) = send_json(
+        &env,
+        "GET",
+        &format!("/api/sessions/{ch_place}/messages"),
+        None,
+    )
+    .await;
+    let final_assistants: Vec<Value> = msgs["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    let helper_replies: Vec<&Value> = final_assistants
+        .iter()
+        .filter(|m| m["soul_id"] == helper_id)
+        .collect();
+    let main_replies: Vec<&Value> = final_assistants
+        .iter()
+        .filter(|m| m["soul_id"] == "soul")
+        .collect();
+    assert_eq!(
+        helper_replies.len(),
+        1,
+        "helper must get exactly one coalesced turn for Q1+Q2, got: {final_assistants:?} (early={assistants:?})"
+    );
+    assert_eq!(
+        main_replies.len(),
+        1,
+        "main must get exactly one turn for Q3, got: {final_assistants:?}"
+    );
+    let helper_text = helper_replies[0]["text"].as_str().unwrap_or("");
+    let main_text = main_replies[0]["text"].as_str().unwrap_or("");
+    assert!(
+        helper_text.contains("HELPER-Q1-Q2"),
+        "helper wake prompt must name both Q1-TANGGAL and Q2-TIKET, got reply={helper_text:?} calls={:?}",
+        reason_calls.lock().unwrap().len()
+    );
+    assert!(
+        main_text.contains("MAIN-Q3"),
+        "main wake prompt must name Q3-SLIDE, got reply={main_text:?}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_ordinary_talk_does_not_swallow_earlier_question() {
+    let talk_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let talk_seen_c = Arc::clone(&talk_seen);
+    let helper_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let helper_c = Arc::clone(&helper_holder);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            let new_msg = text
+                .split("New message from person:")
+                .last()
+                .unwrap_or(&text);
+            let helper = helper_c.lock().unwrap().clone();
+            if new_msg.contains("REAL-QUESTION") {
+                wait_for_seen(&talk_seen_c, 400);
+                return make_classify_ok(
+                    req,
+                    &format!(r#"{{"to":["{helper}"],"mode":"parallel","sure":true,"reason":"q"}}"#),
+                );
+            }
+            if new_msg.contains("JUST-CHATTING") {
+                talk_seen_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                return make_classify_ok(
+                    req,
+                    r#"{"to":[],"mode":"parallel","sure":true,"reason":"smalltalk"}"#,
+                );
+            }
+            return make_classify_ok(
+                req,
+                r#"{"to":[],"mode":"parallel","sure":true,"reason":"nobody"}"#,
+            );
+        }
+        make_speak_ok(req, json!({ "text": "HELPER-ANSWERED-QUESTION" }))
+    }));
+    let dir = common::test_dir("conv-part-a-ordinary-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Info Peserta" })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    *helper_holder.lock().unwrap() = helper_id.clone();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "REAL-QUESTION" })).await;
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "JUST-CHATTING" })).await;
+
+    let assistants = wait_for_assistant_count(&env, &ch_place, 1).await;
+    assert_eq!(
+        assistants.len(),
+        1,
+        "ordinary talk must not swallow REAL-QUESTION: {assistants:?}"
+    );
+    assert_eq!(assistants[0]["soul_id"], helper_id);
+    assert_eq!(assistants[0]["text"], "HELPER-ANSWERED-QUESTION");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_director_receives_instruction_excerpt_when_bio_is_empty() {
+    let seen_director_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = Arc::clone(&seen_director_prompts);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        let text = request_prompt_text(req);
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            seen_c.lock().unwrap().push(text);
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"ok"}"#,
+            );
+        }
+        make_speak_ok(req, json!({ "text": "ok" }))
+    }));
+    let dir = common::test_dir("conv-part-c-excerpt-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({
+            "display_name": "Info Peserta",
+            "instructions": "Answers questions about ticket price, registration hours, and venue floor for Seminar Kampus."
+        })),
+    )
+    .await;
+    let helper_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({
+            "title": "Panitia",
+            "members": ["soul", helper_id],
+            "main": "soul",
+            "level": "host",
+            "director": "auto"
+        })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    let _ = post_chat_and_drain(&env, &ch_place, json!({ "text": "Harga tiket berapa?" })).await;
+    let _ = wait_for_assistant_count(&env, &ch_place, 1).await;
+    let prompts = seen_director_prompts.lock().unwrap().clone();
+    assert!(!prompts.is_empty(), "director must have been called");
+    assert!(
+        prompts[0].contains("Answers questions about ticket price, registration hours"),
+        "director prompt must carry clipped instruction excerpt when bio is empty: {}",
+        prompts[0]
+    );
+    // /api/souls must never gain an instructions_excerpt field.
+    let (_, souls) = send_json(&env, "GET", "/api/souls", None).await;
+    assert!(
+        !souls.to_string().contains("instructions_excerpt"),
+        "excerpt must stay inside director request only: {souls}"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_member_sees_colleague_excerpt_and_assistant_ask_uses_private_pair() {
+    let seen_prompts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_prompts_c = Arc::clone(&seen_prompts);
+    let provider = Arc::new(FlexibleProvider::new(move |req| {
+        if req.purpose == monoharness_core::ModelPurpose::Classify {
+            return make_classify_ok(
+                req,
+                r#"{"to":["soul"],"mode":"parallel","sure":true,"reason":"test"}"#,
+            );
+        }
+        let text = req
+            .messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                monoharness_reason::MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        seen_prompts_c.lock().unwrap().push(text);
+        make_speak_ok(req, json!({ "text": "Tenggat slide: 12 Januari 2027." }))
+    }));
+    let dir = common::test_dir("conv-c-handover-");
+    let cfg_toml = common::ollama_config("http://127.0.0.1:9", "");
+    std::fs::write(dir.path().join("monoharness.toml"), &cfg_toml).unwrap();
+    let mut cfg: GatewayConfig = parse_config_str(
+        &cfg_toml,
+        std::path::Path::new("monoharness.toml"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+
+    let (_, s2) = send_json(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({
+            "display_name": "Info Peserta",
+            "instructions": "Tenggat slide pembicara: 12 Januari 2027. Tiket: Rp50.000.",
+            "peers": true
+        })),
+    )
+    .await;
+    let info_id = s2["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_json(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Panitia", "members": ["soul", info_id], "main": "soul" })),
+    )
+    .await;
+    let ch_place = ch["place"].as_str().unwrap().to_owned();
+
+    // 1. In a channel turn, "soul" sees Info Peserta's instructions excerpt and silent ask guidance.
+    let _ =
+        post_chat_and_drain(&env, &ch_place, json!({ "text": "@Mono Tenggat slide kapan?" })).await;
+    let _ = wait_for_assistant_count(&env, &ch_place, 1).await;
+    let prompts = seen_prompts.lock().unwrap().clone();
+    let main_prompt = prompts
+        .iter()
+        .find(|p| p.contains("Panitia"))
+        .expect("channel prompt captured");
+    assert!(
+        main_prompt.contains("Tenggat slide pembicara: 12 Januari 2027"),
+        "colleague excerpt missing from channel prompt: {main_prompt}"
+    );
+    assert!(
+        main_prompt.contains("assistant.ask"),
+        "silent hand-over guidance missing from channel prompt: {main_prompt}"
+    );
+
+    // 2. assistant.ask called from a channel runs privately in the pair place, never polluting the channel.
+    let (out, _, detail) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        json!({
+            "from": "soul",
+            "place": ch_place,
+            "to": info_id,
+            "need": "Tenggat slide pembicara kapan?"
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(out, monoharness_protocol::ReceiptOutcome::Done, "{detail}");
+    let pair_place = detail["pair_place"].as_str().unwrap();
+    assert!(
+        pair_place.starts_with("web:pair-"),
+        "expected private pair place, got {pair_place}"
+    );
+    assert_eq!(detail["answer"], "Tenggat slide: 12 Januari 2027.");
+
+    // 3. An assistant answering inside a pair place cannot chain another assistant.ask (no loops).
+    let (out_loop, code_loop, detail_loop) = monoharness_gateway::execute_concierge_action(
+        &env.state.owner,
+        monoharness_gateway::CAP_ASSISTANT_ASK,
+        json!({
+            "from": info_id,
+            "place": pair_place,
+            "to": "soul",
+            "need": "Loop back?"
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    assert_ne!(
+        out_loop,
+        monoharness_protocol::ReceiptOutcome::Done,
+        "{detail_loop}"
+    );
+    assert_eq!(code_loop.as_deref(), Some("already_handed_over"));
     env.rt.shutdown().await;
 }

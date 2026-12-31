@@ -205,6 +205,12 @@ pub struct TurnProgress {
     pub checked: bool,
     /// The marker of that step and what it shows, until the model acts on it.
     pub before_end: Option<(EventId, BeforeEnd)>,
+    /// State-changing capabilities that succeeded since the turn last spoke or reacted here.
+    #[serde(default)]
+    pub changed_since_reply: Vec<CapabilityId>,
+    /// Speech actions marked as `opening` or `progress` (said before tool results were known).
+    #[serde(default)]
+    pub preliminary_speech: BTreeSet<String>,
     /// Door refusals in this turn as `(capability|rule, explanation)`.
     pub refusals: Vec<(String, String)>,
 }

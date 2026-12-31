@@ -41,11 +41,12 @@ pub(super) fn is_owner_trusted(
         .map(|person| person.actor_id.as_str())
         .collect();
     let origin = p.origin_actor.as_str();
-    let ok = if owner_actors.is_empty() {
-        origin == "owner" || origin == "per_owner"
-    } else {
-        owner_actors.contains(&origin)
-    };
+    let ok = origin == owner.owner_actor().as_str()
+        || if owner_actors.is_empty() {
+            origin == "owner" || origin == "per_owner"
+        } else {
+            owner_actors.contains(&origin)
+        };
     if !ok {
         return Err(format!(
             "{capability} refused: actor '{origin}' is not the owner"
@@ -444,6 +445,10 @@ pub(super) async fn handle_harness_change(
             entry.consequence = Some(card.powers);
             entry.consequence_id = Some(card.powers_id);
             entry.secret_field = card.key;
+            if super::plugin_write::current_version(owner, id).is_some() {
+                entry.title = "Update an app".to_owned();
+                entry.title_id = "Perbarui aplikasi".to_owned();
+            }
             about_draft = Some((card.mark, card.about));
         }
         let from = match read_action_value(owner, action_id, &clean_input_val) {
@@ -533,9 +538,9 @@ pub(super) async fn handle_harness_change(
         .map(|p| p.soul_id.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-    let mut names: Vec<String> = pending
+    let mut names: Vec<String> = rows
         .iter()
-        .filter_map(|change| find_action(&change.id).map(|e| e.title))
+        .filter_map(|row| row["name"].as_str().map(ToOwned::to_owned))
         .collect();
     names.dedup();
     let title = names.join(", ");

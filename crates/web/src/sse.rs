@@ -680,7 +680,9 @@ pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
     if let Some(said) = app_message(ev, place) {
         return extract_user_attachments_and_clean_text(&said.text, ev.get("attachments"));
     }
-    extract_user_attachments_and_clean_text(&event_text(ev, place), ev.get("attachments"))
+    // Never pass a person's own message through `sanitize_assistant_speech`.
+    let raw = ev.get("payload").map(value_text).unwrap_or_default();
+    extract_user_attachments_and_clean_text(&raw, ev.get("attachments"))
 }
 
 fn extract_user_attachments_and_clean_text(
@@ -881,6 +883,26 @@ pub(crate) fn drop_joined_messages(messages: &mut Vec<Value>, turn_id: &str) {
     messages.retain(|m| m["joined"] != true || m["turn_id"] != turn_id);
 }
 
+/// Index of the person message that `turn_id` answers, matching `turn_id` first and falling back
+/// to `asked_id` for director-woken turns whose visible user message carries no `turn_id`.
+pub(crate) fn asked_message_index(
+    messages: &[Value],
+    turn_id: &str,
+    asked_id: Option<u64>,
+) -> Option<usize> {
+    messages
+        .iter()
+        .rposition(|m| m["role"] == "user" && m["turn_id"] == turn_id)
+        .or_else(|| {
+            let id = asked_id?;
+            let id_str = id.to_string();
+            messages.iter().rposition(|m| {
+                m["role"] == "user"
+                    && (m["id"].as_u64() == Some(id) || m["id"].as_str() == Some(id_str.as_str()))
+            })
+        })
+}
+
 /// When people wrote something else while the turn of the question at `asked` waited, its answer is news:
 /// it goes to the end of the chat, with the question quoted. Returns whether it does.
 pub(crate) fn quote_when_late(
@@ -890,9 +912,24 @@ pub(crate) fn quote_when_late(
     answer: &mut Value,
     at_ms: &Value,
 ) -> bool {
-    let late = messages[asked + 1..]
-        .iter()
-        .any(|m| m["role"] == "user" && m["turn_id"] != turn_id);
+    quote_when_late_until(messages, asked, turn_id, answer, at_ms, None)
+}
+
+/// Same rule as [`quote_when_late`], optionally ignoring user messages sent after `until_ms` so a
+/// message written after an already-finished director-woken turn never marks it late.
+pub(crate) fn quote_when_late_until(
+    messages: &[Value],
+    asked: usize,
+    turn_id: &str,
+    answer: &mut Value,
+    at_ms: &Value,
+    until_ms: Option<u64>,
+) -> bool {
+    let late = messages[asked + 1..].iter().any(|m| {
+        m["role"] == "user"
+            && m["turn_id"] != turn_id
+            && until_ms.is_none_or(|until| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= until))
+    });
     if late {
         let question = &messages[asked];
         let id = question["id"]
@@ -912,6 +949,66 @@ pub(crate) fn quote_when_late(
     late
 }
 
+/// Re-applies [`quote_when_late_until`] after channel messages from multiple member logs are
+/// sorted by `(timestamp_ms, id)`, then strips the internal `asked_id` helper field.
+/// Finished late answers stay at their own finish time (after what was said before they
+/// finished, before what was written after); only unfinished late answers move to the end.
+pub(crate) fn place_late_channel_answers(messages: &mut Vec<Value>) {
+    let mut unfinished_late: Vec<Value> = Vec::new();
+    let mut finished_late: Vec<Value> = Vec::new();
+    let mut idx = 0;
+    while idx < messages.len() {
+        let Some(asked_id) = messages[idx]["asked_id"].as_u64() else {
+            idx += 1;
+            continue;
+        };
+        let turn_id = messages[idx]["turn_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let has_finished = messages[idx]["meta"]["finished_at"].is_string();
+        let until_ms = has_finished
+            .then(|| messages[idx]["timestamp_ms"].as_u64())
+            .flatten();
+        let already_quoted = !messages[idx]["reply_to"].is_null();
+        let late = if already_quoted {
+            false
+        } else if let Some(asked) = asked_message_index(messages, &turn_id, Some(asked_id)) {
+            let at_ms = messages[idx]["timestamp_ms"].clone();
+            let mut candidate = messages[idx].clone();
+            let is_late =
+                quote_when_late_until(messages, asked, &turn_id, &mut candidate, &at_ms, until_ms);
+            if is_late {
+                messages[idx] = candidate;
+            }
+            is_late
+        } else {
+            false
+        };
+        if let Some(obj) = messages[idx].as_object_mut() {
+            obj.remove("asked_id");
+        }
+        if late && !has_finished {
+            unfinished_late.push(messages.remove(idx));
+        } else if late && has_finished {
+            finished_late.push(messages.remove(idx));
+        } else {
+            idx += 1;
+        }
+    }
+    for msg in finished_late {
+        let at_ms = msg["timestamp_ms"].as_u64();
+        let insert_at = at_ms.map_or(messages.len(), |ts| {
+            messages
+                .iter()
+                .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|mts| mts <= ts))
+                .map_or(0, |i| i + 1)
+        });
+        messages.insert(insert_at, msg);
+    }
+    messages.extend(unfinished_late);
+}
+
 /// Puts the view of an ended turn on that turn's one assistant message, which is created with
 /// `id` after the user's message when the turn ended before it said anything.
 pub(crate) fn show_ended_turn(
@@ -920,26 +1017,35 @@ pub(crate) fn show_ended_turn(
     view: &Value,
     id: &Value,
     place: &str,
+    soul_id: &str,
 ) {
     let Some(events) = view["events"].as_array() else {
         return;
     };
     drop_joined_messages(out, turn_id);
     let of_turn = |m: &Value, role: &str| m["role"] == role && m["turn_id"] == turn_id;
-    let Some(asked) = out.iter().rposition(|m| of_turn(m, "user")) else {
-        return;
-    };
+    let asked_id = view["asked_id"].as_u64();
+    let asked = asked_message_index(out, turn_id, asked_id);
     let answer = out.iter().position(|m| of_turn(m, "assistant"));
+    let text = events
+        .iter()
+        .map(|e| &e["ev"]["part"])
+        .filter(|p| p["kind"] == "speech" && p["incomplete_reason"] != "retried")
+        .filter_map(|p| p["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let has_error = events.iter().any(|e| e["ev"].get("error").is_some());
+    // Director-woken turns have no visible user message with `turn_id` because the wake percept
+    // is hidden. Keep failed or spoken ones; drop silent ones.
+    if asked.is_none()
+        && answer.is_none()
+        && (!monoharness_gateway::is_group_place(place) || (!has_error && text.is_empty()))
+    {
+        return;
+    }
     let mut message = answer.map_or_else(
         || {
-            let text = events
-                .iter()
-                .map(|e| &e["ev"]["part"])
-                .filter(|p| p["kind"] == "speech" && p["incomplete_reason"] != "retried")
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            json!({
+            let mut msg = json!({
                 "id": id,
                 "role": "assistant",
                 "text": text,
@@ -948,7 +1054,11 @@ pub(crate) fn show_ended_turn(
                 "place": place,
                 "turn_id": turn_id,
                 "timestamp_ms": view["finished_at_ms"],
-            })
+            });
+            if !soul_id.is_empty() {
+                msg["soul_id"] = json!(soul_id);
+            }
+            msg
         },
         |at| out[at].clone(),
     );
@@ -972,13 +1082,48 @@ pub(crate) fn show_ended_turn(
         meta["error"] = error.clone();
     }
     message["meta"] = meta;
-    let late = view["waited"] == true
-        && quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"]);
+    if let Some(asked_id) = asked_id {
+        message["asked_id"] = json!(asked_id);
+    }
+    let finished_ms = view["finished_at_ms"].as_u64();
+    let late = asked.is_some_and(|asked| {
+        if view["waited"] == true {
+            quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"])
+        } else if asked_id.is_some() {
+            quote_when_late_until(
+                out,
+                asked,
+                turn_id,
+                &mut message,
+                &view["finished_at_ms"],
+                finished_ms,
+            )
+        } else {
+            false
+        }
+    });
     out.retain(|m| !of_turn(m, "assistant"));
     let at = if late {
-        out.len()
+        match finished_ms {
+            Some(ms) => out
+                .iter()
+                .rposition(|m| m["timestamp_ms"].as_u64().is_some_and(|ts| ts <= ms))
+                .map_or(out.len(), |i| i + 1),
+            None => out.len(),
+        }
+    } else if let Some(at) = answer {
+        at.min(out.len())
+    } else if let Some(asked) = asked {
+        asked + 1
     } else {
-        answer.unwrap_or(asked + 1)
+        let started_ms = view["started_at_ms"].as_u64().unwrap_or(u64::MAX);
+        out.iter()
+            .rposition(|m| {
+                m["timestamp_ms"]
+                    .as_u64()
+                    .is_some_and(|ts| ts <= started_ms)
+            })
+            .map_or(out.len(), |i| i + 1)
     };
     out.insert(at, message);
 }
@@ -1059,7 +1204,7 @@ pub fn messages_from_events_for_soul(
         {
             let (data, view) = turn_marker_data(ev);
             if let Some(id) = data["turn_id"].as_str() {
-                show_ended_turn(&mut out, id, &view, &ev["seq"], place);
+                show_ended_turn(&mut out, id, &view, &ev["seq"], place, viewing_soul_id);
             }
             (group_trigger, last_speak_segment, group_preamble_thought) = (None, None, None);
             continue;
@@ -1841,5 +1986,93 @@ mod sanitize_tests {
         assert_eq!(sanitize_assistant_speech(code), code);
         let normal = "Selesai dan terverifikasi.";
         assert_eq!(sanitize_assistant_speech(normal), normal);
+    }
+
+    #[test]
+    fn user_message_preserves_local_url_as_typed() {
+        let ev = json!({
+            "kind": "percept",
+            "payload": "Baca stok kue di http://127.0.0.1:4622/stok.",
+        });
+        let (text, _) = user_message(&ev, "web:soul");
+        assert_eq!(text, "Baca stok kue di http://127.0.0.1:4622/stok.");
+        // Assistant speech with the same URL is still redacted.
+        let asst = sanitize_assistant_speech("Membuka http://127.0.0.1:4622/stok.");
+        assert!(asst.contains("[internal service]"), "{asst}");
+    }
+}
+
+#[cfg(test)]
+mod late_channel_answer_tests {
+    use super::*;
+
+    #[test]
+    fn finished_late_channel_answers_stay_at_finish_time_before_newer_questions() {
+        let mut messages = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000 }),
+            json!({ "id": 2, "role": "assistant", "soul_id": "soul", "text": "Quick answer", "timestamp_ms": 1_200, "turn_id": "t-quick", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:01.200Z" } }),
+            json!({ "id": 3, "role": "user", "text": "New question 1", "timestamp_ms": 2_000 }),
+            json!({ "id": 4, "role": "assistant", "soul_id": "bot-2", "text": "Still running", "timestamp_ms": 2_200, "turn_id": "t-run", "asked_id": 1, "meta": {} }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "soul", "text": "Slow answer 1", "timestamp_ms": 2_500, "turn_id": "t-slow1", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.500Z" } }),
+            json!({ "id": 6, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer 2", "timestamp_ms": 2_800, "turn_id": "t-slow2", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.800Z" } }),
+            json!({ "id": 7, "role": "user", "text": "New question 2", "timestamp_ms": 3_000 }),
+            json!({ "id": 8, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500, "turn_id": "t-new2", "asked_id": 7, "meta": { "finished_at": "1970-01-01T00:00:03.500Z" } }),
+        ];
+        place_late_channel_answers(&mut messages);
+        let ids: Vec<u64> = messages.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3, 5, 6, 7, 8, 4],
+            "finished late answers stay at finish time; only unfinished stays at end: {messages:?}"
+        );
+        assert_eq!(messages[3]["reply_to"]["id"], "1");
+        assert_eq!(messages[4]["reply_to"]["id"], "1");
+        assert_eq!(messages[7]["reply_to"]["id"], "1");
+        assert!(messages[1]["reply_to"].is_null());
+        assert!(messages.iter().all(|m| m["asked_id"].is_null()));
+    }
+
+    #[test]
+    fn show_ended_turn_places_finished_late_answer_at_finish_time_not_end() {
+        let mut out = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000, "turn_id": "t-old" }),
+            json!({ "id": 2, "role": "user", "text": "New question 1", "timestamp_ms": 2_000, "turn_id": "t-new1" }),
+            json!({ "id": 3, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer", "timestamp_ms": 2_400, "turn_id": "t-old" }),
+            json!({ "id": 4, "role": "user", "text": "New question 2", "timestamp_ms": 3_000, "turn_id": "t-new2" }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500, "turn_id": "t-new2" }),
+        ];
+        let view = json!({
+            "status": "completed",
+            "started_at_ms": 1_100,
+            "finished_at_ms": 2_500,
+            "waited": true,
+            "events": [
+                { "ev": { "type": "part.upsert", "part": { "id": "speech:1", "kind": "speech", "text": "Slow answer" } } }
+            ]
+        });
+        show_ended_turn(&mut out, "t-old", &view, &json!(6), "web:ch-1", "bot-2");
+        let ids: Vec<u64> = out.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3, 4, 5],
+            "finished late answer must sit between New question 1 and New question 2: {out:?}"
+        );
+        assert_eq!(out[2]["reply_to"]["id"], "1");
+        assert_eq!(out[2]["timestamp_ms"], 2_500);
+    }
+
+    #[test]
+    fn finished_late_answer_repositioned_if_out_of_order_in_input() {
+        let mut messages = vec![
+            json!({ "id": 1, "role": "user", "text": "Old question", "timestamp_ms": 1_000 }),
+            json!({ "id": 2, "role": "user", "text": "New question 1", "timestamp_ms": 2_000 }),
+            json!({ "id": 3, "role": "user", "text": "New question 2", "timestamp_ms": 3_000 }),
+            json!({ "id": 4, "role": "assistant", "soul_id": "soul", "text": "New answer 2", "timestamp_ms": 3_500 }),
+            json!({ "id": 5, "role": "assistant", "soul_id": "bot-2", "text": "Slow answer", "timestamp_ms": 2_500, "turn_id": "t-slow", "asked_id": 1, "meta": { "finished_at": "1970-01-01T00:00:02.500Z" } }),
+        ];
+        place_late_channel_answers(&mut messages);
+        let ids: Vec<u64> = messages.iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, vec![1, 2, 5, 3, 4], "{messages:?}");
+        assert_eq!(messages[2]["reply_to"]["id"], "1");
     }
 }

@@ -82,24 +82,57 @@ pub(crate) fn render_turn_note(note: &TurnNote, extras: &RenderExtras) -> String
         );
     }
     if let Some(end) = &note.before_end {
-        out.push_str(if end.reply_held_back {
-            "\nYour reply was not sent, because something is still unresolved:"
+        let only_unreported_change = !end.changed_without_reply.is_empty()
+            && end.failed.is_empty()
+            && !end.plan_open
+            && !end.announced
+            && !end.reply_held_back;
+        if only_unreported_change {
+            let done = end
+                .changed_without_reply
+                .iter()
+                .map(|c| format!("`{}`", sanitize_single_line(c.as_str())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(
+                out,
+                "\nBefore the turn ends, something was done without a message after it:\
+                 \n- You carried out {done}. If you already told the person this, answer only NO_REPLY. \
+                 Otherwise tell them briefly what was done. Your next answer is final."
+            );
         } else {
-            "\nBefore the turn ends, something is still unresolved:"
-        });
-        for failing in &end.failed {
-            failure(&mut out, failing, extras);
+            out.push_str(if end.reply_held_back {
+                "\nYour reply was not sent, because something is still unresolved:"
+            } else {
+                "\nBefore the turn ends, something is still unresolved:"
+            });
+            for failing in &end.failed {
+                failure(&mut out, failing, extras);
+            }
+            if end.plan_open {
+                out.push_str("\n- Your plan has open steps.");
+            }
+            if end.announced {
+                out.push_str("\n- You announced work, but called no tool.");
+            }
+            if !end.changed_without_reply.is_empty() {
+                let done = end
+                    .changed_without_reply
+                    .iter()
+                    .map(|c| format!("`{}`", sanitize_single_line(c.as_str())))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = write!(
+                    out,
+                    "\n- You carried out {done}. If you already told the person this, answer only NO_REPLY. \
+                     Otherwise tell them briefly what was done."
+                );
+            }
+            out.push_str(
+                "\nFinish it now if you can. Otherwise write the complete final reply and say \
+                 plainly what is not done. Your next reply is final.",
+            );
         }
-        if end.plan_open {
-            out.push_str("\n- Your plan has open steps.");
-        }
-        if end.announced {
-            out.push_str("\n- You announced work, but called no tool.");
-        }
-        out.push_str(
-            "\nFinish it now if you can. Otherwise write the complete final reply and say \
-             plainly what is not done. Your next reply is final.",
-        );
     }
     out
 }
@@ -156,6 +189,25 @@ mod tests {
         );
         assert!(
             rendered.contains(r#"- "Edit file" waits for an approval."#),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn renders_changed_without_reply_before_end() {
+        let extras = RenderExtras::default();
+        let note = TurnNote {
+            before_end: Some(monoharness_core::BeforeEnd {
+                changed_without_reply: vec![CapabilityId::new("records.keep")],
+                ..monoharness_core::BeforeEnd::default()
+            }),
+            ..TurnNote::default()
+        };
+        let rendered = render_turn_note(&note, &extras);
+        assert!(
+            rendered.contains("`records.keep`")
+                && rendered.contains("If you already told the person this, answer only NO_REPLY.")
+                && !rendered.contains("write the complete final reply"),
             "{rendered}"
         );
     }

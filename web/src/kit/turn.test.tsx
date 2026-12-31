@@ -40,7 +40,13 @@ describe("a turn", () => {
       .toEqual([["speech:1", "done"], ["tool:2", "completed"], ["artifact:art", "done"], ["speech:3", "done"]]);
     const steps = screen.getByTestId("turn-steps");
     expect(steps).not.toHaveAttribute("open");
-    expect(steps.querySelector("summary")).toHaveTextContent("Ran npm test · didn’t work");
+    const summary = steps.querySelector("summary")!;
+    expect(summary).toHaveTextContent("Ran npm test · didn’t work");
+    expect(summary.className).toContain("pointer-coarse:relative");
+    expect(summary.className).toContain("pointer-coarse:z-1");
+    expect(summary.className).toContain("pointer-coarse:min-h-11");
+    expect(summary.className).toContain("pointer-coarse:py-3");
+    expect(summary.className).toContain("pointer-coarse:-my-3");
     // The raw output is one click away and says how the command ended.
     expect(within(steps).getByRole("group", { name: "Result, stopped with code 1" })).toHaveTextContent("2 failed");
   });
@@ -157,6 +163,7 @@ describe("a failed turn", () => {
     ["empty_reply", "The model gave no usable answer", "Try again"],
     ["reply_withheld", "A safety rule stopped this answer", "Edit message"],
     ["doom_loop", "The assistant got stuck", "Try again"],
+    ["no_progress", "The assistant got stuck", "Try again"],
     ["restart_loop", "The app restarted during this", "Try again"],
     ["delivery_refused", "The answer could not be delivered", "Try again"],
     ["a_code_from_tomorrow", "This did not finish", "Try again"],
@@ -308,5 +315,102 @@ describe("a long message of the person", () => {
   it("leaves a message of a few lines as it is", () => {
     showMessage("one\ntwo\nthree");
     expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+});
+
+describe("channel waiting state and headers", () => {
+  const SOULS = [
+    { id: "soul", name: "Mono", instructions: "", is_default: true },
+    { id: "bot-2", name: "Info Peserta", instructions: "", is_default: false },
+  ];
+  const channel = chat({ place: "web:ch-1", kind: "channel", title: "Panitia", members: ["soul", "bot-2"] });
+  const showChannel = (messages: UiMessage[]) =>
+    renderWithStore(<Chat />, {
+      ...chatStoreState(messages),
+      souls: SOULS,
+      conversations: [channel],
+      activePlace: "web:ch-1",
+      messagesByPlace: {},
+    });
+  const emptyHeaders = (container: HTMLElement) =>
+    [...container.querySelectorAll(".mono-msg")].filter((el) => {
+      if (!el.querySelector("[data-testid='bot-avatar']")) return false;
+      const body = el.querySelector(".flex-1");
+      if (!body) return false;
+      return [...body.children].slice(1).every((child) => !child.textContent?.trim() && !child.querySelector("img,svg,[data-testid='turn-status']"));
+    });
+
+  it("shows one choosing line below the latest message and never an empty assistant name while choosing", () => {
+    const { container } = showChannel([
+      { id: "u1", role: "user", text: "First question", route: null },
+      { id: "u2", role: "user", text: "Second question", route: null },
+      { id: "u3", role: "user", text: "Third question", route: null },
+      { id: "a-queued", role: "assistant", text: "", status: "queued", pending: false, soul_id: "soul" },
+    ]);
+    expect(emptyHeaders(container)).toHaveLength(0);
+    expect(screen.queryByText("Mono")).toBeNull();
+    expect(screen.getAllByText("Finding out whom you mean")).toHaveLength(1);
+    const allMsgs = [...container.querySelectorAll(".mono-msg")];
+    expect(allMsgs.at(-1)).toHaveTextContent("Third question");
+    expect(allMsgs.at(-1)).toHaveTextContent("Finding out whom you mean");
+  });
+
+  it("hides the choosing line once an assistant starts answering, while keeping it during an earlier late reply", () => {
+    const first = showChannel([
+      { id: "u1", role: "user", text: "Fail then retry", route: null },
+      asstMsg("a1", [], { status: "running", extra: { soul_id: "soul", pending: true } }),
+    ]);
+    expect(screen.queryByTestId("route-finding")).toBeNull();
+    first.unmount();
+
+    const second = showChannel([
+      { id: "u1", role: "user", text: "Old question", route: { to: ["bot-2"], in_turn: false, sure: true, why: "director" } },
+      { id: "u2", role: "user", text: "New question", route: null },
+      asstMsg("a-late", [], {
+        status: "running",
+        extra: { soul_id: "bot-2", pending: true, reply_to: { id: "u1", from: "person", text: "Old question" } },
+      }),
+    ]);
+    expect(screen.getAllByTestId("route-finding")).toHaveLength(1);
+    second.unmount();
+  });
+
+  it("shows two assistants answering at once, each with its own visible content below its name", () => {
+    const { container } = showChannel([
+      { id: "u1", role: "user", text: "Everyone answer", route: { to: ["soul", "bot-2"], in_turn: false, sure: true, why: "director" } },
+      asstMsg("a1", [], { status: "running", extra: { soul_id: "soul", pending: true } }),
+      asstMsg("a2", [], { status: "running", extra: { soul_id: "bot-2", pending: true } }),
+    ]);
+    expect(emptyHeaders(container)).toHaveLength(0);
+    expect(screen.getAllByTestId("turn-status")).toHaveLength(2);
+    expect(screen.getByText("Mono")).toBeInTheDocument();
+    expect(screen.getByText("Info Peserta")).toBeInTheDocument();
+  });
+
+  it("shows a plain failure card with a retry button, and leaves nothing behind for an empty completed turn", () => {
+    const { container } = showChannel([
+      { id: "u1", role: "user", text: "Will fail" },
+      { id: "a-fail", role: "assistant", text: "", status: "failed", pending: false, soul_id: "soul", error: "Could not reach provider" },
+      { id: "u2", role: "user", text: "Will be empty" },
+      { id: "a-empty", role: "assistant", text: "", status: "completed", pending: false, parts: [], soul_id: "soul" },
+    ]);
+    expect(emptyHeaders(container)).toHaveLength(0);
+    expect(screen.getByTestId("turn-failure")).toHaveTextContent(/stopped|provider|again/i);
+    expect(screen.getByRole("button", { name: /Retry|Try again|Continue/i })).toBeInTheDocument();
+    // Only the failed assistant renders a header; the empty completed one leaves nothing behind.
+    expect(container.querySelectorAll("[data-testid='bot-avatar']")).toHaveLength(1);
+  });
+
+  it("does not put a joined person message between an assistant name and its status line", () => {
+    const { container } = showChannel([
+      { id: "u1", role: "user", text: "First" },
+      asstMsg("a1", [part("message:2", "done", { kind: "message", text: "Joined before words" })], { status: "running", extra: { soul_id: "soul", pending: true } }),
+    ]);
+    expect(emptyHeaders(container)).toHaveLength(0);
+    const msgs = [...container.querySelectorAll(".mono-msg")];
+    const joinedIdx = msgs.findIndex((el) => el.getAttribute("data-testid") === "joined-message");
+    const statusIdx = msgs.findIndex((el) => Boolean(el.querySelector("[data-testid='turn-status']")));
+    expect(joinedIdx).toBeGreaterThan(-1);
+    expect(statusIdx).toBeGreaterThan(joinedIdx);
   });
 });

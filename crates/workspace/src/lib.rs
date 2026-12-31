@@ -100,8 +100,8 @@ use crate::waist2_io::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ApprovalResolveParams, ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult,
     BodyHandler, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, MetaValue, PerceptEmitParams, PerceptEmitResult, PlaceId, ReceiptOutcome,
-    TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
+    CapabilityId, CapabilityKind, MetaValue, PerceptEmitParams, PerceptEmitResult, PlaceId,
+    ReceiptOutcome, TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
     make_refused_receipt, make_terminal_receipt, sort_capabilities,
 };
 use base64::Engine as _;
@@ -454,6 +454,18 @@ impl WorkspaceBody {
                 "session.deleted requires non-empty 'place' or 'session_place'".to_owned()
             })?;
 
+        // Keep artifacts unless the caller explicitly requested file deletion (`delete_files: true`).
+        if payload.get("delete_files").and_then(Value::as_bool) != Some(true) {
+            return Ok(json!({
+                "ok": true,
+                "event": event,
+                "place": place,
+                "deleted": 0,
+                "deleted_ids": [],
+                "kept": true,
+            }));
+        }
+
         let soul_id_filter = payload
             .get("soul_id")
             .or_else(|| payload.get("actor_id"))
@@ -657,9 +669,6 @@ impl WorkspaceBody {
                             }
                         },
                         "workspace_dir": { "type": "string" },
-                        "soul_id": { "type": "string" },
-                        "place": { "type": "string" },
-                        "session_place": { "type": "string" },
                         "pinned": { "type": "boolean" },
                         "origin": { "type": "string", "enum": ["auto", "manual"] }
                     }
@@ -1130,6 +1139,20 @@ impl WorkspaceBody {
                 |(id, desc, input_schema, mut flags, latency_ms, long_running)| {
                     flags.on_demand = !EVERYDAY_TOOLS.contains(&id);
                     flags.undoable = UNDOABLE_TOOLS.contains(&id);
+                    flags.kind.get_or_insert(match id {
+                        "artifact.list"
+                        | "artifact.get"
+                        | "artifact.preview_info"
+                        | "workspace.read"
+                        | "workspace.grep"
+                        | "workspace.glob"
+                        | "workspace.folders"
+                        | "workspace.list_dir"
+                        | "workspace.read_binary"
+                        | "workspace.env_info"
+                        | "workspace.bg_status" => CapabilityKind::Read,
+                        _ => CapabilityKind::Write,
+                    });
                     let schema = json!({
                         "capability": id,
                         "input": &input_schema,
@@ -1218,7 +1241,7 @@ impl WorkspaceBody {
     ) -> Result<Value, OpError> {
         let actor_key = resolve_actor_key(headers, audience, self.body_id.as_str());
         let own_root = ensure_actor_root(&self.workspace_root, &actor_key)?;
-        let own_quota = effective_quota_bytes(&self.config, payload, self.rbac_enabled);
+        let own_quota = effective_quota_bytes(&self.config, headers, self.rbac_enabled);
         if cap == "workspace.folders" {
             if !folders::from_view(headers) {
                 return Err(OpError::refused(
@@ -1235,7 +1258,7 @@ impl WorkspaceBody {
             };
         }
         if cap.starts_with("artifact.") {
-            return self.execute_artifact(cap, payload, &actor_key, &own_root, own_quota);
+            return self.execute_artifact(cap, payload, &actor_key, &own_root, own_quota, headers);
         }
         let assistant = ["soul", "self", self.body_id.as_str()];
         let chosen = folders::chosen_path(headers, audience, &assistant)
@@ -1341,6 +1364,7 @@ impl WorkspaceBody {
                 payload,
                 quota_bytes,
                 audience,
+                headers,
             ),
             "workspace.bg_status" => self.bg_jobs.status(&actor_key, payload),
             "workspace.bg_kill" => self.bg_jobs.kill(&actor_key, payload),
@@ -1370,6 +1394,7 @@ impl WorkspaceBody {
         actor_key: &str,
         actor_root: &Path,
         quota_bytes: u64,
+        headers: &Waist2Headers,
     ) -> Result<Value, OpError> {
         match cap {
             "artifact.list" => {
@@ -1380,14 +1405,30 @@ impl WorkspaceBody {
                 artifacts::get_artifact(actor_root, payload, self.config.max_file_bytes)
                     .map(|val| attach_artifact_blob_handle(val, actor_key))
             }
-            "artifact.write" => artifacts::write_artifact(
-                actor_root,
-                payload,
-                self.config.max_file_bytes,
-                quota_bytes,
-                self.current_timestamp_ms(),
-            )
-            .map(|val| attach_artifact_ui_parts(val, actor_key)),
+            "artifact.write" => {
+                // Origin metadata comes strictly from verified Gateway headers, never model arguments.
+                let mut scoped = payload.clone();
+                if let Some(obj) = scoped.as_object_mut() {
+                    obj.remove("soul_id");
+                    obj.remove("place");
+                    obj.remove("session_place");
+                    let (soul_id, conv_place) = bg_run_origin(headers);
+                    if !soul_id.is_empty() {
+                        obj.insert("soul_id".to_owned(), json!(soul_id));
+                    }
+                    if !conv_place.is_empty() {
+                        obj.insert("place".to_owned(), json!(conv_place));
+                    }
+                }
+                artifacts::write_artifact(
+                    actor_root,
+                    &scoped,
+                    self.config.max_file_bytes,
+                    quota_bytes,
+                    self.current_timestamp_ms(),
+                )
+                .map(|val| attach_artifact_ui_parts(val, actor_key))
+            }
             "artifact.version" => artifacts::version_artifact(
                 actor_root,
                 payload,
@@ -1911,6 +1952,7 @@ impl WorkspaceBody {
         payload: &Value,
         quota_bytes: u64,
         audience: &Audience,
+        headers: &Waist2Headers,
     ) -> Result<Value, OpError> {
         if !self.config.run_enabled {
             return Err(OpError::refused(
@@ -2033,7 +2075,7 @@ impl WorkspaceBody {
         }
 
         let cap = self.config.max_output_bytes.max(1);
-        let (soul_id, session_place) = bg_run_origin(payload);
+        let (soul_id, session_place) = bg_run_origin(headers);
         let audience_ids: Vec<String> = audience
             .members
             .iter()
@@ -3220,26 +3262,18 @@ fn command_looks_like_cleanup(command: &str) -> bool {
     })
 }
 
-/// Derives `(soul_id, session_place)` for a background run from payload fields the
-/// gateway/model may set (`soul_id`, `session_place`, `place`), falling back to the
-/// soul segment of a `web:<soul>:<session>` place.
-fn bg_run_origin(payload: &Value) -> (String, String) {
-    let session_place = payload
-        .get("session_place")
-        .or_else(|| payload.get("place"))
-        .or_else(|| payload.get("_place"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
-        .to_owned();
-    let mut soul_id = payload
-        .get("soul_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
-        .to_owned();
+/// Derives `(soul_id, session_place)` strictly from Gateway-verified `headers.meta`
+/// (`soul_id` and `conversation_place`). Model payload fields are never trusted.
+fn bg_run_origin(headers: &Waist2Headers) -> (String, String) {
+    let header_str = |key: &str| match headers.meta.get(key) {
+        Some(MetaValue::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        _ => None,
+    };
+    let session_place = header_str("conversation_place").unwrap_or_default();
+    let mut soul_id = header_str("soul_id").unwrap_or_default();
     if soul_id.is_empty()
         && session_place.starts_with("web:")
         && let Some(seg) = session_place.split(':').nth(1)
@@ -4000,6 +4034,14 @@ mod wave3_tests {
         }));
         let actor_root = dir.path().join("per_owner");
         fs::create_dir_all(&actor_root).unwrap();
+        let mut headers = Waist2Headers::new("bg-promo");
+        headers
+            .meta
+            .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
+        headers.meta.insert(
+            "conversation_place".to_owned(),
+            MetaValue::String("web:soul:test".to_owned()),
+        );
         let res = body
             .cap_run(
                 false,
@@ -4011,10 +4053,12 @@ mod wave3_tests {
                     "_origin_action_id": "act-promotion",
                     "auto_bg_secs": 1,
                     "timeout": 30,
-                    "session_place": "web:soul:test"
+                    "session_place": "wa:dm:victim",
+                    "soul_id": "bot-2"
                 }),
                 1_000_000,
                 &Audience::empty(),
+                &headers,
             )
             .expect("long run must promote to background instead of blocking");
         assert_eq!(
@@ -4035,6 +4079,7 @@ mod wave3_tests {
         assert_eq!(completed["origin_action_id"], res["origin_action_id"]);
         assert_eq!(completed["exit_code"], 0);
         assert_eq!(completed["session_place"], "web:soul:test");
+        assert_eq!(completed["soul_id"], "soul");
         assert!(rx.try_recv().is_err());
         body.shutdown_bg_jobs();
     }
@@ -4061,6 +4106,7 @@ mod wave3_tests {
                 &json!({ "command": "rm -f big.bin" }),
                 256,
                 &Audience::empty(),
+                &Waist2Headers::new("cleanup"),
             )
             .expect("rm cleanup must be allowed even while over quota");
         assert_eq!(res["exit_code"], 0);
@@ -4093,6 +4139,7 @@ mod wave3_tests {
                 &json!({ "command": "echo ok" }),
                 256,
                 &Audience::empty(),
+                &Waist2Headers::new("cache-test"),
             )
             .expect("transient node_modules must not fail workspace.run quota pre-flight");
         assert_eq!(res["exit_code"], 0);
@@ -4118,5 +4165,134 @@ mod wave3_tests {
             .cap_export_blob(&actor_root, &json!({ "path": ".artifacts/faq.json" }))
             .expect("export_blob");
         assert_eq!(exported["blob_ref"], "blob:11:Tanya   Jawab.html:text/html");
+    }
+
+    #[test]
+    fn effective_quota_bytes_ignores_model_role_payload_and_reads_header_only() {
+        let cfg = WorkspaceConfig {
+            default_quota_bytes: 512,
+            ..Default::default()
+        };
+        let empty_headers = Waist2Headers::new("no-role");
+        assert_eq!(effective_quota_bytes(&cfg, &empty_headers, true), 512);
+
+        let mut owner_headers = Waist2Headers::new("owner-role");
+        owner_headers
+            .meta
+            .insert("role".to_owned(), MetaValue::String("owner".to_owned()));
+        assert!(effective_quota_bytes(&cfg, &owner_headers, true) > 512);
+
+        let mut guest_headers = Waist2Headers::new("guest-role");
+        guest_headers
+            .meta
+            .insert("role".to_owned(), MetaValue::String("guest".to_owned()));
+        assert_eq!(
+            effective_quota_bytes(&cfg, &guest_headers, true),
+            cfg.role_quotas.get("guest").copied().unwrap_or(512)
+        );
+
+        // Model payload fields `_role` / `role` have no way to reach effective_quota_bytes.
+        let dir = tempdir().unwrap();
+        let body = WorkspaceBody {
+            rbac_enabled: true,
+            ..WorkspaceBody::with_config(WorkspaceConfig {
+                root: Some(dir.path().display().to_string()),
+                default_quota_bytes: 16,
+                ..Default::default()
+            })
+        };
+        let err = body
+            .execute_capability(
+                "workspace.write",
+                &json!({
+                    "path": "big.txt",
+                    "text": "0123456789abcdef0123456789abcdef",
+                    "role": "owner",
+                    "_role": "admin"
+                }),
+                &Audience::new([monoharness_protocol::ActorId::new("guest_1")]),
+                &empty_headers,
+            )
+            .expect_err("spoofed role/admin in payload must not bypass default quota");
+        assert_eq!(err.reason_code, "ERR_QUOTA_EXCEEDED");
+    }
+
+    #[test]
+    fn artifact_write_ignores_model_soul_and_place_and_uses_headers() {
+        let dir = tempdir().unwrap();
+        let body = WorkspaceBody::with_config(WorkspaceConfig {
+            root: Some(dir.path().display().to_string()),
+            default_quota_bytes: 1_000_000,
+            ..Default::default()
+        });
+        let descs = body.capability_descriptors();
+        let write_props = descs
+            .iter()
+            .find(|d| d.id.as_str() == "artifact.write")
+            .and_then(|d| d.parameters.as_ref())
+            .and_then(|p| p.get("properties"))
+            .and_then(Value::as_object)
+            .expect("artifact.write schema properties");
+        for removed in ["soul_id", "place", "session_place"] {
+            assert!(
+                !write_props.contains_key(removed),
+                "artifact.write schema must not expose {removed}"
+            );
+        }
+        let list_props = descs
+            .iter()
+            .find(|d| d.id.as_str() == "artifact.list")
+            .and_then(|d| d.parameters.as_ref())
+            .and_then(|p| p.get("properties"))
+            .and_then(Value::as_object)
+            .expect("artifact.list schema properties");
+        for kept in ["soul_id", "place", "session_place"] {
+            assert!(
+                list_props.contains_key(kept),
+                "artifact.list schema must keep filter {kept}"
+            );
+        }
+        let audience = Audience::new([monoharness_protocol::ActorId::new("per_owner")]);
+        let mut headers = Waist2Headers::new("art-verified");
+        headers
+            .meta
+            .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
+        headers.meta.insert(
+            "conversation_place".to_owned(),
+            MetaValue::String("web:soul:chat1".to_owned()),
+        );
+        let written = body
+            .execute_capability(
+                "artifact.write",
+                &json!({
+                    "title": "Plan",
+                    "content": "hello",
+                    "soul_id": "bot-2",
+                    "place": "wa:dm:victim",
+                    "session_place": "wa:dm:victim"
+                }),
+                &audience,
+                &headers,
+            )
+            .expect("artifact.write with headers");
+        assert_eq!(written["soul_id"], "soul");
+        assert_eq!(written["place"], "web:soul:chat1");
+
+        let no_origin = body
+            .execute_capability(
+                "artifact.write",
+                &json!({
+                    "title": "Unscoped",
+                    "content": "world",
+                    "soul_id": "bot-2",
+                    "place": "wa:dm:victim",
+                    "session_place": "wa:dm:victim"
+                }),
+                &audience,
+                &Waist2Headers::new("art-no-origin"),
+            )
+            .expect("artifact.write without origin headers");
+        assert!(no_origin.get("soul_id").is_none_or(Value::is_null));
+        assert!(no_origin.get("place").is_none_or(Value::is_null));
     }
 }

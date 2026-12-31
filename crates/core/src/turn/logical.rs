@@ -461,6 +461,15 @@ impl LogicalTurn {
         requested_id(&self.root).is_none()
     }
 
+    /// True when this turn was started by a person's message (not a schedule or automated peer).
+    fn is_person_turn<S: Store>(&self, core: &Core<S>) -> bool {
+        let cause = core.state().turns.get(&self.id).map(|entry| entry.cause);
+        let scheduled = String::from_utf8_lossy(self.root.payload.as_bytes())
+            .trim_start()
+            .starts_with(monoharness_protocol::SCHEDULED_FIRED_PREFIX);
+        cause == Some(TurnCause::Person) && !scheduled
+    }
+
     /// Takes `message` as the answer to the open question, and goes on.
     pub(super) fn answer_question<S: Store>(
         &self,
@@ -554,7 +563,8 @@ impl LogicalTurn {
         self.recover(core, thought, answer == Answer::Silence, now, doors)
     }
 
-    /// Ends the turn without a reply, after one more step when something is unresolved.
+    /// Ends the turn without a reply, after one more step when something is unresolved or a
+    /// state change has not been reported to the person who started this turn.
     fn end_quietly<S: Store>(
         &self,
         core: &mut Core<S>,
@@ -563,9 +573,15 @@ impl LogicalTurn {
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
         let progress = self.read(core)?;
+        let unreported_change =
+            self.is_person_turn(core) && !progress.changed_since_reply.is_empty();
         // A task tells in its report what is not done.
-        if progress.needs_check() && progress.task_tools.is_none() {
-            let check = self.record(core, cause, CHECK, obj(Vec::new()), now)?;
+        if !progress.checked
+            && progress.task_tools.is_none()
+            && (progress.needs_check() || unreported_change)
+        {
+            let data = obj(vec![("changed_without_reply".into(), b(unreported_change))]);
+            let check = self.record(core, cause, CHECK, data, now)?;
             return self.wake(core, &check, now, doors);
         }
         self.record(core, cause, COMPLETED, obj(Vec::new()), now)?;
@@ -633,6 +649,55 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
+/// Whether `capability_id` explicitly declares a state-changing kind (`Write` or `Exec`) and
+/// is not communicative, a core-internal read, or a task control call. Capabilities without a
+/// declared `kind` (e.g. internal/legacy helpers) do not trigger the extra silent-end check.
+fn changes_state(state: &crate::state::CoreState, capability_id: &CapabilityId) -> bool {
+    if is_core_run_read(capability_id.as_str())
+        || super::workers::is_task_capability(capability_id.as_str())
+    {
+        return false;
+    }
+    let Some(desc) = state.capability_descriptors.get(capability_id) else {
+        return false;
+    };
+    if desc.flags.communicative {
+        return false;
+    }
+    matches!(
+        desc.flags.kind,
+        Some(
+            monoharness_protocol::CapabilityKind::Write
+                | monoharness_protocol::CapabilityKind::Exec
+        )
+    )
+}
+
+/// Whether a completed communicative action answered in the same conversation that started `turn`.
+fn replies_to_turn<S: Store>(
+    core: &Core<S>,
+    turn: &LogicalTurn,
+    receipt_event: &EventRecord,
+    capability_id: &CapabilityId,
+) -> bool {
+    if !super::actions::is_communicative_capability(core.state(), capability_id) {
+        return false;
+    }
+    if receipt_event.place == turn.root.place {
+        return true;
+    }
+    receipt_event.caused_by.iter().any(|cause_id| {
+        core.store()
+            .get(*cause_id)
+            .ok()
+            .flatten()
+            .is_some_and(|ev| {
+                matches!(&ev.detail, Some(EventDetail::Action { .. }))
+                    && ev.place == turn.root.place
+            })
+    })
+}
+
 /// The newest message of a person that `turn` answers: the one that started it, or one that
 /// joined. Also for a turn that has ended.
 pub(crate) fn newest_words<S: Store>(
@@ -698,7 +763,17 @@ impl TurnProgress {
                     self.speech_actions.insert(action.to_owned());
                 }
                 match data.get("speech_role").and_then(Value::as_str) {
-                    Some("opening") => self.opening = true,
+                    Some("opening") => {
+                        self.opening = true;
+                        if let Some(action) = action {
+                            self.preliminary_speech.insert(action.to_owned());
+                        }
+                    }
+                    Some("progress") => {
+                        if let Some(action) = action {
+                            self.preliminary_speech.insert(action.to_owned());
+                        }
+                    }
                     Some("final") => self.final_action = action.map(ToOwned::to_owned),
                     _ => {}
                 }
@@ -726,6 +801,11 @@ impl TurnProgress {
                     plan_open: self.plan_pending,
                     announced: is("announced"),
                     reply_held_back: is("reply_held_back"),
+                    changed_without_reply: if is("changed_without_reply") {
+                        self.changed_since_reply.clone()
+                    } else {
+                        Vec::new()
+                    },
                 };
                 self.before_end = Some((event, facts));
             }
@@ -778,6 +858,18 @@ impl TurnProgress {
                     self.refusals.push((key.to_owned(), why.to_owned()));
                 }
                 let repeated = self.note_result(data);
+                if data.get("outcome").and_then(Value::as_str) == Some("done") {
+                    if data.get("replies_here").and_then(Value::as_bool) == Some(true) {
+                        self.changed_since_reply.clear();
+                    } else if data.get("changes_state").and_then(Value::as_bool) == Some(true)
+                        && let Some(cap) = data.get("capability").and_then(Value::as_str)
+                    {
+                        let cap_id = CapabilityId::new(cap);
+                        if !self.changed_since_reply.contains(&cap_id) {
+                            self.changed_since_reply.push(cap_id);
+                        }
+                    }
+                }
                 if data.get("outcome").and_then(Value::as_str) == Some("done") && !repeated {
                     self.stalled = 0;
                     self.restarts = 0;
@@ -1548,6 +1640,14 @@ pub(super) fn settle<S: Store>(
     ];
     if polling {
         fields.push(("polling".into(), b(true)));
+    }
+    if receipt.outcome == ReceiptOutcome::Done {
+        let is_preliminary = progress.preliminary_speech.contains(action);
+        if !is_preliminary && replies_to_turn(core, turn, event, &receipt.capability_id) {
+            fields.push(("replies_here".into(), b(true)));
+        } else if changes_state(core.state(), &receipt.capability_id) {
+            fields.push(("changes_state".into(), b(true)));
+        }
     }
     let marker = turn.record(core, event, SETTLED, obj(fields), now)?;
     if progress.tasks.contains(action) && progress.attending && !progress.awaits_result() {

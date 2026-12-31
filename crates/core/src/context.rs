@@ -159,6 +159,9 @@ pub struct BeforeEnd {
     /// The reply announced work, but no tool was called.
     pub announced: bool,
     pub reply_held_back: bool,
+    /// State-changing capabilities that succeeded since the turn last spoke or reacted here.
+    #[serde(default)]
+    pub changed_without_reply: Vec<CapabilityId>,
 }
 
 /// What does not go well in a turn, taken from its recorded events. The core does not read

@@ -9,6 +9,11 @@
   types and helpers (`SpeakKind`, `SpeakCheckOutput`, `build_speak_check_request`,
   `parse_speak_check_output`, `should_speak_at_level`) are removed; internal channels share the
   group weigher (`build_group_request`, `parse_group_output`).
+- Group weigher JSON answers now return a per-message list (`messages: [{message, from, say, urgent}]`)
+  instead of a single `message` field, and `GroupVerdict` exposes `answers: Vec<GroupAnswer>`
+  (`has_urgent`, `answer_for`). The HTTP header stays `x-mono-purpose: group-weigh;v=2` because the
+  request layout that MonoSaaS's small-talk filter parses did not change and its `open: false` reply
+  still parses as nobody waiting (AMQ-54).
 - A plugin starts only with the keys of `secrets.toml` that it names: a secret setting, an argument such
   as `--token-env NAME`, or what its `status --json` says is missing. The official plugins name theirs.
   A plugin of your own that reads a key without naming it has to name it.
@@ -24,6 +29,328 @@
   The web API adds `/api/sessions/{place}/takeover`, `/return`, and `/owner-reply`, projects
   `takeover` on connected-app conversations, emits SSE `takeover.changed` events, and sends a
   catch-up turn when takeover ends with unanswered messages.
+- `skill.read` no longer accepts or honors a `soul_id` argument; callers always read their own
+  assistant's skills alongside global and enabled plugin skills (AMQ-78).
+- Direct Waist-2 calls to `builtin-concierge` without verified dispatch provenance are refused with
+  `FORBIDDEN` (AMQ-78).
+- `monoharness_workspace::effective_quota_bytes` now takes `&Waist2Headers` instead of
+  `&serde_json::Value` and reads only `_meta.role`, never model payload fields. Because the
+  Gateway does not currently set `_meta.role`, `role_quotas` has no effect when RBAC is enabled
+  and `default_quota_bytes` applies (AMQ-78).
+- `artifact.write` no longer exposes `soul_id`, `place`, or `session_place` in its schema and
+  ignores them in model payloads (origin metadata comes only from `_meta` headers);
+  `artifact.list` keeps its filter fields (AMQ-78).
+- `background_origins.json` stores structured `BackgroundOrigin` objects (`body_id`, `action_id`,
+  `soul_id`, `place`, `audience`). The previous 3-tuple array format is no longer read; an
+  unreadable or old file starts with an empty list (AMQ-78).
+- Slash commands from connected apps (`/help`, `/whoami`, `/link`, built-in and plugin commands)
+  are now answered only when the inbound door would answer an ordinary message from that sender
+  in that place (`answer_everyone`, `always_answer`, `guest_in`, `never_answer`, `agent.converse`,
+  registered people, and owner takeover). Senders Mono does not answer receive nothing (recorded as
+  an ordinary message, zero read marks/typing/replies/model calls).
+- `/usage`, `/plugins`, and `/model` now require `Admin` tier (like `/doctor` and `/roles`),
+  unless a configured role allows them by name. Without RBAC configured, non-owners can run only
+  `Guest`-tier commands and see only `is_for_everyone` capabilities in `/help`; refused commands
+  to allowed non-owners reply with one plain sentence in the assistant's language (ID/EN).
+
+### Fixed
+
+- Connected-app `from_me` messages are no longer recorded as private-chat senders, so linking or unlinking that chat resolves to the other person instead of returning `AMBIGUOUS_APP` or the bot account (AMQ-81).
+- `GET /api/config` now includes `valve.never_answer`, `valve.always_answer`, and
+  `valve.guest_in` in its `valve` projection so the settings UI shows saved entries instead of
+  an empty box.
+
+- Inbound Waist-2 requests from an app now wait in bounded FIFO order until the app finishes
+  `body/discover` registration (body id, assistant binding, places, and commands), while JSON-RPC
+  responses pass through immediately; failed or overflowing early requests are rejected with
+  back-pressure so the app re-delivers them, and an EOF or read error during registration drops
+  pending RPCs at once and cleans up any late registration so reconnects succeed. Inbound handlers
+  require a non-optional `BodyId`, preventing raw sender addresses, misrouted second-assistant
+  messages, and duplicate events on restart (AMQ-80).
+- `system.people_manage` (`add_account` / `remove_account`) now resolves and binds the exact
+  `(app, account)` through a single resolver before the permission card appears, refuses
+  conflicting (`chat`, `phone`, `account_id`, `body_id`) or invalid calls before any card is shown,
+  executes that exact bound account after Allow (even across restarts, or refuses without linking
+  if it can no longer match), preserves leading `+` / `00` on unseen international phones while
+  requiring a country code for unseen local numbers, restricts model owner-account linking to
+  `add_account` / `remove_account` (refusing owner escalation via `upsert_person`, `link_initiate`,
+  `link_verify`, `system.config_set` `person.*`, and `harness.change`), reads back the resolved
+  status without calling unseen numbers "guest", and renders bilingual (`en`/`id`) owner permission
+  cards showing the bound account and app. Its description is shortened to one sentence, and
+  `/link` now gives plain bilingual instructions to tell Mono in the app without naming removed
+  pages or commands (AMQ-81). On a fresh installation `list` now includes the owner as
+  `actor_id: "owner"`, `upsert_person` for the owner may only change `name` (refusing `owner`,
+  `roles`, or empty calls before any card), `owner?` is removed from the tool schema, tools can no
+  longer change the owner's `actor_id` or remove `owner = true` (and legacy TOML files with a
+  different owner id are normalized to the running owner on live reload/boot), internal `...@lid`
+  accounts are displayed without a `+` prefix via a shared formatter, `system.people_manage` cards
+  keep technical fields under Details when a harness sentence is present, and `link_verify` with an
+  unknown challenge or `link_initiate` with an unknown primary account is refused before a card.
+- Caller identity, conversation place, and role across concierge and workspace capabilities now come
+  strictly from harness-verified provenance and Waist-2 header metadata rather than model-supplied
+  arguments (AMQ-78): `skill.read` ignores `soul_id` and returns the identical `SKILL_NOT_FOUND`
+  refusal for another assistant's private skill as for a missing/disabled skill (failing closed
+  without provenance); all 23 built-in concierge capabilities now require and record dispatch
+  provenance in `needs_provenance` (including `system.schedule_manage`, so untrusted turns preserve
+  `from_others = true` and `unnamed_elsewhere` checks); `harness.state` is now owner-only by default
+  in `CONCIERGE_READONLY_CAPABILITIES`; `plugin-workspace` derives background-run origin,
+  `artifact.write` origin metadata, and RBAC disk quota role (`_meta.role`, currently unset by the
+  Gateway so `default_quota_bytes` applies) strictly from `_meta` headers; `session.deleted` now
+  deletes a chat's artifacts only when `delete_files: true` (keeping them when `false` or omitted);
+  and the Gateway pins `bg_job_completed` percept `place`, `audience`, and payload origin fields to
+  the recorded dispatch origin.
+- Plugin skill discovery (`plugin_skill_candidate_dirs`) now checks only directories belonging to
+  each plugin (`<data_dir>/plugins/<id>/skills`, installed plugin directories, Cargo dev
+  `<repo>/target/[<triple>/](debug|release)/body-<id>` -> `<repo>/skills`, `<prefix>/bin/body-<id>`
+  -> `<prefix>/share/monoharness/plugins/<id>/skills`, and standalone plugin folders outside
+  `data_dir`) instead of blindly walking 4 command ancestors or inspecting the current working
+  directory (AMQ-75). Previously a catalog plugin command at `<data_dir>/plugins/<id>/body-<id>`
+  walked up to `<data_dir>/skills` and exposed the owner's own skills under that plugin, keeping
+  disabled global skills active through the plugin copy and risking per-assistant skill leaks;
+  `resolve_skill_for_read` now also shares `active_skills_for_soul` so per-soul disabled overrides
+  block `skill.read` consistently with `[SKILLS]`.
+- Chat bubbles and cards (own messages, joined messages, WhatsApp/Telegram `AppMessage`, reply
+  quotes, attachments, assistant replies, proposal/approval cards, and question cards) now cap
+  their width to their container and use `overflow-wrap: anywhere` so unbroken 200-character links,
+  words, and minified JSON wrap cleanly on 390 px and 320 px phone screens while wide Markdown code
+  blocks and tables still scroll inside themselves and ordinary messages keep their shape (AMQ-76).
+- On touch (`pointer: coarse`) screens, collapsible turn step summaries (`LINE`) now sit above the
+  adjacent bubble's empty outer padding (`pointer-coarse:relative pointer-coarse:z-1`) instead of
+  the bubble covering the lowest 4–5 px of the 44 px tap target, while leaving message toolbar
+  buttons above and the bubble's own words, links, and buttons clickable (AMQ-73).
+- Desktop chat layout no longer overflows `<main>` horizontally by 140 px (from the full-width
+  composer `.mono-pane-center` wrapper being translated `+156 px` when the sidebar is open) and
+  clips `<main>`, `.mono-chat-stage`, and `.mono-shell` with `overflow-clip` instead of
+  `overflow-hidden` so `scrollIntoView`, clicking an opening permission card button, Tab, or
+  find-in-page can never shift the chat sideways underneath the sidebar (AMQ-77).
+- `mini_json::JsonParser::parse_string` now copies plain UTF-8 runs in bulk instead of re-validating
+  the entire remaining input on every byte (AMQ-74). Previously a ~1.2 MB service response —
+  including ordinary Indonesian text, minified JSON, or repeated `\u0041` escapes — froze the core
+  owner thread for ~97–150+ seconds and blocked `/api/status` and other assistants.
+- Plugin `mono.fetch` now escapes secret placeholders according to where they are placed: JSON
+  string contents for `json:` (and object `body:`), and percent-encoding for `form:` and `query:`,
+  so secrets containing `"`, `\`, `/`, `+`, `=`, or non-ASCII characters arrive intact at the
+  service while headers and raw string `body:` values remain verbatim.
+- The composer notification confirmation ("Notifikasi di perangkat ini sudah aktif.") now
+  auto-dismisses after 6 seconds or when the owner sends a message, whichever comes first, with
+  timer cleanup; denied and unsupported notices stay until closed manually or a message is sent.
+- Indonesian Skills tab copy replaces the remaining `"Skill Baru"`, `"Edit Skill"`, and
+  `"Nama skill"` labels with `"Keahlian baru"`, `"Ubah keahlian"`, and `"Nama keahlian"`.
+- Secret redaction (`monoharness_protocol::redact`) now uses a tolerant JSON-escape matcher
+  (instead of fixed single/double-escaped variants) whenever the text contains a backslash,
+  matching plain, base64, and percent-encoded secret forms across any number of backslashes
+  in linear time, `\uXXXX` hex digits in any case, surrogate pairs for non-BMP characters, short
+  escapes (`\n`/`\t`/`\r`/`\b`/`\f`), and backslash-escaped non-alphanumeric characters (such as
+  `\/`, `\"`, `\\`) while keeping ordinary words, wrong keys, wrong letter casing, and keys
+  below `MIN_REDACTED_SECRET_LEN` intact (AMQ-66). Also derives `proposal.title` directly from
+  `rows` so updating an existing app reports `"Update an app"` consistently in `proposal.title`
+  and `rows[0].name` (AMQ-71).
+- Lay-test polish: the composer notification offer uses plain device wording, waits for the
+  browser permission answer before marking itself offered, and displays the shared status text
+  (`granted`, `denied`, `unsupported`) reused by Settings > General; collapsible turn step lines
+  expand to at least a 44 px touch target on `pointer-coarse` screens without covering the bubble
+  above; `system.schedule_manage` explains that schedules without a connected chat appear only in
+  the owner conversation; and Indonesian Apps page copy replaces `"Anda"`/`"agen"` with
+  `"kamu"`/`"asisten"` and renames the `"Skill"` tab to `"Keahlian"`.
+- Plugin script secret redaction (`Host::close`, `Host::base64`, `engine::run`, OAuth `login.rs`) and
+  diagnostics (`redact_secrets` / `DiagnosticSink` using `PreparedRedactor`) now share one helper
+  (`monoharness_protocol::redact`) that scrubs plain values plus percent-encoded (upper/lower/mixed
+  hex, RFC 3986 unreserved, path-safe, `encodeURIComponent`, all bytes, space as `%20`/`+`), base64
+  (standard/URL-safe, padded/unpadded, shifted alignments 1 and 2, percent-encoded base64), and
+  JSON-escaped forms longest-first, precomputing encoded forms once when registered in diagnostics;
+  combined strings passed to `mono.base64` (such as Basic auth `user:key`) are redacted in both
+  plain and encoded forms (AMQ-66).
+- `read_action_value` for `plugin.restore` now validates `plugin_id` with `is_plugin_id` before
+  reading versions, so invalid or traversal ids are refused instead of opening a card (AMQ-67).
+- `interaction_request` for `secret_input` now shares `check_secret_target` with `write_secret`
+  (and validates `provider` against the registry) to refuse unsupported targets before a card
+  opens, instructing the assistant to publish a plugin so its own card asks for the key. Failed
+  saves now show a plain localized error inline inside the card (English and Indonesian) while
+  keeping what the person typed, instead of a transient raw English toast (AMQ-68).
+- Waiting group messages that expire past the 10-minute freshness window while Mono was stopped or
+  while the weigher kept failing now record a localized quiet reason (`expired_while_offline` /
+  `expired_waiting`) on `/quiet`, emit a warning log line, and notify the owner once per group for
+  offline misses ("Mono berhenti sebelum sempat membaca pesan ini") instead of disappearing
+  silently; passed-over messages that were already weighed as nobody waiting continue to expire
+  quietly (AMQ-63).
+- In multi-member channel transcripts, earlier user messages followed immediately by a colleague's
+  reply are marked `colleague_replied=<id> (<name>)` and the colleague's reply is marked
+  `role=colleague_answer` (never marking the current trigger, messages mentioning this assistant,
+  colleague handoffs with `@Name`, or questions back), with a single `channel_context` rule telling
+  assistants not to repeat a colleague's answer unless asked or also addressed (AMQ-64).
+- Removed the unused `_last_asking_soul` parameter from `route_deterministic` and renamed `_role`
+  to `role` in `open_groups`.
+- `scripts/install.ps1` now assigns `Invoke-RestMethod` output before unrolling through the pipeline
+  so Windows PowerShell 5.1 properly discovers pre-releases instead of falling back to a source
+  build; added `MONO_NO_PATH_UPDATE=1` opt-out and offline fixture tests in
+  `scripts/install-fixtures.ps1` (AMQ-69).
+- Settings search keywords in `Settings.tsx` are now stored as `(id, en)` pairs so no keyword can
+  exist in only one language, adding `token`, `cadangan`/`backup`, and `batas`/`limit` to Advanced
+  and verifying exact cross-language parity across every pair (AMQ-70).
+- Fixed five layperson UX issues: user messages keep local URLs as typed without `[internal service]`
+  redaction (assistants and hosted tool logs remain redacted); non-messaging tool plugins without
+  adapter/channel/pairing metadata no longer appear as empty sidebar contact groups;
+  `system.interaction_request` permission cards display the plain title and prompt with raw schema
+  hidden under Details; `MAX_SOULS_REACHED` and `SOUL_CREATE_RATE_LIMITED` display localized errors
+  inline in the assistant form while keeping typed fields; and publishing an already-installed
+  plugin titles the card "Update an app" / "Perbarui aplikasi" (AMQ-71).
+- `artifact_read` grep mode now emits merged byte-offset excerpts (~200 bytes on each side on char
+  boundaries) around every match on lines longer than 400 bytes, preserving exact original byte
+  offsets even when lowercasing changes UTF-8 byte length (such as Turkish `İ` and German `ß`)
+  (AMQ-72).
+
+- After an assistant in a multi-member channel ends with a question, the channel director now still
+  decides who receives the next message (informed of which assistant asked last); the asking
+  assistant is used only as a fallback when the director returns no usable answer in time (AMQ-64).
+- Raised the director's per-member instruction excerpt from 240 to 1,500 characters (sharing a
+  6,000-character total budget across many members) and told the director to prefer a member whose
+  description contains the answer or subject over a general role (AMQ-64).
+- Multi-member channel turns now show each other member's clipped instructions in `channel_context`
+  and instruct assistants to ask the relevant colleague silently with `assistant.ask` (running in
+  the private pair conversation, limited to one hop per question and blocked from looping inside
+  pair conversations) instead of replying that something is not recorded (AMQ-64).
+- Unaddressed group messages are now persisted in `hot.db` (raw payload) and recorded in
+  `pending_weigh.json` before returning `accepted: true`, so `SIGKILL` or a clean stop while the
+  weigher runs never loses a message and restarts weigh and answer it once without blocking
+  `body-telegram` or other chats (AMQ-63).
+- Group default quoting (`reply_to_message_id`) now also triggers when the assistant itself has
+  written after the message or when somebody else (excluding reactions) wrote within the 5 minutes
+  before it; single-person conversations, private chats, and explicit model choices stay unchanged
+  (AMQ-54).
+- The turn status line now switches from "Retrying…" / "Mencoba ulang…" to "Writing" / "Menulis" as
+  soon as streaming preview text arrives on a retry or backup route (AMQ-61).
+- `records.read` now explains in `next` that `things` lists only names used in existing records so
+  far, not every valid name (AMQ-65).
+- `records.keep` is marked `undoable: true` alongside `Write`, so work of the owner may keep a
+  record after reading words from outside without asking first (AMQ-65).
+- Stabilized the `takeover.test.tsx` countdown assertions by pinning the system clock in
+  `beforeEach`.
+- Taking over a connected-app chat from the web (status, start, owner reply, return, session view,
+  cancel, fork, approvals, and plugin context) now finds the assistant that holds the app instead
+  of falling back to the default assistant, and drops any in-flight reply that raced with takeover
+  (AMQ-51).
+- `model.daily_token_budget` now counts all assistants together in one tracker seeded from every
+  assistant log at startup, while each assistant tracks its own calls against its own
+  `limits.daily_token_budget` (including the default assistant on `/api/usage?soul_id=`). Every call
+  (answers, summaries, classify, and late results) counts once in each tracker, 80% and 100%
+  notices fire once per limit, task quarter shares follow the smaller remainder, and the raise
+  button lifts whichever limit was reached (AMQ-52).
+- `board.manage` now counts `add`, `update`, and `remove` as changes and `list` as reading in the
+  work summary; reading a draft with `system.plugin_write` without `code` or `edits` counts as
+  reading (AMQ-50).
+- Group weigher now answers every open request in a batch (each once) while keeping chatter
+  unanswered and handling mixed urgent/anyone/me requests separately in one model call (AMQ-54).
+- Director wake prompts are filtered out of live turn parts and sidebar previews; person messages
+  joining a running turn render outside the assistant header block; empty completed turns leave
+  nothing behind; action toolbars stay in normal flow without overlapping the next message; and
+  channel route labels no longer collide across assistant sequence numbers (AMQ-55).
+- `records.read` now reports cancelled entries of the current chat in `cancelled_in_this_chat`
+  (never leaking other chats) with `status: "cancelled"` and `cancelled_at`, so assistants do not
+  mistake a cancelled booking for an active one (AMQ-56).
+- Board items added in a channel (by an assistant via `board.manage` or by the owner in the web app)
+  now store and return `source_channel` and `author_name`, keeping them across edits and omitting
+  them on non-channel chats (AMQ-57).
+- Tightened the channel director prompt so casual remarks, jokes, cheers, encouragement, thanks, and
+  closing acknowledgments return empty `to` instead of being routed to all assistants; renamed the
+  `called` UI label to "When asked" / "Kalau ditanya" and updated both level hints (AMQ-7).
+- Fixed SidePanel tab clipping at 1280x900, raised chat row timestamp/preview contrast and gave
+  navigation landmarks unique labels, and marked `records.keep`, `owner.tell`, `assistant.ask`,
+  `assistant.hand_over`, `harness.change`, `chat.speak`, `chat.send_media`, and workspace/artifact
+  mutations as changes in the work summary (AMQ-26).
+- Channel director now wakes every chosen assistant regardless of route completion order, coalesces
+  multiple waiting messages for the same assistant into one turn with explicit target message(s),
+  prevents ordinary talk from swallowing earlier questions, and passes a clipped excerpt of an
+  assistant's instructions to the director when its bio is empty without exposing it elsewhere
+  (AMQ-64).
+- When a person-started turn completes an explicit state-changing action (including `records.keep`)
+  without replying or reacting afterward, the turn gets one existing `turn.check` step before ending
+  quietly (never repeating after a second silence, ignoring reads, undeclared/memory kinds,
+  scheduled turns, tasks, and `[chat.speak, owner.tell]` pairs) (AMQ-65).
+- Live preview streams and eligibility are now isolated per `(soul_id, place)` so concurrent
+  assistants in a channel never show each other's streaming draft text (AMQ-55).
+- `/api/souls` `usage.tokens_today` now reads the same persisted per-assistant budget tracker as
+  `/api/usage` and the limit check (and metered classify calls also record into `soul_health`),
+  usage rows show their localized purpose (`Answers` / `Routing & checks` / `Memory upkeep` and ID
+  equivalents), and Indonesian budget notices match the settings label `"Batas Token Harian"`
+  (AMQ-52).
+- Group replies now default `reply_to_message_id` to the message being answered when others wrote
+  since and the app declares quote support, leaving explicit model choices, 1:1 chats, and
+  non-quoting apps unchanged (AMQ-54).
+- Retries and backup provider routes now continue streaming live preview drafts after failover
+  (AMQ-61).
+
+- Stopping MonoHarness is no longer held up for seconds when the built-in workspace is running or
+  while the memory model is still loading. The workspace now exits by itself after answering
+  `body/shutdown`, Gateway closes a plugin's input right after `body/shutdown` so plugins that wait
+  for end of input also exit without being killed after two seconds, and `web` and `serve` finish
+  without waiting for a background model load whose result is no longer needed.
+- A model that repeats the same successful call with the same result (three times or more in a row)
+  now counts as a step without progress, so the turn ends like other stuck turns instead of running
+  until somebody presses Stop. Polling a background job that still runs is not counted.
+- A provider that accepts a request and then sends nothing no longer keeps a chat waiting without
+  end when `runtime.model_timeout_ms` is `0`: after 3 minutes of silence the call fails with a
+  timeout, the next route is tried, and the owner is told once about chats of other people.
+- The quick install (`install.sh`, `install.ps1`) and `mono update --check` use the newest
+  pre-release when there is no full release yet, and say so. `mono --version` shows the pre-release
+  (for example `0.1.0-rc.3`) of release builds.
+- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
+  now given after the start.
+- When MonoHarness was killed, an app could hand a message over again that was already in the log, and
+  whoever wrote it got two answers.
+- A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
+  it arrived.
+- A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
+  plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
+  even the command to end the app, until it was killed.
+- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
+  has it: it sees who has the app and that it runs there.
+- On a slow computer the workspace could stay unavailable for about a minute after the start: it
+  asked every program for its version before it answered. It now asks when somebody wants to know.
+- What you teach an assistant in its own chat stays when Mono changes that assistant later. Until now
+  Mono could put back an older text without noticing.
+- An answer that ended while the page was loading no longer stays at "Thinking" until the next
+  reload.
+- A message in a connected app is answered also when the app was restarted while the answer was being
+  written.
+- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
+  away, the first question was answered again instead of the second one.
+- An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
+  a chat go to the model as its own calls with their results. They were shown as words of the
+  person, so after some calls a model only announced the next one ("I will delete it") and stopped
+  there.
+- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
+  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
+- Closing a file leads back to the folder it was opened from, not to the first folder.
+- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
+  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
+- The program for Linux also starts on Ubuntu 22.04 and Debian 12.
+- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
+  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
+  behind the card.
+- An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
+  looked at its own files, saving was refused, and the owner only heard that it could not be stored.
+- An assistant that reads the chats of an app can also open the files that were sent there, also from
+  before the app was connected. It saw only their names.
+- A page that is loaded while an answer is written shows the answer from its first word.
+- What an assistant asks a tool or an app for is read the way the tool declares it, before you are
+  asked for permission: a number written as text counts, and a call that could only fail goes back to
+  the assistant with what is wrong and where. You no longer see a question or a card for a step that
+  cannot work.
+- Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
+  next answers hidden: those that wait for the same turn are answered in it, and shown there.
+- A message sent right after Mono was started again no longer leaves the chat "working" for ever when the
+  crash had interrupted a task there.
+- Several things asked for at once, such as nine new assistants, no longer end without an answer when
+  a limit stops two of them: the assistant hears of the limit first and says what was done and what
+  was not.
+- Typing works at once after you choose a chat in the search, create an assistant, or answer a card:
+  the cursor is in the message box again, not on the button you pressed or nowhere.
+- An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
+  that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
+  a change that stand beside its id. All of this was refused each time the model tried, so setting
+  up an app by chat ended half done.
+- A change can be taken back and made again: a price that went up, down and up again within ten
+  minutes was refused ("too many approvals"), although each change had been allowed.
 
 ### Privacy
 
@@ -108,76 +435,6 @@
 
 - An app that answers with the result of another step no longer leaves the assistant at work forever:
   the step ends as unknown, and the assistant says so.
-
-### Fixed
-
-- A model that repeats the same successful call with the same result (three times or more in a row)
-  now counts as a step without progress, so the turn ends like other stuck turns instead of running
-  until somebody presses Stop. Polling a background job that still runs is not counted.
-- A provider that accepts a request and then sends nothing no longer keeps a chat waiting without
-  end when `runtime.model_timeout_ms` is `0`: after 3 minutes of silence the call fails with a
-  timeout, the next route is tried, and the owner is told once about chats of other people.
-- The quick install (`install.sh`, `install.ps1`) and `mono update --check` use the newest
-  pre-release when there is no full release yet, and say so. `mono --version` shows the pre-release
-  (for example `0.1.0-rc.3`) of release builds.
-- When MonoHarness was killed just before the app of a chat took an answer, nobody got that answer. It is
-  now given after the start.
-- When MonoHarness was killed, an app could hand a message over again that was already in the log, and
-  whoever wrote it got two answers.
-- A message of a connected app is no longer lost when Mono is killed or the computer goes down just after
-  it arrived.
-- A warning no longer freezes the app. The first one that the server wrote while it ran, such as for a
-  plugin with a broken manifest or a page that reads too slowly, stopped the chats, the pages and
-  even the command to end the app, until it was killed.
-- Mono no longer says that WhatsApp or another messaging app has stopped when a different assistant
-  has it: it sees who has the app and that it runs there.
-- On a slow computer the workspace could stay unavailable for about a minute after the start: it
-  asked every program for its version before it answered. It now asks when somebody wants to know.
-- What you teach an assistant in its own chat stays when Mono changes that assistant later. Until now
-  Mono could put back an older text without noticing.
-- An answer that ended while the page was loading no longer stays at "Thinking" until the next
-  reload.
-- A message in a connected app is answered also when the app was restarted while the answer was being
-  written.
-- When somebody wrote twice in a row and only the second answer was lost because the app of the chat was
-  away, the first question was answered again instead of the second one.
-- An assistant on an OpenAI-like provider does what it says more often: the calls it made earlier in
-  a chat go to the model as its own calls with their results. They were shown as words of the
-  person, so after some calls a model only announced the next one ("I will delete it") and stopped
-  there.
-- Work that one assistant hands to another for you counts as yours: the one that does it may look in its
-  own chats for it, and you see a card for a message that it wants to send, instead of a silent refusal.
-- Closing a file leads back to the folder it was opened from, not to the first folder.
-- Editing a message you sent feels like writing one: the box is as wide as the message can be, the
-  cursor stands at the end, and Enter sends (Shift+Enter for a new line).
-- The program for Linux also starts on Ubuntu 22.04 and Debian 12.
-- "Stop, do not send it" is heard when it arrives while an assistant prepares a step that needs your
-  approval, or a question to you: it reads your words and goes by them, instead of letting them wait
-  behind the card.
-- An assistant that was handed work ("Stock, note 10 kg of flour") can save it. As soon as it had
-  looked at its own files, saving was refused, and the owner only heard that it could not be stored.
-- An assistant that reads the chats of an app can also open the files that were sent there, also from
-  before the app was connected. It saw only their names.
-- A page that is loaded while an answer is written shows the answer from its first word.
-- What an assistant asks a tool or an app for is read the way the tool declares it, before you are
-  asked for permission: a number written as text counts, and a call that could only fail goes back to
-  the assistant with what is wrong and where. You no longer see a question or a card for a step that
-  cannot work.
-- Messages sent to one chat at nearly the same moment no longer leave it "working" forever with the
-  next answers hidden: those that wait for the same turn are answered in it, and shown there.
-- A message sent right after Mono was started again no longer leaves the chat "working" for ever when the
-  crash had interrupted a task there.
-- Several things asked for at once, such as nine new assistants, no longer end without an answer when
-  a limit stops two of them: the assistant hears of the limit first and says what was done and what
-  was not.
-- Typing works at once after you choose a chat in the search, create an assistant, or answer a card:
-  the cursor is in the message box again, not on the button you pressed or nowhere.
-- An assistant on a small model can change settings and assistants: a number, a yes or no, or a list
-  that the model writes as text (`"60000"`) is read as what it stands for, and so are the fields of
-  a change that stand beside its id. All of this was refused each time the model tried, so setting
-  up an app by chat ended half done.
-- A change can be taken back and made again: a price that went up, down and up again within ten
-  minutes was refused ("too many approvals"), although each change had been allowed.
 
 ## v0.1.0-rc.3 (2026-12-26)
 

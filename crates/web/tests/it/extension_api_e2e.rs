@@ -108,6 +108,28 @@ fn get_req_with_headers(
     builder.body(Body::empty()).expect("request")
 }
 
+async fn wait_for_session_deleted(
+    event_log: &std::path::Path,
+    line_idx: usize,
+    expected_place: &str,
+    expected_delete_files: bool,
+) {
+    let ev_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < ev_deadline {
+        if let Ok(text) = std::fs::read_to_string(event_log)
+            && let Some(line) = text.lines().nth(line_idx)
+        {
+            let ev: Value = serde_json::from_str(line).expect("json");
+            assert_eq!(ev["event"], "session.deleted");
+            assert_eq!(ev["payload"]["place"], expected_place);
+            assert_eq!(ev["payload"]["delete_files"], expected_delete_files);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    panic!("expected event/notify line {line_idx} for session.deleted ({expected_place}, delete_files={expected_delete_files})");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn extension_api_contracts_3_4_5_6_end_to_end() {
     let base = serve_fake("{}");
@@ -253,7 +275,22 @@ sandbox = false
         assert!(body.contains("invalid_blob_handle"), "handle={bad}: {body}");
     }
 
-    // --- Contract 4: session.deleted -> event/notify ---
+    // --- Contract 4a: session.deleted without delete_files emits delete_files: false ---
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            "/api/sessions/web%3Asoul%3Akeep-art",
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_session_deleted(&event_log, 0, "web:soul:keep-art", false).await;
+
+    // --- Contract 4b: session.deleted?delete_files=true -> event/notify ---
     let (status, _, body) = call(
         &env.app,
         json_req(
@@ -266,22 +303,84 @@ sandbox = false
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let ev_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let mut got_event = false;
-    while std::time::Instant::now() < ev_deadline {
-        if let Ok(text) = std::fs::read_to_string(&event_log)
-            && !text.trim().is_empty()
-        {
-            let first: Value = serde_json::from_str(text.lines().next().unwrap()).expect("json");
-            assert_eq!(first["event"], "session.deleted");
-            assert_eq!(first["payload"]["place"], "web:soul:77b3ea04");
-            assert_eq!(first["payload"]["delete_files"], true);
-            got_event = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    }
-    assert!(got_event, "expected event/notify for session.deleted");
+    wait_for_session_deleted(&event_log, 1, "web:soul:77b3ea04", true).await;
+
+    // --- Contract 4c/4d: channel DELETE forwards delete_files choice over session.deleted ---
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/channels",
+            &json!({ "title": "Keep Docs", "members": ["soul"], "main": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ch_keep_place = serde_json::from_str::<Value>(&body).expect("json")["place"]
+        .as_str()
+        .expect("place")
+        .to_owned();
+    let ch_keep_id = ch_keep_place
+        .strip_prefix("web:ch-")
+        .expect("channel place prefix");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            &format!("/api/channels/{ch_keep_id}"),
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("json")["delete_files"],
+        false
+    );
+    wait_for_session_deleted(&event_log, 2, &ch_keep_place, false).await;
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/channels",
+            &json!({ "title": "Delete Docs", "members": ["soul"], "main": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ch_del_place = serde_json::from_str::<Value>(&body).expect("json")["place"]
+        .as_str()
+        .expect("place")
+        .to_owned();
+    let ch_del_id = ch_del_place
+        .strip_prefix("web:ch-")
+        .expect("channel place prefix");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            &format!("/api/channels/{ch_del_id}?delete_files=1"),
+            &json!({ "delete_files": true }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("json")["delete_files"],
+        true
+    );
+    wait_for_session_deleted(&event_log, 3, &ch_del_place, true).await;
 
     // --- Contract 5: PartBody::PluginPart wire shape ---
     let part = PartBody::PluginPart {

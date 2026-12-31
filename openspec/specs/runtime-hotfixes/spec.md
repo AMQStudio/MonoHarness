@@ -61,7 +61,7 @@ Gateway Waist-2 receipt and body-state submission SHALL NOT discard queue submis
 - **THEN** expired and oldest entries are evicted so `waist2_body_state.json` remains bounded in size while recent keys remain idempotent across restarts
 
 ### Requirement: Daily Token Budget Persists Across Process Restarts and Meters All Calls
-`DailyBudgetTracker` SHALL initialize its current-day consumption from persisted store usage events on startup rather than resetting to zero per process, and usage accounting SHALL include failed schema-repair attempts and auxiliary classification/title calls.
+`model.daily_token_budget` is one UTC-day cap across all assistants, seeded at startup from every assistant log on disk (including tombstoned ones) so creating, stopping, restarting, or deleting an assistant never loses or double-counts today's tokens. An assistant's own `limits.daily_token_budget` is an extra cap on that assistant's calls only, and `?soul_id` on `/api/usage` reports that assistant's own tokens (including for the default assistant). Whichever limit is reached first stops calls, emits one 80% and one 100% owner notice per limit, and caps a task's quarter share using the smaller remaining headroom.
 
 #### Scenario: Restarting `monoharness serve` preserves daily token consumption
 - **WHEN** `monoharness serve` consumes `N` tokens, restarts on the same UTC day, and handles another turn

@@ -200,7 +200,7 @@ impl CommandRegistry {
                 summary: "Show today's usage and budget".to_owned(),
                 usage: Some("/usage".to_owned()),
                 permission: "command.usage".to_owned(),
-                base_tier: Some(RoleTier::Guest),
+                base_tier: Some(RoleTier::Admin),
                 owner_plugin: None,
             },
             CommandSpec {
@@ -208,7 +208,7 @@ impl CommandRegistry {
                 summary: "List configured/connected plugins".to_owned(),
                 usage: Some("/plugins".to_owned()),
                 permission: "command.plugins".to_owned(),
-                base_tier: Some(RoleTier::Guest),
+                base_tier: Some(RoleTier::Admin),
                 owner_plugin: None,
             },
             CommandSpec {
@@ -216,7 +216,7 @@ impl CommandRegistry {
                 summary: "Show the current provider and model".to_owned(),
                 usage: Some("/model".to_owned()),
                 permission: "command.model".to_owned(),
-                base_tier: Some(RoleTier::Guest),
+                base_tier: Some(RoleTier::Admin),
                 owner_plugin: None,
             },
             CommandSpec {
@@ -288,7 +288,7 @@ impl CommandRegistry {
         rbac: Option<&RbacConfig>,
     ) -> bool {
         match rbac {
-            None => actor == owner || spec.base_tier.is_some(),
+            None => actor == owner || spec.base_tier == Some(RoleTier::Guest),
             Some(cfg) => {
                 if cfg.permission_bases.contains_key(&spec.permission) {
                     cfg.is_permitted(actor, owner, place, &spec.permission)
@@ -317,10 +317,7 @@ impl CommandRegistry {
         let permitted_caps: Vec<&str> = capabilities
             .iter()
             .filter(|cap| seen.insert(cap.as_str()))
-            .filter(|cap| match rbac {
-                None => true,
-                Some(cfg) => cfg.is_permitted(actor, owner, place, cap.as_str()),
-            })
+            .filter(|cap| is_capability_listed(cap.as_str(), actor, owner, place, rbac))
             .map(CapabilityId::as_str)
             .collect();
         self.format_help(actor, owner, place, rbac, &permitted_caps)
@@ -350,10 +347,7 @@ impl CommandRegistry {
                 if *id_chg && actor != owner {
                     return false;
                 }
-                match rbac {
-                    None => true,
-                    Some(cfg) => cfg.is_permitted(actor, owner, place, id),
-                }
+                is_capability_listed(id, actor, owner, place, rbac)
             })
             .map(|(id, _)| id)
             .collect();
@@ -543,6 +537,22 @@ impl CommandRegistry {
             reply_text: output.text,
             actions: Vec::new(),
         }
+    }
+}
+
+fn is_capability_listed(
+    id: &str,
+    actor: &ActorId,
+    owner: &ActorId,
+    place: Option<&PlaceId>,
+    rbac: Option<&RbacConfig>,
+) -> bool {
+    if actor == owner {
+        return true;
+    }
+    match rbac {
+        None => monoharness_valve::is_for_everyone(id),
+        Some(cfg) => cfg.is_permitted(actor, owner, place, id),
     }
 }
 

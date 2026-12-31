@@ -504,10 +504,16 @@ fn build_routing_members(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
+            let instructions_excerpt = if bio.is_none() {
+                monoharness_gateway::clip_director_instructions(&owner.soul_instructions(mid))
+            } else {
+                None
+            };
             monoharness_gateway::RoutingMember {
                 soul_id: mid.clone(),
                 display_name,
                 bio,
+                instructions_excerpt,
             }
         })
         .collect()
@@ -545,33 +551,236 @@ fn snapshot_member_costs(
     }
 }
 
+type PendingWakeBatch = Vec<(u64, String, bool)>;
+
+#[derive(Default)]
+struct WakeQueueState {
+    pending: std::collections::HashMap<(String, String), PendingWakeBatch>,
+    draining: std::collections::HashSet<(String, String)>,
+}
+
+/// Coalesces routed channel wakes per `(place, soul_id)` so concurrent director calls wake each
+/// chosen assistant once with every message meant for it, whatever order routes return in.
+#[derive(Default)]
+pub(crate) struct ChannelWakeQueue {
+    state: std::sync::Mutex<WakeQueueState>,
+    route_done: tokio::sync::Notify,
+}
+
+impl ChannelWakeQueue {
+    fn notify_route_changed(&self) {
+        self.route_done.notify_waiters();
+    }
+
+    async fn wait_pending_routes(
+        &self,
+        pending_routes: &std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+        place: &str,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let notified = self.route_done.notified();
+            let has_pending = pending_routes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|(p, _)| p == place);
+            if !has_pending || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(
+        &self,
+        state: AppState,
+        place: String,
+        target_soul: String,
+        main_soul: String,
+        members: Vec<String>,
+        message_seq: u64,
+        raw_text: String,
+        shared_burst: bool,
+    ) {
+        let key = (place.clone(), target_soul.clone());
+        let start_drain = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let entries = guard.pending.entry(key.clone()).or_default();
+            if message_seq == 0 || !entries.iter().any(|(seq, _, _)| *seq == message_seq) {
+                entries.push((message_seq, raw_text, shared_burst));
+                entries.sort_by_key(|(seq, _, _)| *seq);
+            }
+            guard.draining.insert(key.clone())
+        };
+        if !start_drain {
+            return;
+        }
+        tokio::spawn(async move {
+            drain_channel_wakes(state, place, target_soul, main_soul, members).await;
+        });
+    }
+}
+
+fn format_director_wake_instruction(batch: &[(u64, String, bool)], latest_asked: u64) -> String {
+    let max_seq = batch.iter().map(|(seq, _, _)| *seq).max().unwrap_or(0);
+    let shared_burst = batch.iter().any(|(_, _, shared)| *shared);
+    if batch.len() == 1 && !shared_burst && (max_seq == 0 || latest_asked <= max_seq) {
+        return "Please respond to the latest message from the person above.".to_owned();
+    }
+    let header = if batch.len() == 1 {
+        "Please respond only to this message from the person above (leave any messages routed to other assistants alone):"
+    } else {
+        "Please respond only to these messages from the person above (leave any messages routed to other assistants alone):"
+    };
+    let mut out = String::from(header);
+    for (_, raw, _) in batch {
+        let clipped: String = raw
+            .replace(['\r', '\n'], " ")
+            .replace('"', "'")
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        out.push_str("\n- \"");
+        out.push_str(&clipped);
+        out.push('"');
+    }
+    out
+}
+
+async fn drain_channel_wakes(
+    state: AppState,
+    place: String,
+    target_soul: String,
+    main_soul: String,
+    members: Vec<String>,
+) {
+    let key = (place.clone(), target_soul.clone());
+    loop {
+        state
+            .pending_wakes
+            .wait_pending_routes(&state.pending_routes, &place)
+            .await;
+        let place_guard = state
+            .turns
+            .place_gate(&target_soul, &place)
+            .lock_owned()
+            .await;
+        // Re-check once we hold the turn gate so routes that finished while a prior turn ran
+        // coalesce into this turn.
+        let batch = {
+            let mut guard = state
+                .pending_wakes
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let taken = guard.pending.remove(&key).unwrap_or_default();
+            if taken.is_empty() {
+                guard.draining.remove(&key);
+                return;
+            }
+            taken
+        };
+        let latest_asked = chat_log::last_asked(&state.owner, &main_soul, &place).await;
+        let instruction = format_director_wake_instruction(&batch, latest_asked);
+        let asked_message_id = batch
+            .iter()
+            .map(|(seq, _, _)| *seq)
+            .filter(|seq| *seq > 0)
+            .max();
+        let percept = build_director_percept(
+            &state.owner,
+            &place,
+            &target_soul,
+            &members,
+            &instruction,
+            monoharness_protocol::Taint::Trusted,
+        );
+        let _ = super::turn_driver::spawn_director_turn_with_guard(
+            state.clone(),
+            place.clone(),
+            target_soul.clone(),
+            percept,
+            false,
+            asked_message_id,
+            place_guard,
+        )
+        .await;
+    }
+}
+
+struct PendingRouteGuard {
+    pending: Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
+    wakes: Arc<ChannelWakeQueue>,
+    key: (String, String),
+}
+
+impl Drop for PendingRouteGuard {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+        self.wakes.notify_route_changed();
+    }
+}
+
+fn build_director_percept(
+    owner: &GatewayOwner,
+    place: &str,
+    target_soul: &str,
+    members: &[String],
+    instruction: &str,
+    taint: monoharness_protocol::Taint,
+) -> monoharness_protocol::Percept {
+    let audience = members.iter().map(monoharness_protocol::ActorId::new);
+    let mut percept = monoharness_gateway::director_percept(
+        monoharness_protocol::PlaceId::new(place),
+        audience.chain([owner.owner_actor().clone()]),
+        target_soul,
+        instruction,
+        owner.handle().clock().now(),
+    );
+    if taint == monoharness_protocol::Taint::Trusted {
+        // Passes on what the owner wrote, so the owner may ask for everything this way too.
+        percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
+            owner.owner_actor().clone(),
+        ));
+    }
+    percept.taint = taint;
+    percept
+}
+
 fn spawn_director_wake(
-    owner: Arc<GatewayOwner>,
+    state: AppState,
     place: String,
     target_soul: String,
     members: Vec<String>,
     instruction: String,
     taint: monoharness_protocol::Taint,
+    asked_message_id: Option<u64>,
 ) {
     tokio::spawn(async move {
-        let audience = members.iter().map(monoharness_protocol::ActorId::new);
-        let mut percept = monoharness_gateway::director_percept(
-            monoharness_protocol::PlaceId::new(&place),
-            audience.chain([owner.owner_actor().clone()]),
+        let percept = build_director_percept(
+            &state.owner,
+            &place,
             &target_soul,
+            &members,
             &instruction,
-            owner.handle().clock().now(),
+            taint,
         );
-        if taint == monoharness_protocol::Taint::Trusted {
-            // Passes on what the owner wrote, so the owner may ask for everything this way too.
-            percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
-                owner.owner_actor().clone(),
-            ));
-        }
-        percept.taint = taint;
-        let _ = owner
-            .turn_submit_percept_to_soul(percept, &target_soul)
-            .await;
+        let allow_silent = taint == monoharness_protocol::Taint::Untrusted;
+        let _ = super::turn_driver::spawn_director_turn(
+            state,
+            place,
+            target_soul,
+            percept,
+            allow_silent,
+            asked_message_id,
+        )
+        .await;
     });
 }
 
@@ -642,7 +851,7 @@ fn channel_weigh_instructions(
 }
 
 fn spawn_channel_pause_check(
-    owner: Arc<GatewayOwner>,
+    state: AppState,
     place: String,
     title: String,
     main_soul: String,
@@ -650,6 +859,7 @@ fn spawn_channel_pause_check(
     routing_members: Vec<monoharness_gateway::RoutingMember>,
     level: monoharness_gateway::ChannelLevel,
 ) {
+    let owner = Arc::clone(&state.owner);
     if level == monoharness_gateway::ChannelLevel::Called {
         return;
     }
@@ -683,6 +893,11 @@ fn spawn_channel_pause_check(
         let Some(&(last, _, _)) = new.last() else {
             return;
         };
+        let last_msg_id = msgs
+            .iter()
+            .rev()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(|m| m["id"].as_u64());
         let instructions = channel_weigh_instructions(&owner, &main_soul, &routing_members);
         let assistant = owner.soul_display_name(&main_soul);
         let verdict = owner
@@ -705,16 +920,17 @@ fn spawn_channel_pause_check(
         let is_quiet_hours = owner.soul_is_quiet_hours(&main_soul, now);
         let quiet_reason = match verdict {
             None => "weigh_unavailable",
-            Some(ref v) if v.answer.is_none() => "nothing_open",
-            Some(ref v) if is_quiet_hours && !v.is_urgent => "quiet_hours",
+            Some(ref v) if v.answers.is_empty() => "nothing_open",
+            Some(ref v) if is_quiet_hours && !v.has_urgent() => "quiet_hours",
             Some(_) => {
                 spawn_director_wake(
-                    owner,
+                    state,
                     place,
                     main_soul,
                     members,
                     "Nobody called you; this was left open in the channel. Answer briefly in at most two sentences, or stay silent if nothing needs saying.".to_owned(),
                     monoharness_protocol::Taint::Untrusted,
+                    last_msg_id,
                 );
                 return;
             }
@@ -869,6 +1085,66 @@ pub async fn chat_handler(
             }
             _ => None,
         };
+        if let Some(replaced) = body.get("replaces_turn").and_then(Value::as_str) {
+            let said = super::messages::channel_messages(&s.owner, ch).await;
+            let user_has_turn = said
+                .iter()
+                .any(|m| m["role"] == "user" && m["turn_id"] == replaced);
+            if !user_has_turn {
+                let failed_msg = said
+                    .iter()
+                    .find(|m| m["role"] == "assistant" && m["turn_id"] == replaced);
+                let target_soul = match explicit_to.as_ref() {
+                    Some(monoharness_gateway::ExplicitTo::Members(ids))
+                        if ch.members.iter().any(|m| m == &ids[0]) =>
+                    {
+                        ids[0].clone()
+                    }
+                    _ => failed_msg
+                        .and_then(|m| m["soul_id"].as_str())
+                        .filter(|sid| ch.members.iter().any(|m| m == sid))
+                        .map_or_else(|| ch.main.clone(), ToOwned::to_owned),
+                };
+                let asked_id = failed_msg
+                    .and_then(|m| m["reply_to"]["id"].as_str())
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .or_else(|| {
+                        let before = failed_msg
+                            .and_then(|fm| said.iter().position(|m| m == fm))
+                            .unwrap_or(said.len());
+                        said[..before]
+                            .iter()
+                            .rev()
+                            .find(|m| m["role"] == "user" && m["text"] == raw_text)
+                            .and_then(|m| m["id"].as_u64())
+                    })
+                    .or_else(|| {
+                        said.iter()
+                            .rev()
+                            .find(|m| m["role"] == "user" && m["text"] == raw_text)
+                            .and_then(|m| m["id"].as_u64())
+                    });
+                let percept = build_director_percept(
+                    &s.owner,
+                    &place,
+                    &target_soul,
+                    &ch.members,
+                    "Please respond to the latest message from the person above.",
+                    monoharness_protocol::Taint::Trusted,
+                );
+                let (_, rx) = super::turn_driver::spawn_director_turn(
+                    s.clone(),
+                    place.clone(),
+                    target_soul.clone(),
+                    percept,
+                    false,
+                    asked_id,
+                )
+                .await;
+                mark_replaced_turn(&s, &target_soul, Some(replaced), true).await;
+                return turn_event_sse_stream(&s, Vec::new(), Some(rx));
+            }
+        }
         let said = if raw_reply_to.is_some() {
             super::messages::channel_messages(&s.owner, ch).await
         } else {
@@ -897,7 +1173,6 @@ pub async fn chat_handler(
             &routing_members,
             explicit_to.as_ref(),
             reply_to_soul.as_deref(),
-            last_asking.as_deref(),
         );
         let general_director = s.owner.config_snapshot().channels.director;
         let effective_director = ch
@@ -939,6 +1214,9 @@ pub async fn chat_handler(
                 ex.reset_for_person_message();
                 snapshot_member_costs(&s.owner, &ch.members, ex);
             }
+            let send_gate = s.turns.send_gate(&ch.main, &place);
+            let send_guard = send_gate.lock().await;
+            let prev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
             for member in &ch.members {
                 let _ = s
                     .owner
@@ -953,7 +1231,31 @@ pub async fn chat_handler(
                     )
                     .await;
             }
-            let main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            let mut main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            if main_ev_seq <= prev_seq {
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    main_ev_seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+                    if main_ev_seq > prev_seq {
+                        break;
+                    }
+                }
+            }
+            drop(send_guard);
+            let pending_guard = if main_ev_seq > 0 {
+                let key = (place.clone(), main_ev_seq.to_string());
+                s.pending_routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone());
+                Some(PendingRouteGuard {
+                    pending: Arc::clone(&s.pending_routes),
+                    wakes: Arc::clone(&s.pending_wakes),
+                    key,
+                })
+            } else {
+                None
+            };
             if let Some(ref rref) = resolved_reply_ref
                 && main_ev_seq > 0
             {
@@ -965,6 +1267,7 @@ pub async fn chat_handler(
                     .unwrap_or_else(|e| e.into_inner())
                     .set_reply_ref(&place, &main_ev_seq.to_string(), rref.clone());
             }
+            let state_bg = s.clone();
             let owner_bg = Arc::clone(&s.owner);
             let place_bg = place.clone();
             let members_bg = ch.members.clone();
@@ -975,10 +1278,15 @@ pub async fn chat_handler(
             let raw_text_bg = raw_text.clone();
             let rm_bg = routing_members.clone();
             tokio::spawn(async move {
+                let _pending_guard = pending_guard;
                 let owner_dir = Arc::clone(&owner_bg);
                 let place_dir = place_bg.clone();
                 let main_dir = main_bg.clone();
                 let rm_dir = rm_bg.clone();
+                let rm_fallback = rm_bg.clone();
+                let raw_text_dir = raw_text_bg.clone();
+                let last_asking_dir = last_asking.clone();
+                let last_asking_fallback = last_asking.clone();
                 let (route, _) = tokio::task::spawn_blocking(move || {
                     owner_dir.run_channel_director(
                         &place_dir,
@@ -986,20 +1294,20 @@ pub async fn chat_handler(
                         &main_dir,
                         director_bg.as_deref(),
                         &history,
-                        &raw_text_bg,
+                        &raw_text_dir,
                         &[],
+                        last_asking_dir.as_deref(),
                     )
                 })
                 .await
                 .unwrap_or_else(|_| {
                     (
-                        monoharness_gateway::RouteInfo {
-                            to: vec![main_bg.clone()],
-                            in_turn: false,
-                            sure: false,
-                            why: monoharness_gateway::RouteWhy::Unsure,
-                            note: Some("director task failed".to_owned()),
-                        },
+                        monoharness_gateway::director_fallback(
+                            &main_bg,
+                            &rm_fallback,
+                            last_asking_fallback.as_deref(),
+                            "director task failed",
+                        ),
                         None,
                     )
                 });
@@ -1020,35 +1328,51 @@ pub async fn chat_handler(
                     }
                     let ex = ch_store.exchange_mut(&place_bg);
                     if let Some(ref prev_ask) = ex.last_asking_soul.clone()
-                        && (route.why == monoharness_gateway::RouteWhy::Asked
-                            || !route.to.iter().any(|t| t == prev_ask))
+                        && (matches!(
+                            route.why,
+                            monoharness_gateway::RouteWhy::Asked
+                                | monoharness_gateway::RouteWhy::Director
+                        ) || !route.to.iter().any(|t| t == prev_ask))
                     {
                         ex.last_asking_soul = None;
                     }
                     let asked_by = owner_bg.owner_actor().as_str();
-                    wake_targets = ex.round.start(&route, &main_bg, asked_by);
+                    if !route.to.is_empty() {
+                        wake_targets = ex.round.start(&route, &main_bg, asked_by);
+                    } else {
+                        wake_targets = Vec::new();
+                    }
                 }
-                owner_bg.notify_message_changed(&place_bg, &main_ev_seq.to_string());
-                // The person wrote on. Whoever answers the newer message reads this one too.
-                if route.why == monoharness_gateway::RouteWhy::Unsure
-                    && chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq
-                {
-                    return;
-                }
-                if route.sure || route.why == monoharness_gateway::RouteWhy::Unsure {
+                let route_json = serde_json::to_value(&route).unwrap_or(Value::Null);
+                owner_bg.notify_message_route(&place_bg, &main_ev_seq.to_string(), &route_json);
+                let has_other_pending = state_bg
+                    .pending_routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(p, id)| p == &place_bg && id != &main_ev_seq.to_string());
+                let woke = (route.sure || route.why == monoharness_gateway::RouteWhy::Unsure)
+                    && !wake_targets.is_empty();
+                let shared_burst = has_other_pending
+                    || chat_log::last_asked(&owner_bg, &main_bg, &place_bg).await > main_ev_seq;
+                if woke {
                     for target in wake_targets {
-                        spawn_director_wake(
-                            Arc::clone(&owner_bg),
+                        state_bg.pending_wakes.enqueue(
+                            state_bg.clone(),
                             place_bg.clone(),
                             target,
+                            main_bg.clone(),
                             members_bg.clone(),
-                            "Please respond to the latest message from the person above."
-                                .to_owned(),
-                            monoharness_protocol::Taint::Trusted,
+                            main_ev_seq,
+                            raw_text_bg.clone(),
+                            shared_burst,
                         );
                     }
                 }
+                // Release pending_routes and wake waiting drains after enqueueing this route.
+                drop(_pending_guard);
                 if level_bg != monoharness_gateway::ChannelLevel::Called
+                    && !woke
                     && matches!(
                         route.why,
                         monoharness_gateway::RouteWhy::Unsure
@@ -1056,7 +1380,7 @@ pub async fn chat_handler(
                     )
                 {
                     spawn_channel_pause_check(
-                        owner_bg, place_bg, title_bg, main_bg, members_bg, rm_bg, level_bg,
+                        state_bg, place_bg, title_bg, main_bg, members_bg, rm_bg, level_bg,
                     );
                 }
             });
@@ -1066,12 +1390,12 @@ pub async fn chat_handler(
         let route = det_route.unwrap_or_else(|| monoharness_gateway::RouteInfo {
             to: vec![ch.main.clone()],
             in_turn: false,
-            sure: false,
+            sure: true,
             why: monoharness_gateway::RouteWhy::Off,
             note: None,
         });
-        needs_pause_check = ch.level != monoharness_gateway::ChannelLevel::Called
-            && route.why == monoharness_gateway::RouteWhy::Unsure;
+        // Primary is woken directly on this synchronous path; do not run the pause weigher over it.
+        needs_pause_check = false;
         let primary;
         {
             let mut ch_store = s
@@ -1178,6 +1502,10 @@ pub async fn chat_handler(
     if let Some(ref rref) = resolved_reply_ref {
         text.insert_str(0, &format_reply_quote_prefix(&s.owner, rref));
     }
+    let prev_main_asked = match ch_opt.as_ref() {
+        Some(ch) => chat_log::last_asked(&s.owner, &ch.main, &place).await,
+        None => 0,
+    };
     let response = chat_sse_response(
         &s,
         place.clone(),
@@ -1210,8 +1538,20 @@ pub async fn chat_handler(
     }
     let primary_seq = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     if let Some(ref route) = resolved_route {
+        // In a channel, messages are keyed by the main assistant's event sequence (or turn_id).
+        // Never write under another member's raw seq, which collides with `ch.main`'s sequence space.
         let main_ev_seq = if let Some(ref ch) = ch_opt {
-            chat_log::last_asked(&s.owner, &ch.main, &place).await
+            let mut seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+            if seq <= prev_main_asked {
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    seq = chat_log::last_asked(&s.owner, &ch.main, &place).await;
+                    if seq > prev_main_asked {
+                        break;
+                    }
+                }
+            }
+            seq
         } else {
             0
         };
@@ -1221,7 +1561,7 @@ pub async fn chat_handler(
             .channels()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if primary_seq > 0 {
+        if ch_opt.is_none() && primary_seq > 0 {
             let _ = ch_store.set_route(&place, &primary_seq.to_string(), route.clone());
         }
         if main_ev_seq > 0 {
@@ -1246,7 +1586,7 @@ pub async fn chat_handler(
             .notify_message_changed(&place, &notify_id.to_string());
         if needs_pause_check && let Some(ref ch) = ch_opt {
             spawn_channel_pause_check(
-                Arc::clone(&s.owner),
+                s.clone(),
                 place.clone(),
                 ch.title.clone(),
                 ch.main.clone(),
@@ -1336,6 +1676,7 @@ pub async fn chat_handler(
                     let (_, picked_task) = tokio::task::spawn_blocking(move || {
                         owner_dir.run_channel_director(
                             &place_dir, &members, &soul_dir, None, &history, &text_bg, &tasks_dir,
+                            None,
                         )
                     })
                     .await
@@ -1413,7 +1754,9 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
         }
         return ok_json(json!({ "cancelled": any_cancelled }));
     }
-    let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
+    let soul = resolve_soul_for_task_place(&s.owner, &place)
+        .await
+        .unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
         ok_json(json!({ "cancelled": cancel_turns_at(&s, &soul, &place).await }))
     } else {
@@ -1482,15 +1825,55 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.mark_read_event(&place, max_eid);
     }
-    let messages = chat_log::messages(&s.owner, &events, "", &place);
-    let last_user = messages
+    let messages = if let Some(ch) = s.owner.channel_by_place(&place) {
+        super::messages::channel_messages(&s.owner, &ch).await
+    } else {
+        chat_log::messages(&s.owner, &events, "", &place)
+    };
+    let last_user_idx = messages
         .iter()
-        .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"));
-    let Some(text) = last_user.and_then(|m| m["text"].as_str()) else {
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let Some(last_user_idx) = last_user_idx else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
-    let replaced = last_user.and_then(|m| m["turn_id"].as_str());
+    let last_user = &messages[last_user_idx];
+    let Some(text) = last_user["text"].as_str() else {
+        return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
+    };
+    if let Some(ch) = s.owner.channel_by_place(&place)
+        && last_user["turn_id"].is_null()
+    {
+        let failed = messages[last_user_idx + 1..]
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant" && m["turn_id"].is_string());
+        let replaced = failed.and_then(|m| m["turn_id"].as_str());
+        let target_soul = failed
+            .and_then(|m| m["soul_id"].as_str())
+            .filter(|sid| ch.members.iter().any(|m| m == sid))
+            .map_or_else(|| ch.main.clone(), ToOwned::to_owned);
+        let asked_id = last_user["id"].as_u64();
+        let percept = build_director_percept(
+            &s.owner,
+            &place,
+            &target_soul,
+            &ch.members,
+            "Please respond to the latest message from the person above.",
+            monoharness_protocol::Taint::Trusted,
+        );
+        let (_, rx) = super::turn_driver::spawn_director_turn(
+            s.clone(),
+            place.clone(),
+            target_soul.clone(),
+            percept,
+            false,
+            asked_id,
+        )
+        .await;
+        mark_replaced_turn(&s, &target_soul, replaced, true).await;
+        return turn_event_sse_stream(&s, Vec::new(), Some(rx));
+    }
+    let replaced = last_user.get("turn_id").and_then(Value::as_str);
     let response =
         chat_sse_response(&s, place, soul.clone(), text.to_owned(), None, Vec::new()).await;
     mark_replaced_turn(&s, &soul, replaced, response.status().is_success()).await;

@@ -679,7 +679,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
             ActorId::new("soul"),
         ]),
         Time::from_millis(2_000_010),
-        OpaquePayload::from_bytes(b"namaku Muqsith dan warna favoritku biru"),
+        OpaquePayload::from_bytes(b"namaku Budi dan warna favoritku biru"),
     );
     wa_p.taint = Taint::Trusted;
     wa_p.addressees = vec![ActorId::new("soul")];
@@ -732,7 +732,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     );
     let tg_owner_prompt = prompts.lock().unwrap()[1].clone();
     assert!(
-        tg_owner_prompt.contains("Muqsith"),
+        tg_owner_prompt.contains("Budi"),
         "Telegram turn for linked owner must recall WhatsApp memory across adapters; prompt:\n{tg_owner_prompt}"
     );
 
@@ -768,7 +768,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     );
     let guest_prompt = prompts.lock().unwrap()[2].clone();
     assert!(
-        !guest_prompt.contains("Muqsith"),
+        !guest_prompt.contains("Budi"),
         "Guest turn must never see owner's private cross-adapter memory; prompt:\n{guest_prompt}"
     );
 

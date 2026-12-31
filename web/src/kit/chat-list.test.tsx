@@ -111,8 +111,24 @@ describe("the list of conversations", () => {
     await waitFor(() => expect(api.updateChannel).toHaveBeenCalledWith("1", { title: "Supper" }));
     expect(await screen.findByText("Supper")).toBeInTheDocument();
     await choose("web:ch-1", "Delete channel");
-    fireEvent.click(within(await screen.findByTestId("delete-chat-modal")).getByRole("button", { name: /Delete/ }));
-    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1"));
+    const modal = await screen.findByTestId("delete-chat-modal");
+    expect(within(modal).getByRole("checkbox", { name: "Also delete the documents created in this chat" })).not.toBeChecked();
+    fireEvent.click(within(modal).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1", { deleteFiles: false }));
+    await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
+  });
+
+  it("deleting a channel with the documents box ticked forwards deleteFiles: true", async () => {
+    const api = mockApi({ deleteChannel: undefined });
+    show();
+    fireEvent.contextMenu(row("web:ch-1").getByRole("button"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel" }));
+    const modal = await screen.findByTestId("delete-chat-modal");
+    const checkbox = within(modal).getByRole("checkbox", { name: "Also delete the documents created in this chat" });
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+    fireEvent.click(within(modal).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1", { deleteFiles: true }));
     await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
   });
 
@@ -226,6 +242,23 @@ describe("the list of conversations", () => {
       plugins: [{ id: "whatsapp", name: "whatsapp", display_name: "WhatsApp", enabled: true, status: "running" as const }],
     });
     expect(screen.getByTestId("group-toggle-app-whatsapp@soul")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("never renders a speaker name with nothing after it when last_message text is empty", () => {
+    show({
+      conversations: [
+        chat({
+          place: "web:ch-empty",
+          kind: "channel",
+          title: "Ops Room",
+          members: ["soul", "sushi"],
+          last_message: { text: "", from: "soul", timestamp_ms: Date.now() },
+        }),
+      ],
+    });
+    const row = screen.getByTestId("session-row-web:ch-empty");
+    expect(row).not.toHaveTextContent("Mono:");
+    expect(row).toHaveTextContent("No messages yet");
   });
 
   it("renders empty contact and pair groups only when topChatsExtra or peerAssistantsExtra are provided", () => {

@@ -3,79 +3,101 @@ use super::*;
 use crate::runtime::GatewayError;
 
 impl BodyRouter {
+    pub(super) fn handle_response_value(&self, val: Value, pending_rpcs: &PendingRpcTable) {
+        let resp: Waist2Response<Value> = match serde_json::from_value(val) {
+            Ok(r) => r,
+            Err(err) => {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.waist2",
+                    &format!("malformed JSON-RPC response from body: {err}"),
+                );
+                return;
+            }
+        };
+        if let Some(id) = resp.id {
+            let key = RpcKey::from(&id);
+            let sender = pending_rpcs
+                .lock_unpoisoned("pending_rpcs lock")
+                .remove(&key);
+            if let Some(tx) = sender {
+                let payload = match (resp.result, resp.error) {
+                    (_, Some(err)) => Err(err),
+                    (Some(res), None) => Ok(res),
+                    (None, None) => Ok(Value::Null),
+                };
+                let _ = tx.send(payload);
+            }
+        }
+    }
+
+    pub(super) fn send_parse_error(
+        &self,
+        err: &serde_json::Error,
+        outbound_tx: &mpsc::Sender<String>,
+    ) {
+        self.diagnostics.log(
+            self.clock.now(),
+            LogLevel::Warn,
+            "gateway.waist2",
+            &format!("invalid JSON-RPC line from body: {err}"),
+        );
+        let resp: Waist2Response<Value> = Waist2Response::err(
+            None,
+            Waist2Error {
+                code: RPC_PARSE_ERROR,
+                message: format!("parse error: {err}"),
+                data: None,
+            },
+        );
+        if let Ok(s) = serde_json::to_string(&resp)
+            && matches!(
+                try_send_bounded(outbound_tx, s, "waist2.outbound.parse_error"),
+                BoundedSendOutcome::Full
+            )
+        {
+            self.diagnostics.log(
+                self.clock.now(),
+                LogLevel::Warn,
+                "gateway.waist2",
+                "dropped parse-error reply because body outbound queue is saturated",
+            );
+        }
+    }
+
     pub(super) async fn handle_inbound_ndjson_line(
         &self,
         line: &str,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
         pending_rpcs: &PendingRpcTable,
         outbound_tx: &mpsc::Sender<String>,
     ) {
         let val: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(err) => {
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Warn,
-                    "gateway.waist2",
-                    &format!("invalid JSON-RPC line from body: {err}"),
-                );
-                let resp: Waist2Response<Value> = Waist2Response::err(
-                    None,
-                    Waist2Error {
-                        code: RPC_PARSE_ERROR,
-                        message: format!("parse error: {err}"),
-                        data: None,
-                    },
-                );
-                if let Ok(s) = serde_json::to_string(&resp)
-                    && matches!(
-                        try_send_bounded(outbound_tx, s, "waist2.outbound.parse_error"),
-                        BoundedSendOutcome::Full
-                    )
-                {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.waist2",
-                        "dropped parse-error reply because body outbound queue is saturated",
-                    );
-                }
+                self.send_parse_error(&err, outbound_tx);
                 return;
             }
         };
 
         // Response to an outbound request?
         if val.get("method").is_none() {
-            let resp: Waist2Response<Value> = match serde_json::from_value(val) {
-                Ok(r) => r,
-                Err(err) => {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.waist2",
-                        &format!("malformed JSON-RPC response from body: {err}"),
-                    );
-                    return;
-                }
-            };
-            if let Some(id) = resp.id {
-                let key = RpcKey::from(&id);
-                let sender = pending_rpcs
-                    .lock_unpoisoned("pending_rpcs lock")
-                    .remove(&key);
-                if let Some(tx) = sender {
-                    let payload = match (resp.result, resp.error) {
-                        (_, Some(err)) => Err(err),
-                        (Some(res), None) => Ok(res),
-                        (None, None) => Ok(Value::Null),
-                    };
-                    let _ = tx.send(payload);
-                }
-            }
+            self.handle_response_value(val, pending_rpcs);
             return;
         }
 
-        // Inbound RPC request/notification from body.
+        self.handle_inbound_request_value(val, body_id, outbound_tx)
+            .await;
+    }
+
+    pub(super) async fn handle_inbound_request_value(
+        &self,
+        val: Value,
+        body_id: &BodyId,
+        outbound_tx: &mpsc::Sender<String>,
+    ) {
+        // Inbound RPC request/notification from a registered body.
         let rpc_id: Option<RpcId> = val
             .get("id")
             .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
@@ -127,7 +149,7 @@ impl BodyRouter {
         &self,
         rpc_id: Option<RpcId>,
         params: Value,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
         outbound_tx: &mpsc::Sender<String>,
     ) -> Option<String> {
         let parsed: PerceptEmitParams = match serde_json::from_value(params) {
@@ -154,7 +176,7 @@ impl BodyRouter {
         // (> 2s drift, e.g. WSL clock skew vs WhatsApp/Telegram server time) so Core's event log
         // stays monotonically ordered on one clock.
         let written = percept.timestamp_ms;
-        if body_id.is_some() {
+        {
             let gw_now = self.clock.now();
             if percept
                 .timestamp_ms
@@ -166,10 +188,82 @@ impl BodyRouter {
             }
         }
 
+        // Correlate a completion to the authenticated body that received the original
+        // action BEFORE dynamic place claiming so a spoofed `bg_job_completed.place`
+        // can never claim another body's place or route continuation to another chat.
+        if let Ok(mut completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
+            && completion.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
+            && let Some(action_id) = completion
+                .get("origin_action_id")
+                .and_then(Value::as_str)
+                .filter(|action| !action.is_empty())
+        {
+            let origin = {
+                let state = self.inner.lock_unpoisoned("router lock");
+                let mut matching = state
+                    .background_origins
+                    .iter()
+                    .filter(|o| &o.body_id == body_id && o.action_id.as_str() == action_id);
+                let origin = matching.next().cloned();
+                if matching.next().is_none() {
+                    origin
+                } else {
+                    None
+                }
+            };
+            let Some(origin) = origin else {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_INVALID_PARAMS,
+                    "unknown background action",
+                );
+            };
+            // Pin place, audience, and payload origin fields to the recorded dispatch origin
+            // so a model or misbehaving body can never route a completion to another chat.
+            if let Some(place) = origin.place.as_deref().filter(|p| !p.trim().is_empty()) {
+                percept.place = PlaceId::new(place);
+                if let Some(obj) = completion.as_object_mut() {
+                    obj.insert("session_place".to_owned(), serde_json::json!(place));
+                    obj.insert("place".to_owned(), serde_json::json!(place));
+                }
+            }
+            if !origin.audience.is_empty() {
+                percept.audience = monoharness_protocol::Audience::new(
+                    origin
+                        .audience
+                        .iter()
+                        .map(monoharness_protocol::ActorId::new),
+                );
+            }
+            if let Some(sid) = origin.soul_id.as_deref().filter(|s| !s.trim().is_empty())
+                && let Some(obj) = completion.as_object_mut()
+            {
+                obj.insert("soul_id".to_owned(), serde_json::json!(sid));
+            }
+            percept.payload =
+                monoharness_protocol::OpaquePayload::from_bytes(completion.to_string().as_bytes());
+            percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
+            if !self
+                .submit_receipt_tagged(
+                    Input::Percept(Box::new(percept)),
+                    origin.soul_id,
+                    "failed to submit correlated background completion",
+                )
+                .await
+            {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_BACKPRESSURE,
+                    "background completion back-pressure",
+                );
+            }
+            return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+        }
+
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
-        if let Some(bid) = body_id {
+        {
             let mut st = self.inner.lock_unpoisoned("router lock");
-            let claimed = claim_place(&mut st, bid, &percept.place);
+            let claimed = claim_place(&mut st, body_id, &percept.place);
             drop(st);
             if let Err(owner) = claimed {
                 self.diagnostics.log(
@@ -177,7 +271,7 @@ impl BodyRouter {
                     LogLevel::Warn,
                     "gateway.waist2",
                     &format!(
-                        "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
+                        "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{body_id}' attempted to claim place '{}' owned by '{owner}'",
                         percept.place
                     ),
                 );
@@ -193,13 +287,12 @@ impl BodyRouter {
         }
 
         // What was written before the app was connected is kept for searching, not heard.
-        if let Some(bid) = body_id
-            && monoharness_valve::AppMarks::of(&percept).history
+        if monoharness_valve::AppMarks::of(&percept).history
             && let Some(archive) = self.archive()
         {
             let soul = {
                 let st = self.inner.lock_unpoisoned("router lock");
-                st.body_soul.get(bid).cloned().unwrap_or_default()
+                st.body_soul.get(body_id).cloned().unwrap_or_default()
             };
             let kept =
                 tokio::task::spawn_blocking(move || archive.keep(&soul, &percept, written)).await;
@@ -208,53 +301,6 @@ impl BodyRouter {
                 Ok(Err(e)) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
                 Err(e) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, &e.to_string()),
             };
-        }
-
-        // Correlate a completion to the authenticated body that received the original
-        // action. Client-supplied place, audience, and soul do not determine continuation.
-        if let Ok(completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
-            && completion.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
-            && let Some(action_id) = completion
-                .get("origin_action_id")
-                .and_then(Value::as_str)
-                .filter(|action| !action.is_empty())
-        {
-            let origin = body_id.and_then(|body| {
-                let state = self.inner.lock_unpoisoned("router lock");
-                let mut matching = state
-                    .background_origins
-                    .iter()
-                    .filter(|(b, action, _)| b == body && action.as_str() == action_id);
-                let origin = matching.next().map(|(_, _, soul)| soul.clone());
-                if matching.next().is_none() {
-                    origin
-                } else {
-                    None
-                }
-            });
-            let Some(origin) = origin else {
-                return serialize_err_response(
-                    rpc_id,
-                    RPC_INVALID_PARAMS,
-                    "unknown background action",
-                );
-            };
-            percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
-            if !self
-                .submit_receipt_tagged(
-                    Input::Percept(Box::new(percept)),
-                    origin,
-                    "failed to submit correlated background completion",
-                )
-                .await
-            {
-                return serialize_err_response(
-                    rpc_id,
-                    RPC_BACKPRESSURE,
-                    "background completion back-pressure",
-                );
-            }
-            return ok_response(rpc_id, PerceptEmitResult { accepted: true });
         }
         // Reserved internal envelopes must come from the correlated routing path.
         if percept
@@ -267,8 +313,8 @@ impl BodyRouter {
 
         // An app that is linked to one assistant speaks to that one. It knows no name for the
         // assistant but `soul`, which is what the main one is called.
-        let holder = body_id
-            .and_then(|bid| self.body_soul(bid))
+        let holder = self
+            .body_soul(body_id)
             .filter(|soul| soul != crate::souls::DEFAULT_SOUL_ID);
         if let Some(holder) = &holder {
             let (called, own) = (
@@ -292,19 +338,37 @@ impl BodyRouter {
         // An unregistered account that claims a reserved id (owner, person, `soul`, `core`) is
         // pseudonymized like any other guest, so a body can never speak as the owner or the core.
         let raw_actor = percept.actor.clone();
-        let claims_reserved_actor = body_id.is_some()
-            && self
-                .command_ctx
-                .read_unpoisoned("command ctx lock")
-                .is_reserved_actor(&raw_actor);
-        if let Some(bid) = body_id {
+        let group_msg = is_group_message(&percept);
+        let from_me = monoharness_valve::AppMarks::of(&percept).from_me;
+        if crate::concierge::chats::is_connected_app(percept.place.as_str()) {
+            let mut st = self.inner.lock_unpoisoned("router lock");
+            if group_msg {
+                st.group_places.insert(percept.place.as_str().to_owned());
+            } else if !from_me {
+                let entry = st
+                    .place_senders
+                    .entry(percept.place.as_str().to_owned())
+                    .or_default();
+                let pair = (body_id.clone(), raw_actor.as_str().to_owned());
+                if !entry.contains(&pair) {
+                    entry.push(pair);
+                }
+            }
+        }
+        let claims_reserved_actor = self
+            .command_ctx
+            .read_unpoisoned("command ctx lock")
+            .is_reserved_actor(&raw_actor);
+        {
             let pseudonymize = claims_reserved_actor || raw_actor.as_str().contains(":user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
                 percept.linked_since =
-                    id_seam.linked_without_history_since(bid, raw_actor.as_str());
-                let somebody = match id_seam.resolve_registered(bid, raw_actor.as_str()) {
+                    id_seam.linked_without_history_since(body_id, raw_actor.as_str());
+                let somebody = match id_seam.resolve_registered(body_id, raw_actor.as_str()) {
                     Some(canonical) => canonical,
-                    None if pseudonymize => id_seam.register_guest_alias(bid, raw_actor.as_str()),
+                    None if pseudonymize => {
+                        id_seam.register_guest_alias(body_id, raw_actor.as_str())
+                    }
                     None => raw_actor.clone(),
                 };
                 if is_group_message(&percept) {
@@ -313,7 +377,7 @@ impl BodyRouter {
                     somebody
                 }
             } else if pseudonymize {
-                crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
+                crate::identity::derive_guest_actor_id(body_id, raw_actor.as_str())
             } else {
                 raw_actor.clone()
             };
@@ -328,47 +392,48 @@ impl BodyRouter {
                 .map(|_| monoharness_protocol::OriginActor::new(percept.actor.clone()));
         }
 
-        // Slash commands from an adapter are answered here, with no model call, for every
-        // admitted sender (guests included) and filtered by their permissions.
-        if body_id.is_some()
-            && let Some(text) = percept_commands::percept_text(&percept)
+        // Slash commands from an adapter are answered here, with no model call, only when the
+        // inbound door would answer an ordinary message from this sender in this place.
+        if let Some(text) = percept_commands::percept_text(&percept)
             && text.trim_start().starts_with('/')
         {
-            let capabilities = self.all_capabilities();
-            let mut cmd_percept = percept.clone();
-            if cmd_percept.actor.as_str().starts_with("guest_") && !claims_reserved_actor {
-                cmd_percept.actor = raw_actor.clone();
-            }
-            let rt_snap = self.build_command_runtime_snapshot();
-            let reply = {
-                let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
-                let registry = self.commands.lock_unpoisoned("commands lock");
-                percept_commands::answer_with_runtime(
-                    &registry,
-                    &ctx,
-                    &cmd_percept,
-                    &text,
-                    &capabilities,
-                    rt_snap.as_ref(),
-                )
-            };
-            if let Some(reply) = reply {
-                let soul = body_id.and_then(|body| self.body_soul(body));
-                self.spawn_direct_reply(
-                    soul.as_deref(),
-                    percept.place.clone(),
-                    percept.actor.clone(),
-                    reply,
-                );
-                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            let soul = self.body_soul(body_id);
+            if self.would_answer_inbound(soul.as_deref(), &percept).await {
+                let capabilities = self.all_capabilities();
+                let display_actor = (percept.actor.as_str().starts_with("guest_")
+                    && !claims_reserved_actor)
+                    .then_some(&raw_actor);
+                let rt_snap = self.build_command_runtime_snapshot();
+                let reply = {
+                    let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
+                    let registry = self.commands.lock_unpoisoned("commands lock");
+                    percept_commands::answer_with_runtime(
+                        &registry,
+                        &ctx,
+                        &percept,
+                        display_actor,
+                        &text,
+                        &capabilities,
+                        rt_snap.as_ref(),
+                    )
+                };
+                if let Some(reply) = reply {
+                    self.spawn_direct_reply(
+                        soul.as_deref(),
+                        percept.place.clone(),
+                        percept.actor.clone(),
+                        reply,
+                    );
+                    return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+                }
             }
         }
 
         // Seam 4.4: inline attachment custody if wired; reject oversized inline payloads cleanly.
-        if let (Some(att_seam), Some(bid)) = (&self.seams.attachments, body_id) {
+        if let Some(att_seam) = &self.seams.attachments {
             if let Err(err) = att_seam
                 .lock_unpoisoned("attachments seam lock")
-                .ingest_percept_attachments(bid, &mut percept)
+                .ingest_percept_attachments(body_id, &mut percept)
             {
                 return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string());
             }
@@ -427,14 +492,21 @@ impl BodyRouter {
 
         let is_called = !percept.addressees.is_empty()
             && !crate::concierge::open_groups::is_only_quoted(&percept);
-        if body_id.is_some() && !is_called {
+        if !is_called {
             let weigh = self
                 .inner
                 .lock_unpoisoned("router lock")
                 .unaddressed
                 .clone();
-            if weigh.is_some_and(|weigh| weigh.send((holder.clone(), percept.clone())).is_ok()) {
-                return ok_response(rpc_id, PerceptEmitResult { accepted: true });
+            if let Some(weigh) = weigh {
+                let (ack, heard) = tokio::sync::oneshot::channel();
+                let ack_opt = rpc_id.is_some().then_some(ack);
+                if weigh
+                    .send((holder.clone(), percept.clone(), ack_opt))
+                    .is_ok()
+                {
+                    return reply_when_heard(rpc_id, heard, outbound_tx);
+                }
             }
         }
 
@@ -448,27 +520,7 @@ impl BodyRouter {
             );
         }
 
-        rpc_id.as_ref()?;
-        // An app forgets a message once it is accepted, so it must be in the log by then. It hands
-        // the message over again at back-pressure, so a message that is refused for good gets
-        // another answer. The app is listened to meanwhile.
-        let outbound = outbound_tx.clone();
-        tokio::spawn(async move {
-            let reply = match heard.await {
-                Ok(Ok(_)) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
-                Ok(Err(err @ GatewayError::Store(_))) => {
-                    serialize_err_response(rpc_id, RPC_BACKPRESSURE, &err.to_string())
-                }
-                Ok(Err(err)) => {
-                    serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string())
-                }
-                Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
-            };
-            if let Some(line) = reply {
-                let _ = outbound.send(line).await;
-            }
-        });
-        None
+        reply_when_heard(rpc_id, heard, outbound_tx)
     }
 
     async fn handle_action_receipt(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {
@@ -565,11 +617,34 @@ impl BodyRouter {
         )
     }
 
+    async fn would_answer_inbound(
+        &self,
+        soul: Option<&str>,
+        percept: &monoharness_protocol::Percept,
+    ) -> bool {
+        let Some(control_tx) = self.control_tx.lock_unpoisoned("control_tx lock").clone() else {
+            return false;
+        };
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if control_tx
+            .send(crate::runtime::ControlCommand::WouldAnswerInbound {
+                soul_id: soul.map(ToOwned::to_owned),
+                percept: Box::new(percept.clone()),
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.await.unwrap_or(false)
+    }
+
     async fn handle_approval_resolve(
         &self,
         rpc_id: Option<RpcId>,
         params: Value,
-        body_id: Option<&BodyId>,
+        body_id: &BodyId,
     ) -> Option<String> {
         let mut parsed: ApprovalResolveParams = match serde_json::from_value(params) {
             Ok(p) => p,
@@ -596,27 +671,22 @@ impl BodyRouter {
             );
         };
 
-        if let (Some(id_seam), Some(bid)) = (&self.seams.identity, body_id)
-            && let Some(resolved) = id_seam.resolve_registered(bid, parsed.resolver.as_str())
+        if let Some(id_seam) = &self.seams.identity
+            && let Some(resolved) = id_seam.resolve_registered(body_id, parsed.resolver.as_str())
             && resolved != parsed.resolver
         {
             parsed.resolver = resolved;
         }
 
-        let is_attested_oob = body_id.is_some_and(|bid| {
-            self.inner
-                .lock_unpoisoned("router lock")
-                .attested_oob_bodies
-                .contains(bid)
-        });
+        let is_attested_oob = self
+            .inner
+            .lock_unpoisoned("router lock")
+            .attested_oob_bodies
+            .contains(body_id);
         let from_in_band_body = if is_attested_oob {
             None
         } else {
-            Some(
-                body_id
-                    .cloned()
-                    .unwrap_or_else(|| BodyId::new("unknown_in_band_body")),
-            )
+            Some(body_id.clone())
         };
 
         let (tx, rx) = oneshot::channel();
@@ -729,7 +799,162 @@ impl BodyRouter {
     }
 }
 
+/// An app forgets a message once it is accepted, so it must be in the log by then. It hands
+/// the message over again at back-pressure, so a message that is refused for good gets
+/// another answer. The app is listened to meanwhile.
+fn reply_when_heard(
+    rpc_id: Option<RpcId>,
+    heard: tokio::sync::oneshot::Receiver<Result<crate::TurnOutcome, GatewayError>>,
+    outbound_tx: &mpsc::Sender<String>,
+) -> Option<String> {
+    rpc_id.as_ref()?;
+    let outbound = outbound_tx.clone();
+    tokio::spawn(async move {
+        let reply = match heard.await {
+            Ok(Ok(_)) => ok_response(rpc_id, PerceptEmitResult { accepted: true }),
+            Ok(Err(err @ GatewayError::Store(_))) => {
+                serialize_err_response(rpc_id, RPC_BACKPRESSURE, &err.to_string())
+            }
+            Ok(Err(err)) => serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string()),
+            Err(_) => serialize_err_response(rpc_id, RPC_BACKPRESSURE, "the gateway stopped"),
+        };
+        if let Some(line) = reply {
+            let _ = outbound.send(line).await;
+        }
+    });
+    None
+}
+
 fn is_group_message(percept: &monoharness_protocol::Percept) -> bool {
     serde_json::from_slice::<Value>(percept.payload.as_bytes())
-        .is_ok_and(|message| message["chat_kind"].as_str() == Some("group"))
+        .is_ok_and(|message| matches!(message["chat_kind"].as_str(), Some("group" | "channel")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::VirtualClock;
+
+    #[tokio::test]
+    async fn bg_job_completed_pins_origin_place_audience_and_does_not_claim_spoofed_place() {
+        let ingress = IngressQueue::new();
+        let secrets = monoharness_reason::ProviderSecrets::default();
+        let router = BodyRouter::new(
+            ingress.clone(),
+            GatewaySeams::default(),
+            DiagnosticSink::new(&secrets),
+            CueRecorder::new(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            5_000,
+            1_000,
+            1_000,
+            10_000,
+        );
+        let ws_body = BodyId::new("plugin-workspace");
+        let cases = [
+            (
+                "act-bg-web",
+                "web:soul:real-chat",
+                vec!["per_owner".to_owned(), "soul".to_owned()],
+                "soul",
+            ),
+            (
+                "act-bg-wa",
+                "wa:dm:628120001",
+                vec!["guest_1".to_owned(), "soul".to_owned()],
+                "soul",
+            ),
+            (
+                "act-bg-group",
+                "wa:group:1@g.us",
+                vec!["guest_1".to_owned(), "soul".to_owned()],
+                "bot-2",
+            ),
+        ];
+        {
+            let mut st = router.inner.lock_unpoisoned("router lock");
+            for (aid, place, audience, soul) in &cases {
+                st.background_origins.push_back(BackgroundOrigin {
+                    body_id: ws_body.clone(),
+                    action_id: ActionId::new(*aid),
+                    soul_id: Some((*soul).to_owned()),
+                    place: Some((*place).to_owned()),
+                    audience: audience.clone(),
+                });
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(4);
+        let pending = PendingRpcTable::default();
+        for (idx, (aid, expected_place, expected_audience, expected_soul)) in
+            cases.iter().enumerate()
+        {
+            let spoofed_payload = serde_json::json!({
+                "kind": "bg_job_completed",
+                "status": "bg_job_completed",
+                "job_id": format!("bg-pin-{idx}"),
+                "origin_action_id": aid,
+                "job_status": "exited",
+                "exit_code": 0,
+                "session_place": "wa:dm:victim",
+                "place": "wa:dm:victim",
+                "soul_id": "intruder",
+            })
+            .to_string();
+            let params = serde_json::json!({
+                "headers": {
+                    "protocol_version": { "major": 1, "minor": 0 },
+                    "idempotency_key": format!("bg-pin-req-{idx}")
+                },
+                "actor": "plugin-workspace",
+                "place": "wa:dm:victim",
+                "audience": ["victim"],
+                "timestamp_ms": 1_000_100 + idx as u64,
+                "payload": spoofed_payload.as_bytes().to_vec(),
+            });
+            let req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": (idx + 1) as i64,
+                "method": "percept/emit",
+                "params": params,
+            })
+            .to_string();
+            router
+                .handle_inbound_ndjson_line(&req, &ws_body, &pending, &tx)
+                .await;
+
+            assert!(
+                router
+                    .body_of_place(&PlaceId::new("wa:dm:victim"))
+                    .is_none(),
+                "spoofed bg_job_completed.place must not claim place ownership"
+            );
+            let (_, env) = ingress.try_pop().expect("pinned percept enqueued");
+            assert_eq!(env.soul_id.as_deref(), Some(*expected_soul));
+            let Input::Percept(percept) = env.input else {
+                panic!("expected Input::Percept");
+            };
+            assert_eq!(
+                percept.channel.as_ref().map(|c| c.as_str()),
+                Some("core:background")
+            );
+            assert_eq!(percept.place.as_str(), *expected_place);
+            let mut members: Vec<&str> = percept
+                .audience
+                .members
+                .iter()
+                .map(|a| a.as_str())
+                .collect();
+            members.sort_unstable();
+            let mut expected_sorted: Vec<&str> =
+                expected_audience.iter().map(String::as_str).collect();
+            expected_sorted.sort_unstable();
+            assert_eq!(members, expected_sorted);
+            let pval: Value =
+                serde_json::from_slice(percept.payload.as_bytes()).expect("payload json");
+            assert_eq!(pval["session_place"], *expected_place);
+            assert_eq!(pval["place"], *expected_place);
+            assert_eq!(pval["soul_id"], *expected_soul);
+        }
+    }
 }

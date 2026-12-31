@@ -143,6 +143,7 @@ fn conversation_obj(
     pinned: bool,
     active_schedule_count: usize,
     running: Vec<String>,
+    trouble: Option<monoharness_gateway::SoulTrouble>,
     level: Option<&str>,
     director: Option<&str>,
     folder: Option<&str>,
@@ -159,6 +160,9 @@ fn conversation_obj(
         "active_schedule_count": active_schedule_count,
         "running": running,
     });
+    if let Some(t) = trouble {
+        obj["trouble"] = serde_json::to_value(t).unwrap_or(Value::Null);
+    }
     if let Some(l) = level {
         obj["level"] = json!(l);
     }
@@ -182,6 +186,7 @@ fn channel_to_conversation_obj(
     pinned: bool,
     active_schedule_count: usize,
     running: Vec<String>,
+    trouble: Option<monoharness_gateway::SoulTrouble>,
 ) -> Value {
     let kind = if ch.pair { "pair" } else { "channel" };
     let unread = if ch.pair { 0 } else { unread_count };
@@ -196,6 +201,7 @@ fn channel_to_conversation_obj(
         pinned,
         active_schedule_count,
         running,
+        trouble,
         Some(ch.level.as_str()),
         ch.director.as_deref(),
         ch.folder.as_deref(),
@@ -327,6 +333,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(&contact_place),
             sched_cnt,
             running_souls_at(&s.turns, std::slice::from_ref(sid), &contact_place),
+            s.owner.handle().soul_health().place_trouble(&contact_place),
             None,
             None,
             None,
@@ -363,6 +370,25 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 let sched_cnt = schedules_by_soul
                     .get(sid)
                     .map_or(0, |sc| active_schedule_count_for(sc, place, sid));
+                let mut plugin_for_row: Option<String> = None;
+                if kind == "app" {
+                    let (router, at) = (
+                        s.owner.handle().router(),
+                        monoharness_protocol::PlaceId::new(place),
+                    );
+                    let running = router.body_at(Some(sid), &at);
+                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
+                    let resolved = running.or_else(|| router.plugin_of_app(&at));
+                    // Tool/capability plugins with no messaging (no adapter/channel/pairing)
+                    // must not show up as contact groups in the sidebar.
+                    if let Some(ref pid) = resolved
+                        && !s.owner.is_messaging_plugin(pid)
+                        && st.last_message.is_none()
+                    {
+                        continue;
+                    }
+                    plugin_for_row = resolved;
+                }
                 let mut row = conversation_obj(
                     place,
                     kind,
@@ -374,18 +400,13 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                     meta.is_pinned(place),
                     sched_cnt,
                     running_souls_at(&s.turns, std::slice::from_ref(sid), place),
+                    s.owner.handle().soul_health().place_trouble(place),
                     None,
                     None,
                     None,
                 );
                 if kind == "app" {
-                    let (router, at) = (
-                        s.owner.handle().router(),
-                        monoharness_protocol::PlaceId::new(place),
-                    );
-                    let running = router.body_at(Some(sid), &at);
-                    let running = running.and_then(|body| plugins.get(body.as_str()).cloned());
-                    row["plugin"] = json!(running.or_else(|| router.plugin_of_app(&at)));
+                    row["plugin"] = json!(plugin_for_row);
                     if let Some(takeover) = takeovers.get(place) {
                         row["takeover"] = takeover.clone();
                     }
@@ -428,6 +449,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(place),
             sched_cnt,
             running_souls_at(&s.turns, &[sid.to_owned()], place),
+            s.owner.handle().soul_health().place_trouble(place),
             None,
             None,
             None,
@@ -441,15 +463,20 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             .get(&ch.main)
             .and_then(|m| m.get(&ch.place));
         let mut last_msg = st.and_then(|x| x.last_message.clone());
-        if last_msg.is_none() {
-            for member in &ch.members {
-                if let Some(lm) = summaries_by_soul
-                    .get(member)
-                    .and_then(|m| m.get(&ch.place))
-                    .and_then(|x| x.last_message.clone())
-                {
+        let mut last_ts = last_msg
+            .as_ref()
+            .and_then(|m| m.get("timestamp_ms").and_then(Value::as_u64))
+            .unwrap_or(0);
+        for member in &ch.members {
+            if let Some(lm) = summaries_by_soul
+                .get(member)
+                .and_then(|m| m.get(&ch.place))
+                .and_then(|x| x.last_message.clone())
+            {
+                let ts = lm.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
+                if last_msg.is_none() || ts > last_ts {
+                    last_ts = ts;
                     last_msg = Some(lm);
-                    break;
                 }
             }
         }
@@ -463,6 +490,7 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
             meta.is_pinned(&ch.place),
             sched_cnt,
             running_souls_at(&s.turns, &ch.members, &ch.place),
+            s.owner.handle().soul_health().place_trouble(&ch.place),
         );
         if ch.pair {
             pairs.push(obj);
@@ -521,6 +549,7 @@ pub async fn channels_create_handler(
                     false,
                     0,
                     Vec::new(),
+                    None,
                 )),
                 Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
             }
@@ -544,7 +573,13 @@ pub async fn channels_patch_handler(
                     let pinned = session_meta(&s).is_pinned(&rec.place);
                     let running = running_souls_at(&s.turns, &rec.members, &rec.place);
                     ok_json(channel_to_conversation_obj(
-                        &rec, None, 0, pinned, 0, running,
+                        &rec,
+                        None,
+                        0,
+                        pinned,
+                        0,
+                        running,
+                        s.owner.handle().soul_health().place_trouble(&rec.place),
                     ))
                 }
                 Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -610,7 +645,7 @@ pub async fn channels_from_message_handler(
     let Some(target_msg_id) = body.get("message_id").filter(|v| !v.is_null()) else {
         return err_json(StatusCode::BAD_REQUEST, "missing_message_id");
     };
-    let Some(source_soul) = resolve_soul_for_place(&s.owner, source_place) else {
+    let Some(source_soul) = resolve_soul_for_task_place(&s.owner, source_place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let events = chat_log::whole_chat(&s.owner, &source_soul, source_place).await;
@@ -706,7 +741,7 @@ pub async fn channels_from_message_handler(
         })
     });
     ok_json(json!({
-        "channel": channel_to_conversation_obj(&ch, last_msg, 0, false, 0, Vec::new()),
+        "channel": channel_to_conversation_obj(&ch, last_msg, 0, false, 0, Vec::new(), None),
         "source_place": source_place,
         "copied_message_id": target_msg_id,
     }))
@@ -940,7 +975,7 @@ pub async fn all_sessions_list_handler(
 }
 
 pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let chats = s.chats.lock().await.chats(&s.owner, &soul_id).await;
@@ -1018,7 +1053,7 @@ pub async fn session_fork_handler(
     Path(source_place): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &source_place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &source_place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let payload = body.map_or(Value::Null, |Json(v)| v);

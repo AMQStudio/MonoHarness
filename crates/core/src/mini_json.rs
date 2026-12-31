@@ -190,6 +190,7 @@ pub(crate) fn get_key<'a>(obj: &'a [(String, Value)], keys: &[&str]) -> Option<&
 
 pub(crate) fn parse(input: &str) -> Option<Value> {
     let mut p = JsonParser {
+        input,
         bytes: input.as_bytes(),
         pos: 0,
     };
@@ -203,6 +204,7 @@ pub(crate) fn parse(input: &str) -> Option<Value> {
 }
 
 struct JsonParser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -340,10 +342,18 @@ impl<'a> JsonParser<'a> {
             } else if b < 0x20 {
                 return None;
             } else {
-                let rest = core::str::from_utf8(&self.bytes[self.pos..]).ok()?;
-                let ch = rest.chars().next()?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                // Scan a contiguous plain run; `input` is valid UTF-8 and the
+                // stop bytes (`"`, `\`, `< 0x20`) are all ASCII, so every slice
+                // boundary stays on a valid UTF-8 char boundary in O(n) total.
+                let start = self.pos;
+                while self.pos < self.bytes.len() {
+                    let cur = self.bytes[self.pos];
+                    if cur == b'"' || cur == b'\\' || cur < 0x20 {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                out.push_str(&self.input[start..self.pos]);
             }
         }
         None
@@ -397,11 +407,46 @@ impl<'a> JsonParser<'a> {
                 return None;
             }
         }
-        let raw = core::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+        let raw = &self.input[start..self.pos];
         if is_float {
             Some(Value::Float)
         } else {
             raw.parse::<i64>().ok().map(Value::Int)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_large_strings_linearly_without_losing_escapes_or_utf8() {
+        let sentence = "Laporan penjualan kue nastar selesai, status pembayaran lunas untuk pelanggan é. ";
+        let big_id = sentence.repeat(16_000); // ~1.28 MB
+        let u_run = "\\\\u0041".repeat(200_000); // 1.4 MB raw JSON with 200k escaped \u0041
+        let expected_u = "\\u0041".repeat(200_000);
+
+        for (label, raw_body, expected_body) in [
+            ("indonesian", big_id.as_str(), big_id.as_str()),
+            ("u0041", u_run.as_str(), expected_u.as_str()),
+        ] {
+            let doc = format!(r#"{{"status":200,"body":"{raw_body}"}}"#);
+            let t0 = std::time::Instant::now();
+            let parsed = parse(&doc).expect("valid json");
+            let elapsed = t0.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_secs(5),
+                "{label} parse took {elapsed:?} (must stay linear)"
+            );
+            assert_eq!(parsed["status"].as_u64(), Some(200));
+            assert_eq!(parsed["body"].as_str(), Some(expected_body));
+        }
+
+        // Control chars inside strings must still be rejected.
+        assert!(parse("{\"a\":\"bad\nline\"}").is_none());
+        // Escaped surrogate pair and multi-byte UTF-8 still round-trip exactly.
+        let emoji = parse(r#"{"e":"halo \uD83D\uDE00 é"}"#).expect("emoji");
+        assert_eq!(emoji["e"].as_str(), Some("halo 😀 é"));
     }
 }

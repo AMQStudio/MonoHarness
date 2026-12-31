@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useStore, type NotificationKind } from "../../store";
+import { browserNotificationPermission, notificationStatusText } from "../../lib/notifications";
 import { TimezonePicker } from "../TimezonePicker";
 import { useConfig } from "../useConfig";
 import { Button } from "../ui/button";
@@ -9,10 +10,6 @@ import { useT } from "../useT";
 import { Page, Section, SettingRow, SwitchRow, useChange } from "./parts";
 
 const KINDS: NotificationKind[] = ["answer", "done", "scheduled"];
-
-function browserPermission(): NotificationPermission | "unsupported" {
-  return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
-}
 
 export function General() {
   const t = useT();
@@ -27,11 +24,11 @@ export function General() {
   const loadAssistants = useStore((s) => s.loadAssistants);
   const { config, save, loaded } = useConfig();
   const zone = useChange<string>();
-  const [permission, setPermission] = useState(browserPermission);
+  const [permission, setPermission] = useState(browserNotificationPermission);
   const soul = config.soul as { timezone?: string } | undefined;
   const timezone = zone.wanted?.value ?? soul?.timezone ?? "";
 
-  const blocked = permission === "denied" ? t.setNotifyDenied : permission === "unsupported" ? t.setNotifyUnsupported : undefined;
+  const blocked = permission === "denied" || permission === "unsupported" ? notificationStatusText(permission, t) : undefined;
   const changeNotification = async (kind: NotificationKind, next: boolean) => {
     if (next && Notification.permission === "default") {
       const answer = await Notification.requestPermission();
@@ -61,7 +58,7 @@ export function General() {
         </SettingRow>
       </Section>
       <Section title={t.setNotifications} hint={blocked ?? (permission === "default" ? t.setNotifyAsk : undefined)}
-        action={permission === "denied" ? <Button size="sm" variant="outline" onClick={() => setPermission(browserPermission())}>{t.setCheckAgain}</Button> : null}>
+        action={permission === "denied" ? <Button size="sm" variant="outline" onClick={() => setPermission(browserNotificationPermission())}>{t.setCheckAgain}</Button> : null}>
         {KINDS.map((kind) => (
           <SwitchRow key={kind} label={labels[kind]} disabled={blocked !== undefined} checked={notifications[kind] && permission === "granted"} onSave={(next) => changeNotification(kind, next)} testId={`notify-${kind}`} />
         ))}

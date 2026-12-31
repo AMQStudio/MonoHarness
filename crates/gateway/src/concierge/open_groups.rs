@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use super::chats::{Heard, both_sides};
 use crate::GatewayOwner;
-use crate::notices::render_unread_groups;
+use crate::notices::{render_offline_missed_groups, render_unread_groups};
 use crate::sync_util::UnpoisonedMutexExt as _;
 use monoharness_reason::channel_routing::{GroupQuestion, GroupRole, GroupVerdict};
 
@@ -51,6 +51,155 @@ const MOST_LESSONS: usize = 5;
 const FRESH: Duration = Duration::from_mins(10);
 const LOOK_BACK: Duration = Duration::from_secs(5);
 const LESSONS_FILE: &str = "group_lessons.json";
+const PENDING_WEIGH_FILE: &str = "pending_weigh.json";
+
+type AckTx = tokio::sync::oneshot::Sender<Result<crate::TurnOutcome, crate::GatewayError>>;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingEntry {
+    linked: Option<String>,
+    percept: Percept,
+    saved_ms: u64,
+}
+
+#[derive(Default)]
+struct PendingWeighInner {
+    path: Option<PathBuf>,
+    entries: BTreeMap<u64, PendingEntry>,
+    next_id: u64,
+}
+
+/// Durable list of unaddressed group messages already written to `hot.db` and waiting to be
+/// weighed. Survives `SIGKILL` and clean stops so nothing waiting on the weigher is lost.
+#[derive(Clone, Default)]
+struct PendingWeighLog(Arc<Mutex<PendingWeighInner>>);
+
+type RestoredPending = Vec<(u64, Option<String>, Percept)>;
+type ExpiredPending = Vec<(Option<String>, Percept)>;
+
+impl PendingWeighLog {
+    fn load(data_dir: &std::path::Path, now_ms: u64) -> (Self, RestoredPending, ExpiredPending) {
+        let path = data_dir.join(PENDING_WEIGH_FILE);
+        let fresh_ms = u64::try_from(FRESH.as_millis()).unwrap_or(u64::MAX);
+        let loaded: BTreeMap<u64, PendingEntry> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let before = loaded.len();
+        let mut entries = BTreeMap::new();
+        let mut next_id = 1_u64;
+        let mut restored = Vec::new();
+        let mut expired = Vec::new();
+        for (id, entry) in loaded {
+            next_id = next_id.max(id.saturating_add(1));
+            if now_ms.saturating_sub(entry.saved_ms) < fresh_ms {
+                restored.push((id, entry.linked.clone(), entry.percept.clone()));
+                entries.insert(id, entry);
+            } else {
+                expired.push((entry.linked, entry.percept));
+            }
+        }
+        let log = Self(Arc::new(Mutex::new(PendingWeighInner {
+            path: Some(path),
+            entries,
+            next_id,
+        })));
+        if log.0.lock_unpoisoned("pending weigh lock").entries.len() != before {
+            log.persist();
+        }
+        (log, restored, expired)
+    }
+
+    fn contains_same(&self, linked: &Option<String>, percept: &Percept) -> bool {
+        let guard = self.0.lock_unpoisoned("pending weigh lock");
+        guard.entries.values().any(|entry| {
+            &entry.linked == linked
+                && entry.percept.place == percept.place
+                && entry.percept.actor == percept.actor
+                && entry.percept.payload == percept.payload
+        })
+    }
+
+    fn add(&self, linked: Option<String>, percept: Percept, saved_ms: u64) -> u64 {
+        let mut guard = self.0.lock_unpoisoned("pending weigh lock");
+        let id = guard.next_id;
+        guard.next_id = guard.next_id.saturating_add(1);
+        guard.entries.insert(
+            id,
+            PendingEntry {
+                linked,
+                percept,
+                saved_ms,
+            },
+        );
+        let snap = Self::serialize(&guard);
+        drop(guard);
+        if let Some((path, bytes)) = snap {
+            write_atomic_file(&path, &bytes);
+        }
+        id
+    }
+
+    fn remove_many(&self, ids: impl IntoIterator<Item = u64>) {
+        let mut guard = self.0.lock_unpoisoned("pending weigh lock");
+        let mut changed = false;
+        for id in ids {
+            changed |= guard.entries.remove(&id).is_some();
+        }
+        if !changed {
+            return;
+        }
+        let snap = Self::serialize(&guard);
+        drop(guard);
+        if let Some((path, bytes)) = snap {
+            write_atomic_file(&path, &bytes);
+        }
+    }
+
+    fn persist(&self) {
+        let guard = self.0.lock_unpoisoned("pending weigh lock");
+        let snap = Self::serialize(&guard);
+        drop(guard);
+        if let Some((path, bytes)) = snap {
+            write_atomic_file(&path, &bytes);
+        }
+    }
+
+    fn serialize(inner: &PendingWeighInner) -> Option<(PathBuf, Vec<u8>)> {
+        let path = inner.path.as_ref()?;
+        let bytes = serde_json::to_vec(&inner.entries).ok()?;
+        Some((path.clone(), bytes))
+    }
+}
+
+fn write_atomic_file(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn submit_with_ack(
+    owner: &GatewayOwner,
+    linked: Option<String>,
+    percept: Percept,
+    ack: Option<AckTx>,
+) {
+    let input = Input::Percept(Box::new(percept));
+    if let Err(err) = owner
+        .handle()
+        .ingress()
+        .try_submit_for_soul(linked, input, ack)
+    {
+        (owner.runlog()).warn(
+            "groups",
+            &format!("a message of a group was not queued: {err}"),
+        );
+    }
+}
 
 /// A group, and the assistant that its app is linked to.
 type Group = (Option<String>, PlaceId);
@@ -93,6 +242,7 @@ fn to_weigh_again(
                     since: item.since,
                     has_waited: true,
                     is_recorded: item.linked == linked,
+                    pending_id: None,
                     ..Held::new(item.percept)
                 };
                 again.push((linked, held));
@@ -134,8 +284,8 @@ fn rules(soul: &str, role: GroupRole, instructions: &str) -> String {
     format!("{soul} {}\n{instructions}", role.as_str())
 }
 
-/// Takes what nobody addressed to an assistant, and hands it on with the assistant as addressee
-/// where it should answer.
+/// Takes what nobody addressed to an assistant, stores it durably before weighing and acking,
+/// and hands it on with the assistant as addressee where it should answer.
 pub(super) async fn run_open_groups(
     owner: GatewayOwner,
     mut heard: mpsc::UnboundedReceiver<crate::waist2::Unaddressed>,
@@ -144,13 +294,65 @@ pub(super) async fn run_open_groups(
     let mut groups: BTreeMap<Group, mpsc::Sender<Held>> = BTreeMap::new();
     let passed = PassedOver::default();
     let told = Told::default();
+    let now_ms = owner.handle().clock().now().as_millis();
+    let (pending, restored, expired_offline) = PendingWeighLog::load(owner.data_dir(), now_ms);
+    let mut told_offline = std::collections::BTreeSet::new();
+    for (linked, percept) in expired_offline {
+        let (soul, _) = owner.assistant_at(linked.as_deref(), &percept.place);
+        let lang = owner.config_snapshot().soul.language.clone();
+        record_expired(
+            owner.handle().channels(),
+            owner.runlog(),
+            &percept.place,
+            &soul,
+            "expired_while_offline",
+            &lang,
+            now_ms,
+        );
+        if told_offline.insert((soul.clone(), percept.place.clone())) {
+            let title = words(&percept).and_then(|(_, _, t)| t);
+            let group = title.as_deref().unwrap_or(percept.place.as_str());
+            (owner.tell_owner(&soul, |language| {
+                render_offline_missed_groups(language, group)
+            }))
+            .await;
+        }
+    }
     let mut look_back = tokio::time::interval(LOOK_BACK);
+    for (pid, linked, percept) in restored {
+        if role_in(&owner, &percept).is_none() {
+            pending.remove_many([pid]);
+            continue;
+        }
+        let group = (linked, percept.place.clone());
+        let held = Held {
+            is_recorded: true,
+            pending_id: Some(pid),
+            ..Held::new(percept)
+        };
+        let listener = groups.entry(group.clone()).or_insert_with(|| {
+            let (listener, heard) = mpsc::channel(MOST_WAITING);
+            let owner = owner.clone_without_guard();
+            let shared = (Arc::clone(&passed), Arc::clone(&told), pending.clone());
+            tokio::spawn(listen(
+                owner,
+                group.clone(),
+                heard,
+                shared,
+                shutdown.clone(),
+            ));
+            listener
+        });
+        if listener.try_send(held).is_err() {
+            pending.remove_many([pid]);
+        }
+    }
     loop {
         let arrived = tokio::select! {
             biased;
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } continue; }
             heard = heard.recv() => match heard {
-                Some((linked, percept)) => {
+                Some((linked, percept, ack)) => {
                     let Some(role) = role_in(&owner, &percept) else {
                         if is_said_in_a_group(&percept) && percept.addressees.is_empty() {
                             passed.lock_unpoisoned("messages passed over lock").push(Passed {
@@ -160,10 +362,27 @@ pub(super) async fn run_open_groups(
                                 rules: None,
                             });
                         }
-                        hand_on(&owner, linked, percept).await;
+                        submit_with_ack(&owner, linked, percept, ack);
                         continue;
                     };
-                    vec![(linked, Held::new(uncalled(percept, role)))]
+                    // Persist with `uncalled_member` in both `pending_weigh.json` and `hot.db` before
+                    // acking, so `recorded_unaddressed` reuses the single log event when weighing
+                    // later addresses it, and replays match `is_in_the_log` ignoring `uncalled_member`.
+                    let mut raw = uncalled(percept, role);
+                    raw.addressees.clear();
+                    if pending.contains_same(&linked, &raw) {
+                        submit_with_ack(&owner, linked, raw, ack);
+                        continue;
+                    }
+                    let now_ms = owner.handle().clock().now().as_millis();
+                    let pid = pending.add(linked.clone(), raw.clone(), now_ms);
+                    submit_with_ack(&owner, linked.clone(), raw.clone(), ack);
+                    let held = Held {
+                        is_recorded: true,
+                        pending_id: Some(pid),
+                        ..Held::new(raw)
+                    };
+                    vec![(linked, held)]
                 }
                 None => break,
             },
@@ -174,7 +393,7 @@ pub(super) async fn run_open_groups(
             let listener = groups.entry(group.clone()).or_insert_with(|| {
                 let (listener, heard) = mpsc::channel(MOST_WAITING);
                 let owner = owner.clone_without_guard();
-                let shared = (Arc::clone(&passed), Arc::clone(&told));
+                let shared = (Arc::clone(&passed), Arc::clone(&told), pending.clone());
                 tokio::spawn(listen(
                     owner,
                     group.clone(),
@@ -185,7 +404,11 @@ pub(super) async fn run_open_groups(
                 listener
             });
             if let Err(e) = listener.try_send(held) {
-                record(&owner, group.0, e.into_inner()).await;
+                let overflow = e.into_inner();
+                if let Some(pid) = overflow.pending_id {
+                    pending.remove_many([pid]);
+                }
+                record(&owner, group.0, overflow).await;
             }
         }
     }
@@ -200,6 +423,8 @@ struct Held {
     has_waited: bool,
     /// The assistant has it in its log already, so only an answer is still to come.
     is_recorded: bool,
+    /// Entry id in [`PendingWeighLog`], removed once weighed and settled.
+    pending_id: Option<u64>,
 }
 
 impl Held {
@@ -212,6 +437,7 @@ impl Held {
             need: None,
             has_waited: false,
             is_recorded: false,
+            pending_id: None,
         }
     }
 
@@ -284,18 +510,81 @@ impl Habits {
     }
 }
 
+/// Records a quiet reason on `place` and emits a log line when waiting group messages expire.
+fn record_expired(
+    channels: &std::sync::Arc<std::sync::Mutex<crate::channels::ChannelStore>>,
+    runlog: &crate::runlog::RunLog,
+    place: &PlaceId,
+    soul_id: &str,
+    reason: &str,
+    language: &str,
+    timestamp_ms: u64,
+) {
+    let is_id = crate::notices::normalize_soul_language(language) == Some("id");
+    let detail = match (reason, is_id) {
+        ("expired_while_offline", true) => "Mono berhenti sebelum sempat membaca pesan ini",
+        ("expired_while_offline", false) => "Mono stopped before it could read this message",
+        (_, true) => "Pesan sudah lebih dari 10 menit sebelum sempat ditimbang",
+        (_, false) => "Message became older than 10 minutes before it could be weighed",
+    };
+    let mut ch_store = channels.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ch_store.push_quiet(
+        place.as_str(),
+        crate::channels::QuietRecord {
+            soul_id: soul_id.to_owned(),
+            reason: reason.to_owned(),
+            kind: Some(detail.to_owned()),
+            timestamp_ms,
+        },
+    );
+    drop(ch_store);
+    runlog.warn(
+        "groups",
+        &format!(
+            "{place}: waiting message dropped ({reason}, older than {}m), not answered",
+            FRESH.as_secs() / 60
+        ),
+    );
+}
+
+/// Records `weigh_unavailable` on the group's quiet log once per failed round (not per retry).
+fn note_weigh_failure(
+    channels: &std::sync::Arc<std::sync::Mutex<crate::channels::ChannelStore>>,
+    place: &PlaceId,
+    soul_id: &str,
+    failed_count: u32,
+    timestamp_ms: u64,
+) {
+    if failed_count != 1 {
+        return;
+    }
+    let mut ch_store = channels.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ch_store.push_quiet(
+        place.as_str(),
+        crate::channels::QuietRecord {
+            soul_id: soul_id.to_owned(),
+            reason: "weigh_unavailable".to_owned(),
+            kind: None,
+            timestamp_ms,
+        },
+    );
+}
+
 /// Weighs what is said in one group, in the order it was said.
 async fn listen(
     owner: GatewayOwner,
     group: Group,
     mut heard: mpsc::Receiver<Held>,
-    (passed, told): (PassedOver, Told),
+    (passed, told, pending): (PassedOver, Told, PendingWeighLog),
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (linked, place) = &group;
     let mut habits = Habits::default();
     let mut held: Vec<Held> = Vec::new();
     loop {
+        if *shutdown.borrow() {
+            return;
+        }
         if held.is_empty() {
             let Some(first) = heard.recv().await else {
                 return;
@@ -304,14 +593,18 @@ async fn listen(
         }
         let is_ending = tokio::select! {
             () = tokio::time::sleep(PAUSE) => false,
-            _ = shutdown.changed() => true,
+            _ = shutdown.changed() => *shutdown.borrow(),
         };
         while let Ok(next) = heard.try_recv() {
             held.push(next);
         }
         if is_ending {
-            for held in held {
-                record(&owner, linked.clone(), held).await;
+            for item in held {
+                // Pending entries are already in `hot.db` and stay in `pending_weigh.json`
+                // so the next start finishes weighing them.
+                if item.pending_id.is_none() {
+                    record(&owner, linked.clone(), item).await;
+                }
             }
             return;
         }
@@ -347,7 +640,12 @@ async fn listen(
             );
             let verdict = tokio::select! {
                 verdict = weighing => verdict,
-                _ = shutdown.changed() => Some(GroupVerdict::default()),
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    Some(GroupVerdict::default())
+                }
             };
             habits.note(verdict.is_some());
             let Some(verdict) = verdict else {
@@ -355,12 +653,40 @@ async fn listen(
                     "groups",
                     &format!("{place}: could not be weighed, so nothing is answered yet"),
                 );
+                note_weigh_failure(
+                    owner.handle().channels(),
+                    place,
+                    &soul,
+                    habits.failed,
+                    owner.handle().clock().now().as_millis(),
+                );
                 let title = batch.iter().find_map(|held| words(&held.percept)?.2);
                 for item in batch.iter_mut().filter(|item| !item.is_recorded) {
                     hand_on(&owner, linked.clone(), item.percept.clone()).await;
                     item.is_recorded = true;
                 }
-                if keep_for_later(batch, &mut held) && !told.swap(true, Ordering::Relaxed) {
+                let batch_ids: Vec<u64> = batch.iter().filter_map(|h| h.pending_id).collect();
+                let had_old = keep_for_later(batch, &mut held);
+                let still_pending: std::collections::BTreeSet<u64> =
+                    held.iter().filter_map(|h| h.pending_id).collect();
+                pending.remove_many(
+                    batch_ids
+                        .into_iter()
+                        .filter(|id| !still_pending.contains(id)),
+                );
+                if had_old {
+                    let lang = owner.config_snapshot().soul.language.clone();
+                    record_expired(
+                        owner.handle().channels(),
+                        owner.runlog(),
+                        place,
+                        &soul,
+                        "expired_waiting",
+                        &lang,
+                        owner.handle().clock().now().as_millis(),
+                    );
+                }
+                if had_old && !told.swap(true, Ordering::Relaxed) {
                     let group = title.as_deref().unwrap_or(place.as_str());
                     (owner.tell_owner(&soul, |language| render_unread_groups(language, group)))
                         .await;
@@ -375,39 +701,70 @@ async fn listen(
             &format!(
                 "{place}: {name} weighed {} new, and {}",
                 batch.len(),
-                match (verdict.answer, verdict.is_for_anyone) {
-                    (None, _) => "nobody waits for it",
-                    (Some(_), true) => "can answer one if nobody else does",
-                    (Some(_), false) => "answers one",
+                if verdict.answers.is_empty() {
+                    "nobody waits for it".to_owned()
+                } else {
+                    let immediate = verdict.answers.iter().filter(|a| !a.is_for_anyone).count();
+                    let waiting = verdict.answers.len() - immediate;
+                    format!("answers {immediate}, waits on {waiting} for anyone")
                 }
             ),
         );
         if let Some(lesson) = &verdict.lesson {
             Lessons::of(&owner).learn(place, lesson);
         }
-        for (i, mut item) in batch.into_iter().enumerate() {
-            if verdict.answer == Some(i) {
-                if verdict.is_for_anyone && !item.has_waited {
-                    item.has_waited = true;
-                    item.since = Instant::now();
-                    item.need = Some(Need::Later);
-                    held.push(item);
-                    continue;
-                }
-                item.percept.addressees = vec![ActorId::new(&soul)];
-            } else if !is_wordless(&item) {
-                passed
-                    .lock_unpoisoned("messages passed over lock")
-                    .push(Passed {
-                        percept: item.percept.clone(),
-                        since: item.since,
-                        linked: linked.clone(),
-                        rules: Some(rules(&soul, role, &instructions)),
-                    });
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, &soul, is_wordless);
+        held.extend(to_hold);
+        if !to_pass.is_empty() {
+            let mut passed_guard = passed.lock_unpoisoned("messages passed over lock");
+            for (percept, since) in to_pass {
+                passed_guard.push(Passed {
+                    percept,
+                    since,
+                    linked: linked.clone(),
+                    rules: Some(rules(&soul, role, &instructions)),
+                });
             }
-            record(&owner, linked.clone(), item).await;
         }
+        let mut done_ids = Vec::new();
+        for mut item in to_record {
+            let pid = item.pending_id.take();
+            record(&owner, linked.clone(), item).await;
+            if let Some(id) = pid {
+                done_ids.push(id);
+            }
+        }
+        pending.remove_many(done_ids);
     }
+}
+
+/// Splits a weighed batch into `(to_record, to_hold, to_pass)`. Every message matched by
+/// `verdict.answers` is addressed once (or held once if `is_for_anyone` and not yet waited).
+fn partition_verdict(
+    batch: Vec<Held>,
+    verdict: &GroupVerdict,
+    soul: &str,
+    is_wordless: impl Fn(&Held) -> bool,
+) -> (Vec<Held>, Vec<Held>, Vec<(Percept, Instant)>) {
+    let mut to_record = Vec::new();
+    let mut to_hold = Vec::new();
+    let mut to_pass = Vec::new();
+    for (i, mut item) in batch.into_iter().enumerate() {
+        if let Some(ans) = verdict.answer_for(i) {
+            if ans.is_for_anyone && !item.has_waited {
+                item.has_waited = true;
+                item.since = Instant::now();
+                item.need = Some(Need::Later);
+                to_hold.push(item);
+                continue;
+            }
+            item.percept.addressees = vec![ActorId::new(soul)];
+        } else if !is_wordless(&item) {
+            to_pass.push((item.percept.clone(), item.since));
+        }
+        to_record.push(item);
+    }
+    (to_record, to_hold, to_pass)
 }
 
 /// What people of each group did not want answered, kept in one file.
@@ -663,7 +1020,84 @@ mod tests {
             need: Some(need),
             has_waited,
             is_recorded: false,
+            pending_id: None,
         }
+    }
+
+    #[test]
+    fn pending_weigh_log_persists_dedups_expires_and_removes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = held(Need::Soon, 0, false).percept;
+        let (log, restored, expired) = PendingWeighLog::load(dir.path(), 1_000_000);
+        assert!(restored.is_empty());
+        assert!(expired.is_empty());
+
+        let id1 = log.add(None, p.clone(), 1_000_000);
+        assert!(log.contains_same(&None, &p));
+
+        // Reload simulates restart after SIGKILL or clean stop while weighing.
+        let (log2, restored2, expired2) = PendingWeighLog::load(dir.path(), 1_005_000);
+        assert_eq!(restored2.len(), 1);
+        assert!(expired2.is_empty());
+        assert_eq!(restored2[0].0, id1);
+        assert!(log2.contains_same(&None, &p));
+
+        // Remove clears disk state so message is never re-weighed twice.
+        log2.remove_many([id1]);
+        let (_, restored3, expired3) = PendingWeighLog::load(dir.path(), 1_006_000);
+        assert!(restored3.is_empty());
+        assert!(expired3.is_empty());
+
+        // Entries older than FRESH are returned as expired on reload (nothing restored).
+        let fresh_ms = u64::try_from(FRESH.as_millis()).unwrap();
+        let _ = log2.add(None, p, 1_000_000);
+        let eleven_min = fresh_ms + 60_000;
+        let (_, restored4, expired4) = PendingWeighLog::load(dir.path(), 1_000_000 + eleven_min);
+        assert!(restored4.is_empty());
+        assert_eq!(expired4.len(), 1);
+
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::channels::ChannelStore::default(),
+        ));
+        let runlog = crate::runlog::RunLog::new(
+            std::sync::Arc::new(crate::clock::SystemClock::new()),
+            crate::DiagnosticSink::new(&monoharness_reason::ProviderSecrets::default()),
+            None,
+        );
+        let place = &expired4[0].1.place;
+        record_expired(
+            &store,
+            &runlog,
+            place,
+            "soul",
+            "expired_while_offline",
+            "id",
+            1_000_000 + eleven_min,
+        );
+        let quiet = store.lock().unwrap().quiet_for_place(place.as_str());
+        assert_eq!(quiet.len(), 1);
+        assert_eq!(quiet[0].reason, "expired_while_offline");
+        assert!(
+            quiet[0]
+                .kind
+                .as_deref()
+                .is_some_and(|k| k.contains("Mono berhenti sebelum sempat membaca")),
+            "quiet={quiet:?}"
+        );
+        assert!(
+            runlog
+                .snapshot()
+                .iter()
+                .any(|e| e.message.contains("expired_while_offline"))
+        );
+        assert!(
+            render_offline_missed_groups("id", "Panitia")
+                .contains("Mono berhenti sebelum sempat membaca")
+        );
+        assert!(
+            render_offline_missed_groups("en", "Panitia")
+                .contains("Mono stopped before it could read")
+        );
     }
 
     fn weighed(times: usize) -> Habits {
@@ -699,6 +1133,28 @@ mod tests {
         assert_eq!(again.len(), 2);
         assert!((again.iter()).all(|(to, held)| to.as_deref() == Some("info") && held.has_waited));
         assert!(to_weigh_again(&passed, now).is_empty(), "only once");
+    }
+
+    #[test]
+    fn passed_over_messages_older_than_fresh_expire_quietly_without_quiet_entry_or_warning() {
+        let passed = PassedOver::default();
+        let make = |rules: Option<&str>| Passed {
+            percept: held(Need::Soon, 0, false).percept,
+            since: held(Need::Soon, FRESH.as_secs() + 10, false).since,
+            linked: None,
+            rules: rules.map(ToOwned::to_owned),
+        };
+        let mut items = Vec::new();
+        for _ in 0..10 {
+            items.push(make(Some("soul host\n")));
+        }
+        for _ in 0..10 {
+            items.push(make(None));
+        }
+        *passed.lock().expect("lock") = items;
+        let again = to_weigh_again(&passed, |_, _| Some((None, "soul host\n".to_owned())));
+        assert!(again.is_empty());
+        assert!(passed.lock().expect("lock").is_empty());
     }
 
     #[test]
@@ -800,5 +1256,113 @@ mod tests {
         assert_eq!(need("see you there", true), Need::Later);
         assert_eq!(need("see you there", false), Need::Soon);
         assert_eq!(need("👍👍", false), Need::Never);
+    }
+
+    #[test]
+    fn two_requests_and_chatter_in_one_batch_answer_both_requests_and_pass_chatter() {
+        use monoharness_reason::channel_routing::GroupAnswer;
+        let batch = vec![
+            held(Need::Soon, 2, false),
+            held(Need::Soon, 1, false),
+            held(Need::Later, 1, false),
+            held(Need::Never, 1, false),
+        ];
+        let verdict = GroupVerdict {
+            answers: vec![
+                GroupAnswer {
+                    message: 0,
+                    is_for_anyone: false,
+                    is_urgent: false,
+                },
+                GroupAnswer {
+                    message: 1,
+                    is_for_anyone: false,
+                    is_urgent: false,
+                },
+            ],
+            lesson: None,
+        };
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, "sekretaris", |h| {
+            h.need == Some(Need::Never)
+        });
+        assert_eq!(to_hold.len(), 0);
+        assert_eq!(
+            to_pass.len(),
+            1,
+            "only chatter (not wordless) goes to passed"
+        );
+        assert_eq!(to_record.len(), 4);
+        assert_eq!(
+            to_record[0].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
+        assert_eq!(
+            to_record[1].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
+        assert!(to_record[2].percept.addressees.is_empty());
+        assert!(to_record[3].percept.addressees.is_empty());
+    }
+
+    #[test]
+    fn mixed_batch_holds_for_anyone_while_answering_urgent_immediately() {
+        use monoharness_reason::channel_routing::GroupAnswer;
+        let batch = vec![held(Need::Soon, 2, false), held(Need::Soon, 1, false)];
+        let verdict = GroupVerdict {
+            answers: vec![
+                GroupAnswer {
+                    message: 0,
+                    is_for_anyone: true,
+                    is_urgent: false,
+                },
+                GroupAnswer {
+                    message: 1,
+                    is_for_anyone: false,
+                    is_urgent: true,
+                },
+            ],
+            lesson: None,
+        };
+        let (to_record, to_hold, to_pass) = partition_verdict(batch, &verdict, "sekretaris", |h| {
+            h.need == Some(Need::Never)
+        });
+        assert_eq!(to_hold.len(), 1);
+        assert!(to_hold[0].has_waited);
+        assert_eq!(to_pass.len(), 0);
+        assert_eq!(to_record.len(), 1);
+        assert_eq!(
+            to_record[0].percept.addressees,
+            vec![ActorId::new("sekretaris")]
+        );
+    }
+
+    #[test]
+    fn record_weigh_unavailable_fires_once_per_failed_round_and_resets_after_success() {
+        let mut habits = Habits::default();
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::channels::ChannelStore::default(),
+        ));
+        let place = PlaceId::new("app:group:1");
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 1_000);
+        // Retry of the same failed round must not add another quiet record.
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 2_000);
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str()).len(),
+            1
+        );
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str())[0].reason,
+            "weigh_unavailable"
+        );
+        // Recovery resets; a later failed round records once again.
+        habits.note(true);
+        habits.note(false);
+        note_weigh_failure(&store, &place, "soul", habits.failed, 3_000);
+        assert_eq!(
+            store.lock().unwrap().quiet_for_place(place.as_str()).len(),
+            2
+        );
     }
 }

@@ -28,7 +28,7 @@ export const UserText: FC<TextMessagePartProps> = ({ text }) => {
   const beginning = useMemo(() => beginningOf(whole), [whole]);
   return (
     <>
-      <span className="whitespace-pre-wrap break-words"><LinkedText text={all ? whole : beginning ?? whole} /></span>
+      <span className="whitespace-pre-wrap wrap-anywhere"><LinkedText text={all ? whole : beginning ?? whole} /></span>
       {beginning === null ? null : (
         <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="mt-1.5 block min-h-6 max-md:min-h-11 rounded-md text-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current">
           {all ? t.showLess : t.showAll}
@@ -84,7 +84,7 @@ export function UserAttachmentView({ att }: { att: AttachmentInfo }) {
         href={src}
         download={att.filename || undefined}
         data-testid="user-attachment-file"
-        className="inline-flex min-w-[220px] max-w-xs items-center gap-2.5 rounded-xl border border-border bg-surface2 px-3 py-2.5 text-left transition-colors hover:bg-surface"
+        className="inline-flex min-w-[min(220px,100%)] max-w-full sm:max-w-xs items-center gap-2.5 rounded-xl border border-border bg-surface2 px-3 py-2.5 text-left transition-colors hover:bg-surface"
       >
         <AttachmentTypeBadge filename={label} mimeType={att.mime_type} />
         <span className="min-w-0 flex-1">

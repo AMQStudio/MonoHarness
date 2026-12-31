@@ -3542,3 +3542,86 @@ async fn an_ability_changes_for_one_person_only() {
         "strangers gained nothing"
     );
 }
+
+/// Round 12: every editable key in `config_keys.rs` / `config_schema()` that is written to
+/// `monoharness.toml` (including `valve.always_answer`, `valve.never_answer`, and `valve.guest_in`)
+/// comes back in `GET /api/config` without being dropped by section projections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_get_returns_every_editable_config_key_including_valve_lists() {
+    let env = common::boot_with_approvals(
+        common::test_dir("web-config-roundtrip-"),
+        Vec::new(),
+        Arc::new(monoharness_reason::ScriptedModelProvider::new()),
+    )
+    .await;
+    let patch = json!({
+        "soul": { "name": "TestMono", "language": "id", "timezone": "Asia/Jakarta" },
+        "runtime": { "hook_timeout_ms": 1234, "burst_debounce_ms": 50 },
+        "valve": {
+            "mode": "enforcing",
+            "max_chain_wakes": 7,
+            "owner_takeover_minutes": 25,
+            "answer_everyone": false,
+            "never_answer": ["+628110000301", "Hasan"],
+            "always_answer": ["+628110000201", "Kelas C"],
+            "guest_in": ["Komunitas Uji"],
+            "cedar_abac": true,
+            "line2_scope": true,
+            "taint_blocking": true,
+            "pending_approval": true,
+            "budget_guard": true,
+            "chain_brake": false,
+            "quiet_hours": true,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "06:00",
+            "proactive_cap": true,
+        },
+        "web": { "dictation": true },
+        "channels": { "exchange_max_answers": 4 },
+    });
+    let r = json_req("PATCH", "/api/config", &patch, &env, true);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "PATCH failed: {body}");
+
+    let r = json_req("GET", "/api/config", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "GET failed: {body}");
+    let cv: Value = serde_json::from_str(&body).expect("config json");
+    let values = cv["values"].as_object().expect("values object");
+
+    // Match `web/src/api/client.ts` shallow merge: `{ ...values, ...response }`.
+    // A top-level section overlay (like `valve` or `web`) REPLACES `values[section]`,
+    // so every key in that section MUST be present in the overlay!
+    let mut merged = values.clone();
+    if let Some(root) = cv.as_object() {
+        for (k, v) in root {
+            if k != "values" {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let mut stack: Vec<(String, Value)> = vec![(String::new(), patch)];
+    while let Some((prefix, node)) = stack.pop() {
+        if let Some(obj) = node.as_object() {
+            for (k, v) in obj {
+                let dotted = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                if v.is_object() {
+                    stack.push((dotted, v.clone()));
+                } else {
+                    let (section, leaf) = dotted.split_once('.').expect("section.leaf");
+                    let actual = merged.get(section).and_then(|s| s.get(leaf));
+                    assert_eq!(
+                        actual,
+                        Some(v),
+                        "editable key '{dotted}' missing or wrong in GET /api/config (shallow-merged like WebUI): {merged:?}"
+                    );
+                }
+            }
+        }
+    }
+    drop(env.rt);
+}

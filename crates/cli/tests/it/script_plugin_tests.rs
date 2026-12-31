@@ -251,6 +251,8 @@ fn an_app_that_the_assistant_wrote_works_once_the_owner_applies_its_card() {
     assert_eq!(app.state_of("my-shop"), None, "a draft runs nowhere");
     let card = app.card();
     assert_eq!(card["secret"]["name"], "Shop key", "{card}");
+    assert_eq!(card["title"], "Put a new app to work", "{card}");
+    assert_eq!(card["title"], card["rows"][0]["name"], "{card}");
     let told = card["consequence"].as_str().expect("powers");
     assert!(told.contains("127.0.0.1"), "{told}");
 
@@ -281,6 +283,8 @@ fn an_app_that_the_assistant_wrote_works_once_the_owner_applies_its_card() {
     );
     let card = app.card();
     assert!(card["secret"].is_null(), "the key is known: {card}");
+    assert_eq!(card["title"], "Update an app", "{card}");
+    assert_eq!(card["title"], card["rows"][0]["name"], "{card}");
     assert_eq!(app.apply(&card, None).0, 200);
     app.wait_until_running("my-shop");
     let versions = dir.path().join("data/plugins/my-shop/versions");

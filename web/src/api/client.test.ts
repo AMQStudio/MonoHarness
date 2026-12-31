@@ -140,3 +140,38 @@ describe("api.getPeople and api.resolveApproval contracts", () => {
     expect((await api.listSouls()).map((x) => x.id)).toEqual(["soul"]);
   });
 });
+
+describe("api.deleteChannel and api.deleteSession deleteFiles contract", () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("sends delete_files only when opted in for both channels and sessions", async () => {
+    localStorage.removeItem("mono_mock_api");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+
+    await api.deleteChannel("ch-1");
+    await api.deleteChannel("ch-1", { deleteFiles: false });
+    await api.deleteChannel("ch-1", { deleteFiles: true });
+    await api.deleteSession("web:soul:s1");
+    await api.deleteSession("web:soul:s1", { deleteFiles: false });
+    await api.deleteSession("web:soul:s1", { deleteFiles: true });
+
+    const calls = fetchSpy.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      method: (init as RequestInit)?.method,
+      body: (init as RequestInit)?.body ? JSON.parse(String((init as RequestInit).body)) : undefined,
+    }));
+    expect(calls).toEqual([
+      { url: "/api/channels/ch-1", method: "DELETE", body: undefined },
+      { url: "/api/channels/ch-1", method: "DELETE", body: undefined },
+      { url: "/api/channels/ch-1?delete_files=1", method: "DELETE", body: { delete_files: true } },
+      { url: "/api/sessions/web%3Asoul%3As1", method: "DELETE", body: undefined },
+      { url: "/api/sessions/web%3Asoul%3As1", method: "DELETE", body: undefined },
+      { url: "/api/sessions/web%3Asoul%3As1?delete_files=1", method: "DELETE", body: { delete_files: true } },
+    ]);
+  });
+});

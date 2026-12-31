@@ -43,11 +43,21 @@ function Usage() {
         const rows = list(usage.by_model).length > 0 ? list(usage.by_model) : purposes;
         const total = num(usage.total_tokens) || rows.reduce((n, r) => n + tokensOf(r), 0);
         const cost = usage.total_cost_usd ?? usage.cost_usd;
+        const purposeLabel = (p: string) =>
+          p === "reason" ? t.usagePurposeReason
+            : p === "classify" ? t.usagePurposeClassify
+              : p === "consolidate" ? t.usagePurposeConsolidate
+                : p;
         return (
           <Section title={t.usage} testId="usage">
             <SettingRow label={t.totalTokens}><span className="tabular-nums">{total.toLocaleString(locale)}</span></SettingRow>
             <SettingRow label={t.estimatedCost}><span className="tabular-nums">{typeof cost === "number" ? money.format(cost) : t.setUnknown}</span></SettingRow>
-            {rows.map((r, i) => <SettingRow key={i} label={text(r.model ?? r.purpose)} hint={text(r.provider)}><span className="tabular-nums text-fg2">{tokensOf(r).toLocaleString(locale)}</span></SettingRow>)}
+            {rows.map((r, i) => {
+              const purpose = text(r.purpose);
+              const provider = text(r.provider);
+              const hint = [purpose ? purposeLabel(purpose) : "", provider].filter(Boolean).join(" · ");
+              return <SettingRow key={i} label={text(r.model ?? r.purpose)} hint={hint}><span className="tabular-nums text-fg2">{tokensOf(r).toLocaleString(locale)}</span></SettingRow>;
+            })}
           </Section>
         );
       }}

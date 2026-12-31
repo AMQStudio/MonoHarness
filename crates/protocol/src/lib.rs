@@ -11,6 +11,7 @@ pub mod display;
 pub mod facts;
 pub mod ids;
 pub mod message;
+pub mod redact;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod thought;
@@ -25,6 +26,9 @@ pub const CONTEXT_MEMBER: &str = "mono:context";
 /// Member of the payload of a message in a group that called nobody: what the assistant is there,
 /// `host` or `guest`. The gateway sets it where a model weighs whether the assistant answers.
 pub const UNCALLED_MEMBER: &str = "uncalled";
+
+/// Prefix on the payload of a turn started by a recurring schedule.
+pub const SCHEDULED_FIRED_PREFIX: &str = "[Scheduled: ";
 
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,

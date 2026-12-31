@@ -363,6 +363,20 @@ pub fn run_stdio(args: &[String]) {
                             );
                         }));
                     }
+                    Ok(InboundFrame::Request(req)) if req.method == Waist2Method::BodyShutdown => {
+                        let mut control_body = body.clone();
+                        let reply = runtime
+                            .lock()
+                            .ok()
+                            .and_then(|mut rt| rt.dispatch_line(trimmed, &mut control_body));
+                        if let Some(reply) = reply {
+                            write_reply(&stdout, &reply);
+                        }
+                        if let Ok(mut map) = pending.lock() {
+                            map.clear();
+                        }
+                        break;
+                    }
                     Ok(InboundFrame::Request(req)) if req.method == Waist2Method::ActionCancel => {
                         if let Some(id) = req.params.get("action_id").and_then(Value::as_str) {
                             cancel_running_action(id);

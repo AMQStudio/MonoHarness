@@ -176,49 +176,22 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
             .any(|e| matches!(e.kind, EventKind::ModelCall | EventKind::WakeStarted)),
         "no model call may happen for a guest without agent.converse"
     );
-    // The two commands never reached the core: only `halo` is a recorded percept.
+    // All three messages (including `/whoami` and `/help`) are kept as ordinary percepts because
+    // the sender lacks `agent.converse`, with zero model calls and zero replies.
     assert_eq!(
         events
             .iter()
             .filter(|e| e.kind == EventKind::Percept)
             .count(),
-        1
+        3
     );
 
     rt.shutdown().await;
     let executed = body_task.await.expect("body task");
     let texts = reply_texts(&executed);
-    assert_eq!(
-        texts.len(),
-        2,
-        "one reply per command and no refusal notice for blocked guest DM: {texts:?}"
-    );
-    let whoami = texts
-        .iter()
-        .find(|t| t.contains("account:"))
-        .expect("whoami reply");
-    assert!(whoami.contains(SENDER), "{whoami}");
-    assert!(whoami.contains("role: guest"), "{whoami}");
-    assert!(whoami.contains("use the agent: no"), "{whoami}");
-    let help = texts
-        .iter()
-        .find(|t| t.contains("Available commands"))
-        .expect("help reply");
-    assert!(help.contains("/whoami") && help.contains("/help"), "{help}");
     assert!(
-        !help.contains("/roles"),
-        "guests must not see admin commands: {help}"
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|t| t.contains("not permitted") || t.contains("Guest access")),
-        "blocked guest DM must be ignored silently with no reply notice: {texts:?}"
-    );
-    assert!(
-        executed
-            .iter()
-            .all(|e| e.capability_id.as_str() == "chat.speak")
+        texts.is_empty(),
+        "blocked guest must receive zero replies even for /whoami and /help: {texts:?}"
     );
 }
 
@@ -1209,19 +1182,9 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     rt.shutdown().await;
     let executed = body_task.await.expect("body task");
     let texts = reply_texts(&executed);
-    let whoami = texts
-        .iter()
-        .find(|t| t.contains("account:"))
-        .expect("whoami reply");
     assert!(
-        whoami.contains("use the agent: no (guest access disabled)"),
-        "whoami must accurately reflect answer_everyone = false: {whoami}"
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|t| t.contains("Guest access is currently disabled")),
-        "refused guest DM must be ignored silently with no reply notice: {texts:?}"
+        texts.is_empty(),
+        "stranger must receive zero replies (including /whoami) when answer_everyone = false: {texts:?}"
     );
 }
 
@@ -1972,4 +1935,413 @@ async fn an_approval_is_asked_only_where_the_owner_alone_reads() {
     );
     let with_guest = app_of_a_turn_that_pays(&["per_owner", "soul", SENDER]).await;
     assert!(with_guest.is_empty(), "{with_guest:?}");
+}
+
+/// Round 12: slash commands obey the exact same inbound door decision as ordinary messages
+/// (including `answer_everyone`, `always_answer`, `never_answer`, registered people, owner,
+/// group/private, and owner takeover), enforce command tiers without RBAC configured, hide
+/// privileged capabilities in `/help`, return a plain bilingual refusal to allowed callers, and
+/// follow live settings changes without restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn slash_commands_table_matches_inbound_door_and_takeover_and_live_reload() {
+    use monoharness_gateway::Clock as _;
+    use monoharness_gateway::IdentityResolver;
+    use monoharness_gateway::percept_commands::CommandContext as PerceptCommandContext;
+    let tmp = tempfile::Builder::new()
+        .prefix("round12-cmd-table-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+
+    const BUILTIN_CMDS: [&str; 11] = [
+        "/help",
+        "/whoami",
+        "/link",
+        "/roles",
+        "/status",
+        "/promises",
+        "/doctor",
+        "/usage",
+        "/plugins",
+        "/model",
+        "/context",
+    ];
+    const GUEST_CMDS: [&str; 5] = ["/help", "/whoami", "/link", "/status", "/promises"];
+
+    let run_case = |answer_everyone: bool,
+                    always_answer: Vec<String>,
+                    never_answer: Vec<String>,
+                    takeover: bool,
+                    actor_raw: &'static str,
+                    place: &'static str,
+                    is_group: bool,
+                    registered_actor: Option<&'static str>| {
+        let dir = tmp.path().join(format!(
+            "case-{}-{}-{}-{}-{}",
+            u8::from(answer_everyone),
+            always_answer.len(),
+            never_answer.len(),
+            u8::from(takeover),
+            actor_raw.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        ));
+        let is_group_tag = if is_group { "grp" } else { "dm" };
+        let dir = dir.join(is_group_tag);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        async move {
+            let mut cfg = mock_config("mock");
+            cfg.data_dir = Some(dir.clone());
+            cfg.soul.language = "id".to_owned();
+            cfg.valve.answer_everyone = answer_everyone;
+            cfg.valve.always_answer = always_answer;
+            cfg.valve.never_answer = never_answer;
+            cfg.persons = vec![monoharness_gateway::config::PersonMappingConfig {
+                actor_id: ActorId::new("per_owner"),
+                name: Some("Owner".to_owned()),
+                is_owner: true,
+                roles: Vec::new(),
+                limits: None,
+                accounts: vec![monoharness_gateway::config::PersonAccountConfig {
+                    body_id: BodyId::new("body-whatsapp"),
+                    account_id: "wa:user:628110000001@s.whatsapp.net".to_owned(),
+                }],
+            }];
+            if let Some(reg_id) = registered_actor {
+                cfg.persons.push(monoharness_gateway::config::PersonMappingConfig {
+                    actor_id: ActorId::new(reg_id),
+                    name: Some("Member".to_owned()),
+                    is_owner: false,
+                    roles: Vec::new(),
+                    limits: None,
+                    accounts: vec![monoharness_gateway::config::PersonAccountConfig {
+                        body_id: BodyId::new("body-whatsapp"),
+                        account_id: actor_raw.to_owned(),
+                    }],
+                });
+            }
+            let identity = Arc::new(
+                IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("identity"),
+            );
+            let mut snap = monoharness_gateway::build_valve_snapshot(
+                cfg.policy_sections(),
+                &ActorId::new("per_owner"),
+                Time::from_millis(1_000_000),
+            );
+            snap.known_actors.insert(ActorId::new("soul"));
+            let vcfg = monoharness_gateway::build_valve_config(cfg.policy_sections());
+            let ctrl_valve = tokio::task::spawn_blocking(move || {
+                ValveDoorController::new(Valve::with_default_policies(vcfg, snap).expect("v"))
+            })
+            .await
+            .expect("valve");
+            let secrets = ProviderSecrets::default();
+            let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+            let rt = start_runtime(
+                cfg.clone(),
+                &secrets,
+                ctrl_valve,
+                GatewayOptions {
+                    seams: GatewaySeams {
+                        identity: Some(identity),
+                        ..GatewaySeams::default()
+                    },
+                    ..runtime_options(
+                        &secrets,
+                        clock.clone() as Arc<dyn monoharness_gateway::Clock>,
+                        Some(Arc::new(ScriptedModelProvider::new())),
+                    )
+                },
+            )
+            .await;
+            let handle = rt.handle();
+            handle
+                .router()
+                .set_command_context(PerceptCommandContext::from_config(cfg.policy_sections()));
+            if takeover {
+                let _ = handle
+                    .takeover_start(
+                        "soul",
+                        place,
+                        Some(15),
+                        monoharness_valve::TakeoverSource::Explicit,
+                    )
+                    .await;
+            }
+            let (body_task, ctrl, _) = spawn_mock_body_with_caps(
+                &handle,
+                "body-whatsapp",
+                &["wa:system"],
+                vec![
+                    make_cap("chat.speak", "speak", &["wa:system"], false, false, false),
+                    make_cap("workspace.run", "run", &["wa:system"], false, false, false),
+                    make_cap("harness.change", "cfg", &["wa:system"], false, false, false),
+                ],
+            );
+            let tx = ctrl.wait_connected().await;
+            for (idx, cmd) in BUILTIN_CMDS.iter().enumerate() {
+                let payload = if is_group {
+                    json!({
+                        "type": "text",
+                        "chat_kind": "group",
+                        "chat_title": "Kelas Umum",
+                        "sender_name": "Pengirim",
+                        "sender_phone": actor_raw,
+                        "text": cmd,
+                    })
+                } else {
+                    json!({
+                        "type": "text",
+                        "chat_kind": "private",
+                        "sender_name": "Pengirim",
+                        "sender_phone": actor_raw,
+                        "text": cmd,
+                    })
+                }
+                .to_string();
+                let mut p = Percept::minimal(
+                    ActorId::new(actor_raw),
+                    PlaceId::new(place),
+                    Audience::new([ActorId::new(actor_raw), ActorId::new("soul")]),
+                    clock.now(),
+                    OpaquePayload::from_bytes(payload.as_bytes()),
+                );
+                p.addressees = vec![ActorId::new("soul")];
+                mpsc_tx_handle::BodyControl::send_percept(&tx, (idx + 1) as i64, p);
+                clock.advance_by(10);
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let events = handle.read_events().await.expect("events");
+            rt.shutdown().await;
+            let executed = body_task.await.expect("body task");
+            (executed, events)
+        }
+    };
+
+    const OWNER_RAW: &str = "wa:user:628110000001@s.whatsapp.net";
+    const STRANGER_RAW: &str = "wa:user:628110000401@s.whatsapp.net";
+    const ALLOWED_RAW: &str = "wa:user:628110000201@s.whatsapp.net";
+    const NEVER_RAW: &str = "wa:user:628110000301@s.whatsapp.net";
+    const MEMBER_RAW: &str = "wa:user:628110000501@s.whatsapp.net";
+
+    // 1. Stranger (answer_everyone = false) & never_answer (answer_everyone = true):
+    //    0 outgoing calls in BOTH private and group for ALL 11 commands!
+    for (label, answer_everyone, always_answer, never_answer, actor_raw, place, is_group) in [
+        ("stranger_dm", false, vec![], vec![], STRANGER_RAW, "wa:dm:628110000401@s.whatsapp.net", false),
+        ("stranger_group", false, vec![], vec![], STRANGER_RAW, "wa:group:111@g.us", true),
+        ("never_dm", true, vec![], vec!["628110000301".to_owned()], NEVER_RAW, "wa:dm:628110000301@s.whatsapp.net", false),
+        ("never_group", true, vec![], vec!["628110000301".to_owned()], NEVER_RAW, "wa:group:111@g.us", true),
+        ("takeover_dm", true, vec![], vec![], ALLOWED_RAW, "wa:dm:628110000201@s.whatsapp.net", false),
+    ] {
+        let is_takeover = label == "takeover_dm";
+        let (executed, events) = run_case(
+            answer_everyone,
+            always_answer,
+            never_answer,
+            is_takeover,
+            actor_raw,
+            place,
+            is_group,
+            None,
+        )
+        .await;
+        assert!(
+            executed.is_empty(),
+            "{label}: expected 0 outgoing calls for all 11 commands, got {executed:?}"
+        );
+        let percept_count = events.iter().filter(|e| e.kind == EventKind::Percept).count();
+        assert_eq!(
+            percept_count,
+            BUILTIN_CMDS.len(),
+            "{label}: all 11 commands must be kept as ordinary messages"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ModelCall | EventKind::WakeStarted)),
+            "{label}: 0 model calls allowed"
+        );
+    }
+
+    // 2. always_answer & registered member (no RBAC roles): ALL 11 answered/refused (5 handled, 6 plain refusal),
+    //    /help shows only Guest commands and is_for_everyone caps.
+    for (label, always_answer, actor_raw, place, is_group, reg_id) in [
+        ("always_dm", vec!["628110000201".to_owned()], ALLOWED_RAW, "wa:dm:628110000201@s.whatsapp.net", false, None),
+        ("always_group", vec!["Kelas Umum".to_owned()], ALLOWED_RAW, "wa:group:222@g.us", true, None),
+        ("member_dm", vec![], MEMBER_RAW, "wa:dm:628110000501@s.whatsapp.net", false, Some("per_member")),
+        ("member_group", vec![], MEMBER_RAW, "wa:group:333@g.us", true, Some("per_member")),
+    ] {
+        let (executed, _) = run_case(
+            false,
+            always_answer,
+            vec![],
+            false,
+            actor_raw,
+            place,
+            is_group,
+            reg_id,
+        )
+        .await;
+        let texts = reply_texts(&executed);
+        assert_eq!(
+            texts.len(),
+            BUILTIN_CMDS.len(),
+            "{label}: expected 11 replies (5 handled + 6 plain refusal), got {}: {texts:?}",
+            texts.len()
+        );
+        for t in &texts {
+            assert!(
+                !t.contains("permission denied for"),
+                "{label}: refusal must not say 'permission denied for': {t}"
+            );
+            assert!(
+                !t.contains("provider ") && !t.contains("Provider:") && !t.contains("RBAC is not configured"),
+                "{label}: non-owner must not receive admin info: {t}"
+            );
+        }
+        let help = texts
+            .iter()
+            .find(|t| t.contains("Available commands:"))
+            .expect("help reply");
+        for g in GUEST_CMDS {
+            assert!(help.contains(g), "{label}: /help missing {g}: {help}");
+        }
+        for priv_cmd in ["/doctor", "/roles", "/usage", "/plugins", "/model", "/context"] {
+            assert!(!help.contains(priv_cmd), "{label}: /help leaked {priv_cmd}: {help}");
+        }
+        assert!(
+            !help.contains("workspace.run") && !help.contains("harness.change"),
+            "{label}: /help leaked non-guest capabilities: {help}"
+        );
+        assert!(help.contains("chat.speak"), "{label}: /help missing chat.speak: {help}");
+    }
+
+    // 3. Owner: ALL 11 commands handled (no refusal), both private and group!
+    for (label, place, is_group) in [
+        ("owner_dm", "wa:dm:628110000001@s.whatsapp.net", false),
+        ("owner_group", "wa:group:444@g.us", true),
+    ] {
+        let (executed, _) = run_case(
+            false,
+            vec![],
+            vec![],
+            false,
+            OWNER_RAW,
+            place,
+            is_group,
+            None,
+        )
+        .await;
+        let texts = reply_texts(&executed);
+        assert_eq!(texts.len(), BUILTIN_CMDS.len(), "{label}: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t.contains("hanya bisa dipakai") || t.contains("only be used")),
+            "{label}: owner must never be refused: {texts:?}"
+        );
+    }
+}
+
+/// Round 12: live change of `valve.always_answer` / `valve.never_answer` applies to slash commands
+/// immediately without restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn slash_command_gate_follows_live_settings_change_without_restart() {
+    let dir = tempfile::Builder::new()
+        .prefix("round12-cmd-live-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let mut cfg = mock_config("mock");
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    cfg.valve.answer_everyone = false;
+    cfg.persons = vec![monoharness_gateway::config::PersonMappingConfig {
+        actor_id: ActorId::new("per_owner"),
+        name: Some("Owner".to_owned()),
+        is_owner: true,
+        roles: Vec::new(),
+        limits: None,
+        accounts: vec![],
+    }];
+    let mut snap = monoharness_gateway::build_valve_snapshot(
+        cfg.policy_sections(),
+        &ActorId::new("per_owner"),
+        Time::from_millis(1_000_000),
+    );
+    snap.known_actors.insert(ActorId::new("soul"));
+    let vcfg = monoharness_gateway::build_valve_config(cfg.policy_sections());
+    let ctrl_valve = tokio::task::spawn_blocking(move || {
+        ValveDoorController::new(Valve::with_default_policies(vcfg, snap).expect("v"))
+    })
+    .await
+    .expect("valve");
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let rt = start_runtime(
+        cfg.clone(),
+        &secrets,
+        ctrl_valve,
+        runtime_options(
+            &secrets,
+            clock.clone() as Arc<dyn monoharness_gateway::Clock>,
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
+    )
+    .await;
+    let handle = rt.handle();
+    handle
+        .router()
+        .set_command_context(monoharness_gateway::percept_commands::CommandContext::from_config(
+            cfg.policy_sections(),
+        ));
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+
+    // 1. Initially stranger gets 0 replies.
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("/link"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        handle
+            .read_events()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == EventKind::Percept)
+            .count(),
+        1,
+        "blocked command must be recorded as ordinary message"
+    );
+
+    // 2. Live allow via always_answer -> answered without restart!
+    cfg.valve.always_answer = vec!["6280000000960".to_owned()];
+    handle.reload_valve(&cfg).await.expect("reload allow");
+    handle.router().apply_config(cfg.policy_sections());
+    clock.advance_by(1_000);
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 2, percept("/link"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 3. Live block via never_answer (even with answer_everyone = true) -> silent again!
+    cfg.valve.answer_everyone = true;
+    cfg.valve.never_answer = vec!["6280000000960".to_owned()];
+    handle.reload_valve(&cfg).await.expect("reload never");
+    handle.router().apply_config(cfg.policy_sections());
+    clock.advance_by(1_000);
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 3, percept("/link"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let percepts = handle
+        .read_events()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Percept)
+        .count();
+    rt.shutdown().await;
+    let executed = body_task.await.expect("body task");
+    assert_eq!(
+        reply_texts(&executed).len(),
+        1,
+        "only the allowed command between the two live reloads may be answered: {executed:?}"
+    );
+    assert_eq!(percepts, 2, "both blocked commands must be kept as ordinary messages");
 }

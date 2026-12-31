@@ -20,7 +20,14 @@ fn overlay_live_turns(
                 .any(|m| m["turn_id"] == json!(turn_id) && m["events"].is_array())
             {
                 let message_id = json!(format!("turn-{turn_id}"));
-                crate::sse::show_ended_turn(&mut messages, &turn_id, &view, &message_id, place);
+                crate::sse::show_ended_turn(
+                    &mut messages,
+                    &turn_id,
+                    &view,
+                    &message_id,
+                    place,
+                    soul_id,
+                );
             }
             continue;
         }
@@ -43,6 +50,7 @@ fn overlay_live_turns(
                 json!({
                     "id": format!("turn-{turn_id}"),
                     "role": "assistant",
+                    "soul_id": soul_id,
                     "text": "",
                     "content": "",
                     "kind": "action",
@@ -55,12 +63,15 @@ fn overlay_live_turns(
         );
         answer["events"] = json!(events);
         answer["meta"] = meta;
-        let asked = messages
-            .iter()
-            .rposition(|m| m["role"] == "user" && m["turn_id"] == json!(turn_id));
-        // A turn that waits stays where it asked; one that works again comes to the end.
+        let asked_id = turns.asked_id(&turn_id);
+        let asked = crate::sse::asked_message_index(&messages, &turn_id, asked_id);
+        if let Some(asked_id) = asked_id {
+            answer["asked_id"] = json!(asked_id);
+        }
+        // A turn that waits stays where it asked; one that works again or answers a routed message
+        // while a newer message arrived comes to the end and quotes its question.
         let last = json!(messages.last().map(|m| m["timestamp_ms"].clone()));
-        let late = works_again
+        let late = (works_again || asked_id.is_some())
             && asked.is_some_and(|asked| {
                 crate::sse::quote_when_late(&messages, asked, &turn_id, &mut answer, &last)
             });
@@ -324,15 +335,18 @@ pub async fn messages_handler(
         Some(ch) => merge_channel_messages(said, &ch.members, &ch.main),
         None => said.pop().map(|(_, messages)| messages).unwrap_or_default(),
     };
-    if channel.is_some() || place == format!("web:{contact}") {
-        attach_reactions(&s, &place, channel.is_some(), &mut messages);
-    }
-    enrich_message_attachments(&s, &mut messages);
     if page.until_ms.is_none() {
         for member in members {
             messages = overlay_live_turns(&s.turns, member, &place, messages);
         }
     }
+    if channel.is_some() {
+        crate::sse::place_late_channel_answers(&mut messages);
+    }
+    if channel.is_some() || place == format!("web:{contact}") {
+        attach_reactions(&s, &place, channel.is_some(), &mut messages);
+    }
+    enrich_message_attachments(&s, &mut messages);
     attach_notes(&s, &place, &page, &mut messages);
     ok_json(json!({ "place": place, "messages": messages, "older": page.older }))
 }
@@ -361,10 +375,20 @@ fn attach_reactions(s: &AppState, place: &str, channel: bool, messages: &mut Vec
         if m["role"] != "user" {
             continue;
         }
-        let keys: Vec<String> = std::iter::once(id).chain(turn_of(m)).collect();
+        let keys: Vec<String> = std::iter::once(id.clone()).chain(turn_of(m)).collect();
         if channel {
-            let route = keys.iter().find_map(|key| store.get_route(place, key));
-            m["route"] = shown(route.map(|route| json!(route)));
+            if let Some(route) = keys.iter().find_map(|key| store.get_route(place, key)) {
+                m["route"] = json!(route);
+            } else {
+                let pending = s
+                    .pending_routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&(place.to_owned(), id));
+                if pending {
+                    m["route"] = Value::Null;
+                }
+            }
         } else {
             let about = keys.iter().find_map(|key| store.get_about(place, key));
             m["about"] = shown(about.map(|about| json!(about)));

@@ -84,7 +84,7 @@ export const sharedMarkdownElements = {
   },
   table({ children }: { children?: ReactNode }) {
     return (
-      <div className="my-3 overflow-x-auto">
+      <div className="my-3 max-w-full overflow-x-auto">
         <table>{children}</table>
       </div>
     );
@@ -103,8 +103,8 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   return (
-    <div className="mt-3 flex items-center justify-between rounded-t-xl border-b border-border bg-surface2 py-1 pr-1.5 pl-4 text-2xs text-mutedfg">
-      <span className={language && !isWords(language) ? "font-mono" : undefined}>{language && !isWords(language) ? language : t.textBlock}</span>
+    <div className="mt-3 flex min-w-0 items-center justify-between gap-2 rounded-t-xl border-b border-border bg-surface2 py-1 pr-1.5 pl-4 text-2xs text-mutedfg">
+      <span className={cn("min-w-0 truncate", language && !isWords(language) && "font-mono")}>{language && !isWords(language) ? language : t.textBlock}</span>
       <button
         type="button"
         onClick={() => copyToClipboard(code)}
@@ -129,7 +129,7 @@ const defaultComponents = memoizeMarkdownComponents({
     if (isBlock) {
       const language = /language-(\S+)/.exec(className ?? "")?.[1];
       return (
-        <pre tabIndex={0} className={cn("!mt-0 !rounded-t-none", (!language || isWords(language)) && "break-words !whitespace-pre-wrap")}>
+        <pre tabIndex={0} className={cn("!mt-0 !rounded-t-none", (!language || isWords(language)) && "wrap-anywhere !whitespace-pre-wrap")}>
           <code className={cn(className, isWords(language) && "!font-sans !whitespace-pre-wrap")}>{children}</code>
         </pre>
       );

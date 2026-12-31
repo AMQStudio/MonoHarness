@@ -20,7 +20,7 @@ import { UserAttachmentView, UserText } from "./UserMessageParts";
 import { useMonoApi } from "./MonoClientProvider";
 import { useT } from "./useT";
 
-const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
+const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden pointer-coarse:relative pointer-coarse:z-1 pointer-coarse:min-h-11 pointer-coarse:py-3 pointer-coarse:-my-3";
 /** What an assistant says. */
 export const BUBBLE = "w-fit max-w-full rounded-2xl rounded-bl-[7px] bg-surface2 px-4 py-2.5";
 const CARD = "overflow-hidden rounded-lg border border-border";
@@ -192,21 +192,28 @@ function StatusLine({ message }: { message: UiMessage }) {
   );
 }
 
-/** A turn: prose, finished steps, cards, and the status line while it works. */
-export function Turn({ message, contentLength, isInlineHtmlActive }: {
+/** A turn's visible content: prose, finished steps, cards, and the status line while it works. */
+export function Turn({ message, contentLength, isInlineHtmlActive, parts: partsOverride, showTail = true, textOffset = 0 }: {
   message: UiMessage;
   /** Text parts the runtime exposes; it can be one commit behind `message.parts`. */
   contentLength: number;
   isInlineHtmlActive: (key: string) => boolean;
+  /** Optional subset of `message.parts` when splitting around joined person messages. */
+  parts?: TurnPart[];
+  /** Whether this slice renders the live status line, plan, and changes card. */
+  showTail?: boolean;
+  /** Starting index into the assistant-ui runtime's text parts for this slice. */
+  textOffset?: number;
 }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
-  const parts = message.parts ?? [];
+  const allParts = message.parts ?? [];
+  const parts = partsOverride ?? allParts;
   const active = isTurnActive(message);
   const titleKey = (title: string | undefined) => (title ?? "").trim().toLowerCase();
-  const delivered = new Set(parts.flatMap((p) => (p.kind === "media" ? p.items.map((item) => titleKey(item.title)) : [])));
+  const delivered = new Set(allParts.flatMap((p) => (p.kind === "media" ? p.items.map((item) => titleKey(item.title)) : [])));
   const shown = parts.filter((part) => part.kind !== "artifact" || part.inline?.eligible || !part.title || !delivered.has(titleKey(part.title)));
-  const plan = parts.findLast((part) => part.kind === "tasks");
+  const plan = showTail ? allParts.findLast((part) => part.kind === "tasks") : undefined;
   // A chat goes on for ever: what an earlier answer finished is not part of this one's plan.
   const before = useStore((s) => {
     if (!plan) return undefined;
@@ -216,46 +223,60 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   const over = new Set(before?.tasks.flatMap((task) => (task.status === "completed" ? [task.title] : [])));
   const tasks = plan?.tasks.filter((task) => task.status !== "completed" || !over.has(task.title)) ?? [];
   // Only a file edit or a command can have changed something that is kept.
-  const touched = parts.some((part) => part.kind === "tool" && (part.action?.kind === "write" || part.display?.some((item) => item.type !== "file")));
-  let textIndex = 0;
+  const touched = showTail && allParts.some((part) => part.kind === "tool" && (part.action?.kind === "write" || part.display?.some((item) => item.type !== "file")));
+  let textIndex = textOffset;
   const prose = (index: number, text: string): ReactNode => index < contentLength
     ? <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
-    : <p className="whitespace-pre-wrap">{text}</p>;
+    : <p className="whitespace-pre-wrap wrap-anywhere">{text}</p>;
   const card = (part: TurnPart): ReactNode => {
     switch (part.kind) {
       case "speech": return prose(textIndex++, part.text);
-      case "message": return part.schedule ? <ScheduleLine name={part.schedule} /> : (
-        <div className="flex flex-col items-end gap-1.5" data-testid="joined-message">
-          {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
-          <div className="max-w-[85%] rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-white sm:max-w-[75%]"><UserText type="text" text={part.text} status={{ type: "complete" }} /></div>
-        </div>
-      );
+      case "message": return <JoinedMessage part={part} />;
       case "media": return <AssistantMediaList messageId={message.id} items={part.items} isInlineHtmlActive={isInlineHtmlActive} />;
       case "plugin_part": return <PluginMessagePartCard partType={part.part_type} pluginId={part.plugin_id} partKind={part.part_kind} data={part.data} />;
       case "question": return <TurnQuestionCard messageId={message.id} item={questionOf(part)} />;
       case "artifact": return (
         <div data-testid="linked-artifact-card" data-artifact-id={part.artifact_id} className={cn(CARD, "flex items-center gap-2.5 bg-surface px-3 py-2 text-sm font-medium")}>
           <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-          <span className="min-w-0 break-words">{part.title || t.artifacts}</span>
+          <span className="min-w-0 wrap-anywhere">{part.title || t.artifacts}</span>
         </div>
       );
       default: return null;
     }
   };
   const blocks = turnBlocks(shown, locale, t);
+  const showStatus = showTail && active;
+  if (blocks.length === 0 && !(showTail && message.pending && message.preview_text) && !(plan && tasks.length > 0) && !showStatus && !(showTail && !active && fileChanges(allParts).length > 0)) {
+    return null;
+  }
   return (
-    <div className="min-w-0 space-y-2 text-base text-fg" data-testid="turn">
+    <div className="min-w-0 space-y-2 text-base text-fg pointer-coarse:isolate" data-testid="turn">
       {blocks.map((block) => block.type === "steps"
         ? <StepGroup key={block.key} steps={block.steps} />
         : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
-      {message.pending && message.preview_text ? (
+      {showTail && message.pending && message.preview_text ? (
         <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}
       {plan && tasks.length > 0 ? <div {...partAttrs(plan)}><Plan tasks={tasks} live={active} halted={isTurnHalted(message)} /></div> : null}
       {/* A finished step takes the place of the line that announced it; the next line starts below. */}
-      {active ? <StatusLine key={blocks.length} message={message} /> : (
-        <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(parts)} />
-      )}
+      {showStatus ? <StatusLine key={blocks.length} message={message} /> : showTail ? (
+        <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(allParts)} />
+      ) : null}
+    </div>
+  );
+}
+
+/** A message from a person that joined a running turn, rendered outside the assistant header block. */
+export function JoinedMessage({ part }: { part: Extract<TurnPart, { kind: "message" }> }) {
+  if (part.schedule) return <ScheduleLine name={part.schedule} className="mono-msg px-4 pt-4" />;
+  return (
+    <div className="mono-msg flex w-full justify-end px-4 py-1.5" data-testid="joined-message" {...partAttrs(part)}>
+      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[76%]">
+        {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
+        <div className="mono-who ms-auto w-fit max-w-full rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
+          <UserText type="text" text={part.text} status={{ type: "complete" }} />
+        </div>
+      </div>
     </div>
   );
 }

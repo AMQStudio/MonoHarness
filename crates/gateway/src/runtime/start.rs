@@ -79,6 +79,15 @@ impl GatewayRuntime {
 
         let (usage_tx, usage_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         let budget = DailyBudgetTracker::new(options.clock.now(), config.model.daily_token_budget);
+        let default_soul_budget = DailyBudgetTracker::new(options.clock.now(), None);
+        let soul_budgets: SoulBudgets = Arc::new(std::sync::Mutex::new(
+            [(
+                crate::souls::DEFAULT_SOUL_ID.to_owned(),
+                default_soul_budget,
+            )]
+            .into_iter()
+            .collect(),
+        ));
         let mut model_exec = GatewayModelExecutor::with_routes(
             routes,
             &config,
@@ -87,6 +96,7 @@ impl GatewayRuntime {
             options.cues.clone(),
             Arc::clone(&options.clock),
         )
+        .with_soul_budgets(Arc::clone(&soul_budgets))
         .with_usage_sink(usage_tx.clone());
 
         let turns = model_exec.turns().clone();
@@ -179,11 +189,6 @@ impl GatewayRuntime {
         let ownership_stats = OwnershipStats::default();
         let data_root = config.data_dir.clone().unwrap_or_default();
         let provider_secrets = Arc::new(std::sync::RwLock::new(secrets.clone()));
-        let soul_budgets: SoulBudgets = Arc::new(std::sync::Mutex::new(
-            [(crate::souls::DEFAULT_SOUL_ID.to_owned(), budget.clone())]
-                .into_iter()
-                .collect(),
-        ));
         let event_seqs: Arc<
             Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>,
         > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
@@ -230,7 +235,7 @@ impl GatewayRuntime {
             soul_health: soul_health.clone(),
             pending_progress_checks: Vec::new(),
             pending_owner_notices: Vec::new(),
-            silent_notified_places: std::collections::BTreeSet::new(),
+            silent_notified_souls: std::collections::BTreeSet::new(),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -379,5 +384,5 @@ pub(crate) type SoulSupervisors = Arc<
     std::sync::Mutex<std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>>,
 >;
 
-pub(super) type SoulBudgets =
+pub(crate) type SoulBudgets =
     Arc<std::sync::Mutex<std::collections::BTreeMap<String, DailyBudgetTracker>>>;

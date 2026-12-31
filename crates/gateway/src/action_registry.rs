@@ -690,7 +690,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Risky,
         consequence: Some("Links accounts or changes person permissions across channels."),
         consequence_id: Some("Menautkan akun atau mengubah izin orang di seluruh channel."),
-        schema: r#"{"action":"upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify",...}"#,
+        schema: r#"{"action":"upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify","note?":"non-owner only; for the owner call system.people_manage with add_account, actor_id='owner', and chat or phone"}"#,
         secret: None,
     },
     DomainSpec {
@@ -701,7 +701,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Risky,
         consequence: Some("Disconnects this linked account from the person record."),
         consequence_id: Some("Memutus tautan akun ini dari catatan orang."),
-        schema: r#"{"link_id":"string"}"#,
+        schema: r#"{"link_id":"string","note?":"non-owner only; for the owner call system.people_manage with remove_account, actor_id='owner', and chat or phone"}"#,
         secret: None,
     },
     // --- Skills ---
@@ -930,6 +930,9 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
         | "plugin.install" | "plugin.publish" | "provider.add" => Ok(Value::Null),
         "plugin.restore" => {
             let id = req_str(input, "plugin_id")?;
+            if !crate::concierge::plugin_write::is_plugin_id(id) {
+                return Err(crate::concierge::plugin_write::INVALID_PLUGIN_ID.to_owned());
+            }
             let version = crate::concierge::plugin_write::current_version(owner, id);
             Ok(json!(version))
         }
@@ -1798,6 +1801,9 @@ pub async fn apply_action(
             })
         }
         "people.link" | "people.unlink" => {
+            if let Some(reason) = crate::concierge::reject_owner_harness_link(owner, id, input) {
+                return Err(reason);
+            }
             let mut m = input.as_object().cloned().unwrap_or_default();
             if id == "people.unlink" {
                 m.insert("action".to_owned(), json!("link_unlink"));
@@ -1945,6 +1951,9 @@ async fn restore_person(owner: &GatewayOwner, input: &Value) -> Result<(), Strin
 pub(crate) async fn cannot_apply(owner: &GatewayOwner, id: &str, input: &Value) -> Option<String> {
     match id {
         "people.allow" => with_person_allowed(owner, input).await.err(),
+        "people.link" | "people.unlink" => {
+            crate::concierge::reject_owner_harness_link(owner, id, input)
+        }
         _ => None,
     }
 }

@@ -11,6 +11,7 @@ interface ChoiceProps<T extends string> {
   /** `close` puts a cross on the tab; the Delete key does the same. */
   items: { id: T; label: string; icon?: ReactNode; close?: { label: string; run: () => void } }[];
   className?: string;
+  compact?: boolean;
 }
 
 /** Puts `mark` behind the selected item; after a choice it slides there from where it is. */
@@ -84,14 +85,17 @@ function Choice<T extends string>({ label, value, onChange, items, className, ta
   );
 }
 
-export function Tabs<T extends string>({ className, ...props }: ChoiceProps<T>) {
+export function Tabs<T extends string>({ className, compact, ...props }: ChoiceProps<T>) {
   return (
     <Choice
       {...props}
       tabs
       markClass="rounded-md bg-hover"
       className={cn("no-scrollbar flex min-w-0 gap-0.5 overflow-x-auto p-0.5", className)}
-      itemClass={(on) => cn("h-8 shrink-0 max-w-48 rounded-md px-2.5 text-sm max-md:h-11", on ? "font-medium text-fg" : "text-mutedfg hover:bg-hover hover:text-fg")}
+      itemClass={(on) => cn(
+        compact ? "h-8 shrink-0 max-w-40 rounded-md px-1.5 text-[13px] max-md:h-11 max-md:px-2" : "h-8 shrink-0 max-w-48 rounded-md px-2.5 text-sm max-md:h-11",
+        on ? "font-medium text-fg" : "text-mutedfg hover:bg-hover hover:text-fg",
+      )}
     />
   );
 }

@@ -1699,3 +1699,107 @@ fn calls_refused_in_one_step_are_told_to_the_model_before_the_turn_gives_up()
     assert_eq!(count_label(&core, "turn.failed"), 1);
     Ok(())
 }
+
+/// AMQ-78 (E): across a web chat, a customer WhatsApp DM, and a group topic, a finished
+/// background command produces exactly one follow-up wake in that chat, records only
+/// `EventKind::ActionFeedback` (no raw plugin `Percept`), and keeps `turn.root.audience`
+/// so nobody outside the chat sees more than before.
+#[test]
+fn background_completion_wakes_once_without_raw_plugin_message_across_chat_places()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (place_str, actor_str) in [
+        ("web:soul:chat1", "per_owner"),
+        ("wa:dm:628120001", "guest_1"),
+        ("wa:group:1@g.us", "guest_1"),
+    ] {
+        let mut core = boot(&[("workspace.run", false), ("chat.speak", true)])?;
+        let mut doors = NoopDoors;
+        let place = PlaceId::new(place_str);
+        let audience = Audience::new([ActorId::new(actor_str), ActorId::new("soul")]);
+        let mut start = Percept::minimal(
+            ActorId::new(actor_str),
+            place.clone(),
+            audience.clone(),
+            t(100),
+            OpaquePayload::from_bytes(b"run build"),
+        );
+        start.addressees = vec![ActorId::new("soul")];
+        start.correlation_id = Some(monoharness_protocol::CorrelationId::new("turn-bg-e"));
+        let wake1 =
+            wake_request(&core.step(Input::Percept(Box::new(start)), t(100), &mut doors)?)
+                .expect("initial wake");
+        let run_act = act("workspace.run", br#"{"command":"sleep 2"}"#, &[wake1]);
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: wake1,
+                acts: vec![run_act],
+            },
+            t(200),
+            &mut doors,
+        )?;
+        let tool = dispatches(&eff).into_iter().next().expect("tool dispatch");
+        let action_id = tool.action_id.as_str().to_owned();
+        let promoted = serde_json::json!({
+            "bg": true,
+            "promoted_to_bg": true,
+            "origin_action_id": action_id,
+            "job_id": "bg-e-1",
+            "status": "running_in_background",
+        })
+        .to_string();
+        core.step(
+            Input::Receipt(done_receipt(&tool, Some(&promoted), 300)),
+            t(300),
+            &mut doors,
+        )?;
+        let percept_count_before = core
+            .store()
+            .read_in_order(None, usize::MAX)?
+            .into_iter()
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            .count();
+
+        let completion = serde_json::json!({
+            "kind": "bg_job_completed",
+            "origin_action_id": action_id,
+            "job_id": "bg-e-1",
+            "job_status": "exited",
+            "exit_code": 0,
+            "stdout_tail": "OK",
+            "stderr_tail": "",
+        });
+        let bg_eff = core.step(
+            Input::Percept(Box::new(background_percept(completion, 400))),
+            t(400),
+            &mut doors,
+        )?;
+        assert!(
+            wake_request(&bg_eff).is_some(),
+            "{place_str}: expected one follow-up wake"
+        );
+        assert_eq!(count_label(&core, "turn.background_completed"), 1);
+
+        let all = core.store().read_in_order(None, usize::MAX)?;
+        let percept_count_after = all
+            .iter()
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            .count();
+        assert_eq!(
+            percept_count_after, percept_count_before,
+            "{place_str}: raw plugin bg_job_completed must NOT be stored as a chat Percept"
+        );
+        let fb = all
+            .iter()
+            .find(|e| e.kind == monoharness_core::EventKind::ActionFeedback)
+            .expect("ActionFeedback recorded");
+        assert_eq!(
+            fb.place, place,
+            "{place_str}: feedback stays in origin place"
+        );
+        assert_eq!(
+            fb.audience, audience,
+            "{place_str}: feedback stays in origin audience"
+        );
+    }
+    Ok(())
+}

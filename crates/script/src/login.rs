@@ -123,10 +123,18 @@ fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
     let (status, code) = post(device_url, &hosts, &form)?;
     let url = code["verification_uri"].as_str();
     let url = url.or(code["verification_url"].as_str());
+    let redact_form = |msg: &str| {
+        let vals: Vec<&str> = form
+            .iter()
+            .filter(|(k, _)| matches!(*k, "client_secret" | "refresh_token" | "device_code"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        monoharness_workspace::waist2_io::redact::redact_encoded(msg, &vals, "***")
+    };
     let (Some(url), Some(device)) = (url, code["device_code"].as_str()) else {
         return Err(format!(
             "the service gave no code ({status}): {}",
-            why(&code)
+            redact_form(why(&code))
         ));
     };
     println!(
@@ -155,7 +163,27 @@ fn sign_in(looked: &Value, state: &Path) -> Result<(), String> {
                     .map(|_| ())
                     .map_err(|e| format!("the sign-in was not kept: {e}"));
             }
-            _ => return Err(format!("the sign-in ended ({status}): {}", why(&told))),
+            _ => {
+                let mut vals: Vec<&str> = form
+                    .iter()
+                    .filter(|(k, _)| {
+                        matches!(*k, "client_secret" | "refresh_token" | "device_code")
+                    })
+                    .map(|(_, v)| v.as_str())
+                    .collect();
+                if let Some(tok) = told["access_token"].as_str() {
+                    vals.push(tok);
+                }
+                if let Some(tok) = told["refresh_token"].as_str() {
+                    vals.push(tok);
+                }
+                let cleaned = monoharness_workspace::waist2_io::redact::redact_encoded(
+                    why(&told),
+                    &vals,
+                    "***",
+                );
+                return Err(format!("the sign-in ended ({status}): {cleaned}"));
+            }
         }
     }
     Err("nobody used the code in time".to_owned())

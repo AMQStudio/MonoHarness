@@ -337,3 +337,329 @@ fn polling_running_background_job_does_not_trip_no_progress() -> Result<(), Core
     }
     Ok(())
 }
+
+fn boot_with_kinds(
+    caps: &[(&str, monoharness_protocol::CapabilityFlags)],
+) -> Result<Chat, CoreError> {
+    use monoharness_core::{Core, CoreConfig, Input, MemStore};
+    use monoharness_protocol::{
+        BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
+        CapabilityId, CapabilitySchemaHash, PlaceId,
+    };
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let capabilities = caps
+        .iter()
+        .map(|(name, flags)| CapabilityDescriptor {
+            id: CapabilityId::new(*name),
+            description: format!("test {name}"),
+            places: vec![PlaceId::new("web:soul")],
+            flags: *flags,
+            typical_latency_ms: 50,
+            capability_schema_hash: CapabilitySchemaHash::new("blake3:test"),
+            sensed_effect: None,
+            parameters: None,
+        })
+        .collect();
+    let _ = core.step(
+        Input::BodyState(BodyState {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            body_id: BodyId::new("body-web"),
+            status: BodyStatus::Ready,
+            capabilities,
+            timestamp_ms: crate::logical_turn::t(1),
+        }),
+        crate::logical_turn::t(1),
+        &mut monoharness_core::NoopDoors,
+    )?;
+    Ok(Chat { core, now: 100 })
+}
+
+#[test]
+fn silent_end_after_write_gets_one_check_and_ends_if_silent_again() -> Result<(), CoreError> {
+    use monoharness_protocol::{CapabilityFlags, CapabilityKind};
+    let mut chat = boot_with_kinds(&[
+        (
+            "chat.speak",
+            CapabilityFlags {
+                communicative: true,
+                pin_static_core: true,
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "custom.mutate",
+            CapabilityFlags {
+                kind: Some(CapabilityKind::Write),
+                ..CapabilityFlags::default()
+            },
+        ),
+    ])?;
+    let asked = chat.say(crate::logical_turn::user_percept("book room C", None, 110))?;
+    let after_write = chat.call(
+        wake_request(&asked).expect("wake"),
+        "custom.mutate",
+        r#"{"room":"C"}"#,
+        Some(r#"{"ok":true}"#),
+    )?;
+    let check = chat.answer(wake_request(&after_write).expect("wake"), &[])?;
+    assert_eq!(chat.completed(), 0, "silence after write must get one check");
+    assert_eq!(count_label(&chat.core, "turn.check"), 1);
+    let before_end = note(&check).before_end.expect("before_end note");
+    assert_eq!(
+        before_end
+            .changed_without_reply
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>(),
+        vec!["custom.mutate"]
+    );
+    let end = chat.answer(wake_request(&check).expect("one more step"), &[])?;
+    assert_eq!(wake_request(&end), None);
+    assert_eq!(chat.completed(), 1, "second silence must end the turn");
+    Ok(())
+}
+
+#[test]
+fn silent_end_after_read_only_or_react_completes_without_check() -> Result<(), CoreError> {
+    use monoharness_protocol::{CapabilityFlags, CapabilityKind};
+    let caps = [
+        (
+            "chat.speak",
+            CapabilityFlags {
+                communicative: true,
+                pin_static_core: true,
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "chat.react",
+            CapabilityFlags {
+                communicative: true,
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "custom.read",
+            CapabilityFlags {
+                kind: Some(CapabilityKind::Read),
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "custom.mutate",
+            CapabilityFlags {
+                kind: Some(CapabilityKind::Write),
+                ..CapabilityFlags::default()
+            },
+        ),
+    ];
+    // Read-only followed by silence ends immediately.
+    let mut chat = boot_with_kinds(&caps)?;
+    let asked = chat.say(crate::logical_turn::user_percept("check status", None, 110))?;
+    let read = chat.call(
+        wake_request(&asked).expect("wake"),
+        "custom.read",
+        r#"{}"#,
+        Some(r#"{"status":"open"}"#),
+    )?;
+    let end = chat.answer(wake_request(&read).expect("wake"), &[])?;
+    assert_eq!(wake_request(&end), None);
+    assert_eq!(count_label(&chat.core, "turn.check"), 0);
+    assert_eq!(chat.completed(), 1);
+
+    // Write followed by chat.react ends immediately without a check.
+    let mut chat = boot_with_kinds(&caps)?;
+    let asked = chat.say(crate::logical_turn::user_percept("note it", None, 110))?;
+    let write = chat.call(
+        wake_request(&asked).expect("wake"),
+        "custom.mutate",
+        r#"{}"#,
+        Some(r#"{"ok":true}"#),
+    )?;
+    let react = chat.call(
+        wake_request(&write).expect("wake"),
+        "chat.react",
+        r#"{"emoji":"ok"}"#,
+        Some(r#"{"ok":true}"#),
+    )?;
+    assert_eq!(wake_request(&react), None, "react cleared unreported change and ended turn");
+    assert_eq!(count_label(&chat.core, "turn.check"), 0);
+    assert_eq!(chat.completed(), 1);
+    Ok(())
+}
+
+#[test]
+fn silent_end_after_write_in_scheduled_turn_completes_without_check() -> Result<(), CoreError> {
+    use monoharness_protocol::{CapabilityFlags, CapabilityKind};
+    let mut chat = boot_with_kinds(&[
+        (
+            "chat.speak",
+            CapabilityFlags {
+                communicative: true,
+                pin_static_core: true,
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "custom.mutate",
+            CapabilityFlags {
+                kind: Some(CapabilityKind::Write),
+                ..CapabilityFlags::default()
+            },
+        ),
+    ])?;
+    let asked = chat.say(crate::logical_turn::user_percept(
+        "[Scheduled: nightly] tidy up",
+        None,
+        110,
+    ))?;
+    let write = chat.call(
+        wake_request(&asked).expect("wake"),
+        "custom.mutate",
+        r#"{}"#,
+        Some(r#"{"ok":true}"#),
+    )?;
+    let end = chat.answer(wake_request(&write).expect("wake"), &[])?;
+    assert_eq!(wake_request(&end), None);
+    assert_eq!(count_label(&chat.core, "turn.check"), 0);
+    assert_eq!(chat.completed(), 1);
+    Ok(())
+}
+
+#[test]
+fn silent_end_after_undeclared_kind_or_memory_note_completes_without_check() -> Result<(), CoreError>
+{
+    use monoharness_protocol::{CapabilityFlags, CapabilityKind};
+    let mut chat = boot_with_kinds(&[
+        (
+            "chat.speak",
+            CapabilityFlags {
+                communicative: true,
+                pin_static_core: true,
+                ..CapabilityFlags::default()
+            },
+        ),
+        (
+            "owner.tell",
+            CapabilityFlags {
+                kind: Some(CapabilityKind::Read),
+                ..CapabilityFlags::default()
+            },
+        ),
+        ("memory.keep", CapabilityFlags::default()),
+    ])?;
+    // Undeclared kind (memory.keep) + silence: no extra step.
+    let asked = chat.say(crate::logical_turn::user_percept("remember this", None, 110))?;
+    let mem = chat.call(
+        wake_request(&asked).expect("wake"),
+        "memory.keep",
+        r#"{"text":"prefers morning"}"#,
+        Some(r#"{"ok":true}"#),
+    )?;
+    let end = chat.answer(wake_request(&mem).expect("wake"), &[])?;
+    assert_eq!(wake_request(&end), None);
+    assert_eq!(count_label(&chat.core, "turn.check"), 0);
+
+    // [chat.speak, owner.tell] in both receipt orders -> no extra step, one message.
+    for speak_first in [true, false] {
+        let mut chat = boot_with_kinds(&[
+            (
+                "chat.speak",
+                CapabilityFlags {
+                    communicative: true,
+                    pin_static_core: true,
+                    ..CapabilityFlags::default()
+                },
+            ),
+            (
+                "owner.tell",
+                CapabilityFlags {
+                    kind: Some(CapabilityKind::Read),
+                    ..CapabilityFlags::default()
+                },
+            ),
+        ])?;
+        let asked = chat.say(crate::logical_turn::user_percept("pass this on", None, 110))?;
+        let sent = dispatches(&chat.answer(
+            wake_request(&asked).expect("wake"),
+            &[
+                ("chat.speak", b"I passed that on."),
+                ("owner.tell", br#"{"what":"customer asked"}"#),
+            ],
+        )?);
+        assert_eq!(sent.len(), 2);
+        let (first, second) = if speak_first {
+            (&sent[0], &sent[1])
+        } else {
+            (&sent[1], &sent[0])
+        };
+        let r1 = chat.done(first, Some(r#"{"ok":true}"#))?;
+        assert!(wake_request(&r1).is_none() || r1.iter().any(|e| matches!(e, Effect::Model { .. })));
+        let after = if let Some(w) = wake_request(&r1) {
+            let _ = w;
+            chat.done(second, Some(r#"{"ok":true}"#))?
+        } else {
+            chat.done(second, Some(r#"{"ok":true}"#))?
+        };
+        if let Some(w) = wake_request(&after) {
+            let end = chat.answer(w, &[])?;
+            assert_eq!(wake_request(&end), None);
+        }
+        assert_eq!(
+            count_label(&chat.core, "turn.check"),
+            0,
+            "speak_first={speak_first}: [chat.speak, owner.tell] must not trigger check"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn silent_end_after_preamble_speak_and_write_still_gets_one_check() -> Result<(), CoreError> {
+    use monoharness_protocol::{CapabilityFlags, CapabilityKind};
+    for speak_first in [true, false] {
+        let mut chat = boot_with_kinds(&[
+            (
+                "chat.speak",
+                CapabilityFlags {
+                    communicative: true,
+                    pin_static_core: true,
+                    ..CapabilityFlags::default()
+                },
+            ),
+            (
+                "custom.mutate",
+                CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    ..CapabilityFlags::default()
+                },
+            ),
+        ])?;
+        let asked = chat.say(crate::logical_turn::user_percept("book room C", None, 110))?;
+        let sent = dispatches(&chat.answer(
+            wake_request(&asked).expect("wake"),
+            &[
+                ("chat.speak", b"One moment, checking."),
+                ("custom.mutate", br#"{"room":"C"}"#),
+            ],
+        )?);
+        assert_eq!(sent.len(), 2);
+        let (first, second) = if speak_first {
+            (&sent[0], &sent[1])
+        } else {
+            (&sent[1], &sent[0])
+        };
+        let _ = chat.done(first, Some(r#"{"ok":true}"#))?;
+        let after = chat.done(second, Some(r#"{"ok":true}"#))?;
+        let check = chat.answer(wake_request(&after).expect("wake"), &[])?;
+        assert_eq!(
+            count_label(&chat.core, "turn.check"),
+            1,
+            "speak_first={speak_first}: preamble speech before write result must still check once"
+        );
+        let end = chat.answer(wake_request(&check).expect("one more step"), &[])?;
+        assert_eq!(wake_request(&end), None);
+        assert_eq!(chat.completed(), 1);
+    }
+    Ok(())
+}

@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::board::{
-    BoardError, BoardItemKind, BoardItemPatch, add_board_item, delete_board_item, list_board_items,
-    update_board_item,
+    BoardError, BoardItemKind, BoardItemOrigin, BoardItemPatch, add_board_item_with_origin,
+    delete_board_item, list_board_items, update_board_item,
 };
 use crate::waist2::ActionProvenance;
 
@@ -115,7 +115,23 @@ pub(super) async fn handle_board_manage(
                 Ok(b) => b.unwrap_or(""),
                 Err(r) => return r,
             };
-            match add_board_item(data_dir, soul_id, place, kind, title, body, now) {
+            let origin_channel = owner.channel_by_place(place).map(|ch| ch.title);
+            let origin_author = origin_channel
+                .as_ref()
+                .map(|_| owner.soul_display_name(soul_id));
+            match add_board_item_with_origin(
+                data_dir,
+                soul_id,
+                place,
+                kind,
+                title,
+                body,
+                BoardItemOrigin {
+                    source_channel: origin_channel.as_deref(),
+                    author_name: origin_author.as_deref(),
+                },
+                now,
+            ) {
                 Ok(item) => {
                     owner.handle().notify_board_changed(soul_id, place);
                     done(json!({ "item": item }))

@@ -75,15 +75,19 @@ pub fn render_lost_app(language: &str, app: &str, must_be_set_up: bool) -> Strin
 }
 
 /// What the owner reads when the model stayed silent while answering someone else's chat.
+/// `chat_name` is the human name from the chat list, or `None` to leave the chat out.
 #[must_use]
-pub fn render_provider_silent(language: &str, place: &str) -> String {
-    match normalize_soul_language(language) {
-        Some("id") => format!(
-            "**Penyedia AI tidak menjawab** saat memproses obrolan di “{place}”, jadi permintaan itu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu."
+pub fn render_provider_silent(language: &str, chat_name: Option<&str>) -> String {
+    let chat_name = chat_name.map(str::trim).filter(|name| !name.is_empty());
+    match (normalize_soul_language(language), chat_name) {
+        (Some("id"), Some(name)) => format!(
+            "**Penyedia AI tidak menjawab** saat memproses obrolan dengan “{name}”, jadi permintaan itu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu."
         ),
-        _ => format!(
-            "**The AI provider stayed silent** while answering “{place}”, so that wait was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically."
+        (Some("id"), None) => "**Penyedia AI tidak menjawab**, jadi permintaan yang menunggu dihentikan setelah batas diam agar pesan berikutnya tidak ikut tertahan. Pesan tersebut akan dicoba lagi otomatis bila masih menunggu.".to_owned(),
+        (_, Some(name)) => format!(
+            "**The AI provider stayed silent** while answering “{name}”, so that wait was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically."
         ),
+        (_, None) => "**The AI provider stayed silent**, so a waiting request was stopped after the idle limit to keep later messages moving. If it still needs a reply, it will be retried automatically.".to_owned(),
     }
 }
 
@@ -97,6 +101,20 @@ pub fn render_unread_groups(language: &str, group: &str) -> String {
         ),
         _ => format!(
             "**I can’t follow group chats right now**, for example “{group}”, because the AI model does not answer. Questions there that don’t call me may be missed. What calls me still reaches me."
+        ),
+    }
+}
+
+/// What the owner reads when waiting group messages became older than the freshness window
+/// while Mono was turned off.
+#[must_use]
+pub fn render_offline_missed_groups(language: &str, group: &str) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Mono berhenti sebelum sempat membaca pesan ini** di “{group}”. Karena sudah lebih dari 10 menit, pesan itu tidak dibalas lagi."
+        ),
+        _ => format!(
+            "**Mono stopped before it could read this message** in “{group}”. Because it is now over 10 minutes old, it was not answered."
         ),
     }
 }
@@ -132,10 +150,10 @@ pub fn format_budget_reset(now_ms: u64, timezone: &str) -> (String, String) {
 pub fn render_budget_warning(language: &str, used: u64, limit: u64, reset_local: &str) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Pemakaian token harian sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya kapan saja lewat chat atau Pengaturan (`model.daily_token_budget`)."
+            "**Pemakaian token harian sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}. Kamu bisa menaikkannya kapan saja lewat chat atau di Pengaturan → Lanjutan → Batas Token Harian."
         ),
         _ => format!(
-            "**Daily token usage is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise it anytime in chat or Settings (`model.daily_token_budget`)."
+            "**Daily token usage is at {used}/{limit} (≥80%).** It resets at {reset_local}. You can raise it anytime in chat or in Settings → Advanced → Daily Token Budget."
         ),
     }
 }
@@ -150,10 +168,48 @@ pub fn render_budget_exhausted_owner(
 ) -> String {
     match normalize_soul_language(language) {
         Some("id") => format!(
-            "**Batas token harian sudah tercapai ({used}/{limit}).** Pesan dari orang lain ditahan dulu dan akan dijawab otomatis setelah batas dimulai lagi pukul {reset_local}, atau segera setelah kamu menaikkan `model.daily_token_budget` di Pengaturan."
+            "**Batas token harian sudah tercapai ({used}/{limit}).** Pesan dari orang lain ditahan dulu dan akan dijawab otomatis setelah batas dimulai lagi pukul {reset_local}, atau segera setelah kamu menaikkannya lewat chat atau di Pengaturan → Lanjutan → Batas Token Harian."
         ),
         _ => format!(
-            "**Daily token limit reached ({used}/{limit}).** Guest messages are queued and will be answered automatically when the limit resets at {reset_local}, or as soon as you raise `model.daily_token_budget` in Settings."
+            "**Daily token limit reached ({used}/{limit}).** Guest messages are queued and will be answered automatically when the limit resets at {reset_local}, or as soon as you raise it in chat or in Settings → Advanced → Daily Token Budget."
+        ),
+    }
+}
+
+/// Owner-only warning emitted once when one assistant reaches 80% of its own daily token limit.
+#[must_use]
+pub fn render_assistant_budget_warning(
+    language: &str,
+    assistant: &str,
+    used: u64,
+    limit: u64,
+    reset_local: &str,
+) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Pemakaian token harian {assistant} sudah {used}/{limit} (≥80%).** Batas akan dimulai lagi pukul {reset_local}."
+        ),
+        _ => format!(
+            "**Daily token usage for {assistant} is at {used}/{limit} (≥80%).** It resets at {reset_local}."
+        ),
+    }
+}
+
+/// Owner-only notice emitted once when one assistant reaches its own daily token limit.
+#[must_use]
+pub fn render_assistant_budget_exhausted_owner(
+    language: &str,
+    assistant: &str,
+    used: u64,
+    limit: u64,
+    reset_local: &str,
+) -> String {
+    match normalize_soul_language(language) {
+        Some("id") => format!(
+            "**Batas token harian {assistant} sudah tercapai ({used}/{limit}).** Pesan untuk asisten ini ditahan dulu sampai pukul {reset_local}, atau segera setelah kamu menaikkannya dengan tombol Naikkan batas di chat ini."
+        ),
+        _ => format!(
+            "**Daily token limit reached for {assistant} ({used}/{limit}).** Messages for this assistant are queued until {reset_local}, or until you raise it with the Raise limit button in this chat."
         ),
     }
 }
@@ -344,7 +400,36 @@ mod tests {
         assert!(iso.contains("T00:00:00Z"), "{iso}");
         assert!(local.contains("Asia/Jakarta"), "{local}");
         assert!(render_budget_warning("id", 800, 1_000, &local).contains("800/1000"));
+        assert!(render_budget_warning("id", 800, 1_000, &local).contains("Batas Token Harian"));
+        assert!(!render_budget_warning("id", 800, 1_000, &local).contains("Daily Token Budget"));
+        assert!(
+            render_budget_exhausted_owner("id", 1_000, 1_000, &local)
+                .contains("Batas Token Harian")
+        );
+        assert!(
+            !render_budget_exhausted_owner("id", 1_000, 1_000, &local)
+                .contains("Daily Token Budget")
+        );
         assert!(render_budget_exhausted_owner("en", 1_000, 1_000, &local).contains(&local));
+        for text in [
+            render_budget_warning("en", 800, 1_000, &local),
+            render_budget_warning("id", 800, 1_000, &local),
+            render_budget_exhausted_owner("en", 1_000, 1_000, &local),
+            render_budget_exhausted_owner("id", 1_000, 1_000, &local),
+            render_assistant_budget_warning("en", "Asisten Klinik", 800, 1_000, &local),
+            render_assistant_budget_warning("id", "Asisten Klinik", 800, 1_000, &local),
+            render_assistant_budget_exhausted_owner("en", "Asisten Klinik", 1_000, 1_000, &local),
+            render_assistant_budget_exhausted_owner("id", "Asisten Klinik", 1_000, 1_000, &local),
+        ] {
+            assert!(
+                !text.contains("daily_token_budget"),
+                "owner notice leaked raw key: {text}"
+            );
+        }
+        assert!(
+            render_assistant_budget_warning("id", "Asisten Klinik", 800, 1_000, &local)
+                .contains("Asisten Klinik")
+        );
         // Guest fallback notice used during budget exhaustion must never leak token/budget/owner.
         for lang in ["en", "id"] {
             let guest = render_notice(lang, GatewayNoticeKind::AnswersLater).to_ascii_lowercase();
@@ -355,7 +440,13 @@ mod tests {
                 );
             }
         }
-        assert!(render_provider_silent("en", "telegram:123").contains("stayed silent"));
-        assert!(render_provider_silent("id", "telegram:123").contains("tidak menjawab"));
+        let en_named = render_provider_silent("en", Some("Budi"));
+        assert!(en_named.contains("stayed silent") && en_named.contains("Budi"));
+        let id_named = render_provider_silent("id", Some("Budi"));
+        assert!(id_named.contains("tidak menjawab") && id_named.contains("Budi"));
+        let en_plain = render_provider_silent("en", None);
+        assert!(en_plain.contains("stayed silent") && !en_plain.contains('“'));
+        let id_plain = render_provider_silent("id", None);
+        assert!(id_plain.contains("tidak menjawab") && !id_plain.contains('“'));
     }
 }

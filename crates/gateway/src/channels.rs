@@ -520,6 +520,13 @@ impl ChannelStore {
         self.asked_by_place.get(place)?.get(*idx).cloned()
     }
 
+    #[must_use]
+    pub fn has_asked_in_turn(&self, place: &str, turn_id: &str) -> bool {
+        self.asked_by_place
+            .get(place)
+            .is_some_and(|list| list.iter().any(|item| item.turn_id.as_deref() == Some(turn_id)))
+    }
+
     /// Persists a proposal. Non-`Light` or secret-bearing proposals ALWAYS start as `"open"`
     /// regardless of approval mode.
     pub fn put_proposal(&mut self, mut item: ProposalItem) -> Result<ProposalItem, ChannelError> {

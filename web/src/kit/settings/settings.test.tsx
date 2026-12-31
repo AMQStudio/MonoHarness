@@ -119,6 +119,23 @@ describe("sections", () => {
     expect(useStore.getState().settingsOpen).toBe(false);
   });
 
+  it("matches the exact same Settings sections for every (id, en) keyword pair", async () => {
+    const { SECTION_KEYWORD_PAIRS } = await import("./Settings");
+    const sections = Object.keys(SECTION_KEYWORD_PAIRS) as (keyof typeof SECTION_KEYWORD_PAIRS)[];
+    const matching = (word: string) => {
+      const tok = word.toLowerCase();
+      return sections.filter((sec) => SECTION_KEYWORD_PAIRS[sec].some(([id, en]) => id.toLowerCase().includes(tok) || en.toLowerCase().includes(tok)));
+    };
+    for (const sec of sections) {
+      for (const [idWord, enWord] of SECTION_KEYWORD_PAIRS[sec]) {
+        expect(matching(idWord), `pair [${idWord}, ${enWord}] in ${sec}`).toEqual(matching(enWord));
+      }
+    }
+    expect(matching("token")).toEqual(expect.arrayContaining(["models", "advanced"]));
+    expect(matching("backup")).toEqual(expect.arrayContaining(["models", "advanced"]));
+    expect(matching("limit")).toEqual(matching("batas"));
+  });
+
   it("shows a labelled Back pill on phone sub-pages", () => {
     const origMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn((query: string) => ({
@@ -445,5 +462,26 @@ describe("the search", () => {
     expect(matchScore("riset kamera", "Riset: harga lensa")).toBeNull();
     expect(matchScore("mono", "Komunikasi monoton")!).toBeGreaterThan(matchScore("mono", "Kimono")!);
     expect(matchScore("", "anything")).toBe(0);
+  });
+});
+
+describe("usage breakdown", () => {
+  it("tells rows with the same model and provider apart by purpose in EN and ID", async () => {
+    mockApi({
+      getUsage: {
+        total_tokens: 11220,
+        purposes: [
+          { purpose: "classify", provider: "qa", model: "qa-default", input_tokens: 400, output_tokens: 20 },
+          { purpose: "reason", provider: "qa", model: "qa-default", input_tokens: 10000, output_tokens: 800 },
+        ],
+      },
+    });
+    open("advanced");
+    fireEvent.click(await screen.findByRole("tab", { name: DICTS.en.usage }));
+    const usage = await screen.findByTestId("usage");
+    expect(usage).toHaveTextContent("Routing & checks · qa");
+    expect(usage).toHaveTextContent("Answers · qa");
+    expect(usage).toHaveTextContent("420");
+    expect(usage).toHaveTextContent("10,800");
   });
 });

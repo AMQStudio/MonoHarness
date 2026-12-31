@@ -25,14 +25,14 @@ export function ConnectPluginCard({ messageId, item, pluginId }: { messageId: st
   const title = (connected ? t.pluginConnected : t.connectPlugin).replace("{name}", name);
 
   return (
-    <div role="region" aria-label={title} data-testid="connect-plugin-card" className="mt-2.5 w-fit min-w-64 max-w-full space-y-3 rounded-xl border border-border bg-surface2/60 p-4 text-sm text-fg">
-      <p className="flex items-center gap-2 font-medium">
+    <div role="region" aria-label={title} data-testid="connect-plugin-card" className="mt-2.5 w-fit min-w-[min(16rem,100%)] max-w-full space-y-3 rounded-xl border border-border bg-surface2/60 p-4 text-sm text-fg">
+      <p className="flex min-w-0 items-center gap-2 font-medium wrap-anywhere">
         <PluginIcon id={pluginId} name={plugin?.name} displayName={plugin?.display_name} iconUrl={plugin?.icon_url} iconSvg={plugin?.icon_svg} size={20} />
-        {title}
-        {connected ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
+        <span className="min-w-0">{title}</span>
+        {connected ? <Check className="size-4 shrink-0 text-ok" aria-hidden="true" /> : null}
       </p>
       {connected || over ? null : <>
-        {item.question ? <p className="max-w-prose text-fg2">{item.question}</p> : null}
+        {item.question ? <p className="max-w-prose wrap-anywhere text-fg2">{item.question}</p> : null}
         {live ? <ConnectSteps live={live} /> : null}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setBusy(true); void skip(messageId, item.id).finally(() => setBusy(false)); }}>{t.connectLater}</Button>
       </>}

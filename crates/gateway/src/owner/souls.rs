@@ -75,6 +75,20 @@ impl GatewayOwner {
         self.approval_soul_identity(soul_id).1
     }
 
+    /// Display name for the owner account (from `persons` config when named, else `"Owner"`).
+    #[must_use]
+    pub fn owner_display_name(&self) -> String {
+        self.config_snapshot()
+            .persons
+            .iter()
+            .find(|p| p.actor_id == self.owner_actor)
+            .and_then(|p| p.name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Owner")
+            .to_owned()
+    }
+
     /// The assistant that `named` means: its id, or its name without regard to case.
     #[must_use]
     pub fn soul_named(&self, named: &str) -> Option<String> {
@@ -468,6 +482,8 @@ impl GatewayOwner {
             }
         }
         let changed = self.update_soul_record(&params)?;
+        let cfg = self.config.lock_unpoisoned("config lock").clone();
+        let _ = self.handle.reload_valve(&cfg).await;
         let name = changed["display_name"].as_str().unwrap_or_default();
         self.note_change(Did::Changed, Thing::Assistant, name, &about);
         Ok(changed)
@@ -621,6 +637,7 @@ impl GatewayOwner {
         recent_messages: &[(String, String)],
         user_text: &str,
         running_tasks: &[(String, String)],
+        last_asking_soul: Option<&str>,
     ) -> (crate::channel_routing::RouteInfo, Option<String>) {
         let general_director = self.config_snapshot().channels.director;
         let setting = director_setting
@@ -654,6 +671,7 @@ impl GatewayOwner {
             recent_messages,
             user_text,
             running_tasks,
+            last_asking_soul,
         );
         req.reasoning_effort = self.handle.live_model().lowest_side_call_effort_for_soul(
             crate::souls::DEFAULT_SOUL_ID,
@@ -661,7 +679,21 @@ impl GatewayOwner {
         );
         match first_answer(DIRECTOR_PATIENCE, move || provider.invoke(&req)) {
             Ok(success) => {
-                crate::channel_routing::parse_director_output(&success.raw_text, members, main)
+                let (route, task_id) =
+                    crate::channel_routing::parse_director_output(&success.raw_text, members, main);
+                let route = if route.why == crate::channel_routing::RouteWhy::Unsure
+                    && route.note.as_deref() == Some("director output unreadable")
+                {
+                    crate::channel_routing::director_fallback(
+                        main,
+                        members,
+                        last_asking_soul,
+                        "director output unreadable",
+                    )
+                } else {
+                    route
+                };
+                (route, task_id)
             }
             Err(err) => {
                 self.runlog.warn(
@@ -669,13 +701,12 @@ impl GatewayOwner {
                     &format!("channel director failed at {place}: {err}"),
                 );
                 (
-                    crate::channel_routing::RouteInfo {
-                        to: vec![main.to_owned()],
-                        in_turn: false,
-                        sure: false,
-                        why: crate::channel_routing::RouteWhy::Unsure,
-                        note: Some("director unavailable".to_owned()),
-                    },
+                    crate::channel_routing::director_fallback(
+                        main,
+                        members,
+                        last_asking_soul,
+                        "director unavailable",
+                    ),
                     None,
                 )
             }
@@ -683,6 +714,14 @@ impl GatewayOwner {
     }
 
     pub fn notify_message_changed(&self, place: &str, message_id: &str) {
+        self.emit_message_changed(place, message_id, None);
+    }
+
+    pub fn notify_message_route(&self, place: &str, message_id: &str, route: &Value) {
+        self.emit_message_changed(place, message_id, Some(route));
+    }
+
+    fn emit_message_changed(&self, place: &str, message_id: &str, route: Option<&Value>) {
         if let Some(hook) = self
             .channels_changed_hook
             .lock_unpoisoned("channels changed hook lock")
@@ -691,11 +730,15 @@ impl GatewayOwner {
             let msg_val = message_id
                 .parse::<u64>()
                 .map_or_else(|_| json!(message_id), |n| json!(n));
-            hook(json!({
+            let mut ev = json!({
                 "type": "message_changed",
                 "place": place,
                 "message_id": msg_val,
-            }));
+            });
+            if let Some(route) = route {
+                ev["route"] = route.clone();
+            }
+            hook(ev);
         }
     }
 

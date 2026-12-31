@@ -34,17 +34,18 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 #### Scenario: A question in a named group needs no call
 - **WHEN** `always_answer` names the group and somebody asks there without calling the assistant
 - **THEN** the gateway sends what was written together in one classify request, with the instructions of the assistant, what it is in that group and the recent messages
-- **AND** the model says what was heard, whether something is still open, in which message, who can settle it (`me`, `anyone`, `person`), what the assistant would answer, and whether somebody can be harmed within minutes; the gateway decides by the table below
-- **AND** only the message that is decided to be answered is addressed to the assistant; the others are recorded, and so are all of them when the request fails
+- **AND** the model says what was heard, whether anything is still open, and returns `messages`: one entry per unsettled message with its number, who can settle it (`me`, `anyone`, `person`), what the assistant would answer, and whether somebody can be harmed within minutes; the gateway decides per message by the table below
+- **AND** every message in `messages` that is decided to be answered is addressed to the assistant once (or held for 30 seconds if `anyone` and not urgent); chatter and messages for another person are recorded unanswered, and so are all of them when the request fails
 - **AND** nothing is weighed that the owner wrote, that calls somebody else, or that the plugin marks as `listen_only`
 - **AND** the request says which message each message quotes, and the assistant is told that nobody called it
 
 #### Scenario: Who is left waiting
 - **WHEN** the model has read a group
-- **THEN** nothing is answered when nothing is open, when a certain person is asked, or when anybody is asked and the assistant has no answer
+- **THEN** nothing is answered for a message when nothing is open, when a certain person is asked, or when anybody is asked and the assistant has no answer
 - **AND** what is open for the assistant itself is answered at once, also without an answer to give
 - **AND** what anybody can settle and the assistant can too is weighed once more after 30 seconds, and answered if it is still open then
 - **AND** what is urgent and the assistant can answer is answered at once, whoever was asked
+- **AND** numbers outside the batch are ignored, duplicate numbers count once, and when `open` is true with no `messages` entries the last message is treated as waiting
 
 #### Scenario: A quote of the assistant in a named group
 - **WHEN** somebody quotes the assistant in a group that `always_answer` names, without calling it otherwise
@@ -64,7 +65,7 @@ While `answer_everyone` is `false`, `[valve] always_answer` SHALL name people an
 - **AND** relays that do not recognize the version forward the request to the model unchanged
 
 ### Requirement: Internal Channels Share the Group Weigher
-An internal channel's participation level SHALL be `called` (default, silent unless addressed) or `host` (unaddressed messages paused for `pause_ms` and weighed by the group weigher and `parse_group_output`). The assistant selector (director) remains separate.
+An internal channel's participation level SHALL be `called` (default, labelled "When asked" / "Kalau ditanya") or `host` ("As host" / "Sebagai tuan rumah"). The director runs first for the owner's unaddressed messages in a channel: a question of the owner is answered without a name at every level and also during quiet hours, while ordinary talk stays unanswered. The group weigher (`parse_group_output`) runs only at `host` for what the director gave to nobody or was unsure about; quiet hours hold back only what the weigher found (except urgent answers with a concrete reply), never the answer to a question of the owner.
 
 #### Scenario: Internal channel at host fails closed
 - **WHEN** an internal channel has `level = "host"` and the weigh request fails, times out, or returns unreadable output
@@ -72,16 +73,24 @@ An internal channel's participation level SHALL be `called` (default, silent unl
 
 #### Scenario: Internal channel at host waits for urgent during quiet hours
 - **WHEN** an internal channel has `level = "host"` and quiet hours are active
-- **THEN** a non-urgent open question stays silent with quiet reason `quiet_hours`
+- **THEN** a non-urgent open question found by the weigher stays silent with quiet reason `quiet_hours`
 - **AND** an urgent message with a non-empty `say` wakes the main assistant
+- **AND** a direct question from the owner routed by the director is still answered during quiet hours
 
 ### Requirement: The Assistant Is a Guest or a Host in a Group
-In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows. A group in both lists SHALL be one in which it is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
+In a group that `[valve] always_answer` names, or that may ask something, the assistant SHALL be a host: a request on the subject of its instructions that names nobody is its own. `[valve] guest_in` SHALL name groups, matched and kept by id as in `always_answer`, in which it is a guest: it is answered there without being called as in a named group, but only with what it knows.
 
 #### Scenario: The owner lets the assistant join a class group
 - **WHEN** the owner says "join in the class group, answer when you know it"
 - **THEN** the assistant puts that group into `guest_in` and says in one sentence what it is there
 - **AND** where the words of the owner fit both, it takes `guest_in`
+
+### Requirement: Group Role Precedence
+A group in both `always_answer` and `guest_in` SHALL be one in which the assistant is a guest. `never_answer` SHALL come first. The turn that answers SHALL be told which of the two it is.
+
+#### Scenario: Precedence when a group appears in multiple lists
+- **WHEN** a group is in both `always_answer` and `guest_in`, or also in `never_answer`
+- **THEN** `never_answer` comes first; otherwise the assistant is a guest, and the turn that answers is told which of the two it is.
 
 ### Requirement: The Assistant Leaves a Chat to the Owner
 When the owner writes in a connected-app chat or explicitly takes over, an answer in progress there SHALL be dropped and inbound messages SHALL be recorded with `owner_is_talking` for `valve.owner_takeover_minutes` (default `15`, range `1..=1440`, live configurable). Implicit replies still answer direct mentions; explicit takeovers hold all replies until return or expiry. Owner replies and history messages SHALL be recorded and never answered.
@@ -105,23 +114,29 @@ For somebody the owner has not added, only `chat.*`, `owner.tell` and `records.*
 - **THEN** the assistant promises nothing, tells the customer that it was passed on, and the owner finds the complaint in their chat.
 
 ### Requirement: What Is Kept About One Customer Stays With Them
-`records.keep` SHALL store what an assistant keeps for somebody it serves, such as an order or an appointment, in the memory about people. Who it is for SHALL come from the turn and never from the call. Somebody who is not the owner SHALL see, change and cancel only what was kept for them in the chat they write in; of others they SHALL see only which thing is taken, and when. A record that names a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once. When a `thing` does not match an already-used name of that assistant (ignoring case, punctuation, spacing, and leading zeros in numbers) while other names exist, `records.keep` SHALL refuse with `UNKNOWN_THING` and list those names (without who or what) unless every current name is listed in `other_than`, and `records.read` for a person SHALL include those names in `things`. The owner SHALL see all records with the person and the chat, and SHALL be able to change and cancel them, in their chat with the assistant and in that with the main assistant.
+`records.keep` SHALL store what an assistant keeps for somebody it serves (such as an order or an appointment) in the memory about people. Who it is for SHALL come from the turn and never from the call. Non-owners SHALL see, change, and cancel only their own records from their chat; of others they SHALL see only which thing is taken, and when. The owner SHALL see, change, and cancel all records, with person and chat, in their chat with that assistant or the main one.
 
 #### Scenario: Nothing that was reported is missing
 - **WHEN** three people had something passed on with `owner.tell` and the owner asks what is open
 - **THEN** `records.read` holds all three, and one record for a matter that the same turn also kept with `records.keep`.
 
+#### Scenario: The owner corrects an order
+- **WHEN** the owner says in their own chat that the order is for three cakes, not two
+- **THEN** the same record says three, and the assistant is told where to write to the customer.
+
+### Requirement: Overlapping Bookings Are Refused With `TAKEN`
+A record naming a `thing` SHALL be refused with `TAKEN` while another record of the same assistant has that thing at an overlapping time, also when both are asked for at once.
+
 #### Scenario: Two patients want the same hour
 - **WHEN** Budi has Dr. Ratna at 09:00 and Sari asks for Dr. Ratna at 09:15 in her own chat
 - **THEN** nothing is kept for Sari, and she learns that the time is taken, but not by whom or for what.
 
+### Requirement: Unrecognized Thing Names Are Refused With `UNKNOWN_THING`
+When a `thing` does not match an already-used name of that assistant (ignoring case, punctuation, spacing, and leading zeros in numbers) while other names exist, `records.keep` SHALL refuse with `UNKNOWN_THING` and list those names (without who or what) unless every current name is listed in `other_than`. `records.read` for a person SHALL include those names in `things`.
+
 #### Scenario: Two bookings use different spellings at once
 - **WHEN** Budi asks for `Rina` at 09:00 and Sari asks for `dr. Rina` at 09:00 at the same time
 - **THEN** only one record is kept, and the other call is refused with `UNKNOWN_THING` naming only the kept spelling (never the other customer), so retrying with that spelling hits `TAKEN`.
-
-#### Scenario: The owner corrects an order
-- **WHEN** the owner says in their own chat that the order is for three cakes, not two
-- **THEN** the same record says three, and the assistant is told where to write to the customer.
 
 ### Requirement: One Person May Do What the Owner Says
 The owner SHALL be able to tell an assistant what one person may ask, by name and phone number. The change SHALL wait on a card and SHALL be undoable. That person SHALL get talk, a word to the owner, and exactly the looks into the owner's files that the card names, also after a restart and whatever their role allows. Everything else SHALL be passed on to the owner.
@@ -158,11 +173,15 @@ Messages with `history: true` SHALL go to an archive outside the conversation lo
 - **THEN** the assistant finds it with `chats.read` and `words`.
 
 ### Requirement: Commands Are Answered Without a Model
-`/help`, `/whoami` and `/link` from a connected app SHALL be answered with no model call for every admitted sender, with only the commands and tools their permissions allow.
+Slash commands from connected apps SHALL be answered without a model call only when the inbound door would answer that sender in that place (`answer_everyone`, `always_answer`, `guest_in`, `never_answer`, `agent.converse`, registered people, takeover). Unanswered senders SHALL get nothing (recorded, zero outgoing/model calls). Without RBAC, non-owners get only `Guest` commands and `is_for_everyone` capabilities, with one plain ID/EN refusal sentence.
 
-#### Scenario: Whoami of a stranger
-- **WHEN** an unregistered sender writes `/whoami` while `answer_everyone` is `false`
-- **THEN** the reply says role `guest` and that they may not use the agent.
+#### Scenario: Stranger sends a command while `answer_everyone` is `false`
+- **WHEN** an unregistered sender not listed in `always_answer` writes `/whoami`, `/help`, `/link`, or `/doctor` while `answer_everyone` is `false` (in private or in a group)
+- **THEN** the message is kept as an ordinary message with zero outgoing calls (no reply, no read mark, no typing, and no model call).
+
+#### Scenario: Allowed customer sends a command
+- **WHEN** a sender allowed by `always_answer` or registered as a member writes `/whoami` or `/help` (and the chat is not taken over)
+- **THEN** `/whoami` replies with their identity and role, and `/help` lists only `Guest`-tier commands and `is_for_everyone` capabilities (never `/doctor`, `/roles`, `/usage`, `/plugins`, `/model`, or `/context`).
 
 ### Requirement: Words Go Only Through the App of the Chat
 Words for a chat of a connected app SHALL be sent through that app only. While the app is not connected the call SHALL be refused with `ERR_APP_NOT_CONNECTED` before the owner is asked, and SHALL NOT be recorded as delivered.

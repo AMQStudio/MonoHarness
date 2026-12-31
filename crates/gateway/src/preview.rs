@@ -468,15 +468,18 @@ impl PreviewEvent {
     }
 }
 
+type EligibleKey = (u64, Option<String>, Option<String>);
+
 struct HubInner {
     place: String,
     next: AtomicU64,
     subs: Mutex<Vec<Subscriber>>,
-    eligible: Mutex<HashMap<(u64, Option<String>), String>>,
+    eligible: Mutex<HashMap<EligibleKey, String>>,
 }
 
 struct Subscriber {
     id: u64,
+    soul: Option<String>,
     place: Option<String>,
     sender: mpsc::Sender<PreviewEvent>,
 }
@@ -485,6 +488,7 @@ struct Subscriber {
 #[derive(Clone)]
 pub struct PreviewHub {
     inner: Arc<HubInner>,
+    publication_soul: Option<String>,
     publication_place: Option<String>,
 }
 
@@ -547,6 +551,7 @@ impl PreviewHub {
                 subs: Mutex::new(Vec::new()),
                 eligible: Mutex::new(HashMap::new()),
             }),
+            publication_soul: None,
             publication_place: None,
         }
     }
@@ -572,23 +577,30 @@ impl PreviewHub {
     /// Adds a subscriber.
     #[must_use]
     pub fn subscribe(&self) -> PreviewSubscription {
-        self.subscribe_inner(None)
+        self.subscribe_inner(None, None)
     }
 
     /// Listen only to preview activity for this conversation place.
     #[must_use]
     pub fn subscribe_for_place(&self, place: &str) -> PreviewSubscription {
-        self.subscribe_inner(Some(place.to_owned()))
+        self.subscribe_inner(None, Some(place.to_owned()))
     }
 
-    pub(crate) fn publisher_for_place(&self, place: &str) -> Self {
+    /// Listen only to preview activity for one assistant in one conversation place.
+    #[must_use]
+    pub fn subscribe_for_soul_place(&self, soul_id: &str, place: &str) -> PreviewSubscription {
+        self.subscribe_inner(Some(soul_id.to_owned()), Some(place.to_owned()))
+    }
+
+    pub(crate) fn publisher_for_soul_place(&self, soul_id: &str, place: &str) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            publication_soul: Some(soul_id.to_owned()),
             publication_place: Some(place.to_owned()),
         }
     }
 
-    fn subscribe_inner(&self, place: Option<String>) -> PreviewSubscription {
+    fn subscribe_inner(&self, soul: Option<String>, place: Option<String>) -> PreviewSubscription {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         self.inner
@@ -596,6 +608,7 @@ impl PreviewHub {
             .lock_unpoisoned("preview subs lock")
             .push(Subscriber {
                 id,
+                soul,
                 place,
                 sender: tx,
             });
@@ -614,8 +627,19 @@ impl PreviewHub {
             .retain(|subscriber| subscriber.id != id);
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_eligible_for(
         &self,
+        request_id: u64,
+        conversation: Option<String>,
+        place: &str,
+    ) {
+        self.mark_eligible_for_soul(None, request_id, conversation, place);
+    }
+
+    pub(crate) fn mark_eligible_for_soul(
+        &self,
+        soul_id: Option<&str>,
         request_id: u64,
         conversation: Option<String>,
         place: &str,
@@ -624,25 +648,48 @@ impl PreviewHub {
         if map.len() > 256 {
             map.clear();
         }
-        map.insert((request_id, conversation), place.to_owned());
+        map.insert(
+            (request_id, conversation, soul_id.map(ToOwned::to_owned)),
+            place.to_owned(),
+        );
     }
 
+    #[cfg(test)]
     pub(crate) fn take_eligible_for(
         &self,
         request_id: u64,
         conversation: Option<String>,
     ) -> Option<String> {
-        self.inner
-            .eligible
-            .lock_unpoisoned("preview eligible lock")
-            .remove(&(request_id, conversation))
+        self.take_eligible_for_soul(None, request_id, conversation)
+    }
+
+    pub(crate) fn take_eligible_for_soul(
+        &self,
+        soul_id: Option<&str>,
+        request_id: u64,
+        conversation: Option<String>,
+    ) -> Option<String> {
+        let mut map = self.inner.eligible.lock_unpoisoned("preview eligible lock");
+        map.remove(&(
+            request_id,
+            conversation.clone(),
+            soul_id.map(ToOwned::to_owned),
+        ))
+        .or_else(|| {
+            soul_id
+                .is_some()
+                .then(|| map.remove(&(request_id, conversation, None)))
+                .flatten()
+        })
     }
 
     /// Sends a notification to every subscriber.
     pub fn publish(&self, event: &PreviewEvent) {
         let mut subs = self.inner.subs.lock_unpoisoned("preview subs lock");
         subs.retain(|subscriber| {
-            if subscriber.place.is_some() && subscriber.place != self.publication_place {
+            if (subscriber.place.is_some() && subscriber.place != self.publication_place)
+                || (subscriber.soul.is_some() && subscriber.soul != self.publication_soul)
+            {
                 return !subscriber.sender.is_closed();
             }
             !matches!(
@@ -829,5 +876,37 @@ mod tests {
         );
         drop(sub);
         assert!(!hub.is_active());
+    }
+
+    #[test]
+    fn channel_previews_and_eligibility_are_isolated_per_assistant() {
+        let hub = PreviewHub::new("web:ch-1");
+        let mono_sub = hub.subscribe_for_soul_place("soul", "web:ch-1");
+        let mut nara_sub = hub.subscribe_for_soul_place("nara", "web:ch-1");
+        hub.mark_eligible_for_soul(Some("soul"), 14, Some("conv_web:ch-1".into()), "web:ch-1");
+        hub.mark_eligible_for_soul(Some("nara"), 14, Some("conv_web:ch-1".into()), "web:ch-1");
+        assert_eq!(
+            hub.take_eligible_for_soul(Some("nara"), 14, Some("conv_web:ch-1".into()))
+                .as_deref(),
+            Some("web:ch-1")
+        );
+        assert_eq!(
+            hub.take_eligible_for_soul(Some("soul"), 14, Some("conv_web:ch-1".into()))
+                .as_deref(),
+            Some("web:ch-1")
+        );
+        hub.publisher_for_soul_place("nara", "web:ch-1")
+            .publish(&PreviewEvent::Draft {
+                request_id: 14,
+                text: "Nara selesai cepat untuk ALPHA.".into(),
+            });
+        assert!(!mono_sub.has_next(), "nara draft must never reach mono");
+        assert_eq!(
+            nara_sub.rx.try_recv().ok(),
+            Some(PreviewEvent::Draft {
+                request_id: 14,
+                text: "Nara selesai cepat untuk ALPHA.".into(),
+            })
+        );
     }
 }

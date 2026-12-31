@@ -312,6 +312,12 @@ pub(crate) enum ControlCommand {
         id: EventId,
         reply: oneshot::Sender<Result<Option<EventRecord>, GatewayError>>,
     },
+    /// Read-only preview of whether `soul_id`'s inbound door would answer `percept` right now.
+    WouldAnswerInbound {
+        soul_id: Option<String>,
+        percept: Box<monoharness_protocol::Percept>,
+        reply: oneshot::Sender<bool>,
+    },
     /// Whether an open bundle has unfinished work left from restart (O(1)).
     HasUnfinishedWork {
         soul_id: String,
@@ -1440,19 +1446,17 @@ impl GatewayHandle {
             .write_unpoisoned("provider secrets lock") = secrets.clone();
     }
 
-    /// Returns the per-soul [`DailyBudgetTracker`] (`default` or fallback when none seeded yet).
+    /// Returns the per-soul [`DailyBudgetTracker`] (distinct from the whole-app tracker).
     #[must_use]
     pub fn budget_for_soul(&self, soul_id: Option<&str>) -> DailyBudgetTracker {
         let sid = soul_id
             .filter(|s| !s.is_empty())
             .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-        if sid == crate::souls::DEFAULT_SOUL_ID {
-            return self.budget.clone();
-        }
-        let guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
-        guard.get(sid).cloned().unwrap_or_else(|| {
-            DailyBudgetTracker::new(self.clock.now(), self.budget.snapshot(self.clock.now()).1)
-        })
+        let mut guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
+        guard
+            .entry(sid.to_owned())
+            .or_insert_with(|| DailyBudgetTracker::new(self.clock.now(), None))
+            .clone()
     }
 
     /// The owner-only draft preview hub: the TUI subscribes here (never an adapter or body).
@@ -1480,6 +1484,8 @@ impl GatewayHandle {
         self.live_model.metered_route_for(
             ModelPurpose::Classify,
             self.budget.clone(),
+            self.budget_for_soul(Some(crate::souls::DEFAULT_SOUL_ID)),
+            self.soul_health.clone(),
             self.diagnostics.clone(),
             Arc::clone(&self.clock),
             Some(self.usage_tx.clone()),
@@ -1497,6 +1503,8 @@ impl GatewayHandle {
             sid,
             ModelPurpose::Classify,
             self.budget.clone(),
+            self.budget_for_soul(Some(sid)),
+            self.soul_health.clone(),
             self.diagnostics.clone(),
             Arc::clone(&self.clock),
             Some(self.usage_tx.clone()),

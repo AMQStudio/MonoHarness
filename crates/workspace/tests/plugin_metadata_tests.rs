@@ -313,13 +313,202 @@ fn extension_blob_get_and_session_deleted_event() {
         .expect("artifact blob ok");
     assert_eq!(art_blob.bytes.expect("bytes").0, b"body-1");
 
-    // session.deleted removes only sess-1's artifact
-    let ev = body
+    // session.deleted with missing delete_files keeps artifacts
+    let ev_missing = body
         .handle_event("session.deleted", &serde_json::json!({ "place": "sess-1" }))
+        .expect("handle_event ok");
+    assert_eq!(ev_missing["deleted"], 0);
+    assert_eq!(ev_missing["kept"], true);
+    assert!(art_dir.join("a1.json").exists());
+    assert!(art_dir.join("a2.json").exists());
+
+    // session.deleted with delete_files: false keeps artifacts
+    let ev_false = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({ "place": "sess-1", "delete_files": false }),
+        )
+        .expect("handle_event ok");
+    assert_eq!(ev_false["deleted"], 0);
+    assert_eq!(ev_false["kept"], true);
+    assert!(art_dir.join("a1.json").exists());
+    assert!(art_dir.join("a2.json").exists());
+
+    // session.deleted with delete_files: true removes only sess-1's artifact
+    let ev = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({ "place": "sess-1", "delete_files": true }),
+        )
         .expect("handle_event ok");
     assert_eq!(ev["deleted"], 1);
     assert!(!art_dir.join("a1.json").exists());
     assert!(art_dir.join("a2.json").exists());
+}
+
+/// AMQ-78 (A): full-path check through `artifact.write` (with verified `conversation_place`
+/// header) followed by `session.deleted` without `delete_files` (false / missing) keeps the
+/// artifact on disk, while `delete_files: true` removes it.
+#[test]
+fn artifact_written_in_turn_survives_session_delete_without_delete_files() {
+    use monoharness_workspace::waist2_io::{
+        ActionExecuteParams, ActionId, ActorId, Audience, BodyHandler, CapabilityId, MetaValue,
+        OpaquePayload, PlaceId, Waist2Headers,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws_root = tmp.path().join("ws");
+    let mut body = monoharness_workspace::WorkspaceBody::default()
+        .with_workspace_root(&ws_root)
+        .with_rbac_enabled(false);
+
+    let mut headers = Waist2Headers::new("write-keep");
+    headers
+        .meta
+        .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
+    headers.meta.insert(
+        "conversation_place".to_owned(),
+        MetaValue::String("web:soul:keep-chat".to_owned()),
+    );
+    let exec = body
+        .execute(ActionExecuteParams {
+            headers,
+            action_id: ActionId::new("act-keep-1"),
+            capability_id: CapabilityId::new("artifact.write"),
+            places: vec![PlaceId::new("cap:workspace")],
+            audience: Audience::new([ActorId::new("per_owner")]),
+            payload: OpaquePayload::from_bytes(
+                serde_json::json!({
+                    "id": "kept_doc",
+                    "title": "Important Report",
+                    "content": "do not delete"
+                })
+                .to_string(),
+            ),
+            timeout_ms: Some(5_000),
+            h_act: None,
+        })
+        .expect("artifact.write");
+    assert_eq!(
+        exec.receipt.expect("receipt").outcome,
+        monoharness_workspace::waist2_io::ReceiptOutcome::Done
+    );
+    let art_file = ws_root.join("per_owner/.artifacts/kept_doc.json");
+    assert!(art_file.exists(), "artifact written");
+
+    let ev_false = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:soul:keep-chat",
+                "soul_id": "soul",
+                "delete_files": false
+            }),
+        )
+        .expect("session.deleted false");
+    assert_eq!(ev_false["deleted"], 0);
+    assert_eq!(ev_false["kept"], true);
+    assert!(
+        art_file.exists(),
+        "artifact must survive delete_files=false"
+    );
+
+    let ev_true = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:soul:keep-chat",
+                "soul_id": "soul",
+                "delete_files": true
+            }),
+        )
+        .expect("session.deleted true");
+    assert_eq!(ev_true["deleted"], 1);
+    assert!(
+        !art_file.exists(),
+        "artifact must be deleted when delete_files=true"
+    );
+}
+
+#[test]
+fn channel_session_delete_removes_only_ticked_channel_artifact() {
+    use monoharness_workspace::waist2_io::{
+        ActionExecuteParams, ActionId, ActorId, Audience, BodyHandler, CapabilityId, MetaValue,
+        OpaquePayload, PlaceId, Waist2Headers,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws_root = tmp.path().join("ws");
+    let mut body = monoharness_workspace::WorkspaceBody::default()
+        .with_workspace_root(&ws_root)
+        .with_rbac_enabled(false);
+    let mut write_doc = |id: &str, place: &str| {
+        let mut headers = Waist2Headers::new(format!("ch-write-{id}"));
+        headers
+            .meta
+            .insert("soul_id".to_owned(), MetaValue::String("soul".to_owned()));
+        headers
+            .meta
+            .insert("conversation_place".to_owned(), MetaValue::String(place.to_owned()));
+        let exec = body
+            .execute(ActionExecuteParams {
+                headers,
+                action_id: ActionId::new(format!("act-{id}")),
+                capability_id: CapabilityId::new("artifact.write"),
+                places: vec![PlaceId::new("cap:workspace")],
+                audience: Audience::new([ActorId::new("per_owner")]),
+                payload: OpaquePayload::from_bytes(
+                    serde_json::json!({
+                        "id": id,
+                        "title": id,
+                        "content": format!("doc for {place}")
+                    })
+                    .to_string(),
+                ),
+                timeout_ms: Some(5_000),
+                h_act: None,
+            })
+            .expect("artifact.write");
+        assert_eq!(
+            exec.receipt.expect("receipt").outcome,
+            monoharness_workspace::waist2_io::ReceiptOutcome::Done
+        );
+    };
+    write_doc("ch_keep_doc", "web:ch-keep");
+    write_doc("ch_del_doc", "web:ch-del");
+    let keep_file = ws_root.join("per_owner/.artifacts/ch_keep_doc.json");
+    let del_file = ws_root.join("per_owner/.artifacts/ch_del_doc.json");
+    assert!(keep_file.exists() && del_file.exists());
+
+    // Unticked channel delete removes nothing.
+    let ev_keep = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:ch-del",
+                "soul_id": "soul",
+                "delete_files": false
+            }),
+        )
+        .expect("unticked session.deleted");
+    assert_eq!(ev_keep["deleted"], 0);
+    assert_eq!(ev_keep["kept"], true);
+    assert!(keep_file.exists() && del_file.exists());
+
+    // Ticked channel delete removes only that channel's document.
+    let ev_del = body
+        .handle_event(
+            "session.deleted",
+            &serde_json::json!({
+                "place": "web:ch-del",
+                "soul_id": "soul",
+                "delete_files": true
+            }),
+        )
+        .expect("ticked session.deleted");
+    assert_eq!(ev_del["deleted"], 1);
+    assert!(keep_file.exists(), "other channel document must stay");
+    assert!(!del_file.exists(), "ticked channel document must be removed");
 }
 
 #[test]

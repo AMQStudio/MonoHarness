@@ -62,7 +62,7 @@ const isQuoted = (m: UiMessage, id: string) => m.id === id || (m.role === "assis
 export function QuoteLine({ quoted }: { quoted: Quoted }) {
   const there = useStore((s) => s.messages.some((m) => isQuoted(m, quoted.id)) || Boolean(s.activePlace && s.olderByPlace[s.activePlace]));
   return (
-    <button type="button" data-testid="quote-line" disabled={!there} onClick={() => void showInThread((m) => isQuoted(m, quoted.id))} className={cn(focusRing, "mb-1 block max-w-full truncate rounded-xl border-l-2 border-borderstrong bg-surface2 px-3 py-1.5 text-left text-xs text-fg2 enabled:hover:text-fg")}>
+    <button type="button" data-testid="quote-line" disabled={!there} onClick={() => void showInThread((m) => isQuoted(m, quoted.id))} className={cn(focusRing, "mb-1 block min-w-0 max-w-full truncate rounded-xl border-l-2 border-borderstrong bg-surface2 px-3 py-1.5 text-left text-xs text-fg2 enabled:hover:text-fg")}>
       <QuotedWords quoted={quoted} />
     </button>
   );
@@ -79,8 +79,17 @@ export function RouteNote({ message }: { message: UiMessage }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const { route } = message;
+  const isLatestFinding = useStore((s) => {
+    if (route !== null) return false;
+    const at = s.messages.findIndex((m) => m.id === message.id);
+    if (at < 0) return true;
+    return !s.messages.slice(at + 1).some((m) =>
+      (m.role === "user" && m.route === null) ||
+      (m.role === "assistant" && m.status !== "queued" && (!m.reply_to || m.reply_to.id === message.id)),
+    );
+  });
   if (route === undefined || !chat || chat.kind !== "channel") return null;
-  if (route === null) return <p className={cn(NOTE, "mono-late")}>{t.routeFinding}</p>;
+  if (route === null) return isLatestFinding ? <p className={cn(NOTE, "mono-late")} data-testid="route-finding">{t.routeFinding}</p> : null;
   const soulOf = (id: string) => souls.find((x) => x.id === id);
   const everyone = route.to.length > 1 && route.to.length === chat.members.length;
   const send = (to: string[]) => {
@@ -239,10 +248,10 @@ function LongText({ before, text }: { before: unknown; text: string }) {
     <span className="block">
       {changed && !all ? (
         <>
-          {changed.gone.map((line) => <s key={line} className="block text-mutedfg">{line}</s>)}
-          {changed.added.map((line) => <span key={line} className="block font-medium">{line}</span>)}
+          {changed.gone.map((line) => <s key={line} className="block wrap-anywhere text-mutedfg">{line}</s>)}
+          {changed.added.map((line) => <span key={line} className="block font-medium wrap-anywhere">{line}</span>)}
         </>
-      ) : <span className={cn("whitespace-pre-line", all ? "block" : "line-clamp-6")}>{text}</span>}
+      ) : <span className={cn("whitespace-pre-line wrap-anywhere", all ? "block" : "line-clamp-6")}>{text}</span>}
       <Button type="button" variant="ghost" size="xs" className="-ml-2 mt-1" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t.showLess : t.showAll}</Button>
     </span>
   );
@@ -279,22 +288,22 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
   };
   const heading: Record<Proposal["state"], ReactNode> = { open: title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, replaced: t.proposalReplaced, failed: t.proposalFailed };
   return (
-    <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
-      <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
+    <form data-testid="proposal-card" className="mt-1.5 w-full min-w-0 max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
+      <p key={state} className={cn("mono-swap flex min-w-0 origin-left items-center gap-2 font-semibold wrap-anywhere", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
       <Reveal>{shown.length > 0 && (open || state === "applied") ? (
-        <dl className="grid gap-y-1.5 pt-2.5">
+        <dl className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-y-1.5 pt-2.5">
           {shown.map((r, i) => (
-            <div key={i} className="flex flex-wrap gap-x-4">
-              <dt className={proposal.rows.length > 1 && (i === 0 || nameOf(shown[i - 1]) !== nameOf(r)) ? "w-full text-mutedfg" : "sr-only"}>{nameOf(r)}</dt>
-              <dd className="min-w-0 break-words">{isLong(r.to) ? <LongText before={r.from} text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
+            <div key={i} className="flex min-w-0 flex-wrap gap-x-4">
+              <dt className={proposal.rows.length > 1 && (i === 0 || nameOf(shown[i - 1]) !== nameOf(r)) ? "w-full min-w-0 wrap-anywhere text-mutedfg" : "sr-only"}>{nameOf(r)}</dt>
+              <dd className="min-w-0 wrap-anywhere">{isLong(r.to) ? <LongText before={r.from} text={String(r.to)} /> : <>{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</>}</dd>
             </div>
           ))}
         </dl>
       ) : null}</Reveal>
-      <Reveal>{state === "failed" && proposal.reason ? <p className="pt-2 break-words text-err">{proposal.reason}</p> : null}</Reveal>
+      <Reveal>{state === "failed" && proposal.reason ? <p className="pt-2 wrap-anywhere text-err">{proposal.reason}</p> : null}</Reveal>
       <Reveal>{open ? (
-        <div className="grid gap-3 pt-3">
-          {consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{consequence}</p> : null}
+        <div className="grid min-w-0 gap-3 pt-3">
+          {consequence ? <p className={cn("flex min-w-0 gap-2 wrap-anywhere", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0">{consequence}</span></p> : null}
           {proposal.secret ? (
             <label className="grid gap-1.5">
               <span className="font-medium">{fieldWords(proposal.secret.name, t)}</span>

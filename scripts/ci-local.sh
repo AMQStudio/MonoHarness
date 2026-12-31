@@ -27,6 +27,7 @@ fi
 export PATH="$HOME/.local/bin:$PATH"
 export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 
 MODE="full"
 SINGLE_JOB=""
@@ -118,8 +119,8 @@ run_eval_gates() {
   step_banner "Offline Eval Gates (privacy, recall, speak/silent, cost)"
   require_cmd cargo
   cargo build --locked --bin monoharness-conformance --bin tck-core-harness
-  ./target/debug/monoharness-conformance eval \
-    --core-target ./target/debug/tck-core-harness
+  "$TARGET_DIR/debug/monoharness-conformance" eval \
+    --core-target "$TARGET_DIR/debug/tck-core-harness"
 }
 
 run_security() {
@@ -262,13 +263,13 @@ run_conformance() {
     echo "ERROR: ../mono-sdk not found (required by examples/cleanroom-body)." >&2
     exit 1
   fi
-  cargo build --locked --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
-  ./target/debug/monoharness-conformance core \
-    --target ./target/debug/tck-core-harness \
+  cargo build --locked --manifest-path examples/cleanroom-body/Cargo.toml --target-dir "$TARGET_DIR"
+  "$TARGET_DIR/debug/monoharness-conformance" core \
+    --target "$TARGET_DIR/debug/tck-core-harness" \
     --target-arg --core-profile --target-arg neutral \
     --level should
-  ./target/debug/monoharness-conformance body \
-    --target ./target/debug/cleanroom-body \
+  "$TARGET_DIR/debug/monoharness-conformance" body \
+    --target "$TARGET_DIR/debug/cleanroom-body" \
     --level should
 }
 
@@ -282,9 +283,18 @@ run_e2e() {
   bash -n scripts/e2e-cli.sh
   bash -n scripts/ci-local.sh
   bash scripts/install-fixtures.sh
+  if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -NonInteractive -File scripts/install-fixtures.ps1
+  elif command -v powershell.exe >/dev/null 2>&1; then
+    local win_script
+    win_script="$(wslpath -w "$PWD/scripts/install-fixtures.ps1")"
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$win_script" < /dev/null
+  else
+    echo "SKIP: scripts/install-fixtures.ps1 (no pwsh or powershell.exe found)"
+  fi
 
   cargo build --locked -p monoharness-cli
-  bash scripts/e2e-cli.sh ./target/debug/monoharness
+  bash scripts/e2e-cli.sh "$TARGET_DIR/debug/monoharness"
 }
 
 run_desloppify() {

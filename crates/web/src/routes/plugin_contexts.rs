@@ -68,7 +68,7 @@ pub async fn plugin_context_put_handler(
     Path(id): Path<String>,
     Json(body): Json<ContextChange>,
 ) -> Response {
-    let Some(soul) = resolve_soul_for_place(&s.owner, &body.place) else {
+    let Some(soul) = resolve_soul_for_task_place(&s.owner, &body.place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     if body.context.is_some() && !s.owner.plugin_on(&soul, &id) {

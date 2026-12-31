@@ -48,7 +48,7 @@ use self::approvals::{handle_resolve_approval, persist_door_approval_events, set
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
     last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
-    refresh_waiting_plan, seed_budget_from_events, spawn_model_effect,
+    refresh_waiting_plan, seed_app_and_soul_budgets, spawn_model_effect,
 };
 use self::handle::CommitmentOp;
 pub(crate) use self::handle::ControlCommand;
@@ -69,14 +69,14 @@ pub use self::soul::apply_soul_config_overlay;
 use self::soul::{
     Soul, SoulBundleArgs, SoulCore, ensure_soul_bundle, offer_capabilities, place_bound_soul,
     revalidate_soul_bundle, seed_bundle_owners, soul_capability_view, spoofed_addressee,
-    start_soul_plugins,
+    start_soul_plugins, soul_own_daily_token_budget,
 };
 pub(crate) use self::soul::{
     capabilities_for_soul_view, soul_effective_gateway_config, soul_plugin_env, soul_secrets_path,
 };
-pub(crate) use self::start::SoulSupervisors;
+pub(crate) use self::start::{SoulBudgets, SoulSupervisors};
 pub use self::start::{GatewayOptions, GatewayRuntime};
-use self::start::{SoulBudgets, shutdown_all_soul_supervisors};
+use self::start::shutdown_all_soul_supervisors;
 use self::wake::{WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan};
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
@@ -172,8 +172,8 @@ struct OwnerTaskContext {
     pending_progress_checks: Vec<PendingProgressCheck>,
     /// Owner notices queued inside `process_one`, written once the mutable soul borrow ends.
     pending_owner_notices: Vec<(String, ActorId, String)>,
-    /// External `(soul_id, place)` pairs already notified about a silent/timed-out provider.
-    silent_notified_places: std::collections::BTreeSet<(String, monoharness_protocol::PlaceId)>,
+    /// Souls already notified about the current silent/timed-out provider disruption.
+    silent_notified_souls: std::collections::BTreeSet<String>,
 }
 
 fn publish_soul_seq(
@@ -410,6 +410,20 @@ pub(crate) fn jiff_cron_mapper(
     })
 }
 
+fn effective_soul_config(
+    base: &GatewayConfig,
+    reg: Option<&crate::souls::SoulRegistry>,
+    soul_id: &str,
+) -> Option<GatewayConfig> {
+    let rec = reg?.soul_record(soul_id)?;
+    if rec.state == "tombstoned" {
+        return None;
+    }
+    soul_effective_gateway_config(base, &rec)
+        .ok()
+        .map(|(eff, _)| eff)
+}
+
 async fn run_core_owner_task<S, F>(
     open_store: F,
     core_config: CoreConfig,
@@ -448,10 +462,30 @@ async fn run_core_owner_task<S, F>(
         .store()
         .read_in_order(None, usize::MAX)
         .unwrap_or_default();
-    seed_budget_from_events(&ctx.budget, &startup_events, startup_now);
+    let default_budget = seed_app_and_soul_budgets(
+        &ctx.budget,
+        &ctx.soul_budgets,
+        &startup_events,
+        &ctx.soul_data_root,
+        startup_now,
+    );
 
-    let (used, limit) = ctx.budget.snapshot(startup_now);
+    let (used, limit, _) = dispatch::effective_budget(&ctx.budget, &default_budget, startup_now);
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
+    let startup_reg = (!ctx.soul_data_root.as_os_str().is_empty())
+        .then(|| crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root));
+    let default_eff_cfg = effective_soul_config(
+        &ctx.base_config,
+        startup_reg.as_ref(),
+        crate::souls::DEFAULT_SOUL_ID,
+    );
+    if let Some(ref eff) = default_eff_cfg {
+        doors.reload_valve(eff.policy_sections());
+        core.set_soul_timezone(
+            &eff.soul.timezone,
+            Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+        );
+    }
 
     doors.replay_from_store_events(&startup_events);
     for (action_id, h_act) in doors.pending_approvals() {
@@ -482,8 +516,10 @@ async fn run_core_owner_task<S, F>(
     let mut default_soul = Soul {
         core,
         doors,
-        language: ctx.base_config.soul.language.clone(),
-        budget: ctx.budget.clone(),
+        language: default_eff_cfg
+            .as_ref()
+            .map_or_else(|| ctx.base_config.soul.language.clone(), |eff| eff.soul.language.clone()),
+        budget: default_budget,
         epoch: None,
     };
     if default_soul.core.state().startup_recovery_pending {
@@ -842,8 +878,25 @@ fn is_in_the_log<S: Store>(core: &Core<S>, message: &monoharness_protocol::Perce
         None,
         HANDED_OVER_AGAIN,
     );
-    (there.unwrap_or_default().iter())
-        .any(|event| event.actor == message.actor && event.payload == message.payload)
+    (there.unwrap_or_default().iter()).any(|event| {
+        event.actor == message.actor
+            && (event.payload == message.payload
+                || same_without_uncalled_mark(event.payload.as_bytes(), &said))
+    })
+}
+
+fn same_without_uncalled_mark(stored: &[u8], incoming: &serde_json::Value) -> bool {
+    let Ok(mut stored_json) = serde_json::from_slice::<serde_json::Value>(stored) else {
+        return false;
+    };
+    if let Some(obj) = stored_json.as_object_mut() {
+        obj.remove(monoharness_protocol::UNCALLED_MEMBER);
+    }
+    let mut incoming_clean = incoming.clone();
+    if let Some(obj) = incoming_clean.as_object_mut() {
+        obj.remove(monoharness_protocol::UNCALLED_MEMBER);
+    }
+    stored_json == incoming_clean
 }
 
 fn process_envelope(
@@ -903,8 +956,39 @@ fn is_silence_timeout_detail(detail: &str) -> bool {
         || lower.contains("no part of the answer")
 }
 
-/// Queues one owner notice when a provider stays silent/times out on someone else's external chat.
+/// Whether `name` looks like a raw transport place or JID rather than a human display name.
+fn is_raw_chat_address(name: &str, place: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed == place
+        || trimmed.contains('@')
+        || place
+            .split_once(':')
+            .is_some_and(|(app, _)| trimmed.starts_with(&format!("{app}:")))
+}
+
+/// Human name shown in the chat list for `place`, or `None` when none is known.
+fn chat_display_name(core: &SoulCore, ctx: &OwnerTaskContext, place: &PlaceId) -> Option<String> {
+    if let Some(name) = crate::owner::person_name_at(&ctx.base_config.persons, place.as_str())
+        .filter(|name| !is_raw_chat_address(name, place.as_str()))
+    {
+        return Some(name);
+    }
+    let recent = core
+        .store()
+        .read_place_tail(place, &[EventKind::Percept], None, 20)
+        .ok()?;
+    recent.iter().rev().find_map(|ev| {
+        let name = crate::concierge::chats::AppMessage::read(place.as_str(), ev.payload.as_bytes())
+            .and_then(|msg| msg.chat)?;
+        let trimmed = name.trim();
+        (!is_raw_chat_address(trimmed, place.as_str())).then(|| trimmed.to_owned())
+    })
+}
+
+/// Queues one owner notice per provider silence disruption on someone else's external chat.
 fn queue_owner_silence_notices(
+    core: &SoulCore,
     ctx: &mut OwnerTaskContext,
     (soul_id, soul_language): (&str, &str),
     owner_actor: Option<ActorId>,
@@ -932,9 +1016,9 @@ fn queue_owner_silence_notices(
         {
             continue;
         }
-        let key = (soul_id.to_owned(), ev.place.clone());
-        if ctx.silent_notified_places.insert(key) {
-            let text = crate::notices::render_provider_silent(soul_language, ev.place.as_str());
+        if ctx.silent_notified_souls.insert(soul_id.to_owned()) {
+            let chat_name = chat_display_name(core, ctx, &ev.place);
+            let text = crate::notices::render_provider_silent(soul_language, chat_name.as_deref());
             ctx.pending_owner_notices
                 .push((soul_id.to_owned(), owner.clone(), text));
         }
@@ -949,7 +1033,15 @@ fn process_one(
     last_fired_due: &mut Option<Time>,
 ) {
     let now = ctx.clock.now();
-    let (used, limit) = soul.budget.snapshot(now);
+    let (used, limit, _) = dispatch::effective_budget(&ctx.budget, &soul.budget, now);
+    let valve_limit = ctx
+        .base_config
+        .model
+        .daily_token_budget
+        .into_iter()
+        .chain(soul.budget.snapshot(now).1)
+        .min();
+    let valve_used = dispatch::valve_budget_used(&ctx.budget, &soul.budget, valve_limit, now);
     let core = &mut soul.core;
     let doors = &mut *soul.doors;
     if let Input::Percept(message) = &env.input
@@ -969,7 +1061,7 @@ fn process_one(
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
     let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
     offer_capabilities(core, ctx, &soul_caps, settled);
-    doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
+    doors.sync_runtime_state(core.state().last_seq, now, valve_used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
     sync_peer_loop_state(core.state(), doors);
     if let Input::Percept(message) = &env.input {
@@ -1047,6 +1139,7 @@ fn process_one(
         }
         _ => None,
     };
+    let model_answered = matches!(env.input, Input::ModelResult { .. });
     let answered_place = match &env.input {
         Input::ModelResult { request_id, .. } => core
             .turn_cause_and_place_for_request(*request_id)
@@ -1273,16 +1366,16 @@ fn process_one(
                 Effect::Dispatch(action) => action.capability_id.as_str() != "chat.speak",
                 _ => false,
             });
+            if model_answered {
+                ctx.silent_notified_souls
+                    .remove(core.state().soul_actor_id.as_str());
+            }
             for effect in &effects {
                 if let Effect::Dispatch(action) = effect
                     && matches!(action.capability_id.as_str(), "chat.speak" | "chat.react")
                 {
                     for place in &action.places {
                         (ctx.owed).settled(core.state().soul_actor_id.as_str(), place);
-                        ctx.silent_notified_places.remove(&(
-                            core.state().soul_actor_id.as_str().to_owned(),
-                            place.clone(),
-                        ));
                     }
                 }
             }
@@ -1317,6 +1410,7 @@ fn process_one(
                 now,
             );
             queue_owner_silence_notices(
+                core,
                 ctx,
                 (core.state().soul_actor_id.as_str(), &soul.language),
                 doors.owner(),
@@ -1335,6 +1429,9 @@ fn process_one(
                 && new_events.iter().any(dispatch::is_budget_exhausted_event)
             {
                 dispatch::seed_budget_threshold_notice(soul, ctx, owner_actor, now);
+                if soul.core.state().soul_actor_id.as_str() == crate::souls::DEFAULT_SOUL_ID {
+                    dispatch::seed_app_budget_threshold_notice(soul, ctx, owner_actor, now);
+                }
             }
             if !is_tick {
                 *last_fired_due = None;
@@ -1661,24 +1758,37 @@ async fn handle_control_command(
             ctx.plugin_rbac_enabled = config.rbac.is_some();
             let reload_now = ctx.clock.now();
             ctx.budget.set_limit(config.model.daily_token_budget);
-            let (used, limit) = ctx.budget.snapshot(reload_now);
-            if limit.is_none_or(|l| used < l) {
-                ctx.owed.wake_budget_waiters(default_id, reload_now);
-            }
+            let (app_used, app_limit) = ctx.budget.snapshot(reload_now);
+            let app_open = app_limit.is_none_or(|l| app_used < l);
+            let reg_opt = (!ctx.soul_data_root.as_os_str().is_empty())
+                .then(|| crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root));
             if let Some(default_soul) = souls.get_mut(default_id) {
-                applied = default_soul.doors.reload_valve(config.policy_sections());
-                default_soul.language.clone_from(&config.soul.language);
+                let own_limit = reg_opt
+                    .as_ref()
+                    .and_then(|r| r.soul_record(default_id))
+                    .filter(|rec| rec.state != "tombstoned")
+                    .and_then(|rec| soul_own_daily_token_budget(&rec));
+                default_soul.budget.set_limit(own_limit);
+                let (d_used, d_limit) = default_soul.budget.snapshot(reload_now);
+                let (eff_used, eff_limit, _) =
+                    dispatch::effective_budget(&ctx.budget, &default_soul.budget, reload_now);
+                if app_open && d_limit.is_none_or(|l| d_used < l) {
+                    ctx.owed.wake_budget_waiters(default_id, reload_now);
+                }
+                let default_eff_cfg = effective_soul_config(&config, reg_opt.as_ref(), default_id);
+                let eff = default_eff_cfg.as_ref().unwrap_or(&*config);
+                applied = default_soul.doors.reload_valve(eff.policy_sections());
+                default_soul.language.clone_from(&eff.soul.language);
                 default_soul
                     .core
-                    .set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
+                    .set_daily_budget(eff_used as f64, eff_limit.unwrap_or(0) as f64);
                 default_soul.core.set_soul_timezone(
-                    &config.soul.timezone,
+                    &eff.soul.timezone,
                     Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                 );
             }
 
-            if !ctx.soul_data_root.as_os_str().is_empty() {
-                let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
+            if let Some(reg) = reg_opt {
                 for (sid, soul) in souls.iter_mut() {
                     if sid == default_id {
                         continue;
@@ -1687,11 +1797,13 @@ async fn handle_control_command(
                         && rec.state != "tombstoned"
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
-                        soul.budget.set_limit(eff_cfg.model.daily_token_budget);
+                        soul.budget.set_limit(soul_own_daily_token_budget(&rec));
                         let (s_used, s_limit) = soul.budget.snapshot(reload_now);
+                        let (eff_used, eff_limit, _) =
+                            dispatch::effective_budget(&ctx.budget, &soul.budget, reload_now);
                         soul.core
-                            .set_daily_budget(s_used as f64, s_limit.unwrap_or(0) as f64);
-                        if s_limit.is_none_or(|l| s_used < l) {
+                            .set_daily_budget(eff_used as f64, eff_limit.unwrap_or(0) as f64);
+                        if app_open && s_limit.is_none_or(|l| s_used < l) {
                             ctx.owed.wake_budget_waiters(sid, reload_now);
                         }
                         soul.core.set_soul_timezone(
@@ -1792,6 +1904,19 @@ async fn handle_control_command(
                 can_reply,
                 now.as_millis(),
             ));
+            false
+        }
+        ControlCommand::WouldAnswerInbound {
+            soul_id,
+            percept,
+            reply,
+        } => {
+            let sid = soul_id.as_deref().unwrap_or(default_id);
+            let now = ctx.clock.now();
+            let allowed = souls
+                .get(sid)
+                .is_some_and(|soul| soul.doors.would_answer_inbound(&percept, now));
+            let _ = reply.send(allowed);
             false
         }
         ControlCommand::TakeoverStart {
@@ -2173,13 +2298,64 @@ fn maybe_trigger_takeover_catchup(
     let end_ms = now.as_millis();
     let Ok(events) = soul.core.store().read_place_tail(
         place,
-        &[EventKind::Percept, EventKind::Action],
+        &[
+            EventKind::Percept,
+            EventKind::Action,
+            EventKind::Receipt,
+            EventKind::Failure,
+        ],
         None,
-        250,
+        500,
     ) else {
         return false;
     };
+    let mut done_speak_actions: std::collections::HashSet<ActionId> =
+        std::collections::HashSet::new();
+    let mut stopped_for_owner = false;
+    for ev in &events {
+        match (&ev.kind, &ev.detail) {
+            (
+                EventKind::Receipt,
+                Some(monoharness_core::EventDetail::Receipt {
+                    action_id,
+                    capability_id,
+                    outcome,
+                    reason_code,
+                    ..
+                }),
+            ) => {
+                if capability_id.as_str() == "chat.speak"
+                    && *outcome == monoharness_protocol::ReceiptOutcome::Done
+                {
+                    done_speak_actions.insert(action_id.clone());
+                }
+                if reason_code.as_deref() == Some("owner_is_talking") {
+                    stopped_for_owner = true;
+                }
+            }
+            (EventKind::Failure, Some(monoharness_core::EventDetail::Failure { detail, .. }))
+                if detail == crate::provider::CANCELLED_BY_OWNER =>
+            {
+                stopped_for_owner = true;
+            }
+            _ => {}
+        }
+    }
     let mut last_assistant_speak_ms = 0u64;
+    for ev in &events {
+        if ev.kind == EventKind::Action
+            && let Some(monoharness_core::EventDetail::Action {
+                action_id,
+                capability_id,
+                ..
+            }) = &ev.detail
+            && capability_id.as_str() == "chat.speak"
+            && done_speak_actions.contains(action_id)
+        {
+            last_assistant_speak_ms = last_assistant_speak_ms.max(ev.timestamp_ms.as_millis());
+        }
+    }
+
     let mut window_messages: Vec<(bool, String, String)> = Vec::new();
     let mut latest_inbound: Option<EventRecord> = None;
     let mut latest_inbound_ms = 0u64;
@@ -2187,20 +2363,10 @@ fn maybe_trigger_takeover_catchup(
     let mut chat_title: Option<String> = None;
 
     for ev in &events {
+        if ev.kind != EventKind::Percept {
+            continue;
+        }
         let ts = ev.timestamp_ms.as_millis();
-        if ev.kind == EventKind::Action {
-            if matches!(
-                &ev.detail,
-                Some(monoharness_core::EventDetail::Action { capability_id, .. })
-                    if capability_id.as_str() == "chat.speak"
-            ) {
-                last_assistant_speak_ms = last_assistant_speak_ms.max(ts);
-            }
-            continue;
-        }
-        if ts < start_ms || ts > end_ms {
-            continue;
-        }
         let parsed: serde_json::Value =
             serde_json::from_slice(ev.payload.as_bytes()).unwrap_or_default();
         if parsed["history"].as_bool() == Some(true)
@@ -2209,13 +2375,19 @@ fn maybe_trigger_takeover_catchup(
         {
             continue;
         }
+        let from_me =
+            monoharness_valve::AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
+                .from_me;
+        let in_window = ts >= start_ms && ts <= end_ms;
+        let dropped_before_takeover =
+            !from_me && stopped_for_owner && ts > last_assistant_speak_ms && ts < start_ms;
+        if !in_window && !dropped_before_takeover {
+            continue;
+        }
         let text = extract_plain_message_text(ev.payload.as_bytes());
         if text.is_empty() {
             continue;
         }
-        let from_me =
-            monoharness_valve::AppMarks::of_place_payload(ev.place.as_str(), ev.payload.as_bytes())
-                .from_me;
         let sender = if from_me {
             "Owner".to_owned()
         } else {
@@ -2394,6 +2566,7 @@ fn queue_channel_peer_forwards(
                 soul_id: id.clone(),
                 display_name: registry.name_of(id),
                 bio: None,
+                instructions_excerpt: None,
             })
             .collect();
         let mut called =
@@ -2508,8 +2681,16 @@ async fn drain_pending_peer_forwards(
         let checks = std::mem::take(&mut ctx.pending_progress_checks);
         let live = ctx.model_exec.live_model().clone();
         let budget = ctx.budget.clone();
+        let default_budget = {
+            let mut guard = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
+            guard
+                .entry(crate::souls::DEFAULT_SOUL_ID.to_owned())
+                .or_insert_with(|| DailyBudgetTracker::new(ctx.clock.now(), None))
+                .clone()
+        };
         let diag = ctx.diagnostics.clone();
         let clock = Arc::clone(&ctx.clock);
+        let usage_tx = ctx.model_exec.usage_sink();
         for PendingProgressCheck {
             place,
             main_soul,
@@ -2520,9 +2701,11 @@ async fn drain_pending_peer_forwards(
             let (provider, model) = live.metered_route_for(
                 ModelPurpose::Classify,
                 budget.clone(),
+                default_budget.clone(),
+                ctx.soul_health.clone(),
                 diag.clone(),
                 Arc::clone(&clock),
-                None,
+                usage_tx.clone(),
             );
             let mut req = crate::channel_routing::build_exchange_progress_request(&model, &recent);
             req.reasoning_effort = live.lowest_side_call_effort_for_soul(

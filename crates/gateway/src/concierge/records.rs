@@ -494,6 +494,18 @@ pub(super) async fn handle_records_keep(
     }
 }
 
+const THINGS_NOTE: &str = "'things' lists only names used in existing records so far, not every valid name; other names from your instructions can still be kept with records.keep.";
+
+fn person_read_note(has_cancelled: bool) -> String {
+    if has_cancelled {
+        format!(
+            "'taken' is what others have. Never say who or how many they are. {THINGS_NOTE} Entries in 'cancelled_in_this_chat' were CANCELLED and are NOT valid bookings; if the person asks to book again, call records.keep to create a new record."
+        )
+    } else {
+        format!("'taken' is what others have. Never say who or how many they are. {THINGS_NOTE}")
+    }
+}
+
 pub(super) async fn handle_records_read(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -523,6 +535,16 @@ pub(super) async fn handle_records_read(
         Ok(facts) => read(facts, &souls),
         Err(why) => return failed("STORE_ERROR", why),
     };
+    let mut cancelled: Vec<(u64, UserFact, Kept, u64)> = memory
+        .cancelled_kept()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, fact, _)| souls.contains(&fact.origin_soul_id))
+        .filter_map(|(id, fact, cancelled_ms)| {
+            let kept = serde_json::from_str(&fact.text).ok()?;
+            Some((id, fact, kept, cancelled_ms))
+        })
+        .collect();
     let things: Vec<String> = known_things(found.iter().map(|(_, _, kept)| kept))
         .into_values()
         .collect();
@@ -533,22 +555,44 @@ pub(super) async fn handle_records_read(
             ..Kept::default()
         };
         found.retain(|(_, _, kept)| kept.from.is_none() || kept.overlaps(&asked));
+        cancelled.retain(|(_, _, kept, _)| kept.from.is_none() || kept.overlaps(&asked));
     }
     let now_ms = owner.handle().clock().now().as_millis();
     if let Asker::Person { .. } = &asker {
         let (yours, others): (Vec<_>, Vec<_>) =
             (found.iter()).partition(|(_, fact, kept)| asker.may_change(fact, kept));
         let yours = yours.iter().map(|(id, _, kept)| kept.shown(*id));
-        return done(json!({
+        // Strictly scoped to this chat and person: never reveal cancelled entries of other chats.
+        let matching_cancelled: Vec<_> = cancelled
+            .iter()
+            .filter(|(_, fact, kept, _)| asker.may_change(fact, kept))
+            .collect();
+        let skip = matching_cancelled.len().saturating_sub(MOST);
+        let cancelled_yours: Vec<Value> = matching_cancelled
+            .into_iter()
+            .skip(skip)
+            .map(|(id, _, kept, cancelled_ms)| {
+                let mut one = Value::from(kept.shown(*id));
+                one["status"] = json!("cancelled");
+                one["cancelled_at"] = json!(local(owner, mine, *cancelled_ms));
+                one
+            })
+            .collect();
+        let next = person_read_note(!cancelled_yours.is_empty());
+        let mut out = json!({
             "of_this_chat": yours.collect::<Vec<_>>(),
             "taken": taken(others.iter().map(|(_, _, kept)| kept), &local(owner, mine, now_ms)),
             "things": things,
-            "next": "'taken' is what others have. Never say who or how many they are.",
-        }));
+            "next": next,
+        });
+        if !cancelled_yours.is_empty() {
+            out["cancelled_in_this_chat"] = json!(cancelled_yours);
+        }
+        return done(out);
     }
     if let Some(words) = words_to_find(&args) {
         let words = crate::app_archive::beginnings(&words);
-        found.retain(|(_, _, kept)| {
+        let matches = |kept: &Kept| {
             let text = format!(
                 "{} {} {}",
                 kept.what,
@@ -557,7 +601,9 @@ pub(super) async fn handle_records_read(
             )
             .to_lowercase();
             words.iter().any(|word| text.contains(word))
-        });
+        };
+        found.retain(|(_, _, kept)| matches(kept));
+        cancelled.retain(|(_, _, kept, _)| matches(kept));
     }
     found.sort_by_key(|(id, _, kept)| (kept.span().0, *id));
     let more = found.len().saturating_sub(MOST);
@@ -579,6 +625,26 @@ pub(super) async fn handle_records_read(
         one
     });
     let mut out = json!({ "records": records.collect::<Vec<_>>(), "earlier_not_shown": more });
+    if !cancelled.is_empty() {
+        let skip = cancelled.len().saturating_sub(MOST);
+        let cancelled_out: Vec<Value> = cancelled
+            .iter()
+            .skip(skip)
+            .map(|(id, fact, kept, cancelled_ms)| {
+                let mut one = Value::from(kept.shown(*id));
+                one["status"] = json!("cancelled");
+                one["who"] = json!(kept.who);
+                one["chat"] = json!(kept.place);
+                one["cancelled_at"] = json!(local(owner, mine, *cancelled_ms));
+                if fact.origin_soul_id != mine {
+                    one["assistant"] = json!(fact.origin_soul_id);
+                    one["assistant_name"] = json!(owner.soul_display_name(&fact.origin_soul_id));
+                }
+                one
+            })
+            .collect();
+        out["cancelled"] = json!(cancelled_out);
+    }
     if has_open_question {
         out["next"] = json!(
             "Records with waiting_for_owner=true are open questions that another assistant passed to the owner. Pass the owner's answer straight to that assistant with assistant.hand_over using its assistant id or assistant_name; do not ask the owner for a phone number shown here."
@@ -806,5 +872,18 @@ mod tests {
 
         // Excluded when viewing from the asking assistant itself.
         assert!(open_questions_for_owner(&um, dir.path(), "cs").is_empty());
+    }
+
+    #[test]
+    fn person_read_note_clarifies_things_are_only_names_used_so_far() {
+        let plain = person_read_note(false);
+        assert!(plain.contains("names used in existing records so far"), "{plain}");
+        assert!(plain.contains("not every valid name"), "{plain}");
+        let with_cancelled = person_read_note(true);
+        assert!(
+            with_cancelled.contains("names used in existing records so far"),
+            "{with_cancelled}"
+        );
+        assert!(with_cancelled.contains("cancelled_in_this_chat"), "{with_cancelled}");
     }
 }

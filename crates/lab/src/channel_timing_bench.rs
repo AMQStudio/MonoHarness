@@ -221,6 +221,7 @@ fn to_routing_members(members: &[DatasetMember]) -> (Vec<RoutingMember>, String)
             soul_id: member_soul_id(&m.name),
             display_name: m.name.clone(),
             bio: (!m.about.trim().is_empty()).then(|| m.about.clone()),
+            instructions_excerpt: None,
         })
         .collect();
     let main = members
@@ -260,18 +261,24 @@ pub fn run_channel_turns_with_provider(
                 .is_some_and(|ts| ts.iter().any(|t| t.eq_ignore_ascii_case(&last.from)));
             (is_member && asks_sender && prev.text.contains('?')).then_some(prev_id)
         });
-        let route =
-            match route_deterministic(&last.text, &members, None, None, last_asking.as_deref()) {
-                Some(r) => r,
-                None => {
-                    director_calls += 1;
-                    let req = build_director_request(model, &members, &history, &last.text, &[]);
-                    match provider.invoke(&req) {
-                        Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
-                        Err(_) => parse_director_output("", &members, &main).0,
-                    }
+        let route = match route_deterministic(&last.text, &members, None, None) {
+            Some(r) => r,
+            None => {
+                director_calls += 1;
+                let req = build_director_request(
+                    model,
+                    &members,
+                    &history,
+                    &last.text,
+                    &[],
+                    last_asking.as_deref(),
+                );
+                match provider.invoke(&req) {
+                    Ok(ok) => parse_director_output(&ok.raw_text, &members, &main).0,
+                    Err(_) => parse_director_output("", &members, &main).0,
                 }
-            };
+            }
+        };
         let mut got = route.to;
         got.sort();
         let mut exp: Vec<String> = match &c.expect.to {
@@ -369,7 +376,7 @@ pub fn run_channel_timing_with_provider(
                     .invoke(&req)
                     .ok()
                     .and_then(|ok| parse_group_output(&ok.raw_text, last));
-                verdict.is_some_and(|v| v.answer.is_some())
+                verdict.is_some_and(|v| !v.answers.is_empty())
             } else {
                 false
             }

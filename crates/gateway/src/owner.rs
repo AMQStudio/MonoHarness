@@ -237,6 +237,43 @@ pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
+pub(crate) fn person_name_at(
+    persons: &[crate::config::PersonMappingConfig],
+    place: &str,
+) -> Option<String> {
+    if crate::channels::is_group_place(place) {
+        return None;
+    }
+    let is_theirs = |person: &&crate::config::PersonMappingConfig| {
+        person.accounts.iter().any(|account| {
+            account.body_id.as_str() == crate::config::ANY_APP
+                && monoharness_valve::phone::is_number_of(&account.account_id, place)
+        })
+    };
+    persons.iter().find(is_theirs)?.name.clone()
+}
+
+/// Shared check for non-provider secret targets accepted by `write_secret` and `interaction_request`.
+pub(crate) fn check_secret_target(section: &str, name: &str) -> Result<(), AdminError> {
+    let name = name.trim();
+    let name_ok = !name.is_empty()
+        && name.len() <= 128
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !name_ok {
+        return Err(AdminError::invalid_params(
+            "secret name must be 1..=128 characters of A-Z, a-z, 0-9 or _",
+        ));
+    }
+    match section {
+        "env" => Ok(()),
+        "top" if matches!(name, "model_api_key" | "model_endpoint" | "embed_api_key") => Ok(()),
+        _ => Err(AdminError::invalid_params(format!(
+            "unsupported secret '{section}.{name}'"
+        ))),
+    }
+}
+
 impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
@@ -697,6 +734,31 @@ impl GatewayOwner {
             .collect()
     }
 
+    /// Returns `true` when `plugin_id` declares messaging support via its manifest (`kind = adapter`
+    /// or `[contributes.channel]`) or requires `pairing`. Never inspects plugin ids.
+    #[must_use]
+    pub fn is_messaging_plugin(&self, plugin_id: &str) -> bool {
+        let by_config = self.effective_plugins().into_iter().any(|p| {
+            p.id == plugin_id
+                && (p.kind == crate::config::PluginKind::Adapter
+                    || crate::supervisor::plugin_contributes_for_config(&p)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| c.channel.is_some()))
+        });
+        if by_config {
+            return true;
+        }
+        let mut all = self.supervisor.list();
+        for soul in self.soul_ids() {
+            if let Some(own) = self.handle.soul_supervisor(&soul) {
+                all.extend(own.list());
+            }
+        }
+        all.into_iter()
+            .any(|info| info.id == plugin_id && info.needs.iter().any(|n| n == "pairing"))
+    }
+
     /// Number of full event-log replays done for `approvals.list` (test hook).
     #[must_use]
     pub fn approvals_full_replays(&self) -> usize {
@@ -821,18 +883,7 @@ impl GatewayOwner {
     /// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
     #[must_use]
     pub fn name_of_person_at(&self, place: &str) -> Option<String> {
-        if crate::channels::is_group_place(place) {
-            return None;
-        }
-        self.with_config(|cfg| {
-            let is_theirs = |person: &&crate::config::PersonMappingConfig| {
-                person.accounts.iter().any(|account| {
-                    account.body_id.as_str() == crate::config::ANY_APP
-                        && monoharness_valve::phone::is_number_of(&account.account_id, place)
-                })
-            };
-            cfg.persons.iter().find(is_theirs)?.name.clone()
-        })
+        self.with_config(|cfg| person_name_at(&cfg.persons, place))
     }
 
     /// Runs `f` against the running gateway's live identity resolver when it is wired, and
@@ -1173,15 +1224,16 @@ impl GatewayOwner {
 
     /// `usage.get`: `{day_utc, budget:{used,limit,left}, cost_usd, purposes:[{purpose,
     /// provider, model, calls, input_tokens, output_tokens, cost_usd}]}` for today (UTC).
-    /// `usage.get` with additive `soul_id`: an extra soul reports its own per-soul budget
-    /// and usage rows (cost is computed with the gateway price table).
+    /// Without `soul_id`, reports the whole-app tracker (`model.daily_token_budget`).
+    /// With `soul_id` (including the default assistant), reports that assistant's own calls and
+    /// own limit (`limits.daily_token_budget`), plus `app_budget` for the whole-app cap.
     pub fn usage_get_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
-        self.require_soul_known(soul_id)?;
-        let sid = match soul_id {
-            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.usage_get()),
-            Some(s) => s,
+        let Some(sid) = soul_id.filter(|s| !s.is_empty()) else {
+            return Ok(self.usage_get());
         };
+        self.require_soul_known(Some(sid))?;
         let now = self.handle.clock().now();
+        let (app_used, app_limit) = self.handle.budget().snapshot(now);
         let tracker = self.handle.budget_for_soul(Some(sid));
         let (used, limit) = tracker.snapshot(now);
         let rows = tracker.usage_snapshot(now);
@@ -1209,6 +1261,7 @@ impl GatewayOwner {
         Ok(json!({
             "day_utc": now.as_millis() / 86_400_000,
             "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
+            "app_budget": { "used": app_used, "limit": app_limit, "left": app_limit.map(|l| l.saturating_sub(app_used)) },
             "cost_usd": total,
             "purposes": purposes,
             "soul_id": sid,
@@ -1965,23 +2018,7 @@ impl GatewayOwner {
         val: Option<&str>,
     ) -> Result<Value, AdminError> {
         let name = name.trim();
-        let name_ok = !name.is_empty()
-            && name.len() <= 128
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !name_ok {
-            return Err(AdminError::invalid_params(
-                "secret name must be 1..=128 characters of A-Z, a-z, 0-9 or _",
-            ));
-        }
-        match section {
-            "env" => {}
-            "top" if matches!(name, "model_api_key" | "model_endpoint" | "embed_api_key") => {}
-            _ => {
-                return Err(AdminError::invalid_params(format!(
-                    "unsupported secret '{section}.{name}'"
-                )));
-            }
-        }
+        check_secret_target(section, name)?;
         let val = val.map(str::trim);
         if let Some(v) = val
             && (v.is_empty() || v.chars().any(char::is_control))
@@ -2585,6 +2622,17 @@ impl GatewayOwner {
         .map_err(|e| AdminError::server(e.to_string()))?;
         let new_cfg = load_config_file(&self.config_path, &self.secrets_path)
             .map_err(|e| AdminError::server(e.to_string()))?;
+        if obj.contains_key("person") {
+            let old = self.config_snapshot();
+            if let Err(err) =
+                enforce_owner_identity_invariant(&self.owner_actor, &old.persons, &new_cfg.persons)
+            {
+                tokio::fs::write(&self.config_path, before)
+                    .await
+                    .map_err(|e| AdminError::server(e.to_string()))?;
+                return Err(err);
+            }
+        }
         let applied = self
             .reload_from_parsed(new_cfg, None, false, "applied")
             .await;
@@ -2634,6 +2682,16 @@ impl GatewayOwner {
         secrets_changed: bool,
         verb: &str,
     ) -> Result<ReloadReport, AdminError> {
+        if let Some(renamed_from) = normalize_owner_row_to_runtime(&self.owner_actor, &mut new_cfg)
+        {
+            self.runlog.warn(
+                "settings",
+                &format!(
+                    "owner actor_id '{renamed_from}' in config mapped to running owner '{}' to keep rights, chats, and memory",
+                    self.owner_actor.as_str()
+                ),
+            );
+        }
         let old = self.config_snapshot();
         // Preserve CLI/boot-supplied `data_dir` when `monoharness.toml` omits it so
         // live config reloads neither warn `restart required for: data_dir` nor
@@ -2752,6 +2810,56 @@ impl GatewayOwner {
         );
         Ok(report)
     }
+}
+
+/// Ensures tools (`config_apply`) can never remove `owner = true`, create a second owner, or
+/// change the owner's `actor_id` away from the running app's `owner_actor`.
+fn enforce_owner_identity_invariant(
+    owner_actor: &ActorId,
+    old: &[crate::config::PersonMappingConfig],
+    next: &[crate::config::PersonMappingConfig],
+) -> Result<(), AdminError> {
+    let owners: Vec<_> = next.iter().filter(|p| p.is_owner).collect();
+    if owners.len() > 1 {
+        return Err(AdminError::invalid_params(
+            "cannot create a second owner; exactly one owner is permitted",
+        ));
+    }
+    if old.iter().any(|p| p.is_owner) && owners.is_empty() {
+        return Err(AdminError::invalid_params(
+            "cannot remove owner status from the sole owner",
+        ));
+    }
+    if let Some(owner_row) = owners.first()
+        && owner_row.actor_id != *owner_actor
+    {
+        return Err(AdminError::invalid_params(format!(
+            "cannot change owner actor_id from '{}' to '{}'; use actor_id='owner' with add_account to link accounts",
+            owner_actor.as_str(),
+            owner_row.actor_id.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Remaps a manually edited owner row whose `actor_id` differs from the running app's
+/// `owner_actor` back onto `owner_actor` so live reload preserves rights, chats, and memory.
+pub(crate) fn normalize_owner_row_to_runtime(
+    owner_actor: &ActorId,
+    cfg: &mut GatewayConfig,
+) -> Option<String> {
+    let owner_idx = cfg.persons.iter().position(|p| p.is_owner)?;
+    if cfg.persons[owner_idx].actor_id == *owner_actor {
+        return None;
+    }
+    let old_id = cfg.persons[owner_idx].actor_id.clone();
+    cfg.persons[owner_idx].actor_id = owner_actor.clone();
+    if let Some(rbac) = &mut cfg.rbac
+        && let Some(roles) = rbac.actor_roles.remove(&old_id)
+    {
+        rbac.actor_roles.insert(owner_actor.clone(), roles);
+    }
+    Some(old_id.as_str().to_owned())
 }
 
 /// Adds an alias for `model_id` to `doc` with what the provider's listing says about it, and

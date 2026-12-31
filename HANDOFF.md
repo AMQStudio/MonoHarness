@@ -22,7 +22,7 @@ Do not chase LOC with code-golf, removed features or less readable code. The own
 2. **No UI change.** Playwright visual baselines (`web/e2e/__screenshots__/**`, 4 projects) must not change. axe must report 0 violations, and live == reload must hold.
 3. **Tests are the contract.** Never edit or delete an existing test to make a PR pass. Adding tests is fine; the test-case count must not drop.
 4. **Dependencies:** none added, except the ones a task lists (`serde` derive for config is already in the workspace). Removing dependencies is welcome.
-5. **Pre-release:** no backward compatibility, shims or migrations. Every breaking change goes in `CHANGELOG.md` → `## v0.1.0-rc.2 (unreleased)` → Breaking changes. A pure refactor should have none.
+5. **Pre-release:** no backward compatibility, shims or migrations. Every breaking change goes in `CHANGELOG.md` → `## v0.1.0-rc.4 (unreleased)` → Breaking changes. A pure refactor should have none.
 6. **MH-First:** the core, gateway and web stay generic. No provider- or plugin-specific code.
 7. **Sonar A/A/A:** no `new Promise(async…)`, no floating promises, `sort` always with a comparator, no ReDoS-prone regex, `useEffect` returns cleanup only, and every `message` listener checks `event.origin` AND `event.source`. Keep new duplication < 3%.
 9. **No speculative abstraction:** a new trait, interface, wrapper or generic needs at least 2 real callers today. One change must need one fix: if a PR makes a future change touch more places, it is rejected.

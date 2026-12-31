@@ -18,7 +18,7 @@ The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-web-searc
 - **AND** valid `web.search` and public `web.fetch` requests return normalized text and structured results within `max_chars` / `max_results` bounds.
 
 ### Requirement: Built-In Sandboxed Workspace (`crates/workspace`)
-The system SHALL ship the workspace plugin inside `monoharness` as `crates/workspace`, started over Waist-2 stdio via the hidden `__builtin-workspace` subcommand, declaring `workspace.*`, `artifact.*`, and `pdf.*` capabilities (including `workspace.read`, `workspace.write`, `workspace.edit`, `workspace.grep`, `workspace.glob`, confined `workspace.run`, networked `workspace.run_online`, and `pdf.index`/`pdf.search`/`pdf.read_page`/`pdf.list`/`pdf.delete`), containing file operations within the actor's folder, recording reversible per-task change sets (`[contributes.changes]`, default 500 MiB per assistant), managing `workspace.toml`, and passing `monoharness-conformance body --level should`. Old installed copies matching the built-in id are ignored; installing, disabling, or removing a built-in id is refused.
+The system SHALL ship the workspace plugin inside `monoharness` as `crates/workspace`, started over Waist-2 stdio via the hidden `__builtin-workspace` subcommand. It SHALL declare `workspace.*`, `artifact.*`, and `pdf.*` capabilities, contain file operations within the actor's folder, record reversible per-task change sets (`[contributes.changes]`, default 500 MiB per assistant), manage `workspace.toml`, and pass `monoharness-conformance body --level should`.
 
 #### Scenario: Path traversal is rejected and workspace operations stay isolated per actor
 - **WHEN** an actor attempts `workspace.read` or `workspace.write` with `../` traversal outside their root or exceeds their configured quota
@@ -27,6 +27,17 @@ The system SHALL ship the workspace plugin inside `monoharness` as `crates/works
 #### Scenario: Indexing a multi-page PDF enables page-cited RAG search without dumping raw document text
 - **WHEN** `pdf.index` ingests a multi-page PDF and `pdf.search` queries a topic appearing on a specific page
 - **THEN** `pdf.index` returns compact document metadata without raw full text and `pdf.search` returns the matching top-K chunks with accurate page citations.
+
+#### Scenario: Built-in workspace declares its full capability surface
+- **WHEN** `monoharness __builtin-workspace` answers `body/discover`
+- **THEN** it declares `workspace.*` (including `workspace.read`, `workspace.write`, `workspace.edit`, `workspace.grep`, `workspace.glob`, confined `workspace.run`, and networked `workspace.run_online`), `artifact.*`, and `pdf.*` (`pdf.index`, `pdf.search`, `pdf.read_page`, `pdf.list`, and `pdf.delete`).
+
+### Requirement: Built-In Plugin IDs Cannot Be Replaced or Disabled
+Old installed copies matching a built-in id SHALL be ignored. Installing, disabling, or removing a built-in id SHALL be refused.
+
+#### Scenario: Built-in id ignores old copies and refuses install, disable, or remove
+- **WHEN** an old installed copy matches the built-in id, or a caller attempts to install, disable, or remove a built-in id
+- **THEN** the old installed copy is ignored and the install, disable, or remove request is refused.
 
 ### Requirement: Opt-In Managed SearXNG Sidecar Extension in `plugin-web-search`
 `plugin-web-search` SHALL support an opt-in `[searxng]` sidecar configuration block in `web-search.toml` (`mode = "off" | "external" | "sidecar"`, default `"off"`) that provisions localhost `settings.yml`, lazily runs a Podman or Docker container on `127.0.0.1:<port>`, and stops it cleanly on `body/shutdown`.

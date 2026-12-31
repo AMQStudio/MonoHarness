@@ -49,6 +49,7 @@ const BY_CODE: Record<string, Failure> = {
   action_refused: WITHHELD,
   unanswered_questions: UNANSWERED,
   doom_loop: STUCK,
+  no_progress: STUCK,
   tool_failed: STUCK,
   restart_loop: RESTARTED,
   delivery_refused: UNDELIVERED,

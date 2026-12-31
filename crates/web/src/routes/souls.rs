@@ -32,11 +32,13 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
                 let stats = stats_map.get(&id).cloned().unwrap_or_default();
                 inject_memory_stats(obj, &stats);
                 let limit = obj.remove("daily_limit").unwrap_or(Value::Null);
+                let now = s.owner.handle().clock().now();
+                let (tokens_today, _) = s.owner.handle().budget_for_soul(Some(&id)).snapshot(now);
                 let (trouble, today, month) = s
                     .owner
                     .handle()
                     .soul_health()
-                    .snapshot(&id, now_ms(&s.owner));
+                    .snapshot(&id, now.as_millis());
                 obj.insert(
                     "trouble".to_owned(),
                     trouble.map_or(Value::Null, |t| {
@@ -47,7 +49,7 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
                     "usage".to_owned(),
                     json!({
                         "today": today.usd, "month": month.usd, "limit": limit,
-                        "tokens_today": today.tokens, "tokens_month": month.tokens,
+                        "tokens_today": tokens_today, "tokens_month": month.tokens,
                         "unpriced": month.unpriced_tokens > 0,
                     }),
                 );

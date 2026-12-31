@@ -136,6 +136,8 @@ pub(super) struct TurnDriver {
     turns_by_event: HashMap<u64, Option<String>>,
     final_spoken: bool,
     completed: bool,
+    /// When true, completing with no spoken text and no error succeeds silently (open-group wake).
+    allow_silent: bool,
     failure: Option<TurnError>,
     /// The turn was cancelled in Core: it ends as interrupted, whatever the model call said.
     cancelled: bool,
@@ -193,6 +195,7 @@ impl TurnDriver {
             turns_by_event: HashMap::new(),
             final_spoken: false,
             completed: false,
+            allow_silent: false,
             failure: None,
             cancelled: false,
             emitted_media_keys: Default::default(),
@@ -633,8 +636,12 @@ impl TurnDriver {
             let mut held = ev.clone();
             held["payload"] = json!(payload);
             self.tool_action(&held, aid, cap);
-            let request = payload
-                .and_then(|text| super::approvals::approval_request(&self.owner, cap, &text));
+            let request = match payload {
+                Some(text) => {
+                    super::approvals::approval_request(&self.owner, cap, &text).await
+                }
+                None => None,
+            };
             self.hold(aid, request);
             self.pending_tool_ids.remove(aid);
             return;
@@ -881,19 +888,24 @@ impl TurnDriver {
             return known.as_ref().is_none_or(|turn| *turn == self.turn_id);
         }
         let Some(event) = self.event(request).await else {
+            // Event not yet visible in the read view: accept this soul-scoped frame for now,
+            // without caching so later frames still verify turn ownership.
             return true;
         };
         let turn = self.turn_of(&event).await;
-        self.turns_by_event.insert(request, turn.clone());
-        turn.is_none_or(|turn| turn == self.turn_id)
+        if let Some(ref resolved) = turn {
+            self.turns_by_event.insert(request, Some(resolved.clone()));
+            return resolved == &self.turn_id;
+        }
+        true
     }
 
-    /// Shows a message that joined the running turn.
+    /// Shows a message that joined the running turn (never internal director wake prompts).
     async fn message(&mut self, event_id: u64) {
         let Some(event) = self.event(event_id).await else {
             return;
         };
-        if event_kind(&event) != "percept" {
+        if event_kind(&event) != "percept" || crate::sse::event_actor(&event) == "director" {
             return;
         }
         let (text, attachments) = crate::sse::user_message(&event, &self.place);
@@ -1175,7 +1187,10 @@ impl TurnDriver {
         if !self.completed && error.is_none() {
             return false;
         }
-        if self.completed && self.final_spoken && self.pending_tool_ids.is_empty() {
+        if self.completed
+            && (self.final_spoken || (self.allow_silent && error.is_none()))
+            && self.pending_tool_ids.is_empty()
+        {
             self.drain_model_calls().await;
             self.publish(TurnEvent::Done { ok: true });
             self.spawn_titler_if_needed();
@@ -1235,9 +1250,12 @@ impl TurnDriver {
                     && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
                 {
                     let payload = self.held_payload(aid).await;
-                    let request = payload.and_then(|text| {
-                        super::approvals::approval_request(&self.owner, cap, &text)
-                    });
+                    let request = match payload {
+                        Some(text) => {
+                            super::approvals::approval_request(&self.owner, cap, &text).await
+                        }
+                        None => None,
+                    };
                     self.hold(aid, request);
                     update_activity(self, "waiting_approval".to_owned());
                 } else {
@@ -1617,7 +1635,10 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     // per-place gate so no event appended between reading and waiting can be missed.
     let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
     let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
-    let preview = owner.handle().preview().subscribe_for_place(&place);
+    let preview = owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(&soul_id, &place);
     let correlation = turn_id.clone();
     let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
@@ -1647,6 +1668,77 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     (turn_id, rx)
 }
 
+/// Starts a director-woken turn through the standard turn driver so live thinking, failure
+/// cards, retry, and reload parity match direct turns.
+pub(super) async fn spawn_director_turn(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    percept: monoharness_protocol::Percept,
+    allow_silent: bool,
+    asked_message_id: Option<u64>,
+) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
+    let place_guard = state.turns.place_gate(&soul_id, &place).lock_owned().await;
+    spawn_director_turn_with_guard(
+        state,
+        place,
+        soul_id,
+        percept,
+        allow_silent,
+        asked_message_id,
+        place_guard,
+    )
+    .await
+}
+
+pub(super) async fn spawn_director_turn_with_guard(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    mut percept: monoharness_protocol::Percept,
+    allow_silent: bool,
+    asked_message_id: Option<u64>,
+    place_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
+    let owner = Arc::clone(&state.owner);
+    let started_ms = now_ms(&owner);
+    let (turn_id, rx) = state.turns.start_turn_with_prompt(
+        soul_id.clone(),
+        place.clone(),
+        started_ms,
+        None,
+        String::new(),
+    );
+    if let Some(asked_id) = asked_message_id {
+        state.turns.set_asked_id(&turn_id, asked_id);
+    }
+    let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
+    let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
+    let preview = owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(&soul_id, &place);
+    percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(turn_id.clone()));
+    let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
+    let owner_t = Arc::clone(&owner);
+    let soul_t = soul_id.clone();
+    tokio::spawn(async move {
+        let res = owner_t
+            .turn_submit_percept_to_soul(percept, &soul_t)
+            .await;
+        let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
+    });
+    let mut driver = TurnDriver::new(&state, turn_id.clone(), soul_id, place, String::new());
+    driver.preview = Some(preview);
+    driver.result_rx = Some(result_rx);
+    driver.cursor_seq = start_seq;
+    driver.seq_rx = seq_rx;
+    driver.allow_silent = allow_silent;
+    driver.place_guard = Some(place_guard);
+    tokio::spawn(run_turn_driver(driver));
+    (turn_id, rx)
+}
+
 /// Shows `turn`, which the runtime continued after a restart, like any running turn. Its parts
 /// come from the event log, from the turn's first event on.
 pub(super) async fn follow_restarted_turn(
@@ -1669,7 +1761,11 @@ pub(super) async fn show_open_turn(state: &AppState, soul_id: &str, place: &str)
     let Ok(place_guard) = state.turns.place_gate(soul_id, place).try_lock_owned() else {
         return;
     };
-    let preview = state.owner.handle().preview().subscribe_for_place(place);
+    let preview = state
+        .owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(soul_id, place);
     if let Ok(Some(turn)) = state.owner.open_turn_at(soul_id, place).await {
         let (driver, _) = drive_from_log(state, turn, preview, place_guard);
         tokio::spawn(run_turn_driver(driver));
@@ -1770,7 +1866,11 @@ pub(super) async fn join_or_follow_turn(
     TurnError,
 > {
     // Before the message is sent, so that no draft of its answer is missed.
-    let preview = state.owner.handle().preview().subscribe_for_place(place);
+    let preview = state
+        .owner
+        .handle()
+        .preview()
+        .subscribe_for_soul_place(soul_id, place);
     let sent =
         send_during_turn(state, running, soul_id, place, text, attachment_handle_ids).await?;
     match sent {

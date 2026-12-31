@@ -157,7 +157,7 @@ export interface State {
   selectSession: (place: string, keepPage?: boolean) => Promise<void>;
   /** Puts the page before the oldest message of a chat in front of it; false when there is none. */
   loadOlder: (place: string) => Promise<boolean>;
-  createSoul: (body: SoulBody & { name: string }) => Promise<Soul | null>;
+  createSoul: (body: SoulBody & { name: string }) => Promise<{ soul: Soul | null; error?: string }>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
@@ -204,13 +204,13 @@ export interface State {
   /** Sends a direct reply as the owner to a connected-app chat and resets the takeover timer. */
   sendOwnerReply: (text: string, place?: string) => Promise<boolean>;
   cancelStream: () => Promise<void>;
-  regenerate: () => Promise<void>;
+  regenerate: (targetMessageId?: string) => Promise<void>;
   addPendingFiles: (files: File[]) => void;
   retryPending: (id: string) => void;
   removePending: (id: string) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied", reason?: string) => Promise<void>;
-  replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
+  replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<string | null>;
   dismissQuestion: (messageId: string, questionId: string) => Promise<void>;
   /** Lets the main assistant speak first to somebody who just arrived. */
   welcome: () => Promise<void>;

@@ -37,9 +37,15 @@ pub(super) fn app_was_away(event: &EventRecord, new_events: &[EventRecord]) -> b
         (reason.starts_with("repeated_refusal") && not_sent(reason))
             || (reason == "final_delivery_failed"
                 && new_events.iter().any(|receipt| {
-                    matches!(&receipt.detail, Some(monoharness_core::EventDetail::Receipt { action_id, .. })
-                        if data["action_id"] == action_id.as_str())
-                        && not_sent(&String::from_utf8_lossy(receipt.payload.as_bytes()))
+                    matches!(
+                        &receipt.detail,
+                        Some(monoharness_core::EventDetail::Receipt {
+                            action_id,
+                            delivered_units,
+                            ..
+                        }) if data["action_id"] == action_id.as_str()
+                            && delivered_units.unwrap_or(0) == 0
+                    ) && not_sent(&String::from_utf8_lossy(receipt.payload.as_bytes()))
                 }))
     })
 }
@@ -88,27 +94,66 @@ pub(super) fn is_budget_exhausted_event(ev: &EventRecord) -> bool {
     }
 }
 
-/// Seeds a once-per-`(utc_day, limit)` owner notice into `web:{soul_id}` when daily token usage
-/// crosses 80% or 100%.
-pub(super) fn seed_budget_threshold_notice(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BudgetScope {
+    App,
+    Assistant,
+}
+
+/// Picks whichever daily token cap is tighter: exhausted first, otherwise smaller headroom.
+pub(super) fn effective_budget(
+    app: &DailyBudgetTracker,
+    own: &DailyBudgetTracker,
+    now: Time,
+) -> (u64, Option<u64>, BudgetScope) {
+    let (app_used, app_limit) = app.snapshot(now);
+    let (own_used, own_limit) = own.snapshot(now);
+    match (app_limit, own_limit) {
+        (None, None) => (app_used, None, BudgetScope::App),
+        (Some(_), None) => (app_used, app_limit, BudgetScope::App),
+        (None, Some(_)) => (own_used, own_limit, BudgetScope::Assistant),
+        (Some(al), Some(ol)) => {
+            let app_out = app_used >= al;
+            let own_out = own_used >= ol;
+            if own_out && !app_out {
+                (own_used, Some(ol), BudgetScope::Assistant)
+            } else if app_out {
+                (app_used, Some(al), BudgetScope::App)
+            } else if ol.saturating_sub(own_used) < al.saturating_sub(app_used) {
+                (own_used, Some(ol), BudgetScope::Assistant)
+            } else {
+                (app_used, Some(al), BudgetScope::App)
+            }
+        }
+    }
+}
+
+/// Maps `(app, own)` onto Valve's single `daily_tokens_used` input so Valve blocks iff either
+/// the whole-app cap or the assistant's own cap is reached.
+pub(super) fn valve_budget_used(
+    app: &DailyBudgetTracker,
+    own: &DailyBudgetTracker,
+    valve_limit: Option<u64>,
+    now: Time,
+) -> u64 {
+    let (eff_used, eff_limit, _) = effective_budget(app, own, now);
+    let Some(vl) = valve_limit else {
+        return eff_used;
+    };
+    if eff_limit.is_some_and(|l| eff_used >= l) {
+        vl.max(eff_used)
+    } else {
+        eff_used.min(vl.saturating_sub(1))
+    }
+}
+
+fn post_owner_budget_notice(
     soul: &mut Soul,
     ctx: &OwnerTaskContext,
     owner_actor: &ActorId,
+    text: String,
     now: Time,
 ) {
-    let Some(threshold) = soul.budget.take_threshold_notice(now) else {
-        return;
-    };
-    let tz = ctx.base_config.soul.timezone.as_str();
-    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
-    let text = match threshold {
-        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
-            crate::notices::render_budget_warning(&soul.language, used, limit, &reset_local)
-        }
-        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
-            crate::notices::render_budget_exhausted_owner(&soul.language, used, limit, &reset_local)
-        }
-    };
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let place = format!("web:{soul_id}");
     let item = SeedSessionMessage {
@@ -133,6 +178,79 @@ pub(super) fn seed_budget_threshold_notice(
     }
 }
 
+/// Seeds a once-per-`(utc_day, limit)` notice into `web:{default_soul}` when the whole-app
+/// daily token cap crosses 80% or 100%.
+pub(super) fn seed_app_budget_threshold_notice(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    owner_actor: &ActorId,
+    now: Time,
+) {
+    let Some(threshold) = ctx.budget.take_threshold_notice(now) else {
+        return;
+    };
+    let tz = ctx.base_config.soul.timezone.as_str();
+    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
+    let text = match threshold {
+        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
+            crate::notices::render_budget_warning(&soul.language, used, limit, &reset_local)
+        }
+        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
+            crate::notices::render_budget_exhausted_owner(&soul.language, used, limit, &reset_local)
+        }
+    };
+    post_owner_budget_notice(soul, ctx, owner_actor, text, now);
+}
+
+fn assistant_display_name(ctx: &OwnerTaskContext, soul_id: &str) -> String {
+    if ctx.soul_data_root.as_os_str().is_empty() {
+        return soul_id.to_owned();
+    }
+    crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root)
+        .soul_record(soul_id)
+        .map(|rec| rec.display_name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| soul_id.to_owned())
+}
+
+/// Seeds a once-per-`(utc_day, limit)` notice into `web:{soul_id}` when that assistant's own
+/// `limits.daily_token_budget` crosses 80% or 100%.
+pub(super) fn seed_budget_threshold_notice(
+    soul: &mut Soul,
+    ctx: &OwnerTaskContext,
+    owner_actor: &ActorId,
+    now: Time,
+) {
+    let Some(threshold) = soul.budget.take_threshold_notice(now) else {
+        return;
+    };
+    let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+    let assistant = assistant_display_name(ctx, &soul_id);
+    let tz = ctx.base_config.soul.timezone.as_str();
+    let (_, reset_local) = crate::notices::format_budget_reset(now.as_millis(), tz);
+    let text = match threshold {
+        crate::provider::BudgetThreshold::Warning80 { used, limit } => {
+            crate::notices::render_assistant_budget_warning(
+                &soul.language,
+                &assistant,
+                used,
+                limit,
+                &reset_local,
+            )
+        }
+        crate::provider::BudgetThreshold::Exhausted { used, limit } => {
+            crate::notices::render_assistant_budget_exhausted_owner(
+                &soul.language,
+                &assistant,
+                used,
+                limit,
+                &reset_local,
+            )
+        }
+    };
+    post_owner_budget_notice(soul, ctx, owner_actor, text, now);
+}
+
 /// Handles budget exhaustion on an external chat place without leaking internal token budget
 /// details to guests. Returns `Some(text)` when a notice should be sent to `ev.place`.
 fn budget_fallback_text(
@@ -145,15 +263,27 @@ fn budget_fallback_text(
     now: Time,
 ) -> Option<String> {
     if owner_actor.is_some_and(|oa| oa == target_actor) {
-        let (used, limit) = budget.snapshot(now);
+        let (used, limit, scope) = effective_budget(&ctx.budget, budget, now);
         let (_, reset_local) =
             crate::notices::format_budget_reset(now.as_millis(), &ctx.base_config.soul.timezone);
-        return Some(crate::notices::render_budget_exhausted_owner(
-            soul_language,
-            used,
-            limit.unwrap_or(used),
-            &reset_local,
-        ));
+        return Some(match scope {
+            BudgetScope::App => crate::notices::render_budget_exhausted_owner(
+                soul_language,
+                used,
+                limit.unwrap_or(used),
+                &reset_local,
+            ),
+            BudgetScope::Assistant => {
+                let assistant = assistant_display_name(ctx, soul_id);
+                crate::notices::render_assistant_budget_exhausted_owner(
+                    soul_language,
+                    &assistant,
+                    used,
+                    limit.unwrap_or(used),
+                    &reset_local,
+                )
+            }
+        });
     }
     let reset_ms = crate::notices::next_utc_midnight_ms(now.as_millis());
     match ctx.owed.hold_for_budget(soul_id, place, reset_ms) {
@@ -377,6 +507,72 @@ pub(super) fn seed_budget_from_events(
     }
 }
 
+/// Seeds the whole-app tracker and every assistant's own tracker once at startup from all
+/// assistant event logs on disk (including tombstoned directories so deleted assistants' usage
+/// today does not vanish on restart).
+pub(super) fn seed_app_and_soul_budgets(
+    app: &DailyBudgetTracker,
+    soul_budgets: &SoulBudgets,
+    default_events: &[EventRecord],
+    data_root: &std::path::Path,
+    now: Time,
+) -> DailyBudgetTracker {
+    let reg = (!data_root.as_os_str().is_empty())
+        .then(|| crate::souls::SoulRegistry::load_readonly(data_root));
+    let own_limit = |sid: &str| {
+        reg.as_ref()
+            .and_then(|r| r.soul_record(sid))
+            .filter(|rec| rec.state != "tombstoned")
+            .and_then(|rec| super::soul::soul_own_daily_token_budget(&rec))
+    };
+    let default_id = crate::souls::DEFAULT_SOUL_ID;
+    let default_budget = {
+        let mut guard = soul_budgets.lock_unpoisoned("soul budgets lock");
+        guard
+            .entry(default_id.to_owned())
+            .or_insert_with(|| DailyBudgetTracker::new(now, None))
+            .clone()
+    };
+    default_budget.set_limit(own_limit(default_id));
+    seed_budget_from_events(&default_budget, default_events, now);
+    seed_budget_from_events(app, default_events, now);
+
+    let souls_dir = data_root.join("souls");
+    if !data_root.as_os_str().is_empty()
+        && let Ok(entries) = std::fs::read_dir(&souls_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(sid) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            if sid.is_empty() || sid == default_id {
+                continue;
+            }
+            let Ok(store) =
+                monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(path))
+            else {
+                continue;
+            };
+            let events = store.read_in_order(None, usize::MAX).unwrap_or_default();
+            seed_budget_from_events(app, &events, now);
+            let sb = {
+                let mut guard = soul_budgets.lock_unpoisoned("soul budgets lock");
+                guard
+                    .entry(sid.clone())
+                    .or_insert_with(|| DailyBudgetTracker::new(now, None))
+                    .clone()
+            };
+            sb.set_limit(own_limit(&sid));
+            seed_budget_from_events(&sb, &events, now);
+        }
+    }
+    default_budget
+}
+
 pub(super) fn persist_model_usage(
     core: &mut SoulCore,
     ctx: &OwnerTaskContext,
@@ -393,7 +589,9 @@ pub(super) fn persist_model_usage(
             budgets.get(&soul).cloned()
         };
         let at = Time::from_millis(usage.timestamp_ms);
-        if budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens))
+        let app_used_up = ctx.budget.charge_task(at, &task, usage.total_tokens);
+        let own_used_up = budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens));
+        if (app_used_up || own_used_up)
             && let Err(err) =
                 ctx.ingress
                     .try_submit_for_soul(Some(soul), Input::AskForReport { task }, None)
@@ -438,22 +636,27 @@ pub(super) fn persist_usage_to_bundles(
         .soul_id
         .clone()
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
+    let now = ctx.clock.now();
     match souls.get_mut(&sid) {
         Some(soul) => {
             persist_model_usage(&mut soul.core, ctx, usage);
-            let now = ctx.clock.now();
             if let Some(owner_actor) = soul.doors.owner() {
                 seed_budget_threshold_notice(soul, ctx, &owner_actor, now);
             }
         }
         None => {
             ctx.diagnostics.log(
-                ctx.clock.now(),
+                now,
                 LogLevel::Warn,
                 "gateway.budget",
                 &format!("discarding model usage for unknown soul {sid}"),
             );
         }
+    }
+    if let Some(default_soul) = souls.get_mut(crate::souls::DEFAULT_SOUL_ID)
+        && let Some(owner_actor) = default_soul.doors.owner()
+    {
+        seed_app_budget_threshold_notice(default_soul, ctx, &owner_actor, now);
     }
 }
 
@@ -472,14 +675,149 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
     }
 }
 
+const RECENT_OTHER_MS: u64 = 5 * 60 * 1_000;
+
+/// Returns whether an answer to `root` in a group should quote `root` by default:
+/// - somebody else wrote after `root`,
+/// - the assistant itself wrote (`chat.speak` or `from_me`) after `root`, or
+/// - somebody else (not a reaction) wrote within 5 minutes before `root`.
+fn should_default_group_reply_to(
+    tail: &[monoharness_core::EventRecord],
+    root: &monoharness_core::EventRecord,
+    soul_id: &str,
+    current_action_id: &monoharness_protocol::ActionId,
+) -> bool {
+    let root_ms = root.timestamp_ms.as_millis();
+    tail.iter().any(|ev| {
+        if ev.kind == EventKind::Action {
+            return ev.seq > root.seq
+                && matches!(
+                    &ev.detail,
+                    Some(monoharness_core::EventDetail::Action {
+                        action_id,
+                        capability_id,
+                        ..
+                    }) if capability_id.as_str() == "chat.speak" && action_id != current_action_id
+                );
+        }
+        if ev.kind != EventKind::Percept {
+            return false;
+        }
+        let parsed = serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes()).ok();
+        let is_from_me = parsed.as_ref().is_some_and(|v| v["from_me"] == true);
+        let is_reaction = parsed.as_ref().is_some_and(|v| v["type"] == "reaction");
+        if ev.seq > root.seq {
+            (ev.actor != root.actor && ev.actor.as_str() != soul_id) || is_from_me
+        } else if ev.seq < root.seq {
+            ev.actor != root.actor
+                && ev.actor.as_str() != soul_id
+                && !is_from_me
+                && !is_reaction
+                && root_ms.saturating_sub(ev.timestamp_ms.as_millis()) <= RECENT_OTHER_MS
+        } else {
+            false
+        }
+    })
+}
+
+/// Quotes the message a group turn answers when others wrote nearby, or the assistant spoke since,
+/// and the model omitted `reply_to_message_id`. Leaves explicit model choices, 1:1 chats, and
+/// non-quoting apps alone.
+fn maybe_default_group_reply_to(
+    action: &mut monoharness_protocol::Action,
+    soul: &Soul,
+    soul_id: &str,
+    turn_root: monoharness_protocol::EventId,
+    turn_place: &monoharness_protocol::PlaceId,
+    kind: crate::waist2::ReplyToKind,
+) {
+    let Ok(Some(root)) = soul.core.store().get(turn_root) else {
+        return;
+    };
+    let Ok(root_json) = serde_json::from_slice::<serde_json::Value>(root.payload.as_bytes()) else {
+        return;
+    };
+    if !matches!(root_json["chat_kind"].as_str(), Some("group" | "channel")) {
+        return;
+    }
+    let Some(msg_id) = root_json["message_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| root_json["message_id"].as_i64().map(|n| n.to_string()))
+    else {
+        return;
+    };
+    let tail = soul
+        .core
+        .store()
+        .read_place_tail(
+            turn_place,
+            &[EventKind::Percept, EventKind::Action],
+            None,
+            64,
+        )
+        .unwrap_or_default();
+    if !should_default_group_reply_to(&tail, &root, soul_id, &action.action_id) {
+        return;
+    }
+    let quote_val = match kind {
+        crate::waist2::ReplyToKind::String => serde_json::Value::String(msg_id),
+        crate::waist2::ReplyToKind::Integer => match msg_id.parse::<i64>() {
+            Ok(n) => serde_json::json!(n),
+            Err(_) => return,
+        },
+    };
+    let raw = String::from_utf8_lossy(action.payload.as_bytes());
+    let updated = apply_default_reply_to(&raw, quote_val);
+    if let Some(bytes) = updated {
+        action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);
+    }
+}
+
+pub(super) fn apply_default_reply_to(raw: &str, quote_val: serde_json::Value) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(mut obj) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && obj.get("text").is_some_and(serde_json::Value::is_string)
+    {
+        let already_set = match obj.get("reply_to_message_id") {
+            Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+            Some(serde_json::Value::Null) | None => false,
+            Some(_) => true,
+        };
+        if already_set {
+            return None;
+        }
+        obj["reply_to_message_id"] = quote_val;
+        return serde_json::to_vec(&obj).ok();
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "text": raw,
+        "reply_to_message_id": quote_val,
+    }))
+    .ok()
+}
+
 /// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
 pub(super) fn send_action(
     soul: &Soul,
     ctx: &mut OwnerTaskContext,
-    action: monoharness_protocol::Action,
+    mut action: monoharness_protocol::Action,
 ) {
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let turn = soul.core.turn_of_action(&action.action_id);
+    if action.capability_id.as_str() == "chat.speak"
+        && let Some(turn) = &turn
+        && action.places.first() == Some(&turn.place)
+        && let Some(kind) = ctx.router.reply_to_kind(Some(&soul_id), &turn.place)
+    {
+        maybe_default_group_reply_to(&mut action, soul, &soul_id, turn.root, &turn.place, kind);
+    }
     if action.capability_id.as_str() == "chat.speak"
         && let (Some(turn), Some(place)) = (&turn, action.places.first())
         && turn.place != *place
@@ -535,8 +873,14 @@ pub(super) fn send_action(
             holder: None,
         })
     });
-    ctx.router
-        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id), on_behalf);
+    let origin_place = turn.as_ref().map(|t| t.place.as_str().to_owned());
+    ctx.router.spawn_dispatch_action_in_place(
+        action,
+        Some(soul_id),
+        turn.map(|t| t.id),
+        origin_place,
+        on_behalf,
+    );
 }
 
 pub(super) fn dispatch_step_effects(
@@ -598,6 +942,46 @@ pub(super) fn dispatch_step_effects(
                 }
             }
             Effect::Dispatch(action) => {
+                // Drop any assistant reply that raced with the owner taking over the chat, and
+                // settle it with a refusal receipt so no turn stays open and catch-up can answer.
+                if action.capability_id.as_str() == "chat.speak"
+                    && action.places.iter().any(|p| {
+                        crate::concierge::chats::is_connected_app(p.as_str())
+                            && soul.doors.takeover_for(p, now).is_some()
+                    })
+                {
+                    let refusal = crate::seams::refusal(
+                        &action.action_id,
+                        &action.capability_id,
+                        "owner_is_talking",
+                        "owner holds this conversation".to_owned(),
+                        action.h_act.clone(),
+                        now,
+                    );
+                    let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
+                    if let Err(err) = ctx.ingress.try_submit_for_soul(
+                        Some(origin_soul),
+                        Input::Receipt(refusal),
+                        None,
+                    ) {
+                        ctx.diagnostics.log(
+                            now,
+                            LogLevel::Warn,
+                            "gateway.takeover",
+                            &format!("failed to settle dropped reply {}: {err}", action.action_id),
+                        );
+                    }
+                    ctx.diagnostics.log(
+                        now,
+                        LogLevel::Info,
+                        "gateway.takeover",
+                        &format!(
+                            "dropped in-flight reply {} while owner holds chat",
+                            action.action_id
+                        ),
+                    );
+                    continue;
+                }
                 index_insert(
                     &mut ctx.action_owners,
                     action.action_id.clone(),
@@ -805,4 +1189,169 @@ pub(super) fn spawn_model_effect(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev_percept(
+        seq: u64,
+        actor: &str,
+        ts_ms: u64,
+        payload: serde_json::Value,
+    ) -> monoharness_core::EventRecord {
+        monoharness_core::EventRecord {
+            seq: monoharness_core::LogSeq::new(seq),
+            id: monoharness_protocol::EventId::new(seq),
+            kind: EventKind::Percept,
+            actor: monoharness_protocol::ActorId::new(actor),
+            place: monoharness_protocol::PlaceId::new("wa:group:1"),
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
+                actor,
+            )]),
+            timestamp_ms: Time::from_millis(ts_ms),
+            taint: monoharness_protocol::Taint::Untrusted,
+            payload: monoharness_protocol::OpaquePayload::from_bytes(
+                payload.to_string().as_bytes(),
+            ),
+            detail: None,
+            format_version: 1,
+            origin_actor: monoharness_protocol::OriginActor::new(
+                monoharness_protocol::ActorId::new(actor),
+            ),
+            caused_by: Vec::new(),
+            numeric_features: monoharness_core::NumericFeatures::default(),
+            attachments: Vec::new(),
+        }
+    }
+
+    fn ev_speak(seq: u64, action_id: &str, ts_ms: u64) -> monoharness_core::EventRecord {
+        monoharness_core::EventRecord {
+            seq: monoharness_core::LogSeq::new(seq),
+            id: monoharness_protocol::EventId::new(seq),
+            kind: EventKind::Action,
+            actor: monoharness_protocol::ActorId::new("soul"),
+            place: monoharness_protocol::PlaceId::new("wa:group:1"),
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
+                "soul",
+            )]),
+            timestamp_ms: Time::from_millis(ts_ms),
+            taint: monoharness_protocol::Taint::Trusted,
+            payload: monoharness_protocol::OpaquePayload::from_bytes(b"reply"),
+            detail: Some(monoharness_core::EventDetail::Action {
+                action_id: monoharness_protocol::ActionId::new(action_id),
+                capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+                h_act: None,
+                correlation_id: None,
+            }),
+            format_version: 1,
+            origin_actor: monoharness_protocol::OriginActor::new(
+                monoharness_protocol::ActorId::new("soul"),
+            ),
+            caused_by: Vec::new(),
+            numeric_features: monoharness_core::NumericFeatures::default(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn group_reply_quotes_when_other_wrote_within_5m_or_assistant_spoke_since() {
+        let cur = monoharness_protocol::ActionId::new("act-cur");
+        let base = 1_000_000_u64;
+        let root_b = ev_percept(
+            10,
+            "per_b",
+            base,
+            serde_json::json!({ "chat_kind": "group", "message_id": "B", "text": "book" }),
+        );
+        // Other wrote 1s before B (two people asking at once) -> quote B.
+        let a_recent = ev_percept(
+            9,
+            "per_a",
+            base - 1_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "book" }),
+        );
+        assert!(should_default_group_reply_to(
+            &[a_recent, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // Other wrote 6m before B -> no quote.
+        let a_old = ev_percept(
+            9,
+            "per_a",
+            base - RECENT_OTHER_MS - 60_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "A", "text": "hi" }),
+        );
+        assert!(!should_default_group_reply_to(
+            &[a_old, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // Assistant spoke AFTER B (excluding current action) -> quote B.
+        let other_speak = ev_speak(11, "act-other", base + 500);
+        assert!(should_default_group_reply_to(
+            &[root_b.clone(), other_speak],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // Current turn's own chat.speak action does not trigger self-quoting.
+        let own_speak = ev_speak(11, "act-cur", base + 500);
+        assert!(!should_default_group_reply_to(
+            &[root_b.clone(), own_speak],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // Single person talking to assistant (even after assistant replied earlier) -> no quote.
+        let prev_same = ev_percept(
+            7,
+            "per_b",
+            base - 10_000,
+            serde_json::json!({ "chat_kind": "group", "message_id": "B0", "text": "hi" }),
+        );
+        let prev_speak = ev_speak(8, "act-prev", base - 5_000);
+        assert!(!should_default_group_reply_to(
+            &[prev_same, prev_speak, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // Reaction from someone else before B does not trigger quoting.
+        let react = ev_percept(
+            9,
+            "per_a",
+            base - 1_000,
+            serde_json::json!({ "chat_kind": "group", "type": "reaction", "text": "👍" }),
+        );
+        assert!(!should_default_group_reply_to(
+            &[react, root_b.clone()],
+            &root_b,
+            "soul",
+            &cur
+        ));
+
+        // from_me percept after B triggers quoting.
+        let from_me_after = ev_percept(
+            11,
+            "owner",
+            base + 500,
+            serde_json::json!({ "chat_kind": "group", "from_me": true, "text": "ok" }),
+        );
+        assert!(should_default_group_reply_to(
+            &[root_b.clone(), from_me_after],
+            &root_b,
+            "soul",
+            &cur
+        ));
+    }
 }

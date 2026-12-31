@@ -93,6 +93,37 @@ describe("Regenerate", () => {
     expect(bodies).toEqual([expect.objectContaining({ text: "hi", replaces_turn: "turn-1" })]);
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["hi", "Better."]);
   });
+
+  it("retries the failing member in a channel and replaces its turn", async () => {
+    const bodies: unknown[] = [];
+    const chPlace = "web:ch-retry";
+    setMonoApiClient({
+      listApprovals: async () => [],
+      listMessages: async () => ({ place: chPlace, messages: [], older: null }),
+      cancelChat: async () => undefined,
+      streamChat: async function* (_place: string, body: unknown) {
+        bodies.push(body);
+        yield* frames("turn-3", [ev.status("running"), ev.speech("s1", "Recovered."), ev.status("completed")]);
+      },
+    } as unknown as MonoApiClient);
+    const history = [
+      normMessage({ id: "10", role: "user", text: "ask helper" }),
+      normMessage({ id: "11", role: "assistant", soul_id: "bot-2", text: "", turn_id: "turn-fail", meta: { error: { code: "request_rejected", message: "bad" } } }),
+      normMessage({ id: "12", role: "assistant", soul_id: "soul", text: "other reply", turn_id: "turn-ok" }),
+    ];
+    useStore.setState({
+      activeSoulId: null,
+      activePlace: chPlace,
+      conversations: [{ place: chPlace, kind: "channel", title: "Retry", members: ["soul", "bot-2"], main: "soul", last_message: null, unread_count: 0, active_schedule_count: 0, running: [] }],
+      messagesByPlace: { [chPlace]: history },
+      messages: history,
+      isStreaming: false,
+    });
+    await useStore.getState().regenerate("11");
+    expect(bodies).toEqual([expect.objectContaining({ text: "ask helper", to: ["bot-2"], replaces_turn: "turn-fail" })]);
+    expect(useStore.getState().messages.filter((m) => m.role === "user")).toHaveLength(1);
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["ask helper", "other reply", "Recovered."]);
+  });
 });
 
 describe("Stop", () => {

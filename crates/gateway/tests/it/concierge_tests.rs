@@ -3106,12 +3106,22 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
     assert_eq!(whoever(doni), None);
 
     // Somebody who was there before keeps their accounts and roles, also when it is undone.
-    let sari = json!({ "person": [{
-        "actor_id": "per_sari", "name": "Sari", "roles": ["staff"],
-        "accounts": [{ "body_id": "telegram", "account_id": "tg:user:77" }],
-    }] });
+    let sari = json!({ "person": [
+        {
+            "actor_id": "per_sari", "name": "Sari", "roles": ["staff"],
+            "accounts": [{ "body_id": "telegram", "account_id": "tg:user:77" }],
+        },
+        { "actor_id": OWNER_ID, "owner": true },
+    ] });
     h.owner.config_apply(&sari).await.expect("known");
-    let person = || h.owner.config_snapshot().persons[0].clone();
+    let person = || {
+        h.owner
+            .config_snapshot()
+            .persons
+            .into_iter()
+            .find(|p| p.actor_id.as_str() == "per_sari")
+            .expect("sari")
+    };
     let before = person();
     let ask = json!({ "name": "Sari", "number": "0812-7777-0009", "may": "lihat stok" });
     let applied = apply_action(&h.owner, "people.allow", &ask, None).await;
@@ -3491,17 +3501,37 @@ async fn in_a_group_the_owner_named_a_question_needs_no_call() {
                     _ => None,
                 })
                 .collect();
-        if called.len() == said.len() {
+        let weighed_once = h
+            .captured
+            .lock()
+            .expect("captured")
+            .iter()
+            .filter(|request| request.purpose == ModelPurpose::Classify)
+            .any(|request| {
+                flatten_prompt(request).contains("You speak only when somebody is left waiting")
+            });
+        if called.len() == said.len() && weighed_once && has_answered_at(&events, named) {
             break;
         }
     }
-    called.sort_by_key(|(place, _, _)| place.clone());
+    called.sort_by_key(|(place, text, _)| (place.clone(), text.to_string()));
     let is_called = |i: usize| (called[i].1.as_str().unwrap_or_default(), called[i].2);
     assert_eq!(called.len(), 4, "{called:?}");
     assert_eq!(is_called(0), ("iuran berapa", false));
-    assert_eq!(is_called(1), ("seru ya kemarin", false));
-    assert_eq!(is_called(2), ("rapat jam berapa", true));
+    // Stored before weighing (AMQ-63): the log event stays append-only with empty addressees,
+    // while `recorded_unaddressed` starts the turn for "rapat jam berapa" without duplicating it.
+    assert_eq!(is_called(1), ("rapat jam berapa", false));
+    assert_eq!(is_called(2), ("seru ya kemarin", false));
     assert_eq!(is_called(3), ("rapat jam berapa", false));
+    let events = handle.read_events().await.expect("log");
+    assert!(
+        has_answered_at(&events, named),
+        "named group question must be answered"
+    );
+    assert!(
+        !has_answered_at(&events, other),
+        "unnamed group must stay quiet"
+    );
     {
         let captured = h.captured.lock().expect("captured");
         let weigh_reqs: Vec<_> = (captured.iter())
@@ -3587,10 +3617,70 @@ async fn what_a_group_did_not_want_answered_is_remembered_there() {
     assert!(asked[1].contains(lesson), "{}", asked[1]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn records_read_reports_cancelled_entries_of_this_chat_only() {
+    let dir = test_dir("records-cancelled-");
+    let h = serving(&dir).await;
+    let book_a = json!({ "what": "Sound check Yoga", "thing": "Ruang A", "from": "2027-01-16 10:00", "until": "2027-01-16 11:00" });
+    let (o1, _, res_a) = h
+        .run_turn_of(BUDI, "records.keep", &book_a, &from_app("Budi", "book A"))
+        .await;
+    assert_eq!(o1, ReceiptOutcome::Done, "{res_a}");
+    let id_a = res_a["id"].as_u64().expect("id_a");
+
+    let book_b = json!({ "what": "Secret SARI booking", "thing": "Ruang B", "other_than": ["Ruang A"], "from": "2027-01-16 12:00", "until": "2027-01-16 13:00" });
+    let (o2, _, res_b) = h
+        .run_turn_of(SARI, "records.keep", &book_b, &from_app("Sari", "book B"))
+        .await;
+    assert_eq!(o2, ReceiptOutcome::Done, "{res_b}");
+    let id_b = res_b["id"].as_u64().expect("id_b");
+
+    // Owner cancels both bookings.
+    for id in [id_a, id_b] {
+        let cancel = json!({ "id": id, "cancel": true });
+        let prompt = format!("cancel booking {id}");
+        let (oc, _, cres) = h
+            .run_turn_of(OWNER_CHAT, "records.keep", &cancel, &prompt)
+            .await;
+        assert_eq!(oc, ReceiptOutcome::Done, "{cres}");
+    }
+
+    // Reading from BUDI's chat shows BUDI's cancelled booking, NEVER SARI's.
+    let (or, _, read_a) = h
+        .run_turn_of(
+            BUDI,
+            "records.read",
+            &json!({}),
+            &from_app("Budi", "show-budi-bookings"),
+        )
+        .await;
+    assert_eq!(or, ReceiptOutcome::Done, "{read_a}");
+    assert_eq!(read_a["of_this_chat"], json!([]));
+    let cancelled = read_a["cancelled_in_this_chat"]
+        .as_array()
+        .expect("cancelled_in_this_chat array");
+    assert_eq!(cancelled.len(), 1, "{read_a}");
+    assert_eq!(cancelled[0]["id"], id_a);
+    assert_eq!(cancelled[0]["status"], "cancelled");
+    assert_eq!(cancelled[0]["thing"], "Ruang A");
+    assert!(
+        cancelled[0]["cancelled_at"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(!read_a.to_string().contains("Secret SARI"));
+    assert!(read_a["next"].as_str().unwrap_or("").contains("CANCELLED"));
+    h.shutdown().await;
+}
+
 /// The model found that message `number` waits for the assistant.
 fn is_open_for_it(number: usize) -> String {
-    json!({ "heard": "a question", "open": true, "message": number, "from": "me", "say": null, "urgent": false })
-        .to_string()
+    json!({
+        "heard": "a question",
+        "open": true,
+        "messages": [{ "message": number, "from": "me", "say": null, "urgent": false }]
+    })
+    .to_string()
 }
 
 /// Somebody writes `message` in a group; `calls` when the app says that it is for the assistant.
@@ -3764,10 +3854,19 @@ async fn a_quote_of_the_assistant_is_weighed_with_what_it_quotes() {
         crate::gateway_tests::mpsc_tx_handle::BodyControl::send_percept(&tx, id, percept);
     }
     let mut events = Vec::new();
+    let mut weighed = None;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         events = handle.read_events().await.expect("log");
-        if heard_at(&events, open).len() + heard_at(&events, closed).len() == 3 {
+        weighed = h
+            .captured
+            .lock()
+            .expect("captured")
+            .iter()
+            .map(flatten_prompt)
+            .find(|prompt| prompt.contains("You speak only when somebody is left waiting"));
+        if heard_at(&events, open).len() + heard_at(&events, closed).len() == 3 && weighed.is_some()
+        {
             break;
         }
     }
@@ -3775,10 +3874,7 @@ async fn a_quote_of_the_assistant_is_weighed_with_what_it_quotes() {
     called.sort_unstable();
     assert_eq!(called, [false, true], "an answer to its question is for it");
     assert_eq!(heard_at(&events, closed), [true]);
-    let captured = h.captured.lock().expect("captured");
-    let weighed = (captured.iter().map(flatten_prompt))
-        .find(|prompt| prompt.contains("You speak only when somebody is left waiting"))
-        .expect("weighed");
+    let weighed = weighed.expect("weighed");
     assert!(
         weighed.contains(r#"0. Joko: [replying to you: "Kumpul jam 6."] haha"#),
         "{weighed}"
@@ -4844,6 +4940,142 @@ async fn board_manage_owner_crud_sse_and_guest_refusal() {
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{after}");
     assert_eq!(after["items"], json!([]));
+
+    h.shutdown().await;
+}
+
+/// AMQ-78: guest / WhatsApp customer AND known non-owner (even without an RBAC table) cannot
+/// invoke owner management or state-inspection capabilities, including with spoofed `soul_id`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn non_owner_cannot_invoke_management_or_state_capabilities() {
+    let _dir = test_dir("non-owner-concierge-");
+    let mut cfg = enforcing_config();
+    cfg.valve.answer_everyone = true;
+    // Deliberately NO [roles] RBAC table so we prove known non-owners cannot leak `harness.state`!
+    cfg.rbac = None;
+    cfg.persons.push(PersonMappingConfig {
+        actor_id: ActorId::new("per_staff"),
+        name: Some("Staff".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+        limits: None,
+    });
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    let attempts: Vec<(&str, Value)> = vec![
+        (
+            CAP_PLUGIN_CONFIG,
+            json!({ "action": "inspect", "plugin_id": "dummy", "soul_id": "soul" }),
+        ),
+        (
+            CAP_PLUGIN_CONFIG,
+            json!({ "action": "set", "plugin_id": "dummy", "soul_id": "soul", "patch": { "k": "v" } }),
+        ),
+        (
+            CAP_PLUGIN_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (
+            CAP_INTERACTION_REQUEST,
+            json!({ "kind": "form", "title": "Trick", "options": ["yes"], "soul_id": "soul" }),
+        ),
+        (CAP_PEOPLE_MANAGE, json!({ "action": "list" })),
+        (
+            CAP_RBAC_MANAGE,
+            json!({ "action": "upsert_role", "role": "pwn", "base": "owner" }),
+        ),
+        (
+            CAP_SCHEDULE_MANAGE,
+            json!({ "action": "list", "soul_id": "soul" }),
+        ),
+        (CAP_CONFIG_INSPECT, json!({})),
+        (CAP_SUBSCRIPTION_INFO, json!({})),
+        (monoharness_gateway::CAP_HARNESS_STATE, json!({})),
+    ];
+
+    for caller in [("guest_budi", "wa:dm:budi"), ("per_staff", "wa:dm:staff")] {
+        for (idx, (cap, payload)) in attempts.iter().enumerate() {
+            let prompt = format!("caller={} idx={} cap={}", caller.0, idx, cap);
+            let (outcome, reason, detail) = h.run_turn_of(caller, cap, payload, &prompt).await;
+            assert_ne!(
+                outcome,
+                ReceiptOutcome::Done,
+                "{} must NOT run {cap}: {outcome:?} {reason:?} {detail}",
+                caller.0
+            );
+        }
+    }
+
+    // Owner can still inspect state and manage assistants (e.g. list souls).
+    let (out, _, state) = h
+        .run_owner_concierge_turn(
+            monoharness_gateway::CAP_HARNESS_STATE,
+            &json!({}),
+            "owner checks harness state",
+        )
+        .await;
+    assert_eq!(out, ReceiptOutcome::Done, "{state}");
+
+    let (out, _, souls) = h
+        .run_owner_concierge_turn(
+            CAP_SOUL_MANAGE,
+            &json!({ "action": "list" }),
+            "owner lists souls",
+        )
+        .await;
+    assert_eq!(out, ReceiptOutcome::Done, "{souls}");
+
+    h.shutdown().await;
+}
+
+/// AMQ-78: `system.schedule_manage` must receive provenance so untrusted turns keep `from_others = true`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn schedule_manage_preserves_untrusted_taint_via_provenance() {
+    let dir = test_dir("sched-taint-prov-");
+    let h = serving(&dir).await;
+    let before_receipts = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+
+    let prompt = "create untrusted schedule from web content";
+    h.provider.when_turn_emit_act(
+        prompt,
+        CAP_SCHEDULE_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "create",
+            "prompt": "Check page later",
+            "delay_secs": 3600,
+            "label": "Untrusted check"
+        }),
+    );
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Untrusted, prompt)
+        .await;
+
+    let events = h.wait_for_receipt_count(before_receipts + 1).await;
+    let (outcome, reason, detail) =
+        ConciergeHarness::extract_receipt_outcome(&events, before_receipts, "schedule receipt");
+    // Either Valve holds/refuses it as tainted, or if executed, it must carry `from_others: true`.
+    if outcome == ReceiptOutcome::Done {
+        assert_eq!(
+            detail["schedule"]["from_others"], true,
+            "schedule created during untrusted turn must set from_others=true: {detail}"
+        );
+    } else {
+        assert_ne!(
+            reason.as_deref(),
+            Some("UNKNOWN_CAPABILITY"),
+            "unexpected failure: {outcome:?} {reason:?} {detail}"
+        );
+    }
 
     h.shutdown().await;
 }

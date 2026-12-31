@@ -116,10 +116,10 @@ fn some_people_are_never_answered() {
         refusal(&v.inbound(&mut p)).is_none()
     };
     // The number as it is written at home, in full, the name the person writes under, or a group.
-    for entry in ["080000000960", "+62 80000000960", "lina", "RT 04 guyub"] {
+    for entry in ["080000000960", "+62 800-0000-0960", "lina", "RT 04 guyub"] {
         assert!(!answered(entry, "Lina (istri)"), "{entry}");
     }
-    for entry in ["080000000961", "2960", "Lin", "", "Guyub"] {
+    for entry in ["080000000961", "0960", "Lin", "", "Guyub"] {
         assert!(answered(entry, "Lina"), "{entry}");
     }
 }
@@ -154,10 +154,10 @@ fn an_answer_that_is_being_written_stops_when_its_reader_is_blocked() {
         }
     };
     let guest = "guest_225a3a903b634d00";
-    assert!(sent(&["080000000961"], guest));
-    assert!(!sent(&["080000000960"], guest));
+    assert!(sent(&["0800-0000-0961"], guest));
+    assert!(!sent(&["0800-0000-0960"], guest));
     assert!(
-        sent(&["080000000960"], "per_owner"),
+        sent(&["0800-0000-0960"], "per_owner"),
         "the owner may write"
     );
 }
@@ -731,4 +731,114 @@ fn looks_only_at_what_is_shown(mut v: Valve) {
     assert_eq!(look("workspace.run", "{}"), (false, false));
     let tell = r#"{"what":"freon habis"}"#;
     assert_eq!(look("owner.tell", tell), (true, false));
+}
+
+#[test]
+fn never_answer_matches_sender_phone_in_groups_without_matching_short_or_partial_numbers() {
+    let answered = |entry: &str, sender_phone: &str| {
+        let mut v = Valve::with_default_policies(
+            ValveConfig {
+                answer_everyone: true,
+                never_answer: vec![entry.to_owned()],
+                ..ValveConfig::default()
+            },
+            snapshot(),
+        )
+        .expect("verified");
+        let mut p = Percept::minimal(
+            ActorId::new("guest_225a3a903b634d00"),
+            PlaceId::new("wa:group:111@g.us"),
+            Audience::new([ActorId::new("guest_225a3a903b634d00"), ActorId::new("soul")]),
+            Time::from_millis(1_000_000),
+            OpaquePayload::from_bytes(
+                format!(
+                    r#"{{"chat_kind":"group","chat_title":"Umum","sender_name":"Tamu","sender_phone":"{sender_phone}","text":"/help"}}"#
+                )
+                .as_bytes(),
+            ),
+        );
+        let preview = v.would_answer_inbound(&p, Time::from_millis(1_000_000));
+        let real = matches!(v.inbound(&mut p), DoorDecision::Allow);
+        assert_eq!(
+            preview, real,
+            "preview must match inbound for entry={entry}"
+        );
+        real
+    };
+
+    for entry in ["6280000000960", "080000000960", "+62 800-0000-0960"] {
+        assert!(
+            !answered(entry, "+6280000000960"),
+            "never_answer entry {entry} must match sender_phone +6280000000960"
+        );
+        assert!(
+            !answered(entry, "6280000000960"),
+            "never_answer entry {entry} must match sender_phone 6280000000960"
+        );
+    }
+
+    for entry in [
+        "",
+        "0960",
+        "0000960",
+        "08000000",
+        "08000000096",
+        "080000000961",
+        "880000000960",
+    ] {
+        assert!(
+            answered(entry, "6280000000960"),
+            "short/partial/different entry {entry:?} must not match 6280000000960"
+        );
+    }
+}
+
+#[test]
+fn would_answer_inbound_matches_inbound_for_owner_help_in_taken_over_chat() {
+    let place = PlaceId::new("wa:dm:6280000000960@s.whatsapp.net");
+    let now = Time::from_millis(1_000_000);
+    let make_owner_msg = |text: &str, from_me: bool, named: bool| {
+        let mut p = Percept::minimal(
+            ActorId::new("per_owner"),
+            place.clone(),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            now,
+            OpaquePayload::from_bytes(
+                format!(r#"{{"type":"text","from_me":{from_me},"text":"{text}"}}"#).as_bytes(),
+            ),
+        );
+        if named {
+            p.named = vec![ActorId::new("soul")];
+        }
+        p
+    };
+
+    for source in [
+        monoharness_valve::TakeoverSource::Explicit,
+        monoharness_valve::TakeoverSource::OwnerReply,
+    ] {
+        for (from_me, named) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut v = valve(false, None);
+            v.set_takeover(place.clone(), now, Some(15), source);
+            let mut help = make_owner_msg("/help", from_me, named);
+            let mut plain = make_owner_msg("halo", from_me, named);
+            let help_preview = v.would_answer_inbound(&help, now);
+            let plain_preview = v.would_answer_inbound(&plain, now);
+            let help_real = v.inbound(&mut help);
+            let plain_real = v.inbound(&mut plain);
+            assert_eq!(help_preview, plain_preview, "{source:?} {from_me} {named}");
+            assert_eq!(help_real, plain_real, "{source:?} {from_me} {named}");
+            assert_eq!(
+                help_preview,
+                matches!(help_real, DoorDecision::Allow),
+                "{source:?} {from_me} {named}"
+            );
+            let expected_allow =
+                !from_me && source == monoharness_valve::TakeoverSource::OwnerReply && named;
+            assert_eq!(
+                help_preview, expected_allow,
+                "{source:?} from_me={from_me} named={named}"
+            );
+        }
+    }
 }

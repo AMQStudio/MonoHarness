@@ -327,6 +327,34 @@ impl ActionSettlementTracker {
     }
 }
 
+/// How a connected body's `chat.speak` capability expects `reply_to_message_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyToKind {
+    String,
+    Integer,
+}
+
+pub(crate) fn reply_to_kind_of(desc: &CapabilityDescriptor) -> Option<ReplyToKind> {
+    if let Some(prop) = desc
+        .parameters
+        .as_ref()
+        .and_then(|p| p.pointer("/properties/reply_to_message_id"))
+    {
+        return Some(match prop.get("type").and_then(serde_json::Value::as_str) {
+            Some("integer" | "number") => ReplyToKind::Integer,
+            _ => ReplyToKind::String,
+        });
+    }
+    let d = desc.description.as_str();
+    if d.contains("\"reply_to_message_id\"?: int") || d.contains("\"reply_to_message_id\": int") {
+        Some(ReplyToKind::Integer)
+    } else if d.contains("reply_to_message_id") {
+        Some(ReplyToKind::String)
+    } else {
+        None
+    }
+}
+
 /// Live handle to a connected Waist-2 body over NDJSON transport.
 #[derive(Clone)]
 pub struct BodyConnection {
@@ -339,6 +367,7 @@ pub struct BodyConnection {
     /// Per capability, the JSON pointer to what it works on in its payload.
     resources: BTreeMap<String, String>,
     outbound_tx: mpsc::Sender<String>,
+    close_writer: tokio::sync::watch::Sender<bool>,
     pending_rpcs: PendingRpcMap,
     next_rpc_id: Arc<AtomicI64>,
     alive: Arc<AtomicBool>,
@@ -481,6 +510,7 @@ impl BodyConnection {
             };
         }
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.close_writer.send(true);
     }
 }
 
@@ -550,6 +580,20 @@ pub(crate) struct ActionProvenance {
     pub is_handed_for_owner: bool,
 }
 
+/// Kernel-verified origin of a dispatched action, used to route and bound
+/// `bg_job_completed` percepts regardless of client/model-supplied fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct BackgroundOrigin {
+    body_id: BodyId,
+    action_id: ActionId,
+    #[serde(default)]
+    soul_id: Option<String>,
+    #[serde(default)]
+    place: Option<String>,
+    #[serde(default)]
+    audience: Vec<String>,
+}
+
 #[derive(Default)]
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
@@ -571,10 +615,14 @@ struct RouterState {
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
-    background_origins: VecDeque<(BodyId, ActionId, Option<String>)>,
+    background_origins: VecDeque<BackgroundOrigin>,
     /// Optional persistence path so background completion correlation survives a
     /// gateway/server restart while the plugin job is still running.
     background_origins_path: Option<std::path::PathBuf>,
+    /// Group or channel places seen from connected apps (including non-standard place ids).
+    group_places: BTreeSet<String>,
+    /// Private-chat `(body_id, raw_account_id)` senders seen per place.
+    place_senders: BTreeMap<String, Vec<(BodyId, String)>>,
     /// The plugin each body belongs to.
     body_plugins: BTreeMap<BodyId, String>,
     /// What each body calls its actions' place when no context is set, by language.
@@ -827,18 +875,7 @@ fn persist_background_origins(st: &RouterState) {
     let Some(path) = &st.background_origins_path else {
         return;
     };
-    let entries: Vec<(String, String, Option<String>)> = st
-        .background_origins
-        .iter()
-        .map(|(body, action, soul)| {
-            (
-                body.as_str().to_owned(),
-                action.as_str().to_owned(),
-                soul.clone(),
-            )
-        })
-        .collect();
-    let Ok(json) = serde_json::to_string(&entries) else {
+    let Ok(json) = serde_json::to_string(&st.background_origins) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -851,19 +888,34 @@ fn persist_background_origins(st: &RouterState) {
 }
 
 /// A message that names nobody, with the assistant that its app is linked to; `None` is the main one.
-pub(crate) type Unaddressed = (Option<String>, monoharness_protocol::Percept);
+pub(crate) type Unaddressed = (
+    Option<String>,
+    monoharness_protocol::Percept,
+    Option<tokio::sync::oneshot::Sender<Result<crate::TurnOutcome, crate::GatewayError>>>,
+);
 
 /// Receipts settled for a crashed/disconnected body with their origin souls.
 type CrashedSettlements = Vec<(Receipt, Option<String>)>;
 
 /// Parses the soul binding recorded in a per-soul instance body id `"{plugin}@{soul}"`.
-fn soul_binding_of(body_id: &BodyId) -> Option<String> {
+pub(crate) fn soul_binding_of(body_id: &BodyId) -> Option<String> {
     let raw = body_id.as_str();
     let (plugin, soul) = raw.split_once('@')?;
     if plugin.is_empty() || soul.is_empty() || soul.contains('@') {
         return None;
     }
     Some(soul.to_owned())
+}
+
+/// Metadata about a connected body/app used to resolve accounts without hardcoding plugin ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownApp {
+    pub body_id: BodyId,
+    pub plugin_id: Option<String>,
+    pub display_name: Option<String>,
+    pub soul_id: Option<String>,
+    pub schemes: Vec<String>,
+    pub is_messaging: bool,
 }
 
 impl BodyRouter {
@@ -921,10 +973,9 @@ impl BodyRouter {
     pub fn set_background_origins_path(&self, path: std::path::PathBuf) {
         let mut st = self.inner.lock_unpoisoned("router lock");
         if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(entries) = serde_json::from_str::<Vec<(String, String, Option<String>)>>(&raw)
+            && let Ok(loaded) = serde_json::from_str::<Vec<BackgroundOrigin>>(&raw)
         {
-            for (body, action, soul) in entries {
-                let origin = (BodyId::new(body), ActionId::new(action), soul);
+            for origin in loaded {
                 if !st.background_origins.contains(&origin) {
                     st.background_origins.push_back(origin);
                 }
@@ -983,6 +1034,19 @@ impl BodyRouter {
     ) {
         let mut state = self.inner.lock_unpoisoned("router lock");
         state.looks.remember(plugin_id, look);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_external_app_for_test(&self, plugin_id: &str, app: &str) {
+        let mut state = self.inner.lock_unpoisoned("router lock");
+        state.looks.remember(
+            plugin_id,
+            crate::plugin_looks::PluginLook {
+                app: Some(app.to_owned()),
+                ..Default::default()
+            },
+        );
+        state.switched_on.insert((plugin_id.to_owned(), None));
     }
 
     /// Keeps the settings that plugin `plugin_id` has, so that they have names before it first runs.
@@ -1438,6 +1502,81 @@ impl BodyRouter {
         matched.cloned()
     }
 
+    /// Records a place as a multi-person group or channel chat.
+    pub(crate) fn note_group_place(&self, place: &str) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .group_places
+            .insert(place.to_owned());
+    }
+
+    /// Snapshot of known group/channel places seen on connected apps.
+    #[must_use]
+    pub(crate) fn group_places_snapshot(&self) -> BTreeSet<String> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .group_places
+            .clone()
+    }
+
+    /// Snapshot of private-chat `(body_id, raw_account_id)` senders seen per place.
+    #[must_use]
+    pub(crate) fn place_senders_snapshot(&self) -> BTreeMap<String, Vec<(BodyId, String)>> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .place_senders
+            .clone()
+    }
+
+    /// Returns the wired identity resolver seam, if any.
+    #[must_use]
+    pub(crate) fn identity_seam(&self) -> Option<Arc<crate::identity::IdentityResolver>> {
+        self.seams.identity.clone()
+    }
+
+    /// Returns metadata for all currently connected bodies, sorted by body id.
+    #[must_use]
+    pub fn known_apps(&self) -> Vec<KnownApp> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        st.bodies
+            .values()
+            .map(|conn| {
+                let mut schemes = Vec::new();
+                for place in &conn.places {
+                    if let Some((prefix, _)) = place.as_str().split_once(':')
+                        && crate::concierge::chats::is_connected_app(&format!("{prefix}:"))
+                        && !schemes.iter().any(|s: &String| s == prefix)
+                    {
+                        schemes.push(prefix.to_owned());
+                    }
+                }
+                let is_messaging = !schemes.is_empty()
+                    || conn
+                        .capabilities()
+                        .iter()
+                        .any(|c| c.id.as_str() == "chat.speak");
+                let plugin_id = st.body_plugins.get(&conn.body_id).cloned();
+                let look_name = plugin_id
+                    .as_deref()
+                    .and_then(|pid| st.looks.of(pid))
+                    .and_then(|l| l.name.clone());
+                let display_name = st
+                    .body_display_names
+                    .get(&conn.body_id)
+                    .cloned()
+                    .or(look_name);
+                KnownApp {
+                    body_id: conn.body_id.clone(),
+                    plugin_id,
+                    display_name,
+                    soul_id: st.body_soul.get(&conn.body_id).cloned(),
+                    schemes,
+                    is_messaging,
+                }
+            })
+            .collect()
+    }
+
     /// Returns declared `display_name` metadata (`_meta.display_name` from `body/discover`)
     /// keyed by [`BodyId`].
     #[must_use]
@@ -1671,6 +1810,19 @@ impl BodyRouter {
         turn_id: Option<String>,
         on_behalf: Option<OnBehalf>,
     ) {
+        self.spawn_dispatch_action_in_place(action, soul_id, turn_id, None, on_behalf);
+    }
+
+    /// Like [`Self::spawn_dispatch_action`], also carrying the verified conversation `place`
+    /// so bodies and background completions never trust model-supplied origin fields.
+    pub fn spawn_dispatch_action_in_place(
+        &self,
+        action: Action,
+        soul_id: Option<String>,
+        turn_id: Option<String>,
+        origin_place: Option<String>,
+        on_behalf: Option<OnBehalf>,
+    ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
@@ -1678,7 +1830,14 @@ impl BodyRouter {
         let ticket = self.enter(&action, holder.or(soul_id.as_deref()));
         tokio::spawn(async move {
             router
-                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, on_behalf, ticket)
+                .dispatch_in_turn(
+                    action,
+                    soul_id.as_deref(),
+                    turn_id,
+                    origin_place,
+                    on_behalf,
+                    ticket,
+                )
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1698,8 +1857,8 @@ impl BodyRouter {
                     st.background_origins
                         .iter()
                         .rev()
-                        .find(|(_, id, _)| id == &action_id)
-                        .map(|(body_id, _, _)| body_id)
+                        .find(|o| o.action_id == action_id)
+                        .map(|o| &o.body_id)
                 })
                 .and_then(|body_id| st.bodies.get(body_id))
                 .cloned()
@@ -2135,6 +2294,18 @@ impl BodyRouter {
             .is_some()
     }
 
+    /// Returns how the body serving `chat.speak` at `place` accepts `reply_to_message_id`,
+    /// or `None` when it does not declare quote-reply support.
+    #[must_use]
+    pub fn reply_to_kind(&self, soul_id: Option<&str>, place: &PlaceId) -> Option<ReplyToKind> {
+        let (conn, _) = self.find_body_for_place(soul_id, place, "chat.speak")?;
+        let desc = conn
+            .capabilities()
+            .iter()
+            .find(|c| c.id.as_str() == "chat.speak")?;
+        reply_to_kind_of(desc)
+    }
+
     /// Sends a plain-text `chat.speak` message directly to the live connected body that owns
     /// `place`, returning its settled [`Receipt`] (`Ok(None)` when no live body owns `place`).
     pub async fn send_chat_speak_to_place(
@@ -2280,7 +2451,7 @@ impl BodyRouter {
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let ticket = self.enter(&action, soul_id);
-        self.dispatch_in_turn(action, soul_id, None, None, ticket)
+        self.dispatch_in_turn(action, soul_id, None, None, None, ticket)
             .await;
     }
 
@@ -2289,6 +2460,7 @@ impl BodyRouter {
         mut action: Action,
         soul_id: Option<&str>,
         turn_id: Option<String>,
+        origin_place: Option<String>,
         on_behalf: Option<OnBehalf>,
         mut ticket: turnstile::Ticket,
     ) {
@@ -2514,16 +2686,26 @@ impl BodyRouter {
         };
 
         let body_id = conn.body_id().clone();
+        let origin_place_clean = origin_place
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
         {
-            // Record the authenticated body + originating soul for every dispatched
-            // action so background completions correlate for web and non-web turns
-            // alike (client-supplied place/audience never decide continuation).
+            // Record the authenticated body, soul, conversation place, and audience
+            // for every dispatched action so background completions correlate and stay
+            // confined to the originating conversation (never client/model-supplied).
             let mut state = self.inner.lock_unpoisoned("router lock");
-            let origin = (
-                body_id.clone(),
-                action.action_id.clone(),
-                soul_id.map(str::to_owned),
-            );
+            let origin = BackgroundOrigin {
+                body_id: body_id.clone(),
+                action_id: action.action_id.clone(),
+                soul_id: soul_id.map(str::to_owned),
+                place: origin_place_clean.clone(),
+                audience: action
+                    .audience
+                    .members
+                    .iter()
+                    .map(|a| a.as_str().to_owned())
+                    .collect(),
+            };
             if !state.background_origins.contains(&origin) {
                 state.background_origins.push_back(origin);
                 if state.background_origins.len() > 1024 {
@@ -2558,6 +2740,18 @@ impl BodyRouter {
         if let Some(turn_id) = turn_id {
             let turn_id = monoharness_protocol::MetaValue::String(turn_id);
             headers.meta.insert("task_id".to_owned(), turn_id);
+        }
+        if let Some(sid) = soul_id.filter(|s| !s.trim().is_empty()) {
+            headers.meta.insert(
+                "soul_id".to_owned(),
+                monoharness_protocol::MetaValue::String(sid.to_owned()),
+            );
+        }
+        if let Some(place) = origin_place_clean {
+            headers.meta.insert(
+                "conversation_place".to_owned(),
+                monoharness_protocol::MetaValue::String(place),
+            );
         }
         if let Some(on) = on_behalf {
             let person = monoharness_protocol::MetaValue::String(on.person.as_str().to_owned());
@@ -3111,6 +3305,7 @@ mod tests {
             concurrent: false,
             resources: BTreeMap::new(),
             outbound_tx: mpsc::channel(1).0,
+            close_writer: tokio::sync::watch::channel(false).0,
             pending_rpcs: PendingRpcMap::default(),
             next_rpc_id: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
@@ -3183,5 +3378,89 @@ mod tests {
         }
         assert_eq!(notes.get(&ActionId::new("1")), None);
         assert_eq!(notes.remove(&ActionId::new("3")), Some(3));
+    }
+
+    #[tokio::test]
+    async fn body_shutdown_closes_writer_after_reply() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (gw_read, mut body_write) = tokio::io::duplex(4096);
+        let (body_read, gw_write) = tokio::io::duplex(4096);
+
+        let body_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(body_read);
+            let mut line = String::new();
+            let mut saw_shutdown = false;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.expect("body read");
+                if n == 0 {
+                    return saw_shutdown;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+                if req["method"] == "body/shutdown" {
+                    saw_shutdown = true;
+                }
+                let reply = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": { "accepted": true },
+                });
+                body_write
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .expect("body write");
+                body_write.flush().await.expect("body flush");
+            }
+        });
+
+        let (outbound_tx, outbound_rx) = mpsc::channel::<String>(4);
+        let (close_writer, close_rx) = tokio::sync::watch::channel(false);
+        let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let next_rpc_id = Arc::new(AtomicI64::new(1));
+        connect::spawn_ndjson_writer(gw_write, outbound_rx, Arc::clone(&alive), close_rx);
+
+        let pending_r = Arc::clone(&pending_rpcs);
+        let reader_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(gw_read);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.expect("gw read") > 0 {
+                let resp: monoharness_protocol::Waist2Response<serde_json::Value> =
+                    serde_json::from_str(line.trim()).expect("resp json");
+                if let Some(monoharness_protocol::RpcId::Int(id)) = resp.id
+                    && let Some(tx) = pending_r
+                        .lock_unpoisoned("pending")
+                        .remove(&RpcKey::Int(id))
+                {
+                    let _ = tx.send(Ok(resp.result.unwrap_or(serde_json::Value::Null)));
+                }
+                line.clear();
+            }
+        });
+
+        let conn = BodyConnection {
+            body_id: BodyId::new("test-body"),
+            run_nonce: 1,
+            places: Vec::new(),
+            capabilities: Vec::new(),
+            concurrent: false,
+            resources: BTreeMap::new(),
+            outbound_tx,
+            close_writer,
+            pending_rpcs,
+            next_rpc_id,
+            alive,
+        };
+        let clock = crate::SystemClock;
+        conn.shutdown(Some("test".to_owned()), 1_000, &clock).await;
+
+        let saw_shutdown = tokio::time::timeout(std::time::Duration::from_secs(1), body_task)
+            .await
+            .expect("writer half must reach EOF right after body/shutdown reply")
+            .expect("body task join");
+        assert!(saw_shutdown);
+        drop(conn);
+        reader_task.abort();
     }
 }

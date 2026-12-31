@@ -927,6 +927,14 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
 /// Starts the app in the browser and signs its owner in: the process, its port and the cookies.
 #[cfg(unix)]
 pub fn start_web_signed_in(cfg_path: &Path) -> (std::process::Child, u16, String) {
+    start_web_signed_in_with_env(cfg_path, &[])
+}
+
+#[cfg(unix)]
+fn start_web_signed_in_with_env(
+    cfg_path: &Path,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+) -> (std::process::Child, u16, String) {
     use std::io::Write;
     use std::net::TcpStream;
 
@@ -935,19 +943,21 @@ pub fn start_web_signed_in(cfg_path: &Path) -> (std::process::Child, u16, String
         l.local_addr().expect("addr").port()
     };
 
-    let mut child = Command::new(monoharness_bin())
-        .args([
-            "--config",
-            cfg_path.to_str().unwrap(),
-            "web",
-            "--no-open",
-            "--port",
-            &port.to_string(),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn monoharness web");
+    let mut cmd = Command::new(monoharness_bin());
+    cmd.args([
+        "--config",
+        cfg_path.to_str().unwrap(),
+        "web",
+        "--no-open",
+        "--port",
+        &port.to_string(),
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn monoharness web");
 
     let mut boot_url = String::new();
     let mut reader = BufReader::new(child.stdout.as_mut().expect("stdout"));
@@ -1063,16 +1073,15 @@ fn cli_web_goes_on_after_a_warning_on_stderr() {
 }
 
 #[cfg(unix)]
-#[test]
-fn cli_web_exits_on_sigterm_with_open_event_stream() {
+fn wait_for_sigterm_exit_with_sse(
+    child: &mut std::process::Child,
+    port: u16,
+    cookies: &str,
+    limit: Duration,
+) -> Option<std::process::ExitStatus> {
     use std::io::Write;
     use std::net::TcpStream;
 
-    let tmp = TempDir::new().expect("tempdir");
-    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
-    let (mut child, port, cookies) = start_web_signed_in(&cfg_path);
-
-    // Open the SSE event stream and keep it held open.
     let mut sse = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
     sse.set_read_timeout(Some(Duration::from_secs(5))).ok();
     write!(
@@ -1095,7 +1104,6 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
     }
     assert!(saw_ready, "expected SSE stream ready event");
 
-    // Send SIGTERM while the SSE stream is still held open and verify exit within 5 seconds.
     let pid = child.id().to_string();
     let started = Instant::now();
     let kill_status = Command::new("kill")
@@ -1104,7 +1112,7 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
         .expect("send SIGTERM");
     assert!(kill_status.success(), "kill -TERM failed");
 
-    let deadline = started + Duration::from_secs(5);
+    let deadline = started + limit;
     let exited = loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
             break Some(status);
@@ -1112,12 +1120,147 @@ fn cli_web_exits_on_sigterm_with_open_event_stream() {
         if Instant::now() >= deadline {
             break None;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(25));
     };
     if exited.is_none() {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("monoharness web did not exit within 5s of SIGTERM while SSE stream was open");
     }
     drop(sse_buf);
+    exited
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_web_exits_on_sigterm_with_open_event_stream() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
+    let (mut child, port, cookies) = start_web_signed_in(&cfg_path);
+    let exited = wait_for_sigterm_exit_with_sse(&mut child, port, &cookies, Duration::from_secs(5));
+    assert!(
+        exited.is_some(),
+        "monoharness web did not exit within 5s of SIGTERM while SSE stream was open"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn builtin_workspace_exits_after_body_shutdown_without_closing_stdin() {
+    use std::io::Write;
+
+    let mut child = Command::new(monoharness_bin())
+        .arg("__builtin-workspace")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn __builtin-workspace");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "body/shutdown",
+        "params": {
+            "headers": {
+                "idempotency_key": "shutdown-regression-1",
+                "protocol_version": { "major": 1, "minor": 0 }
+            },
+            "body_id": "plugin-workspace",
+            "reason": "test"
+        }
+    });
+    writeln!(stdin, "{req}").expect("write body/shutdown");
+    stdin.flush().expect("flush body/shutdown");
+
+    let mut reply_line = String::new();
+    let n = stdout.read_line(&mut reply_line).expect("read reply");
+    assert!(n > 0, "expected JSON-RPC reply to body/shutdown");
+    let reply: Value = serde_json::from_str(&reply_line).expect("parse reply");
+    assert_eq!(reply["result"]["accepted"], true, "reply={reply}");
+
+    // Keep stdin open on purpose: the workspace plugin must exit by itself after replying.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let exited = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    drop(stdin);
+    if exited.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let status = exited.expect("__builtin-workspace did not exit within 1s of body/shutdown");
+    assert!(status.success(), "unexpected exit status: {status}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_web_exits_promptly_on_sigterm_while_embedder_loads() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cache_dir = tmp.path().join("cache");
+    let model_dir = cache_dir.join("monoharness").join("embeddinggemma-2");
+    fs::create_dir_all(&model_dir).expect("model dir");
+
+    // Isolate from the machine's model cache: build a fake libonnxruntime.so whose constructor
+    // marks that spawn_blocking(LocalGemma::load) has started and then stalls for 5 seconds.
+    let marker = tmp.path().join("embedder-loading.marker");
+    let stub_c = tmp.path().join("stub_ort.c");
+    fs::write(
+        &stub_c,
+        r#"#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((constructor)) static void stall_for_test(void) {
+    const char *m = getenv("MONOHARNESS_TEST_STALL_MARKER");
+    if (m) {
+        int fd = open(m, O_CREAT | O_WRONLY, 0600);
+        if (fd >= 0) close(fd);
+    }
+    sleep(5);
+}
+"#,
+    )
+    .expect("write stub_ort.c");
+    let cc_status = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(model_dir.join("libonnxruntime.so"))
+        .arg(&stub_c)
+        .status()
+        .expect("compile stub libonnxruntime.so");
+    assert!(cc_status.success(), "cc failed: {cc_status}");
+    for name in ["tokenizer.json", "model_q4.onnx", "model_q4.onnx_data"] {
+        fs::write(model_dir.join(name), []).expect("write placeholder file");
+    }
+
+    let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
+    let (mut child, port, cookies) = start_web_signed_in_with_env(
+        &cfg_path,
+        &[
+            ("XDG_CACHE_HOME", cache_dir.as_os_str()),
+            ("MONOHARNESS_TEST_STALL_MARKER", marker.as_os_str()),
+        ],
+    );
+
+    let marker_deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() && Instant::now() < marker_deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        marker.exists(),
+        "expected stub libonnxruntime.so constructor to run during startup"
+    );
+
+    // Must exit promptly without waiting for the 5s blocking embedder load (or 2s STOP_GRACE).
+    let exited = wait_for_sigterm_exit_with_sse(&mut child, port, &cookies, Duration::from_secs(2));
+    assert!(
+        exited.is_some(),
+        "monoharness web did not exit within 2s of SIGTERM while embedder load was blocked"
+    );
 }

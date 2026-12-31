@@ -58,9 +58,13 @@ function patchChat(s: State, place: string, patch: Partial<Conversation>): Pick<
   return { conversations: s.conversations.map((c) => (c.place === place ? { ...c, ...patch } : c)) };
 }
 
+function plainPreview(text: string): string {
+  return text.replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
 /** The last thing said, as the list shows it. */
 function lineOf(messages: readonly UiMessage[]): string {
-  return (messages.findLast((m) => m.role === "assistant" && m.text)?.text ?? "").replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return plainPreview(messages.findLast((m) => m.role === "assistant" && m.text)?.text ?? "");
 }
 
 const channelId = (place: string) => place.replace(/^web:ch-/, "");
@@ -71,12 +75,27 @@ function nextMsgId(prefix: "user" | "assistant"): string {
   return `${prefix}-${msgSeq}-${Date.now()}`;
 }
 const abortControllersByPlace = new Map<string, AbortController>();
+const openTurnIdsByPlace = new Map<string, Set<string>>();
 const cancelledPlaces = new Set<string>();
 /** How long Stop waits for the server to end the turn on its own stream. */
 const STOP_GRACE_MS = 1000;
 /** Latest assistant snapshot per place, so a stream keeps patching its own
  * bubble even while the user is viewing another chat (#7). */
 const placeAssistantCache = new Map<string, UiMessage>();
+const turnAssistantCache = new Map<string, UiMessage>();
+
+function noteOpenTurnForPlace(place: string, turnId: string) {
+  let set = openTurnIdsByPlace.get(place);
+  if (!set) { set = new Set(); openTurnIdsByPlace.set(place, set); }
+  set.add(turnId);
+}
+function dropOpenTurnForPlace(place: string, turnId: string) {
+  const set = openTurnIdsByPlace.get(place);
+  if (!set) return false;
+  set.delete(turnId);
+  if (set.size === 0) { openTurnIdsByPlace.delete(place); return false; }
+  return true;
+}
 
 function messagesForPlace(
   s: Pick<State, "messagesByPlace" | "activePlace" | "messages">,
@@ -358,6 +377,7 @@ async function consumeChatStream(
   get: () => State,
   startedMs = Date.now(),
   reattachAttempts = 2,
+  userId?: string,
 ) {
   const controller = new AbortController();
   abortControllersByPlace.set(place, controller);
@@ -373,10 +393,11 @@ async function consumeChatStream(
     set((s) => {
       const placeMsgs = messagesForPlace(s, place);
       const existingIdx = placeMsgs.findIndex(isThisTurn);
-      const base = existingIdx >= 0 ? placeMsgs[existingIdx] : placeAssistantCache.get(place);
+      const base = existingIdx >= 0 ? placeMsgs[existingIdx] : (turnId ? turnAssistantCache.get(turnId) : undefined) ?? placeAssistantCache.get(place);
       if (!base) return {};
       const updated: UiMessage = { ...base, ...(typeof patch === "function" ? patch(base) : patch) };
       placeAssistantCache.set(place, updated);
+      if (turnId) turnAssistantCache.set(turnId, updated);
       const nextForPlace = existingIdx >= 0
         ? placeMsgs.map((m, i) => (i === existingIdx ? updated : m))
         : [...placeMsgs, updated];
@@ -386,11 +407,11 @@ async function consumeChatStream(
       };
     });
   const getAssistantMsg = (): UiMessage | undefined =>
-    messagesForPlace(get(), place).find(isThisTurn) ?? placeAssistantCache.get(place);
+    messagesForPlace(get(), place).find(isThisTurn) ?? (turnId ? turnAssistantCache.get(turnId) : undefined) ?? placeAssistantCache.get(place);
 
   const startMsg = getAssistantMsg();
   turnId = startMsg?.turn_id;
-  if (turnId) openTurnStreams.add(turnId);
+  if (turnId) { openTurnStreams.add(turnId); noteOpenTurnForPlace(place, turnId); }
   const followed = turnId ? turnViews.get(turnId) : undefined;
   let view: TurnView = followed
     || (startMsg?.events && startMsg.events.length > 0 ? foldTurn(startMsg.events) : undefined)
@@ -490,10 +511,17 @@ async function consumeChatStream(
         const { message_id } = env.ev;
         routing = true;
         // The answer comes as a turn of its own; the place that was kept for it goes.
-        set((s) => patchPlaceMessagesState(s, place, (msgs) => {
-          const asked = msgs.findLastIndex((m) => m.role === "user");
-          return msgs.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]));
-        }));
+        set((s) => {
+          const msgs = messagesForPlace(s, place);
+          const asked = userId ? msgs.findIndex((m) => m.id === userId) : msgs.findLastIndex((m) => m.role === "user");
+          const askedMsg = asked >= 0 ? msgs[asked] : undefined;
+          const preview = askedMsg ? plainPreview(askedMsg.text) : "";
+          return {
+            ...patchPlaceMessagesState(s, place, (cur) =>
+              cur.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]))),
+            ...(preview ? patchChat(s, place, { last_message: { text: preview, from: "person", timestamp_ms: askedMsg?.sent_at ?? Date.now() } }) : {}),
+          };
+        });
         placeAssistantCache.delete(place);
         break;
       }
@@ -502,6 +530,19 @@ async function consumeChatStream(
         if (!turnId) {
           turnId = env.turn_id;
           openTurnStreams.add(turnId);
+          noteOpenTurnForPlace(place, turnId);
+          if (!getAssistantMsg()) {
+            const seeded: UiMessage = {
+              id: assistantId,
+              role: "assistant",
+              text: "",
+              turn_id: turnId,
+              pending: true,
+              started_at: new Date().toISOString(),
+            };
+            placeAssistantCache.set(place, seeded);
+            turnAssistantCache.set(turnId, seeded);
+          }
           if (pageAsleep()) restStreams(get);
         }
       }
@@ -523,7 +564,10 @@ async function consumeChatStream(
       dropJoined();
       render();
       waited ||= view.status === "requires_action";
-      if (waited && view.status !== "requires_action") set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn)));
+      const isChannelTurn = chatAt(get(), place)?.kind === "channel";
+      if ((waited && view.status !== "requires_action") || (isChannelTurn && isTerminalStatus(view.status))) {
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn, isChannelTurn)));
+      }
       set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
         // Parked: the stream stays open; only the composer unlocks. A job in the background is still work.
@@ -588,20 +632,27 @@ async function consumeChatStream(
       recentlyFinishedStreamAt.set(place, finishedMs);
       patchAssistant({ finished_at: new Date(finishedMs).toISOString(), duration_ms: Math.max(0, finishedMs - startedMs) });
     }
+    let othersOpen = false;
     if (turnId) {
       openTurnStreams.delete(turnId);
+      othersOpen = dropOpenTurnForPlace(place, turnId);
+      turnAssistantCache.delete(turnId);
       if (terminal || cancelledByUser) turnViews.delete(turnId);
+    }
+    if (!reconnecting && !parked && placeAssistantCache.get(place)?.id === assistantId) {
+      placeAssistantCache.delete(place);
     }
     set((s) => {
       const nextProcessing = { ...s.processingPlaces };
-      if (!reconnecting) delete nextProcessing[place];
+      if (!reconnecting && !othersOpen) delete nextProcessing[place];
       const nextStreaming = { ...s.streamingByPlace };
-      delete nextStreaming[place];
+      if (!othersOpen) delete nextStreaming[place];
+      const lastText = lineOf(messagesForPlace(s, place));
       return {
         streamingByPlace: nextStreaming,
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
-        ...patchChat(s, place, { last_message: { text: lineOf(messagesForPlace(s, place)), from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }),
+        ...(!routing && lastText ? patchChat(s, place, { last_message: { text: lastText, from: chatAt(s, place)?.main ?? "", timestamp_ms: finishedMs } }) : {}),
         ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parked
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
@@ -654,9 +705,9 @@ async function consumeChatStream(
 }
 
 /** When people wrote something else while its turn waited, an answer is news: it goes last of what was said and quotes the question. */
-export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean): UiMessage[] {
+export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean, includeJoining = false): UiMessage[] {
   const at = messages.findIndex(isAnswer);
-  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && !m.joining)) return messages;
+  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && (includeJoining || !m.joining))) return messages;
   const question = messages.slice(0, at).findLast((m) => m.role === "user");
   const answer = messages[at].reply_to || !question ? messages[at]
     : { ...messages[at], reply_to: { id: question.id, from: "person", text: question.text.slice(0, 200) } };
@@ -687,7 +738,9 @@ async function sendToOpenTurn(
 ) {
   const id = nextMsgId("user");
   const controller = new AbortController();
-  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
+  const chat = chatAt(get(), place);
+  const choosingInChannel = chat?.kind === "channel" && chat.director !== "off";
+  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(choosingInChannel ? { route: null } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
   const settle = (keep: boolean) => set((s) => patchPlaceMessagesState(s, place, (msgs) =>
     msgs.flatMap((m) => (m.id !== id ? [m] : keep ? [{ ...m, joining: undefined }] : []))));
   const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...(to ? { to } : {}), ...(replyTo ? { reply_to: replyTo.id } : {}), ...nextTurnModel(get()) }, controller.signal);
@@ -700,7 +753,11 @@ async function sendToOpenTurn(
       if (next.value.ev.type === "route_pending") {
         // In a channel, it is first decided whom the message is for; the answers come by themselves.
         const { message_id } = next.value.ev;
-        set((s) => patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))));
+        const preview = plainPreview(text);
+        set((s) => ({
+          ...patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, id: message_id, route: null, joining: undefined } : m))),
+          ...(preview ? patchChat(s, place, { last_message: { text: preview, from: "person", timestamp_ms: Date.now() } }) : {}),
+        }));
         return;
       }
       waited.push(next.value);
@@ -744,6 +801,7 @@ async function streamAssistantTurn(
   body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; reply_to?: string; replaces_turn?: string },
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
+  userId?: string,
 ) {
   return consumeChatStream(
     place,
@@ -751,6 +809,9 @@ async function streamAssistantTurn(
     (signal) => api.streamChat(place, body, signal),
     set,
     get,
+    undefined,
+    undefined,
+    userId,
   );
 }
 
@@ -782,11 +843,17 @@ async function reattachActiveTurn(
   get: () => State,
   reattachAttempts = 2,
 ) {
-  if (typeof api.streamTurn !== "function" || openTurnStreams.has(turn.turn_id) || selectIsPlaceStreaming(get(), turn.place)) return;
+  const isChannel = chatAt(get(), turn.place)?.kind === "channel";
+  if (typeof api.streamTurn !== "function" || openTurnStreams.has(turn.turn_id) || (!isChannel && selectIsPlaceStreaming(get(), turn.place))) return;
   let skipped = false;
   let assistantId = `turn-${turn.turn_id}`;
   set((s) => {
     if (s.activePlace !== turn.place) {
+      skipped = true;
+      return {};
+    }
+    const cached = placeAssistantCache.get(turn.place);
+    if (cached && cached.pending && !cached.turn_id && (!cached.soul_id || cached.soul_id === turn.soul_id)) {
       skipped = true;
       return {};
     }
@@ -795,11 +862,13 @@ async function reattachActiveTurn(
     if (original) {
       assistantId = original.id;
       placeAssistantCache.set(turn.place, original);
+      turnAssistantCache.set(turn.turn_id, original);
       return streamingPatchFor(s, turn.place, turn.status !== "requires_action");
     }
     const nextAssistant: UiMessage = {
       id: assistantId,
       role: "assistant",
+      soul_id: turn.soul_id,
       text: "",
       turn_id: turn.turn_id,
       status: turn.status,
@@ -807,6 +876,7 @@ async function reattachActiveTurn(
       started_at: new Date(turn.started_at_ms || Date.now()).toISOString(),
     };
     placeAssistantCache.set(turn.place, nextAssistant);
+    turnAssistantCache.set(turn.turn_id, nextAssistant);
     return {
       ...patchPlaceMessagesState(s, turn.place, (messages) => [...messages, nextAssistant]),
       ...(turn.status === "requires_action"
@@ -1166,7 +1236,13 @@ export const useStore = create<State>((set, get) => ({
       if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
       if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
       if (evType === "message_changed") {
-        rereadMessages(String(ev.place), set, get);
+        const changedPlace = String(ev.place);
+        if (ev.route && ev.message_id !== undefined) {
+          const msgId = String(ev.message_id);
+          set((s) => patchPlaceMessagesState(s, changedPlace, (msgs) =>
+            msgs.map((m) => (m.id === msgId ? { ...m, route: ev.route as UiMessage["route"] } : m))));
+        }
+        rereadMessages(changedPlace, set, get);
         if (get().activePlace !== ev.place) void get().loadConversations();
       }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
@@ -1207,14 +1283,15 @@ export const useStore = create<State>((set, get) => ({
         if (isTurnStart || isReply) lastReplyText.set(evPlace, isReply && typeof ev.text === "string" ? ev.text.trim() : "");
         const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
         if (isTurnStart) {
+          const isChannel = chatAt(get(), evPlace)?.kind === "channel";
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
-          if (Date.now() - lastFinished > 2000) {
+          if (isChannel || Date.now() - lastFinished > 2000) {
             set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
-            if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && typeof api.getActiveTurns === "function") {
+            if (get().activePlace === evPlace && (isChannel || !selectIsPlaceStreaming(get(), evPlace)) && typeof api.getActiveTurns === "function") {
               void api.getActiveTurns().then((turns) => {
                 const running = turns.find((t) => isActiveTurn(t) && t.place === evPlace &&
                   (typeof ev.turn_id !== "string" || t.turn_id === ev.turn_id));
-                if (running && get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace)) {
+                if (running && get().activePlace === evPlace && (isChannel || !selectIsPlaceStreaming(get(), evPlace))) {
                   void reattachActiveTurn(running, set, get);
                 }
               }).catch(() => undefined);
@@ -1224,7 +1301,7 @@ export const useStore = create<State>((set, get) => ({
           const nowMs = Date.now();
           set((s) => {
             const nextProc = { ...s.processingPlaces };
-            if (isTurnDone) delete nextProc[evPlace];
+            if (isTurnDone && !openTurnIdsByPlace.has(evPlace)) delete nextProc[evPlace];
             return {
               processingPlaces: nextProc,
               ...(isPromise && s.activePlace !== evPlace
@@ -1476,10 +1553,18 @@ export const useStore = create<State>((set, get) => ({
       const soul = await api.createSoul(body);
       set((s) => ({ souls: [...s.souls, soul] }));
       await get().loadConversations();
-      return soul;
+      return { soul };
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Create failed");
-      return null;
+      const t = DICTS[get().resolvedLocale];
+      const code = e && typeof e === "object" && "code" in e ? String((e as { code?: unknown }).code ?? "") : "";
+      const raw = e instanceof Error ? e.message : "";
+      const error =
+        code === "MAX_SOULS_REACHED" || raw.includes("MAX_SOULS_REACHED") || raw.toLowerCase().includes("maximum of 8 assistants")
+          ? t.errMaxSoulsReached
+          : code === "SOUL_CREATE_RATE_LIMITED" || raw.includes("SOUL_CREATE_RATE_LIMITED") || raw.toLowerCase().includes("rate limit")
+            ? t.errSoulCreateRateLimited
+            : raw || t.errorGeneric;
+      return { soul: null, error };
     }
   },
 
@@ -1545,7 +1630,7 @@ export const useStore = create<State>((set, get) => ({
 
   deleteSession: async (place, options) => {
     try {
-      await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place)) : api.deleteSession(place, options));
+      await (chatAt(get(), place)?.kind === "channel" ? api.deleteChannel(channelId(place), options) : api.deleteSession(place, options));
       const wasOpen = get().activePlace === place;
       leaveAnswer(place);
       set((s) => {
@@ -1637,7 +1722,7 @@ export const useStore = create<State>((set, get) => ({
     const [request] = requestsOf(approvals, place);
     if (request) {
       await get().resolveApproval(request.id, "denied", trimmed);
-    } else if (place && abortControllersByPlace.has(place)) {
+    } else if (place && (abortControllersByPlace.has(place) || selectIsPlaceStreaming(get(), place))) {
       set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
       await sendToOpenTurn(place, trimmed, pending.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
     } else {
@@ -1668,6 +1753,8 @@ export const useStore = create<State>((set, get) => ({
     if (!opts?.place) set((s) => ({ ...withoutPending(s, pending), aim: null, replyTo: null }));
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
+    const chat = chatAt(get(), place);
+    const choosingInChannel = !opts?.place && chat?.kind === "channel" && chat.director !== "off";
     const userMsg: UiMessage = {
       id: userId,
       role: "user",
@@ -1675,11 +1762,16 @@ export const useStore = create<State>((set, get) => ({
       sent_at: Date.now(),
       attachments: uploaded.length ? uploaded : undefined,
       ...(replyTo ? { reply_to: replyTo } : {}),
+      ...(choosingInChannel ? { route: null } : {}),
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
-    placeAssistantCache.set(place, assistantMsg);
+    if (choosingInChannel) {
+      placeAssistantCache.delete(place);
+    } else {
+      placeAssistantCache.set(place, assistantMsg);
+    }
     set((s) => ({
-      ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, userMsg, assistantMsg]),
+      ...patchPlaceMessagesState(s, place, (msgs) => (choosingInChannel ? [...msgs, userMsg] : [...msgs, userMsg, assistantMsg])),
       streamingByPlace: { ...s.streamingByPlace, [place]: true },
       ...(s.activePlace === place ? { isStreaming: true, loadingSessionPlace: null, error: null } : {}),
       processingPlaces: { ...s.processingPlaces, [place]: true },
@@ -1692,7 +1784,7 @@ export const useStore = create<State>((set, get) => ({
       ...(replyTo ? { reply_to: replyTo.id } : {}),
       ...nextTurnModel(get()),
     };
-    const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
+    const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get, userId);
     // Transient 401 right after (re)start: before any content arrived, one
     // automatic retry after the runtime had a moment to finish booting.
     // Never after content (duplicate answers) and never for delivery_refused.
@@ -1717,7 +1809,7 @@ export const useStore = create<State>((set, get) => ({
       await retryDelay;
       // The failed turn is on record; the retry takes its place, so the message is there once.
       const replaces = turnResult.turnId ? { replaces_turn: turnResult.turnId } : {};
-      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get);
+      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get, userId);
     }
   },
 
@@ -1897,24 +1989,47 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  regenerate: async () => {
+  regenerate: async (targetMessageId) => {
     const place = get().activePlace;
     if (!place || selectIsPlaceStreaming(get(), place)) return;
     const msgs = messagesForPlace(get(), place);
-    const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+    const chat = chatAt(get(), place);
+    const targetIdx = targetMessageId
+      ? msgs.findIndex((m) => m.id === targetMessageId && m.role === "assistant")
+      : -1;
+    const lastAssistantIdx = targetIdx >= 0
+      ? targetIdx
+      : msgs.findLastIndex((m) => m.role === "assistant");
+    const failedMsg = lastAssistantIdx >= 0 ? msgs[lastAssistantIdx] : undefined;
+    const quotedUser = failedMsg?.reply_to
+      ? msgs.find((m) => m.role === "user" && m.id === failedMsg.reply_to?.id)
+      : undefined;
+    const userBefore = lastAssistantIdx >= 0
+      ? msgs.slice(0, lastAssistantIdx).findLast((m) => m.role === "user")
+      : undefined;
+    const lastUser = quotedUser ?? (targetIdx >= 0 ? userBefore : undefined) ?? msgs.findLast((m) => m.role === "user");
     if (!lastUser) return;
-    const replacesTurn = msgs.slice(msgs.indexOf(lastUser)).find((m) => m.turn_id)?.turn_id;
+    const replacesTurn = failedMsg?.turn_id ?? msgs.slice(msgs.indexOf(lastUser)).find((m) => m.turn_id)?.turn_id;
+    const retrySoulId = chat?.kind === "channel" && failedMsg?.soul_id ? failedMsg.soul_id : undefined;
     set((s) =>
       patchPlaceMessagesState(s, place, (placeMsgs) => {
-        const idx = [...placeMsgs].reverse().findIndex((m) => m.role === "assistant");
-        if (idx < 0) return placeMsgs;
-        const pos = placeMsgs.length - 1 - idx;
+        const pos = failedMsg
+          ? placeMsgs.findIndex((m) => m.id === failedMsg.id)
+          : placeMsgs.findLastIndex((m) => m.role === "assistant");
+        if (pos < 0) return placeMsgs;
         return placeMsgs.filter((_, i) => i !== pos);
       }),
     );
     await api.cancelChat(place).catch(() => undefined);
     const assistantId = nextMsgId("assistant");
-    const regenMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
+    const regenMsg: UiMessage = {
+      id: assistantId,
+      role: "assistant",
+      ...(retrySoulId ? { soul_id: retrySoulId } : {}),
+      text: "",
+      pending: true,
+      started_at: new Date().toISOString(),
+    };
     placeAssistantCache.set(place, regenMsg);
     set((s) => ({
       ...patchPlaceMessagesState(s, place, (placeMsgs) => [...placeMsgs, regenMsg]),
@@ -1927,6 +2042,7 @@ export const useStore = create<State>((set, get) => ({
     await streamAssistantTurn(place, assistantId, {
       text: `${lastUser.text}${artifactSuffix}`,
       ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
+      ...(retrySoulId ? { to: [retrySoulId] } : {}),
       ...nextTurnModel(get()),
       ...(replacesTurn ? { replaces_turn: replacesTurn } : {}),
     }, set, get);
@@ -1975,10 +2091,16 @@ export const useStore = create<State>((set, get) => ({
       const resolution = await api.replyQuestion(questionId, answers);
       const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
       if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
+      return null;
     } catch (e) {
       const t = DICTS[get().resolvedLocale];
-      const message = e instanceof Error ? e.message : t.errorGeneric;
-      get().toast("err", message.includes("secret_request_ended") ? t.questionSecretEnded : message);
+      const message = e instanceof Error ? e.message : "";
+      const isSecret = get().messages.some((m) =>
+        m.id === messageId && m.parts?.some((p) => p.kind === "question" && p.question.id === questionId && p.question.secret),
+      );
+      if (message.includes("secret_request_ended")) return t.questionSecretEnded;
+      if (isSecret || message.toLowerCase().includes("unsupported secret")) return t.questionSecretSaveFailed;
+      return t.questionSaveFailed;
     }
   },
   dismissQuestion: async (messageId, questionId) => {

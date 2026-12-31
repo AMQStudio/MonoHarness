@@ -50,17 +50,26 @@ export function TurnFailure({ message, onSwitchModel, readOnly }: { message: UiM
     kept ? t.failKept : "",
   ].filter(Boolean).join(" ");
 
-  const again = () => void store().regenerate();
+  const again = () => void store().regenerate(message.id);
   const raiseBudget = async () => {
     if (raising) return;
     setRaising(true);
     try {
-      const usage = await api.getUsage();
+      const state = store();
+      const activeChat = state.conversations.find((c) => c.place === state.activePlace);
+      const soulId = activeChat?.kind === "contact" ? activeChat.main : undefined;
+      const usage = await api.getUsage(soulId);
       const budget = (usage.budget && typeof usage.budget === "object" ? usage.budget : {}) as Record<string, unknown>;
       const used = typeof budget.used === "number" ? budget.used : 0;
-      const limit = typeof budget.limit === "number" ? budget.limit : 0;
-      const next = Math.max(used, limit) + 100_000;
-      await api.patchConfig({ model: { daily_token_budget: next } });
+      const limit = typeof budget.limit === "number" ? budget.limit : null;
+      const appBudget = (usage.app_budget && typeof usage.app_budget === "object" ? usage.app_budget : budget) as Record<string, unknown>;
+      const appUsed = typeof appBudget.used === "number" ? appBudget.used : used;
+      const appLimit = typeof appBudget.limit === "number" ? appBudget.limit : 0;
+      if (soulId && limit !== null && used >= limit) {
+        await api.updateSoul(soulId, { config_patch: { limits: { daily_token_budget: Math.max(used, limit) + 100_000 } } });
+      } else {
+        await api.patchConfig({ model: { daily_token_budget: Math.max(appUsed, appLimit) + 100_000 } });
+      }
       await store().regenerate();
     } catch {
       store().setSettings(true, "advanced", "model.daily_token_budget");

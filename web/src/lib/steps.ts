@@ -282,6 +282,7 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
     }
     return line("work", job?.kind === "job" && job.command ? fill(t.stepJobRunning, job.command) : fill(t.waitingBackgroundJob, undefined));
   }
+  if (message.preview_text) return line("work", fill(t.statusWriting, undefined));
   const retry = parts.findLast((p) => p.kind === "retry" && p.state === "waiting");
   if (retry?.kind === "retry") {
     const text = retry.max ? t.phaseRetryOf.replace("{max}", String(retry.max)) : t.phaseRetry;
@@ -289,6 +290,5 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
   }
   if (running?.kind === "tool") return line("work", actionSentence(running.action, "running", locale, t));
   if (message.activity?.action) return line("work", beginningSentence(message.activity.action, locale, t));
-  if (message.preview_text) return line("work", fill(t.statusWriting, undefined));
   return line("work", fill(t.thinking, undefined), running?.kind === "reasoning" ? running.text : undefined);
 }

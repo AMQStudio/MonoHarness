@@ -163,6 +163,14 @@ async function withPhoto(soul: Soul, photo: string | null | undefined): Promise<
   return { ...soul, avatar_url: prefixApiUrl(str(saved.photo)) };
 }
 
+function deleteWithFiles(path: string, options?: { deleteFiles?: boolean }): Promise<void> {
+  const q = options?.deleteFiles ? "?delete_files=1" : "";
+  const init: RequestInit = options?.deleteFiles
+    ? { method: "DELETE", ...json({ delete_files: true }) }
+    : { method: "DELETE" };
+  return request(`${path}${q}`, init).then(() => undefined);
+}
+
 export const api = {
   isMock: isMockApi,
 
@@ -300,9 +308,9 @@ export const api = {
     }
     return { place: str(rec(await request<Raw>(`/api/channels/${encodeURIComponent(id)}`, { method: "PATCH", ...json(body) })).place) };
   },
-  async deleteChannel(id: string): Promise<void> {
+  async deleteChannel(id: string, options?: { deleteFiles?: boolean }): Promise<void> {
     if (isMockApi()) { removeMockChat(`web:ch-${id}`); return; }
-    await request(`/api/channels/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await deleteWithFiles(`/api/channels/${encodeURIComponent(id)}`, options);
   },
   /** A new channel that begins with one message of another conversation. */
   async channelFromMessage(place: string, message_id: string): Promise<{ place: string }> {
@@ -325,11 +333,7 @@ export const api = {
       removeMockChat(place);
       return;
     }
-    const q = options?.deleteFiles ? "?delete_files=1" : "";
-    const init: RequestInit = options?.deleteFiles
-      ? { method: "DELETE", ...json({ delete_files: true }) }
-      : { method: "DELETE" };
-    await request(`/api/sessions/${encodeURIComponent(place)}${q}`, init);
+    await deleteWithFiles(`/api/sessions/${encodeURIComponent(place)}`, options);
   },
   /** A copy of a conversation, up to a message or whole; it is listed among the other chats. */
   /** The main assistant speaks first in a chat where nothing was said yet. */
@@ -549,9 +553,10 @@ export const api = {
     if (isMockApi()) return mockDoctor;
     return rec(await request<Raw>("/api/doctor"));
   },
-  async getUsage(): Promise<Record<string, unknown>> {
+  async getUsage(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return mockUsage;
-    return rec(await request<Raw>("/api/usage"));
+    const qs = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    return rec(await request<Raw>(`/api/usage${qs}`));
   },
   async getPeople(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockPeople;

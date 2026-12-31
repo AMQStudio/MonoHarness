@@ -43,7 +43,10 @@ mod harness_change;
 mod interaction_request;
 pub(crate) mod open_groups;
 mod people_manage;
-pub use people_manage::persons_patch_json;
+pub(crate) use people_manage::{
+    PeopleResolveEnv, prepare_people_manage_action, reject_owner_harness_link,
+};
+pub use people_manage::{people_approval_text, persons_patch_json};
 mod peer_contact;
 pub use self::peer_contact::PEER_NOTE_PREFIX;
 pub(crate) use self::peer_contact::finished_note;
@@ -132,6 +135,7 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
     matches!(
         capability_id,
         CAP_HARNESS_CHANGE
+            | CAP_HARNESS_STATE
             | CAP_ASSISTANT_ASK
             | CAP_ASSISTANT_HAND_OVER
             | CAP_MEMORY_SEARCH
@@ -142,6 +146,17 @@ pub(crate) fn needs_provenance(capability_id: &str) -> bool {
             | CAP_SOUL_MANAGE
             | CAP_PLUGIN_WRITE
             | CAP_BOARD_MANAGE
+            | CAP_SKILL_READ
+            | CAP_CONFIG_INSPECT
+            | CAP_STATUS_DIAGNOSE
+            | CAP_CONFIG_SET
+            | CAP_PLUGIN_MANAGE
+            | CAP_PLUGIN_CONFIG
+            | CAP_INTERACTION_REQUEST
+            | CAP_RBAC_MANAGE
+            | CAP_PEOPLE_MANAGE
+            | CAP_SCHEDULE_MANAGE
+            | CAP_SUBSCRIPTION_INFO
     )
 }
 
@@ -373,11 +388,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         with_arguments(
             json!({
                 "action": "list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink",
-                "actor_id?": "string",
-                "name?": "string",
+                "actor_id?": "string: 'owner' for the owner (already exists), or a person's id",
+                "chat?": "string: chat id from chats.read",
+                "phone?": "string: phone number",
+                "name?": "string: display name",
                 "roles?": ["string"],
-                "body_id?": "string: the app of the account",
-                "account_id?": "string",
+                "body_id?": "string: app id (optional with chat/phone)",
+                "account_id?": "string: account id (optional with chat/phone)",
                 "primary_body?": "string",
                 "primary_account?": "string",
                 "secondary_body?": "string",
@@ -389,10 +406,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             }),
             &[
                 (&["upsert_person", "delete_person"], &["actor_id"]),
-                (
-                    &["add_account", "remove_account"],
-                    &["actor_id", "body_id", "account_id"],
-                ),
+                (&["add_account", "remove_account"], &["actor_id"]),
                 (
                     &["link_initiate"],
                     &[
@@ -406,7 +420,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_PEOPLE_MANAGE,
-                "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation.",
+                "Use when the owner says a number or account is their own (add_account with chat/phone; exists).",
                 true,
                 150,
             ),
@@ -449,7 +463,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ],
             make_descriptor(
                 CAP_SCHEDULE_MANAGE,
-                "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt).",
+                "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt). A schedule without a connected chat appears only in this conversation with the owner, so never offer to remind other people who are not connected; offer a text to pass on instead.",
                 true,
                 150,
             ),
@@ -465,7 +479,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             ),
         ),
         with_arguments(
-            json!({ "slug": "string", "soul_id?": "string" }),
+            json!({ "slug": "string" }),
             &[],
             make_descriptor(
                 CAP_SKILL_READ,
@@ -579,12 +593,19 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 "assistant?": "string: id of the assistant that keeps it, when that is not you; only for the owner",
             }),
             &[],
-            make_descriptor(
-                CAP_RECORDS_KEEP,
-                "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
-                false,
-                60,
-            ),
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    undoable: true,
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_RECORDS_KEEP,
+                    "Keep an order, an appointment or a promise of somebody who writes to you, so that it is known in every other chat, also after a restart. What you pass on with owner.tell is kept by itself. With thing it is refused when somebody else has that thing then, and a name not yet in use is refused with UNKNOWN_THING while other names exist so two spellings do not split one slot. Who it is for is noted by itself. The owner keeps here what blocks a thing for everybody, such as a day off.",
+                    false,
+                    60,
+                )
+            },
         ),
         with_arguments(
             json!({
@@ -609,12 +630,19 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
                 "body?": "string: optional details, reasoning, or link",
             }),
             &[(&["add"], &["title"]), (&["update", "remove"], &["id"])],
-            make_descriptor(
-                CAP_BOARD_MANAGE,
-                "Manage the owner's living room Board for this conversation: list, add, update, or remove persistent notes, decisions, and references (distinct from scheduled tasks).",
-                false,
-                40,
-            ),
+            CapabilityDescriptor {
+                flags: CapabilityFlags {
+                    kind: Some(CapabilityKind::Write),
+                    undoable: true,
+                    ..CapabilityFlags::default()
+                },
+                ..make_descriptor(
+                    CAP_BOARD_MANAGE,
+                    "Manage the owner's living room Board for this conversation: list, add, update, or remove persistent notes, decisions, and references (distinct from scheduled tasks).",
+                    false,
+                    40,
+                )
+            },
         ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
@@ -816,16 +844,30 @@ async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
         .handle()
         .router()
         .take_action_provenance(&call.action_id);
-    let (outcome, reason_code, detail) = crate::changes::done_by(
-        prov.as_ref().map(|p| p.soul_id.as_str()),
-        execute_concierge_action_with_provenance(
-            owner,
-            call.capability_id.as_str(),
-            call.payload.as_bytes(),
-            prov.as_ref(),
-        ),
-    )
-    .await;
+    let (outcome, reason_code, detail) =
+        if needs_provenance(call.capability_id.as_str()) && prov.is_none() {
+            refuse(
+                "FORBIDDEN",
+                json!({
+                    "code": "FORBIDDEN",
+                    "message": format!(
+                        "{} requires verified caller provenance",
+                        call.capability_id.as_str()
+                    ),
+                }),
+            )
+        } else {
+            crate::changes::done_by(
+                prov.as_ref().map(|p| p.soul_id.as_str()),
+                execute_concierge_action_with_provenance(
+                    owner,
+                    call.capability_id.as_str(),
+                    call.payload.as_bytes(),
+                    prov.as_ref(),
+                ),
+            )
+            .await
+        };
     let receipt = Receipt {
         action_id: call.action_id,
         capability_id: call.capability_id,
@@ -886,14 +928,14 @@ async fn execute_concierge_action_with_provenance(
         CAP_PLUGIN_WRITE => plugin_write::handle_plugin_write(owner, payload, prov).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
-        CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
+        CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload, prov).await,
         CAP_SOUL_MANAGE => handle_soul_manage(owner, payload, prov).await,
         CAP_SCHEDULE_MANAGE => {
             let taint = prov.map_or(monoharness_protocol::Taint::Trusted, |p| p.taint);
             handle_schedule_manage(owner, payload, taint).await
         }
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
-        CAP_SKILL_READ => handle_skill_read(owner, payload).await,
+        CAP_SKILL_READ => handle_skill_read(owner, payload, prov).await,
         CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER => {
             let payload: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
             if capability_id == CAP_ASSISTANT_ASK {
@@ -1019,28 +1061,6 @@ async fn apply_config_patch_result(
             }),
         ),
     }
-}
-
-fn parse_account_triple(args: &Map<String, Value>) -> Result<(&str, &str, &str), ConciergeOutcome> {
-    let Some(actor_id) = req_non_empty_str(args, "actor_id") else {
-        return Err(refuse(
-            "MISSING_ACTOR_ID",
-            json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
-        ));
-    };
-    let Some(body_id) = req_non_empty_str(args, "body_id") else {
-        return Err(refuse(
-            "MISSING_BODY_ID",
-            json!({ "code": "MISSING_BODY_ID", "message": "non-empty 'body_id' is required" }),
-        ));
-    };
-    let Some(account_id) = req_non_empty_str(args, "account_id") else {
-        return Err(refuse(
-            "MISSING_ACCOUNT_ID",
-            json!({ "code": "MISSING_ACCOUNT_ID", "message": "non-empty 'account_id' is required" }),
-        ));
-    };
-    Ok((actor_id, body_id, account_id))
 }
 
 fn populate_soul_mutation_params(

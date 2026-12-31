@@ -24,38 +24,53 @@ const PAGES: Record<SettingsSection, () => ReactNode> = {
   general: General, models: Models, assistants: Assistants, permissions: Permissions, plugins: Plugins, advanced: Advanced,
 };
 
-/** Bilingual EN+ID search keywords indexed client-side for every Settings section. */
-const SECTION_KEYWORDS: Record<SettingsSection, readonly string[]> = {
+/** Bilingual `(id, en)` keyword pairs so no keyword can exist in only one language. */
+export const SECTION_KEYWORD_PAIRS: Record<SettingsSection, readonly (readonly [id: string, en: string])[]> = {
   general: [
-    "general", "umum", "theme", "tema", "dark", "gelap", "light", "terang", "system", "sistem",
-    "language", "bahasa", "english", "indonesia", "timezone", "zona waktu", "notifications",
-    "notifikasi", "pemberitahuan", "account", "akun", "logout", "keluar", "appearance", "tampilan",
-    "font", "huruf", "display",
+    ["umum", "general"], ["tema", "theme"], ["gelap", "dark"], ["terang", "light"], ["sistem", "system"],
+    ["bahasa", "language"], ["indonesia", "english"], ["zona waktu", "timezone"],
+    ["notifikasi", "notifications"], ["pemberitahuan", "notification"], ["akun", "account"],
+    ["keluar", "logout"], ["tampilan", "appearance"], ["huruf", "font"], ["layar", "display"],
   ],
   models: [
-    "models", "model", "providers", "penyedia", "ai", "api key", "kunci", "openai", "anthropic",
-    "gemini", "thinking", "berpikir", "effort", "director", "pengarah", "account", "akun",
-    "limit", "batas", "budget", "anggaran", "saldo", "price", "harga", "fallback", "cadangan",
+    ["model", "models"], ["penyedia", "providers"], ["ai", "ai"], ["kunci", "api key"],
+    ["openai", "openai"], ["anthropic", "anthropic"], ["gemini", "gemini"],
+    ["berpikir", "thinking"], ["upaya", "effort"], ["pengarah", "director"],
+    ["akun", "account"], ["batas", "limit"], ["anggaran", "budget"], ["token", "token"],
+    ["saldo", "balance"], ["harga", "price"], ["cadangan", "backup"], ["pengganti", "fallback"],
   ],
   assistants: [
-    "assistants", "asisten", "bot", "name", "nama", "instructions", "instruksi", "character",
-    "karakter", "memory", "ingatan", "memori", "clear", "hapus", "profile", "profil", "bio",
-    "photo", "foto", "avatar", "peers", "saling menghubungi",
+    ["asisten", "assistants"], ["bot", "bot"], ["nama", "name"], ["instruksi", "instructions"],
+    ["karakter", "character"], ["ingatan", "memory"], ["memori", "memory"], ["hapus", "clear"],
+    ["profil", "profile"], ["bio", "bio"], ["foto", "photo"], ["avatar", "avatar"],
+    ["saling menghubungi", "peers"],
   ],
   permissions: [
-    "permissions", "izin", "approval", "persetujuan", "strict", "ketat", "quiet hours", "jam tenang",
-    "people", "orang", "guest", "tamu", "owner", "pemilik", "privacy", "privasi", "security",
-    "keamanan", "allow", "izinkan", "deny", "tolak",
+    ["izin", "permissions"], ["persetujuan", "approval"], ["ketat", "strict"],
+    ["jam tenang", "quiet hours"], ["orang", "people"], ["tamu", "guest"],
+    ["pemilik", "owner"], ["privasi", "privacy"], ["keamanan", "security"],
+    ["izinkan", "allow"], ["tolak", "deny"],
   ],
   plugins: [
-    "plugins", "apps", "aplikasi", "skill", "keahlian", "mcp", "server", "pair", "pasangkan",
-    "qr", "connect", "hubungkan", "install", "pasang", "channel", "link", "tautan",
+    ["plugin", "plugins"], ["aplikasi", "apps"], ["keahlian", "skill"], ["mcp", "mcp"],
+    ["server", "server"], ["pasangkan", "pair"], ["qr", "qr"], ["hubungkan", "connect"],
+    ["pasang", "install"], ["channel", "channel"], ["tautan", "link"],
   ],
   advanced: [
-    "advanced", "lanjutan", "config", "konfigurasi", "rules", "aturan", "role", "peran",
-    "embeddings", "pencarian makna", "storage", "penyimpanan", "timeout", "batas waktu",
-    "developer", "server",
+    ["lanjutan", "advanced"], ["konfigurasi", "config"], ["aturan", "rules"], ["peran", "role"],
+    ["pencarian makna", "embeddings"], ["penyimpanan", "storage"], ["batas waktu", "timeout"],
+    ["pengembang", "developer"], ["server", "server"], ["token", "token"],
+    ["batas", "limit"], ["cadangan", "backup"],
   ],
+};
+
+const SECTION_KEYWORDS: Record<SettingsSection, readonly string[]> = {
+  general: [...new Set(SECTION_KEYWORD_PAIRS.general.flat())],
+  models: [...new Set(SECTION_KEYWORD_PAIRS.models.flat())],
+  assistants: [...new Set(SECTION_KEYWORD_PAIRS.assistants.flat())],
+  permissions: [...new Set(SECTION_KEYWORD_PAIRS.permissions.flat())],
+  plugins: [...new Set(SECTION_KEYWORD_PAIRS.plugins.flat())],
+  advanced: [...new Set(SECTION_KEYWORD_PAIRS.advanced.flat())],
 };
 
 function matchesTokens(tokens: readonly string[], haystack: string): boolean {

@@ -204,6 +204,11 @@ pub trait DoorController: Doors + Send {
         None
     }
 
+    /// Read-only preview of whether the inbound door would answer `percept` right now.
+    fn would_answer_inbound(&self, _percept: &Percept, _now: Time) -> bool {
+        true
+    }
+
     /// Earliest expiry timestamp across active takeovers.
     fn next_takeover_expiry(&self) -> Option<Time> {
         None
@@ -274,6 +279,8 @@ pub struct ValveDoorController {
     conversation: Option<(ActionId, Option<PlaceId>)>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
     config_persons: std::collections::BTreeSet<ActorId>,
+    /// Group/channel places seen during store replay (survives restart).
+    replayed_group_places: std::collections::BTreeSet<String>,
     written_numbers: crate::numbers::WrittenNumbers,
 }
 
@@ -310,6 +317,7 @@ impl ValveDoorController {
             conversation: None,
             denial_receipts: BTreeMap::new(),
             config_persons,
+            replayed_group_places: std::collections::BTreeSet::new(),
             written_numbers: crate::numbers::WrittenNumbers::default(),
         }
     }
@@ -405,9 +413,13 @@ impl Doors for ValveDoorController {
     }
 
     fn action(&mut self, action: &mut Action) -> DoorDecision {
+        let mut is_recheck = true;
+        let mut conversation_place = None;
         if let Some(router) = &self.router {
             match self.conversation.take() {
                 Some((id, place)) if id == action.action_id => {
+                    is_recheck = false;
+                    conversation_place = place.clone();
                     if let Some(place) = &place {
                         crate::concierge::fill_place(action, place);
                     }
@@ -431,16 +443,51 @@ impl Doors for ValveDoorController {
             }
         }
         // Nobody should be asked about words that cannot be sent.
-        let assistant = self.valve.snapshot().assistant.as_str();
-        if (self.router.as_ref()).is_some_and(|r| !r.can_be_said(action, assistant)) {
+        let assistant = self.valve.snapshot().assistant.as_str().to_owned();
+        if (self.router.as_ref()).is_some_and(|r| !r.can_be_said(action, &assistant)) {
             return DoorDecision::Refuse {
                 rule: "app.not_connected".to_owned(),
                 reason: crate::waist2::APP_AWAY.to_owned(),
             };
         }
+        if action.capability_id.as_str() == crate::concierge::CAP_PEOPLE_MANAGE
+            && self
+                .valve
+                .snapshot()
+                .is_owner(action.origin_actor.actor_id())
+            && let Some(router) = &self.router
+        {
+            let env = crate::concierge::PeopleResolveEnv::from_router(
+                router,
+                self.valve.snapshot().owner_actor_id.clone(),
+                &self.replayed_group_places,
+            );
+            if let Err(reason) = crate::concierge::prepare_people_manage_action(
+                action,
+                &assistant,
+                conversation_place.as_ref(),
+                &env,
+                is_recheck,
+            ) {
+                let rule = if is_recheck {
+                    "people.target_changed"
+                } else {
+                    monoharness_core::CALL_ARGUMENTS
+                };
+                return DoorDecision::Refuse {
+                    rule: rule.to_owned(),
+                    reason,
+                };
+            }
+        }
         if let Some(reason) = crate::concierge::unknown_setting(action) {
+            let rule = if reason.contains("system.people_manage") {
+                monoharness_core::CALL_ARGUMENTS
+            } else {
+                "config.unknown_key"
+            };
             return DoorDecision::Refuse {
-                rule: "config.unknown_key".to_owned(),
+                rule: rule.to_owned(),
                 reason,
             };
         }
@@ -561,7 +608,9 @@ pub(crate) fn put_people(
 ) {
     let tz = timezone.trim();
     snap.assistant_timezone = if tz.is_empty() { "UTC" } else { tz }.to_owned();
-    if let Some(owner) = persons.iter().rfind(|person| person.is_owner) {
+    if snap.owner_actor_id.is_none()
+        && let Some(owner) = persons.iter().rfind(|person| person.is_owner)
+    {
         snap.owner_actor_id = Some(owner.actor_id.clone());
     }
     snap.limited = persons
@@ -647,6 +696,9 @@ impl DoorController for ValveDoorController {
     }
     fn takeover_for(&self, place: &PlaceId, now: Time) -> Option<monoharness_valve::PlaceTakeover> {
         self.valve.takeover_for(place, now)
+    }
+    fn would_answer_inbound(&self, percept: &Percept, now: Time) -> bool {
+        self.valve.would_answer_inbound(percept, now)
     }
     fn next_takeover_expiry(&self) -> Option<Time> {
         self.valve.next_takeover_expiry()
@@ -773,7 +825,17 @@ impl DoorController for ValveDoorController {
         if replay_now.as_millis() > 0 {
             self.valve.prune_expired_takeovers(replay_now);
         }
+        self.replayed_group_places.clear();
         for said in events.iter().filter(|e| e.kind == EventKind::Percept) {
+            if serde_json::from_slice::<serde_json::Value>(said.payload.as_bytes())
+                .is_ok_and(|v| matches!(v["chat_kind"].as_str(), Some("group" | "channel")))
+            {
+                self.replayed_group_places
+                    .insert(said.place.as_str().to_owned());
+                if let Some(router) = &self.router {
+                    router.note_group_place(said.place.as_str());
+                }
+            }
             let said = crate::runtime::extract_plain_message_text(said.payload.as_bytes());
             self.written_numbers.note(&said);
         }
